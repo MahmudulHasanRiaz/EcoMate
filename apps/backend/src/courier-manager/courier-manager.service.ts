@@ -6,6 +6,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
   selectCourierManagerDrizzle,
+  selectCourierManagerWrites,
 } from './courier-manager-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierTokenService } from './courier-token.service';
@@ -271,6 +272,11 @@ export class CourierManagerService {
     return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
   }
 
+  /** Packet19-D 'courier-manager.writes' (flag OFF; timeline notes only). */
+  private drizzleWrites() {
+    return selectCourierManagerWrites(this.drizzleRepo, this.flags);
+  }
+
   private async fetchWithTimeout(
     url: string,
     options: RequestInit = {},
@@ -485,6 +491,21 @@ export class CourierManagerService {
     const note = this.courierNameNote(sent, raw);
     if (!note) return;
     try {
+      const drizzleWrite = this.drizzleWrites();
+      if (drizzleWrite) {
+        await drizzleWrite.repository.appendOrderTimeline(
+          drizzleWrite.tenantId,
+          orderId,
+          {
+            type: 'courier',
+            courier,
+            status: 'DISPATCHED',
+            timestamp: new Date().toISOString(),
+            note,
+          },
+        );
+        return;
+      }
       const drizzleTimeline = this.drizzle();
       const current = drizzleTimeline
         ? await drizzleTimeline.repository.orderTimeline(
@@ -522,6 +543,21 @@ export class CourierManagerService {
     message: string,
   ): Promise<void> {
     try {
+      const drizzleWrite = this.drizzleWrites();
+      if (drizzleWrite) {
+        await drizzleWrite.repository.appendOrderTimeline(
+          drizzleWrite.tenantId,
+          orderId,
+          {
+            type: 'courier',
+            courier,
+            status: 'DISPATCH_FAILED',
+            timestamp: new Date().toISOString(),
+            note: message,
+          },
+        );
+        return;
+      }
       const drizzleTimeline = this.drizzle();
       const current = drizzleTimeline
         ? await drizzleTimeline.repository.orderTimeline(

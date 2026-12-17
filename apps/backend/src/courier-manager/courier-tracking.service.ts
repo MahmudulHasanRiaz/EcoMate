@@ -6,6 +6,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
   selectCourierManagerDrizzle,
+  selectCourierManagerWrites,
 } from './courier-manager-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
@@ -310,8 +311,21 @@ export class CourierTrackingService {
       return;
     }
 
+    // Packet19-D 'courier-manager.writes' (flag OFF): report-cache
+    // upsert only; restore-block probe above stays Prisma.
+    const drizzleWrite = selectCourierManagerWrites(this.drizzleRepo, this.flags);
     await Promise.all([
-      this.prisma.courierReportCache.upsert({
+      drizzleWrite
+        ? drizzleWrite.repository.upsertReportCache(
+            drizzleWrite.tenantId,
+            result.courier,
+            result.phone,
+            result,
+            result.currentStatus || null,
+            now,
+            expiresAt,
+          )
+        : this.prisma.courierReportCache.upsert({
         where: { tenantId_courier_phone: tenantCompound({   courier: result.courier, phone: result.phone   }) },
         create: {
           courier: result.courier,
@@ -327,7 +341,7 @@ export class CourierTrackingService {
           fetchedAt: now,
           expiresAt,
         },
-      }),
+          }),
       // Redis: shorter TTL to avoid stale reads when DB expiresAt differs.
       writeVolatileCache(),
     ]);

@@ -157,9 +157,11 @@ export class ProductsService {
    * _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED. Default
    * off = Prisma; rollback is flipping the flag off. Registry
    * entry + env companions land in the packet18 integration
-   * packet (cast below goes away then). Scope is reorderVariants
-   * ONLY (sortOrder); every stock-quantity, price-arithmetic,
-   * media-sync and store-sync-enqueue closure stays Prisma-pinned
+   * packet (cast below goes away then). Scope: reorderVariants
+   * (packet18-D) + packet19-E syncTags, updateVariant
+   * non-price branch, remove DB writes. Every stock-quantity
+   * and price-arithmetic closure stays Prisma-pinned; media
+   * sync and the store-delete sync enqueue stay service-side
    * (see repository header for the census).
    */
   private drizzleWrite(): {
@@ -337,6 +339,15 @@ export class ProductsService {
   }
 
   private async syncTags(tagNames: string[], productId: string): Promise<void> {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      await dw.repository.syncTags(
+        dw.tenantId,
+        (tagNames ?? []).map((name) => ({ name, slug: slugify(name) })),
+        productId,
+      );
+      return;
+    }
     const oldTags = await this.prisma.productTag.findMany({
       where: { productId },
       select: { tagId: true },
@@ -2096,19 +2107,37 @@ export class ProductsService {
   }
 
   async remove(id: string) {
-    await this.prisma.product.findFirstOrThrow({ where: { id } });
-    await this.prisma.comboItem.deleteMany({ where: { productId: id } });
-    const variants = await this.prisma.productVariant.findMany({
-      where: { productId: id },
-      select: { id: true },
-    });
+    // Packet19-E: DB writes dual-path at the same points;
+    // media detach / cache / sync enqueue stay service-side.
+    const dw = this.drizzleWrite();
+    if (dw) {
+      if (!(await dw.repository.productExists(dw.tenantId, id))) {
+        throw Object.assign(
+          new Error('No Product found'),
+          { code: 'P2025' },
+        );
+      }
+      await dw.repository.deleteComboItemsForProduct(dw.tenantId, id);
+    } else {
+      await this.prisma.product.findFirstOrThrow({ where: { id } });
+      await this.prisma.comboItem.deleteMany({ where: { productId: id } });
+    }
+    const variants = dw
+      ? (await dw.repository.variantIdsForProduct(dw.tenantId, id)).map(
+          (vid) => ({ id: vid }),
+        )
+      : await this.prisma.productVariant.findMany({
+          where: { productId: id },
+          select: { id: true },
+        });
     await Promise.all(
       variants.map((v) => this.media.detachAll('variant', v.id)),
     );
     await this.media.detachAll('product', id);
     await this.cache.invalidateByPrefix('product:');
     try {
-      await this.prisma.product.delete({ where: { id } });
+      if (dw) await dw.repository.deleteProductRow(dw.tenantId, id);
+      else await this.prisma.product.delete({ where: { id } });
     } catch (e: any) {
       if (e.code === 'P2003') {
         throw new BadRequestException(
@@ -2121,10 +2150,14 @@ export class ProductsService {
     // deletion), capability-gated in deleteRemote. Post-commit enqueue per
     // mapped store — never an inline provider call (R-2), never throwing.
     try {
-      const mappings = await this.prisma.storeProductMapping.findMany({
-        where: { productId: id },
-        select: { storeId: true },
-      });
+      const mappings = dw
+        ? (await dw.repository.storeIdsForProduct(dw.tenantId, id)).map(
+            (storeId) => ({ storeId }),
+          )
+        : await this.prisma.storeProductMapping.findMany({
+            where: { productId: id },
+            select: { storeId: true },
+          });
       for (const m of mappings) {
         await this.syncQueues
           ?.enqueue(
@@ -3022,10 +3055,24 @@ export class ProductsService {
     if (dto.images !== undefined && dto.image === undefined) {
       data.image = dto.images[0] ?? null;
     }
-    const updated = await this.prisma.productVariant.update({
-      where: { id: variantId },
-      data,
-    });
+    // Packet19-E: dual-path only when no price field is in
+    // the write (price branch stays Prisma-pinned).
+    const dwVariant =
+      dto.price === undefined &&
+      dto.salePrice === undefined &&
+      dto.standardCost === undefined
+        ? this.drizzleWrite()
+        : null;
+    const updated = dwVariant
+      ? await dwVariant.repository.updateVariantNonPrice(
+          dwVariant.tenantId,
+          variantId,
+          data,
+        )
+      : await this.prisma.productVariant.update({
+          where: { id: variantId },
+          data,
+        });
     const syncImages =
       dto.images ||
       (dto.image !== undefined ? (dto.image ? [dto.image] : []) : undefined);

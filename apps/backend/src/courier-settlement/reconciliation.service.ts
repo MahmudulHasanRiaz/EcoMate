@@ -28,7 +28,10 @@ import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+import {
+  courierSettlementDrizzleRead,
+  courierSettlementDrizzleWrite,
+} from './courier-settlement-drizzle.repository';
 
 
 @Injectable()
@@ -43,6 +46,20 @@ export class CourierSettlementReconciliationService {
   ) {}
 
   async manualMatch(rowId: string, orderId: string, reason: string | undefined, actor?: string | null) {
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const result = await drizzle.repository.manualMatchRow(
+        drizzle.tenantId, rowId, orderId, reason, actor,
+      );
+      await this.activity.record({
+        invoiceId: result.invoiceId,
+        action: 'MATCHED',
+        actor: actor ?? null,
+        detail: { rowNumber: result.rowNumber, orderId, manual: true, reason: reason ?? null },
+      });
+      await this.exceptions.refreshInvoiceState(result.invoiceId, actor);
+      return result.row;
+    }
     const row = await this.prisma.courierSettlementRow.findFirst({ where: { id: rowId } });
     if (!row) throw new NotFoundException('Row not found');
     const order = await this.prisma.order.findFirst({
@@ -102,6 +119,44 @@ export class CourierSettlementReconciliationService {
    * derived, never assumed.
    */
   async rematchRow(rowId: string) {
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const prepared = await drizzle.repository.rematchPrepare(
+        drizzle.tenantId, rowId,
+      );
+      // Prisma path dereferences row.invoice below; a missing row
+      // throws there too — preserve, never invent a 404.
+      const row = prepared!.row;
+      const normalized = (row.normalized ?? {}) as Record<string, unknown>;
+      const identifier = {
+        rowNumber: row.rowNumber,
+        consignmentId: row.consignmentId,
+        displayId: str(normalized.displayId),
+        trackingCode: str(normalized.trackingCode),
+      };
+      const match = matchRow(
+        identifier,
+        getDescriptor((row.invoice.provider ?? 'generic') as Provider).identifierOrder,
+        prepared!.indexes,
+      );
+      await drizzle.repository.rematchApply(drizzle.tenantId, rowId, {
+        matchMethod: match.matchMethod,
+        matchContext: match.matchContext,
+        orderId: match.orderId ?? null,
+        dispatchId: match.dispatchId ?? null,
+        credentialSetId: match.credentialSetId ?? null,
+        matchedAt: match.matchMethod !== 'NONE' ? new Date() : null,
+      });
+      if (match.matchMethod !== 'NONE') {
+        await this.activity.record({
+          invoiceId: row.invoiceId,
+          action: 'MATCHED',
+          actor: null,
+          detail: { rowNumber: row.rowNumber, orderId: match.orderId ?? null, auto: true, method: match.matchMethod },
+        });
+      }
+      return this.revalidateRow(rowId);
+    }
     const row = await this.prisma.courierSettlementRow.findFirst({
       where: { id: rowId },
       include: { invoice: { select: { provider: true } } },
@@ -203,6 +258,34 @@ export class CourierSettlementReconciliationService {
 
   /** Re-run the rule evaluation for a row against its current persisted state. */
   async revalidateRow(rowId: string) {
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      const row = await drizzle.repository.revalidateRowData(
+        drizzle.tenantId, rowId,
+      );
+      const findings = evaluateRules({
+        scope: 'row',
+        provider: row!.invoice.provider as Provider,
+        rowClass: row!.rowClass,
+        rowKind: row!.rowKind,
+        hasIdentifier: !!row!.identifier,
+        matched: row!.matchMethod !== 'NONE',
+        residual: num(row!.declaredResidual),
+        arithmeticDelta: 0,
+        declaredCharges: num(row!.declaredCharges),
+        effectiveCollected: num(row!.effectiveCollected),
+        effectiveNet: num(row!.effectiveNet),
+      });
+      await this.exceptions.materialize({
+        invoiceId: row!.invoiceId,
+        rowId: row!.id,
+        orderId: row!.orderId,
+        dispatchId: row!.dispatchId,
+        findings,
+      });
+      await this.exceptions.refreshInvoiceState(row!.invoiceId);
+      return findings;
+    }
     const row = await this.prisma.courierSettlementRow.findFirst({
       where: { id: rowId },
       include: { invoice: { select: { provider: true } } },
@@ -267,9 +350,6 @@ export class CourierSettlementReconciliationService {
         );
       }
     }
-    const existing = await this.prisma.courierSettlementFinanceRule.findFirst({
-      where: { courier: input.courier, format: input.format ?? null },
-    });
     const data = {
       netRule: input.netRule,
       chargeComponents: (input.chargeComponents ?? []) as never,
@@ -281,6 +361,19 @@ export class CourierSettlementReconciliationService {
       approvedById: input.actor ?? null,
       approvedAt: new Date(),
     };
+    // Packet19-D writes: validation + credentials probe above stay
+    // Prisma-pinned; archive+bump/create dual-paths below.
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.approveFinanceRuleWrite(
+        drizzle.tenantId,
+        { courier: input.courier, format: input.format },
+        data,
+      );
+    }
+    const existing = await this.prisma.courierSettlementFinanceRule.findFirst({
+      where: { courier: input.courier, format: input.format ?? null },
+    });
     if (existing) {
       // §12: archive the superseded configuration under its current version so
       // a finalized invoice's rule version stays reconstructible, then bump.

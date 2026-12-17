@@ -212,6 +212,14 @@ const REGISTERED = {
       'Stores sync-ops read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the stores Prisma read path at L3.',
   },
+  // Packet19a: registered here (disabled) so write-selection
+  // checks resolve; enabling it is covered by
+  // stores.drizzle-writes.spec.ts.
+  'stores.writes': {
+    owner: 'drizzle-migration',
+    description: 'Stores safe write closures served by Drizzle.',
+    expiry: 'Remove with the stores Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {
@@ -318,7 +326,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(prisma.syncRun.findFirst).not.toHaveBeenCalled();
   });
 
-  it('write exclusion: resolveIssue + retryOverrides stay Prisma flag-on', async () => {
+  it('write exclusion: resolveIssue + retryOverrides stay Prisma reads-flag-on (writes flag off; packet19a)', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase([]);
     const ctl = makeController(prisma, database, enabledFlags());

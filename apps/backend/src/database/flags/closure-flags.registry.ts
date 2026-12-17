@@ -801,7 +801,7 @@ export const CLOSURE_REGISTRY = {
   'products.writes': {
     owner: 'drizzle-migration',
     description:
-      'products module writes closures (packet18, writes only) served by Drizzle instead of Prisma.',
+      'products module writes closures (packet18+19, writes only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the products Prisma write path at L3.',
   },
   'referrals.writes': {
@@ -839,6 +839,48 @@ export const CLOSURE_REGISTRY = {
     description:
       'tracking module writes closures (packet18, writes only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the tracking Prisma write path at L3.',
+  },
+  'stores.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'stores module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores Prisma write path at L3.',
+  },
+  'marketing.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'marketing module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the marketing Prisma write path at L3.',
+  },
+  'inbox.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'inbox module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox Prisma write path at L3.',
+  },
+  'employees.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'employees module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the employees Prisma write path at L3.',
+  },
+  'courier-settlement.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'courier-settlement module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-settlement Prisma write path at L3.',
+  },
+  'courier-manager.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'courier-manager module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-manager Prisma write path at L3.',
+  },
+  'orders.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'orders module writes closures (packet19, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the orders Prisma write path at L3.',
   },
 } as const satisfies Record<string, ClosureDefinition>;
 

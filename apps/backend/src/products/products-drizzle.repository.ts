@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
@@ -35,21 +36,33 @@ import type { TenantTx } from '../database/database.types';
  *   availableStock arithmetic itself stays in the service,
  *   shared by both paths).
  *
- * Write (packet18-D, 'products.writes'): reorderVariants ONLY —
+ * Write (packet18-D, 'products.writes'): reorderVariants —
  * sortOrder + updatedAt, never a stock/price column.
+ * Packet19-E expansion (same closure, flag OFF): syncTags
+ * (tag links + productCount counters; callers create/update/
+ * drafts stay Prisma-pinned and syncTags was already a
+ * separate sequential step after their write, never inside
+ * their transaction — one tx here is an atomicity tightening),
+ * updateVariant ONLY when no price/salePrice/standardCost is
+ * supplied (sku/image/images; media sync + syncEffectivePrice
+ * helper stay service-side exactly as today), and remove's
+ * DB writes (precheck/variant ids, combo-item delete,
+ * product delete, store mappings read) at the exact same
+ * orchestration points — media detach, cache invalidate and
+ * the exactly-once store-delete sync enqueue stay in the
+ * service, unchanged and post-delete.
  * EXCLUSIONS — deliberately PINNED Prisma:
  * - Every other write and every read inside its closure:
- *   create/update/remove (stock quantities + ManagedStockLedger,
- *   price arithmetic, media sync, store-delete sync enqueue
- *   exactly-once), drafts (create/update/publish),
- *   bulkRemove/bulkUpdate, generateVariants (price + stock
- *   creation), updateVariant (price pass-through but its closure
- *   ends in syncEffectivePrice arithmetic), removeVariant(s)
- *   (stock rows + effective-price recompute), syncTags (inside
- *   pinned create/update closures), syncEffectivePrice (price
- *   arithmetic), stock adjustments and their internal
- *   existence/SKU/tag checks. A write closure must never split
- *   across pools. The one
+ *   create/update (stock quantities + ManagedStockLedger,
+ *   price arithmetic, media sync), drafts
+ *   (create/update/publish), bulkRemove/bulkUpdate (delegate
+ *   to remove/update), generateVariants (price + stock
+ *   creation), updateVariant WITH any price field,
+ *   removeVariant(s) (stock rows + effective-price
+ *   recompute), syncEffectivePrice (price arithmetic),
+ *   stock adjustments and their internal existence/SKU/tag
+ *   checks. A write closure must never split across pools.
+ *   The one
  *   inherited read is findOne as the post-write read-back of
  *   generateVariants/reorderVariants (suppliers precedent: it
  *   was never atomic with the write on the Prisma path either).
@@ -644,6 +657,22 @@ const WRITE_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'write',
 } as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+function codedError(code: string, message: string): Error {
+  return new Prisma.PrismaClientKnownRequestError(message, {
+    code,
+    clientVersion: 'packet19e',
+  });
+}
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed (Products)');
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed (Products)');
+  throw err;
+}
 
 type Tx = Pick<TenantTx, 'query'>;
 
@@ -1478,6 +1507,241 @@ export class ProductsDrizzleRepository {
             throw err;
           }
         }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * syncTags (packet19-E, 'products.writes'): replace the
+   * product's tag links, decrementing old tags' productCount
+   * and incrementing/creating new ones, in ONE tx (Prisma
+   * path was sequential autocommit; tightening documented in
+   * the header). Duplicate names in one call behave as the
+   * Prisma loop: second pass finds the tag, increments again,
+   * upsert no-ops. Slug derivation stays in the service.
+   */
+  async syncTags(
+    tenantId: string,
+    tags: Array<{ name: string; slug: string }>,
+    productId: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const old = await tx.query(
+            'SELECT pt."tagId" FROM "ProductTag" AS pt ' +
+              'WHERE pt.tenant_id = $1 AND pt."productId" = $2',
+            [tenantId, productId],
+          );
+          const oldTagIds = old.map((r) => r.tagId as string);
+          await tx.query(
+            'DELETE FROM "ProductTag" AS pt ' +
+              'WHERE pt.tenant_id = $1 AND pt."productId" = $2 ' +
+              'RETURNING pt."tagId"',
+            [tenantId, productId],
+          );
+          if (oldTagIds.length > 0) {
+            await tx.query(
+              `UPDATE "Tag" AS t SET "productCount" = "productCount" - 1, ` +
+                `"updatedAt" = ${NOW_UTC} ` +
+                `WHERE t.tenant_id = $1 AND t.id = ANY($2::text[]) ` +
+                `RETURNING t.id`,
+              [tenantId, oldTagIds],
+            );
+          }
+          for (const { name, slug } of tags) {
+            const found = await tx.query(
+              'SELECT t.id FROM "Tag" AS t ' +
+                'WHERE t.tenant_id = $1 AND t.slug = $2 LIMIT 1',
+              [tenantId, slug],
+            );
+            let tagId: string;
+            if (found.length > 0) {
+              tagId = found[0].id as string;
+              const rows = await tx.query(
+                `UPDATE "Tag" AS t SET "productCount" = "productCount" + 1, ` +
+                  `"updatedAt" = ${NOW_UTC} ` +
+                  `WHERE t.tenant_id = $1 AND t.id = $2 RETURNING t.id`,
+                [tenantId, tagId],
+              );
+              if (rows.length === 0)
+                throw codedError('P2025', 'Record to update not found (Tag)');
+            } else {
+              tagId = randomUUID();
+              await tx.query(
+                `INSERT INTO "Tag" AS t ` +
+                  `(tenant_id, id, name, slug, "productCount", ` +
+                  `"createdAt", "updatedAt") ` +
+                  `VALUES ($1, $2, $3, $4, 1, ${NOW_UTC}, ${NOW_UTC}) ` +
+                  `RETURNING t.id`,
+                [tenantId, tagId, name, slug],
+              );
+            }
+            await tx.query(
+              `INSERT INTO "ProductTag" AS pt (tenant_id, "productId", "tagId") ` +
+                `VALUES ($1, $2, $3) ` +
+                `ON CONFLICT ("productId", "tagId") DO NOTHING ` +
+                `RETURNING pt."tagId"`,
+              [tenantId, productId, tagId],
+            );
+          }
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * updateVariant non-price branch (packet19-E): sku/image/
+   * images only — the service gates out any price field and
+   * keeps media sync + syncEffectivePrice. Full variant row
+   * return, P2002 on SKU clash, P2025 when gone.
+   */
+  async updateVariantNonPrice(
+    tenantId: string,
+    variantId: string,
+    data: { sku?: string; image?: string | null; images?: unknown },
+  ): Promise<Record<string, unknown>> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sets: string[] = [`"updatedAt" = ${NOW_UTC}`];
+        const params: unknown[] = [tenantId, variantId];
+        const bind = (value: unknown) => {
+          params.push(value);
+          return `$${params.length}`;
+        };
+        if (data.sku !== undefined) sets.push(`sku = ${bind(data.sku)}`);
+        if (data.image !== undefined) sets.push(`image = ${bind(data.image)}`);
+        if (data.images !== undefined)
+          sets.push(
+            `images = ${bind(
+              data.images === null ? null : JSON.stringify(data.images),
+            )}::jsonb`,
+          );
+        try {
+          const rows = await tx.query(
+            `UPDATE "ProductVariant" AS v SET ${sets.join(', ')} ` +
+              `WHERE v.tenant_id = $1 AND v.id = $2 ` +
+              `RETURNING v.tenant_id AS "tenantId", v.id, v."productId", ` +
+              `v.sku, v."sortOrder", v.price::text AS price, ` +
+              `v."salePrice"::text AS "salePrice", ` +
+              `v.stock AS "managedStockQuantity", ` +
+              `v."standardCost"::text AS "standardCost", v.image, ` +
+              `v.images, v."isActive", ` +
+              `(v."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+              `(v."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt", ` +
+              `v."reservedStock", v."warehouseId", v."binLocationId"`,
+            params,
+          );
+          if (rows.length === 0)
+            throw codedError(
+              'P2025',
+              'Record to update not found (ProductVariant)',
+            );
+          return mapVariantRow(rows[0]) as unknown as Record<string, unknown>;
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove() precheck: existence (findFirstOrThrow parity). */
+  async productExists(tenantId: string, id: string): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT p.id FROM "Product" AS p ' +
+            'WHERE p.tenant_id = $1 AND p.id = $2',
+          [tenantId, id],
+        );
+        return rows.length > 0;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove(): combo items referencing the product. */
+  async deleteComboItemsForProduct(
+    tenantId: string,
+    productId: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'DELETE FROM "ComboItem" AS ci ' +
+            'WHERE ci.tenant_id = $1 AND ci."productId" = $2 ' +
+            'RETURNING ci.id',
+          [tenantId, productId],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove(): variant ids for media detach. */
+  async variantIdsForProduct(
+    tenantId: string,
+    productId: string,
+  ): Promise<string[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT v.id FROM "ProductVariant" AS v ' +
+            'WHERE v.tenant_id = $1 AND v."productId" = $2',
+          [tenantId, productId],
+        );
+        return rows.map((r) => r.id as string);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove(): product row delete (P2003/P2025 parity). */
+  async deleteProductRow(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            'DELETE FROM "Product" AS p ' +
+              'WHERE p.tenant_id = $1 AND p.id = $2 RETURNING p.id',
+            [tenantId, id],
+          );
+          if (rows.length === 0)
+            throw codedError('P2025', 'Record to delete not found (Product)');
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove(): mapped store ids for the post-delete enqueue. */
+  async storeIdsForProduct(
+    tenantId: string,
+    productId: string,
+  ): Promise<string[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT m."storeId" FROM "StoreProductMapping" AS m ' +
+            'WHERE m.tenant_id = $1 AND m."productId" = $2',
+          [tenantId, productId],
+        );
+        return rows.map((r) => r.storeId as string);
       },
       WRITE_OPTIONS,
     );

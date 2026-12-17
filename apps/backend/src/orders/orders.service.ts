@@ -133,6 +133,7 @@ import {
 } from '../database/flags';
 import {
   OrdersDrizzleRepository,
+  selectOrdersWrites,
   type OrderListPlan,
 } from './orders-drizzle.repository';
 
@@ -565,6 +566,17 @@ export class OrdersService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet19-E 'orders.writes' (flag OFF; registry + env
+   * proposed at integration): addNote, bulkAssign,
+   * rotateViewToken, backfillViewTokens, trash/restore
+   * goods-left branch only. Money/stock/status-transition
+   * closures stay Prisma-pinned (repository header census).
+   */
+  private drizzleWrite() {
+    return selectOrdersWrites(this.flags, this.drizzleReads);
   }
 
   /**
@@ -5554,6 +5566,18 @@ export class OrdersService {
     userId: string,
     performedBy?: string,
   ) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const updated = await dw.repository.addOrderNote(dw.tenantId, orderId, {
+        type: 'note',
+        visibility,
+        timestamp: new Date().toISOString(),
+        note,
+        performedBy: performedBy || userId,
+      });
+      if (!updated) throw new NotFoundException('Order not found');
+      return updated;
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: orderId },
     });
@@ -7489,21 +7513,36 @@ export class OrdersService {
         'At most 500 orders can be assigned at once.',
       );
     }
-    const orders = await this.prisma.order.findMany({
-      where: { id: { in: ids }, trashedAt: null },
-      select: { id: true },
-    });
-    const foundIds = orders.map((o) => o.id);
-    const data: any = { assignedToId };
-    if (assignedToId) data.assignedAt = new Date();
-    else data.assignedAt = null;
-    const res =
-      foundIds.length > 0
-        ? await this.prisma.order.updateMany({
-            where: { id: { in: foundIds } },
-            data,
-          })
-        : { count: 0 };
+    const dw = this.drizzleWrite();
+    let foundIds: string[];
+    let res: { count: number };
+    if (dw) {
+      const assignedAt = assignedToId ? new Date() : null;
+      const out = await dw.repository.bulkAssignOrders(
+        dw.tenantId,
+        ids,
+        assignedToId,
+        assignedAt,
+      );
+      foundIds = out.foundIds;
+      res = { count: out.count };
+    } else {
+      const orders = await this.prisma.order.findMany({
+        where: { id: { in: ids }, trashedAt: null },
+        select: { id: true },
+      });
+      foundIds = orders.map((o) => o.id);
+      const data: any = { assignedToId };
+      if (assignedToId) data.assignedAt = new Date();
+      else data.assignedAt = null;
+      res =
+        foundIds.length > 0
+          ? await this.prisma.order.updateMany({
+              where: { id: { in: foundIds } },
+              data,
+            })
+          : { count: 0 };
+    }
 
     if (this.staffPerformance && assignedToId && foundIds.length > 0) {
       // Slice C: one batched ledger write (actor resolved once) instead of
@@ -7793,6 +7832,16 @@ export class OrdersService {
   }
 
   async rotateViewToken(orderId: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const updated = await dw.repository.rotateViewToken(
+        dw.tenantId,
+        orderId,
+        randomUUID(),
+      );
+      if (!updated) throw new NotFoundException('Order not found');
+      return updated;
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: orderId },
     });
@@ -7964,7 +8013,18 @@ export class OrdersService {
       },
     ];
 
-    await this.prisma.$transaction(async (tx) => {
+    const dwTrash = goodsAlreadyLeft ? this.drizzleWrite() : null;
+    if (dwTrash) {
+      // Goods-left branch: single order update, no stock
+      // release (pre-dispatch branch below stays Prisma).
+      await dwTrash.repository.trashOrderWrite(
+        dwTrash.tenantId,
+        orderId,
+        new Date(),
+        timeline,
+        recognitionPatchFromTimeline(timeline),
+      );
+    } else await this.prisma.$transaction(async (tx) => {
       await tx.order.update({
         where: { id: orderId },
         data: {
@@ -8023,7 +8083,16 @@ export class OrdersService {
     const mustReReserve =
       !goodsAlreadyLeft && order.status.name !== 'Cancelled';
 
-    await this.prisma.$transaction(async (tx) => {
+    const dwRestore = !mustReReserve ? this.drizzleWrite() : null;
+    if (dwRestore) {
+      // No-re-reserve branch: single order update, no stock
+      // verification (re-reserve branch below stays Prisma).
+      await dwRestore.repository.restoreOrderWrite(
+        dwRestore.tenantId,
+        orderId,
+        timeline,
+      );
+    } else await this.prisma.$transaction(async (tx) => {
       await tx.order.update({
         where: { id: orderId },
         data: {
@@ -8058,6 +8127,21 @@ export class OrdersService {
     const BATCH = 500;
     let updated = 0;
     let cursor: string | undefined;
+    const dw = this.drizzleWrite();
+    if (dw) {
+      for (;;) {
+        const out = await dw.repository.backfillViewTokensBatch(
+          dw.tenantId,
+          cursor ?? null,
+          BATCH,
+        );
+        if (out.ids.length === 0) break;
+        updated += out.updated;
+        if (out.ids.length < BATCH) break;
+        cursor = out.ids[out.ids.length - 1];
+      }
+      return { updated, total: updated };
+    }
     for (;;) {
       const batch = await this.prisma.order.findMany({
         where: {

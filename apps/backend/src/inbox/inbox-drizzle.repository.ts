@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
@@ -131,6 +133,73 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedErrorInbox(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMappedInbox(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505') {
+    throw codedErrorInbox('P2002', 'Unique constraint failed (inbox)', err);
+  }
+  if (code === '23503') {
+    throw codedErrorInbox('P2003', 'Foreign key constraint failed (inbox)', err);
+  }
+  throw err;
+}
+
+// Coordinator registers 'inbox.writes' + env companions in the
+// packet19 integration packet (not touched here; cast goes away
+// then) — until registered, production warns + fails to Prisma
+// and dev/test throw on the unknown key.
+const INBOX_WRITES_KEY = 'inbox.writes' as ClosureKey;
+
+export function inboxDrizzleWrite(
+  repository: InboxDrizzleRepository | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: InboxDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled(INBOX_WRITES_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "inbox.writes" is enabled but DatabaseService ' +
+        'is not wired into InboxModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+/** Write selection keyed by a validated tenantId param (audit). */
+export function inboxDrizzleWriteFor(
+  repository: InboxDrizzleRepository | undefined,
+  flags: ClosureFlagsService | undefined,
+  tenantId: string,
+): { repository: InboxDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  if (!flags.isClosureEnabled(INBOX_WRITES_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "inbox.writes" is enabled but DatabaseService ' +
+        'is not wired into InboxModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
+}
 
 type Tx = Pick<TenantTx, 'query'>;
 
@@ -379,6 +448,152 @@ const MESSAGE_COLUMNS = [
   `(m."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
   `(m."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
 ].join(', ');
+
+
+const TAG_COLUMNS = [
+  't.tenant_id AS "tag__tenantId"',
+  't.id AS "tag__id"',
+  't.name AS "tag__name"',
+  't.color AS "tag__color"',
+  `(t."createdAt" AT TIME ZONE 'UTC') AS "tag__createdAt"`,
+  `(t."updatedAt" AT TIME ZONE 'UTC') AS "tag__updatedAt"`,
+].join(', ');
+
+function mapTagRow(row: Record<string, unknown>): InboxTagRow {
+  return {
+    tenantId: row.tag__tenantId as string,
+    id: row.tag__id as string,
+    name: row.tag__name as string,
+    color: row.tag__color as string,
+    createdAt: toDate(row.tag__createdAt),
+    updatedAt: toDate(row.tag__updatedAt),
+  };
+}
+
+const SAVED_REPLY_COLUMNS = [
+  's.tenant_id AS "tenantId"',
+  's.id',
+  's.title',
+  's.body',
+  's.channel',
+  's."isActive"',
+  's."createdByUserId"',
+  `(s."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(s."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+function mapSavedReplyRow(row: Record<string, unknown>) {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    title: row.title as string,
+    body: row.body as string,
+    channel: row.channel as string | null,
+    isActive: row.isActive as boolean,
+    createdByUserId: row.createdByUserId as string | null,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const AUTO_REPLY_COLUMNS = [
+  'a.tenant_id AS "tenantId"',
+  'a.id',
+  'a.name',
+  'a."triggerKeywords"',
+  'a."replyBody"',
+  'a.channel',
+  'a."isEnabled"',
+  `(a."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(a."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+function mapAutoReplyRow(row: Record<string, unknown>) {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    name: row.name as string,
+    triggerKeywords: (row.triggerKeywords as string[]) ?? [],
+    replyBody: row.replyBody as string,
+    channel: row.channel as string | null,
+    isEnabled: row.isEnabled as boolean,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+const ENTITY_COLUMNS = [
+  'e.tenant_id AS "tenantId"',
+  'e.id',
+  'e.channel',
+  'e.platform',
+  'e.name',
+  'e.username',
+  'e.link',
+  'e.phone',
+  'e.address',
+  'e.note',
+  'e."logoUrl"',
+  'e.icon',
+  'e."isActive"',
+  'e."sortOrder"',
+  `(e."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(e."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+function mapEntityRow(row: Record<string, unknown>) {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    channel: row.channel as string,
+    platform: row.platform as string | null,
+    name: row.name as string,
+    username: row.username as string | null,
+    link: row.link as string | null,
+    phone: row.phone as string | null,
+    address: row.address as string | null,
+    note: row.note as string | null,
+    logoUrl: row.logoUrl as string | null,
+    icon: row.icon as string | null,
+    isActive: row.isActive as boolean,
+    sortOrder: row.sortOrder as number,
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
+
+/** Connection columns WITHOUT credential/token/scopes (never selected). */
+const SAFE_CONNECTION_COLUMNS = [
+  'conn.tenant_id AS "tenantId"',
+  'conn.id',
+  'conn.channel',
+  'conn.status',
+  'conn."externalAccountId"',
+  'conn."displayName"',
+  'conn."salesChannelEntityId"',
+  'conn.metadata',
+  'conn."lastError"',
+  `(conn."connectedAt" AT TIME ZONE 'UTC') AS "connectedAt"`,
+  `(conn."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(conn."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+function mapSafeConnectionRow(row: Record<string, unknown>) {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    channel: row.channel as string,
+    status: row.status as string,
+    externalAccountId: row.externalAccountId as string | null,
+    displayName: row.displayName as string | null,
+    salesChannelEntityId: row.salesChannelEntityId as string | null,
+    metadata: row.metadata ?? null,
+    lastError: row.lastError as string | null,
+    connectedAt: toDateOrNull(row.connectedAt),
+    createdAt: toDate(row.createdAt),
+    updatedAt: toDate(row.updatedAt),
+  };
+}
 
 /** Map one raw conversation row (tags attached separately). */
 export function mapConversationRow(
@@ -2027,6 +2242,682 @@ export class InboxDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet19c, 'inbox.writes', flag-off) ─────────────
+  // Safe non-send/non-ingest writes only. PINNED to Prisma:
+  // postMessage/startConversation/visitor send+edit+delete+react,
+  // provider attemptSend/reactions/seen/typing/handover, webhook
+  // ingest + dedupe + watermarks, OAuth/connect/disconnect
+  // (credential columns), auto-reply execution, collectFromMessage
+  // identity writes, media-retention sweep, internal/support
+  // controller. This repository never selects credentialRef /
+  // accessTokenEnc / refreshTokenEnc / scopes. Pre-reads already
+  // dual-pathed under 'inbox.reads' stay in the services (same
+  // non-transactional atomicity as Prisma); multi-write closures
+  // (tag upserts) fold into ONE withTenant tx (tightening).
+  // 23505 -> P2002, 23503 -> P2003, missing-row update -> P2025.
+
+  /** bulkConversations updateMany (assign/status/markRead). */
+  async bulkUpdateConversations(
+    tenantId: string,
+    ids: string[],
+    data: Record<string, unknown>,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, ids];
+        const sets: string[] = [];
+        for (const field of [
+          'assignedToUserId',
+          'status',
+          'resolvedAt',
+          'unreadCount',
+          'staffReadThroughAt',
+        ]) {
+          if (data[field] !== undefined) {
+            params.push(data[field]);
+            sets.push(
+              field === 'resolvedAt' || field === 'staffReadThroughAt'
+                ? `"${field}" = ($${params.length}::timestamptz AT TIME ZONE 'UTC')`
+                : `"${field}" = $${params.length}`,
+            );
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "InboxConversation" AS c SET ${sets.join(', ')} ` +
+              `WHERE c.tenant_id = $1 AND c.id = ANY($2::text[]) ` +
+              `RETURNING c.id`,
+            params,
+          );
+          return rows.length;
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** updateConversation: scalar update + tags/connection include. */
+  async updateConversationWrite(
+    tenantId: string,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<InboxConversationRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, id];
+        const sets: string[] = [];
+        for (const field of [
+          'assignedToUserId',
+          'status',
+          'resolvedAt',
+          'unreadCount',
+          'staffReadThroughAt',
+        ]) {
+          if (data[field] !== undefined) {
+            params.push(data[field]);
+            sets.push(
+              field === 'resolvedAt' || field === 'staffReadThroughAt'
+                ? `"${field}" = ($${params.length}::timestamptz AT TIME ZONE 'UTC')`
+                : `"${field}" = $${params.length}`,
+            );
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        let updated: Record<string, unknown>;
+        try {
+          const rows = await tx.query(
+            `UPDATE "InboxConversation" AS c SET ${sets.join(', ')} ` +
+              `WHERE c.tenant_id = $1 AND c.id = $2 ` +
+              `RETURNING ${CONVERSATION_COLUMNS}`,
+            params,
+          );
+          if (!rows.length) {
+            throw codedErrorInbox(
+              'P2025',
+              'Record to update not found (InboxConversation)',
+            );
+          }
+          updated = rows[0];
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+        const tagRows = await tx.query(
+          `SELECT ct.tenant_id AS "tenantId", ct."conversationId", ` +
+            `ct."tagId", (ct."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `${TAG_COLUMNS} FROM "InboxConversationTag" ct ` +
+            `LEFT JOIN "InboxTag" t ON t.tenant_id = $1 AND t.id = ct."tagId" ` +
+            `WHERE ct.tenant_id = $1 AND ct."conversationId" = $2 ` +
+            `ORDER BY ct."tagId" ASC`,
+          [tenantId, id],
+        );
+        const connRows = await tx.query(
+          `SELECT ${CONNECTION_COLUMNS} FROM "InboxConversation" c ` +
+            `${CONNECTION_JOINS}WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        return {
+          ...mapConversationRow({ ...updated, ...(connRows[0] ?? {}) }),
+          tags: tagRows.map((r) => ({
+            tenantId: r.tenantId as string,
+            conversationId: r.conversationId as string,
+            tagId: r.tagId as string,
+            createdAt: toDate(r.createdAt),
+            tag:
+              r.tag__id === null || r.tag__id === undefined
+                ? null
+                : mapTagRow(r),
+          })),
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** setMessageMediaStatus metadata stamp (full message row). */
+  async updateMessageMetadata(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+    metadata: unknown,
+  ): Promise<InboxMessageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `UPDATE "InboxMessage" AS m ` +
+              `SET metadata = $4::jsonb, "updatedAt" = ${NOW_UTC} ` +
+              `WHERE m.tenant_id = $1 AND m."conversationId" = $2 ` +
+              `AND m.id = $3 RETURNING ${MESSAGE_COLUMNS}`,
+            [tenantId, conversationId, messageId, JSON.stringify(metadata)],
+          );
+          if (!rows.length) {
+            throw codedErrorInbox(
+              'P2025',
+              'Record to update not found (InboxMessage)',
+            );
+          }
+          return mapMessageRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * markCustomerRead: guard + monotonic conditional stamp in one
+   * tx. A concurrent newer stamp wins; the loser reports the
+   * stored value and does not re-publish (tightening vs the
+   * Prisma read-then-unconditional-write race).
+   */
+  async markCustomerReadWrite(
+    tenantId: string,
+    conversationId: string,
+    when: Date,
+  ): Promise<{
+    channel: string;
+    customerReadThroughAt: Date;
+    changed: boolean;
+  }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const guard = await tx.query(
+          `SELECT c.channel, ` +
+            `(c."customerReadThroughAt" AT TIME ZONE 'UTC') AS "customerReadThroughAt" ` +
+            `FROM "InboxConversation" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, conversationId],
+        );
+        if (!guard.length) {
+          throw new NotFoundException('Conversation not found');
+        }
+        const channel = guard[0].channel as string;
+        const current = toDateOrNull(guard[0].customerReadThroughAt);
+        if (current && current.getTime() >= when.getTime()) {
+          return { channel, customerReadThroughAt: current, changed: false };
+        }
+        const rows = await tx.query(
+          `UPDATE "InboxConversation" AS c ` +
+            `SET "customerReadThroughAt" = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 AND ` +
+            `(c."customerReadThroughAt" IS NULL OR ` +
+            `c."customerReadThroughAt" < ($3::timestamptz AT TIME ZONE 'UTC')) ` +
+            `RETURNING (c."customerReadThroughAt" AT TIME ZONE 'UTC') AS "customerReadThroughAt"`,
+          [tenantId, conversationId, when],
+        );
+        if (rows.length) {
+          return {
+            channel,
+            customerReadThroughAt: toDate(rows[0].customerReadThroughAt),
+            changed: true,
+          };
+        }
+        const again = await tx.query(
+          `SELECT (c."customerReadThroughAt" AT TIME ZONE 'UTC') AS "customerReadThroughAt" ` +
+            `FROM "InboxConversation" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, conversationId],
+        );
+        return {
+          channel,
+          customerReadThroughAt:
+            toDateOrNull(again[0]?.customerReadThroughAt) ?? when,
+          changed: false,
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** addConversationTag: guard + tag upsert + link upsert, one tx. */
+  async addConversationTagWrite(
+    tenantId: string,
+    conversationId: string,
+    name: string,
+    color?: string,
+  ): Promise<InboxTagRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const guard = await tx.query(
+          `SELECT c.id FROM "InboxConversation" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, conversationId],
+        );
+        if (!guard.length) {
+          throw new NotFoundException('Conversation not found');
+        }
+        try {
+          const tagRows = await tx.query(
+            `INSERT INTO "InboxTag" AS t ` +
+              `(tenant_id, id, name, color, "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, COALESCE($4, '#6B7280'), ${NOW_UTC}, ${NOW_UTC}) ` +
+              `ON CONFLICT (tenant_id, name) DO UPDATE ` +
+              `SET color = COALESCE($4, t.color), "updatedAt" = ${NOW_UTC} ` +
+              `RETURNING ${TAG_COLUMNS}`,
+            [tenantId, randomUUID(), name, color ?? null],
+          );
+          const tag = mapTagRow(tagRows[0]);
+          await tx.query(
+            `INSERT INTO "InboxConversationTag" AS ct ` +
+              `(tenant_id, "conversationId", "tagId", "createdAt") ` +
+              `VALUES ($1, $2, $3, ${NOW_UTC}) ` +
+              `ON CONFLICT ("conversationId", "tagId") DO NOTHING ` +
+              `RETURNING ct."tagId"`,
+            [tenantId, conversationId, tag.id],
+          );
+          return tag;
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async removeConversationTagWrite(
+    tenantId: string,
+    conversationId: string,
+    tagId: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "InboxConversationTag" AS ct ` +
+            `WHERE ct.tenant_id = $1 AND ct."conversationId" = $2 ` +
+            `AND ct."tagId" = $3 RETURNING ct."tagId"`,
+          [tenantId, conversationId, tagId],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async createSavedReplyWrite(
+    tenantId: string,
+    input: {
+      title: string;
+      body: string;
+      channel: string | null;
+      isActive: boolean;
+      createdByUserId: string | null;
+    },
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "InboxSavedReply" AS s ` +
+              `(tenant_id, id, title, body, channel, "isActive", ` +
+              `"createdByUserId", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${SAVED_REPLY_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.title,
+              input.body,
+              input.channel,
+              input.isActive,
+              input.createdByUserId,
+            ],
+          );
+          return mapSavedReplyRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async updateSavedReplyWrite(
+    tenantId: string,
+    id: string,
+    data: Record<string, unknown>,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, id];
+        const sets: string[] = [];
+        for (const field of ['title', 'body', 'channel', 'isActive']) {
+          if (data[field] !== undefined) {
+            params.push(data[field]);
+            sets.push(
+              field === 'isActive'
+                ? `"isActive" = $${params.length}`
+                : `${field} = $${params.length}`,
+            );
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "InboxSavedReply" AS s SET ${sets.join(', ')} ` +
+              `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+              `RETURNING ${SAVED_REPLY_COLUMNS}`,
+            params,
+          );
+          if (!rows.length) {
+            throw codedErrorInbox(
+              'P2025',
+              'Record to update not found (InboxSavedReply)',
+            );
+          }
+          return mapSavedReplyRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async deleteSavedReplyWrite(tenantId: string, id: string): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "InboxSavedReply" AS s ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 RETURNING s.id`,
+          [tenantId, id],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async createAutoReplyRuleWrite(
+    tenantId: string,
+    input: {
+      name: string;
+      triggerKeywords: string[];
+      replyBody: string;
+      channel: string | null;
+      isEnabled: boolean;
+    },
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "InboxAutoReplyRule" AS a ` +
+              `(tenant_id, id, name, "triggerKeywords", "replyBody", ` +
+              `channel, "isEnabled", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4::text[], $5, $6, $7, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${AUTO_REPLY_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              input.triggerKeywords,
+              input.replyBody,
+              input.channel,
+              input.isEnabled,
+            ],
+          );
+          return mapAutoReplyRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async updateAutoReplyRuleWrite(
+    tenantId: string,
+    id: string,
+    data: Record<string, unknown>,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, id];
+        const sets: string[] = [];
+        for (const field of [
+          'name',
+          'replyBody',
+          'triggerKeywords',
+          'channel',
+          'isEnabled',
+        ]) {
+          if (data[field] !== undefined) {
+            params.push(data[field]);
+            sets.push(
+              field === 'triggerKeywords'
+                ? `"triggerKeywords" = $${params.length}::text[]`
+                : field === 'replyBody' || field === 'isEnabled'
+                  ? `"${field}" = $${params.length}`
+                  : `${field} = $${params.length}`,
+            );
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "InboxAutoReplyRule" AS a SET ${sets.join(', ')} ` +
+              `WHERE a.tenant_id = $1 AND a.id = $2 ` +
+              `RETURNING ${AUTO_REPLY_COLUMNS}`,
+            params,
+          );
+          if (!rows.length) {
+            throw codedErrorInbox(
+              'P2025',
+              'Record to update not found (InboxAutoReplyRule)',
+            );
+          }
+          return mapAutoReplyRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async deleteAutoReplyRuleWrite(
+    tenantId: string,
+    id: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "InboxAutoReplyRule" AS a ` +
+            `WHERE a.tenant_id = $1 AND a.id = $2 RETURNING a.id`,
+          [tenantId, id],
+        );
+        return rows.length;
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Website enable/disable upsert. Returns the non-secret
+   * connection shape only (never credential/token columns).
+   */
+  async upsertWebsiteConnectionWrite(
+    tenantId: string,
+    status: 'CONNECTED' | 'DISCONNECTED',
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "InboxChannelConnection" AS conn ` +
+              `(tenant_id, id, channel, status, "externalAccountId", ` +
+              `"displayName", "connectedAt", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, 'WEBSITE', $3, 'website', 'Website chat', ` +
+              `CASE WHEN $3 = 'CONNECTED' THEN ${NOW_UTC} ELSE NULL END, ` +
+              `${NOW_UTC}, ${NOW_UTC}) ` +
+              `ON CONFLICT (tenant_id, channel, "externalAccountId") ` +
+              `DO UPDATE SET status = $3, "displayName" = 'Website chat', ` +
+              `"lastError" = NULL, ` +
+              `"connectedAt" = CASE WHEN $3 = 'CONNECTED' THEN ${NOW_UTC} ELSE NULL END, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `RETURNING ${SAFE_CONNECTION_COLUMNS}`,
+            [tenantId, randomUUID(), status],
+          );
+          return mapSafeConnectionRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** InboxChannelsService.createEntity (listed messaging entity). */
+  async createSalesChannelEntityWrite(
+    tenantId: string,
+    input: {
+      platform: string;
+      name: string;
+      username: string | null;
+      link: string | null;
+      phone: string | null;
+    },
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "SalesChannelEntity" AS e ` +
+              `(tenant_id, id, channel, platform, name, username, link, ` +
+              `phone, "isActive", "sortOrder", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, 'MESSAGING', $3, $4, $5, $6, $7, true, 0, ` +
+              `${NOW_UTC}, ${NOW_UTC}) RETURNING ${ENTITY_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.platform,
+              input.name,
+              input.username,
+              input.link,
+              input.phone,
+            ],
+          );
+          return mapEntityRow(rows[0]);
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * linkConnectionEntity scalar update + entity include.
+   * Pre-reads (connection, entity assert, clash) stay in the
+   * service exactly as on the Prisma path.
+   */
+  async linkConnectionEntityWrite(
+    tenantId: string,
+    connectionId: string,
+    salesChannelEntityId: string | null,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        let updated: Record<string, unknown>;
+        try {
+          const rows = await tx.query(
+            `UPDATE "InboxChannelConnection" AS conn ` +
+              `SET "salesChannelEntityId" = $3, "updatedAt" = ${NOW_UTC} ` +
+              `WHERE conn.tenant_id = $1 AND conn.id = $2 ` +
+              `RETURNING ${SAFE_CONNECTION_COLUMNS}`,
+            [tenantId, connectionId, salesChannelEntityId],
+          );
+          if (!rows.length) {
+            throw codedErrorInbox(
+              'P2025',
+              'Record to update not found (InboxChannelConnection)',
+            );
+          }
+          updated = rows[0];
+        } catch (err) {
+          rethrowMappedInbox(err);
+        }
+        let entity: Record<string, unknown> | null = null;
+        if (salesChannelEntityId) {
+          const entRows = await tx.query(
+            `SELECT e.id, e.name, e.platform, e.username, e.phone, ` +
+              `e.link, e."isActive", e."logoUrl" ` +
+              `FROM "SalesChannelEntity" e ` +
+              `WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1`,
+            [tenantId, salesChannelEntityId],
+          );
+          entity = entRows.length
+            ? {
+                id: entRows[0].id as string,
+                name: entRows[0].name as string,
+                platform: entRows[0].platform as string | null,
+                username: entRows[0].username as string | null,
+                phone: entRows[0].phone as string | null,
+                link: entRows[0].link as string | null,
+                isActive: entRows[0].isActive as boolean,
+                logoUrl: entRows[0].logoUrl as string | null,
+              }
+            : null;
+        }
+        return { ...mapSafeConnectionRow(updated), salesChannelEntity: entity };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Best-effort audit insert (caller keeps its catch/warn). */
+  async createAuditLogWrite(
+    tenantId: string,
+    action: string,
+    channel: string | null,
+    entityId: string | null,
+    actorUserId: string | null,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `INSERT INTO "InboxAuditLog" AS al ` +
+            `(tenant_id, id, action, channel, "entityId", "actorUserId", ` +
+            `metadata, "createdAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ${NOW_UTC}) ` +
+            `RETURNING al.id`,
+          [
+            tenantId,
+            randomUUID(),
+            action,
+            channel,
+            entityId,
+            actorUserId,
+            metadata ? JSON.stringify(metadata) : null,
+          ],
+        );
+      },
+      WRITE_OPTIONS,
     );
   }
 }

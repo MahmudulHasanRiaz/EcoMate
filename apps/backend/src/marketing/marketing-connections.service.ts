@@ -14,6 +14,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
+  marketingDrizzleWrite,
 } from './marketing-drizzle.repository';
 import { EncryptionService } from '../common/utils/encryption';
 import { MarketingPlatformsService } from './marketing-platforms.service';
@@ -72,6 +73,17 @@ export class MarketingConnectionsService {
 
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet19-B safe writes ('marketing.writes', flag OFF):
+   * ad-account add/update/remove/disconnect + campaign
+   * name/archive only. Connection create/update/disconnect/
+   * remove, discover, token refresh and campaign pause/resume
+   * stay Prisma pinned (secrets/tokens/provider sends).
+   */
+  private drizzleWrite() {
+    return marketingDrizzleWrite(this.flags, this.drizzleReads);
   }
 
   async create(dto: CreateConnectionDto, userId?: string) {
@@ -316,6 +328,15 @@ export class MarketingConnectionsService {
   }
 
   async addAdAccount(dto: AddAdAccountDto, userId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.addAdAccountWrite(
+        drizzle.tenantId,
+        dto,
+        userId,
+        (slug) => assertAttributionFeature(this.entitlements, slug),
+      );
+    }
     const connection = await this.prisma.marketingConnection.findFirst({
       where: { id: dto.connectionId },
       include: { platform: true },
@@ -478,6 +499,14 @@ export class MarketingConnectionsService {
   }
 
   async updateAdAccount(id: string, dto: any) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateAdAccountWrite(drizzle.tenantId, id, {
+        name: dto.name,
+        status: dto.status,
+        isActive: dto.isActive,
+      });
+    }
     const existing = await this.prisma.adAccount.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Ad account not found');
     return this.prisma.adAccount.update({
@@ -497,6 +526,14 @@ export class MarketingConnectionsService {
    * link stays for history, hidden from the main list by default.
    */
   async removeAdAccount(id: string, userId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.removeAdAccountWrite(
+        drizzle.tenantId,
+        id,
+        userId,
+      );
+    }
     const existing = await this.prisma.adAccount.findFirst({
       where: { id },
       include: {
@@ -546,6 +583,15 @@ export class MarketingConnectionsService {
    * history, hide from the main list. Never deletes.
    */
   async disconnectAdAccount(id: string, userId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const updated = await drizzle.repository.disconnectAdAccountWrite(
+        drizzle.tenantId,
+        id,
+        userId,
+      );
+      return { success: true, deleted: false, disconnected: true, adAccount: updated };
+    }
     const existing = await this.prisma.adAccount.findFirst({
       where: { id },
     });
@@ -937,6 +983,13 @@ export class MarketingConnectionsService {
   }
 
   async updateCampaign(id: string, dto: any) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateCampaignWrite(drizzle.tenantId, id, {
+        name: dto.name,
+        isArchived: dto.isArchived,
+      });
+    }
     const existing = await this.prisma.marketingCampaign.findFirst({
       where: { id },
     });

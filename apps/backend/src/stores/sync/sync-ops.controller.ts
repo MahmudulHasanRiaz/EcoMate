@@ -58,6 +58,10 @@ import {
   StoresDrizzleRepository,
   type SyncRunListFilter,
 } from '../stores-drizzle.repository';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from '../stores-writes-drizzle.repository';
 
 export class TriggerSyncDto {
   @IsOptional()
@@ -117,6 +121,7 @@ export class SyncOpsController {
   private readonly logger = new Logger(SyncOpsController.name);
 
   private readonly drizzleReads?: StoresDrizzleRepository;
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -137,6 +142,16 @@ export class SyncOpsController {
     this.drizzleReads = database
       ? new StoresDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /** Packet19a ('stores.writes', flag OFF): closeIssueGroup
+   * only — retry/cancel/purge triggers stay Prisma
+   * (sync exactly-once). */
+  private drizzleWrite() {
+    return storesDrizzleWrite(this.flags, this.drizzleWrites);
   }
 
   /**
@@ -444,6 +459,18 @@ export class SyncOpsController {
   private async closeIssueGroup(id: string, dto: ResolveIssueDto, status: 'RESOLVED' | 'IGNORED') {
     gate();
     const note = requireIssueNote(dto);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const { target, closedCount } =
+        await drizzle.repository.closeSyncIssueGroup(
+          drizzle.tenantId, id, status, note,
+        );
+      return {
+        ...target, status, resolveNote: note,
+        message: sanitizeIssueMessage(target?.message),
+        closedCount,
+      };
+    }
     const target: any = await this.prisma.storeSyncIssue.findUnique({ where: { id } });
     if (!target) {
       // Preserve the old not-found behaviour of update() on a bad id.

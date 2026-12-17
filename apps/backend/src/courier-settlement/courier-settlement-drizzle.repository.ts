@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService } from '../database/flags';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
 import {
@@ -49,6 +51,11 @@ import {
  * paths). Id tiebreakers only inside Prisma-unspecified order.
  * Errors surface; flag-off is the rollback. Selection lives in
  * each service via courierSettlementDrizzleRead() below.
+ *
+ * Packet19-D adds 'courier-settlement.writes' (flag OFF, proposed
+ * closure — coordinator registers + env): safe non-money writes
+ * only, see the writes section in the class. Money posting /
+ * import / finalize / adjustments / accounting stay pinned above.
  */
 
 type Kind = 'date' | 'dec';
@@ -135,7 +142,47 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 const wall = (d: Date) => d.toISOString().replace('Z', '');
+function codedError(code: string, message: string): Error {
+  const e = new Error(message) as Error & { code: string };
+  e.code = code;
+  return e;
+}
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') throw codedError('P2002', 'Unique constraint failed (CourierSettlement)');
+  if (code === '23503') throw codedError('P2003', 'Foreign key constraint failed (CourierSettlement)');
+  throw err;
+}
+/** RETURNING column list qualified by table name (AS-alias shape). */
+function ret(table: string, spec: Col[]): string {
+  return cols(`"${table}"`, spec);
+}
+const SETTLEMENT_ROW: Col[] = [
+  ['tenantId', '@.tenant_id'], ['id'], ['invoiceId'], ['rowNumber'],
+  ['rowClass', '@."rowClass"::text'], ['rowKind', '@."rowKind"::text'],
+  ['consignmentId'], ['orderId'], ['dispatchId'], ['credentialSetId'],
+  ['identifier'],
+  ['declaredCollected', undefined, 'dec'],
+  ['declaredCharges', undefined, 'dec'],
+  ['declaredNet', undefined, 'dec'],
+  ['declaredResidual', undefined, 'dec'],
+  ['effectiveCollected', undefined, 'dec'],
+  ['effectiveCharges', undefined, 'dec'],
+  ['effectiveNet', undefined, 'dec'],
+  ['effectiveResidual', undefined, 'dec'],
+  ['matchMethod'], ['matchedAt', undefined, 'date'], ['matchContext'],
+  ['rawJson'], ['normalized'], ['hasAdjustment'], ['reviewState'],
+  ['supersededByRowId'], ['supersededByInvoiceId'],
+  ['supersededAt', undefined, 'date'],
+  ['createdAt', undefined, 'date'], ['updatedAt', undefined, 'date'],
+];
 const decOrNull = (v: unknown) =>
   v === null || v === undefined ? null : new Prisma.Decimal(v as string);
 
@@ -630,6 +677,651 @@ export class CourierSettlementDrizzleRepository {
       }));
     });
   }
+  // ── Packet19-D writes ('courier-settlement.writes', flag OFF,
+  // coordinator registers + env). Safe non-money cluster ONLY:
+  // column-mapping propose/activate/deactivate/activeFor,
+  // exceptions materialize/acknowledge/refreshInvoiceState
+  // (pre-finalize states only), activity record, reconciliation
+  // manualMatch/rematch/revalidate reads+row-match writes,
+  // finance-rule approval archive+bump/create. PINNED Prisma:
+  // import analyze/commit/ingest (rows/payment/orderCounter),
+  // finalize/discard/repair + claim tokens, accounting posting,
+  // adjustments + totals cascade, cost-projection writeBack,
+  // settings ensureAccount (accounting accounts), expected-cod,
+  // approveFinanceRule courier-enabled credentials probe (id-only
+  // but credential table — excluded by task). No journal/payment/
+  // totals column is ever written here; row writes touch match
+  // fields only. Each closure is ONE write tx (Prisma runs several
+  // untransacted / materialize in its own $transaction — this only
+  // tightens atomicity). 23505->P2002, 23503->P2003, missing-row
+  // update -> P2025 / exact Nest messages. ─────────────────────
+
+  private write<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.database.withTenant(tenantId, fn as never, WRITE_OPTIONS);
+  }
+
+  /** propose(): existing + rivals + update/create, one tx. */
+  async proposeAlias(
+    tenantId: string,
+    p: {
+      courier: string; sourceHeader: string; normalizedHeader: string;
+      field: string; fieldLabel: string; alwaysUse?: boolean;
+      actor?: string | null;
+    },
+  ) {
+    return this.write(tenantId, async (tx) => {
+      const existingRows = await tx.query(
+        `SELECT ${cols('a', ALIAS)} FROM "CourierSettlementColumnAlias" a ` +
+          `WHERE a.tenant_id = $1 AND a.courier = $2 AND a."sourceHeader" = $3 ` +
+          `ORDER BY a.id ASC LIMIT 1`,
+        [tenantId, p.courier, p.sourceHeader],
+      );
+      const existing = existingRows[0] ? mapRow(existingRows[0], ALIAS) : null;
+      const rivalRows = await tx.query(
+        `SELECT ${cols('a', ALIAS)} FROM "CourierSettlementColumnAlias" a ` +
+          `WHERE a.tenant_id = $1 AND a.courier = $2 AND a.field = $3 ` +
+          `AND a.active = true ORDER BY a.id ASC`,
+        [tenantId, p.courier, p.field],
+      );
+      const rivals = rivalRows.map((r) => mapRow(r, ALIAS));
+      const rival = rivals.find((r) => r.sourceHeader !== p.sourceHeader);
+      if (rival && p.alwaysUse) {
+        throw new ConflictException(
+          `"${rival.sourceHeader}" is already mapped to ${p.fieldLabel} for this courier. ` +
+            'Disable it first, then confirm this mapping — two columns can never claim the same field.',
+        );
+      }
+      try {
+        if (existing) {
+          const rows = await tx.query(
+            `UPDATE "CourierSettlementColumnAlias" SET field = $3, ` +
+              `"normalizedHeader" = $4, active = $5, confidence = $6, ` +
+              `origin = 'MANUAL'::"CourierSettlementAliasOrigin", ` +
+              `"createdBy" = $7, "ambiguityCount" = $8, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE tenant_id = $1 AND id = $2 ` +
+              `RETURNING ${ret('CourierSettlementColumnAlias', ALIAS)}`,
+            [
+              tenantId, existing.id, p.field, p.normalizedHeader,
+              rival ? false : p.alwaysUse === true,
+              rival ? '0.4' : p.alwaysUse ? '1.0' : '0.6',
+              p.actor ?? existing.createdBy,
+              rival ? existing.ambiguityCount + 1 : existing.ambiguityCount,
+            ],
+          );
+          if (rows.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementColumnAlias)');
+          return { row: mapRow(rows[0], ALIAS), created: false };
+        }
+        const rows = await tx.query(
+          `INSERT INTO "CourierSettlementColumnAlias" (tenant_id, id, courier, ` +
+            `"sourceHeader", "normalizedHeader", field, confidence, origin, ` +
+            `active, "ambiguityCount", "createdBy", "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6, $7, ` +
+            `'MANUAL'::"CourierSettlementAliasOrigin", $8, $9, $10, ` +
+            `${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING ${ret('CourierSettlementColumnAlias', ALIAS)}`,
+          [
+            tenantId, randomUUID(), p.courier, p.sourceHeader,
+            p.normalizedHeader, p.field,
+            rival ? '0.4' : p.alwaysUse ? '1.0' : '0.6',
+            !rival && p.alwaysUse === true, rival ? 1 : 0, p.actor ?? null,
+          ],
+        );
+        return { row: mapRow(rows[0], ALIAS), created: true };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  /** activate(): alias + rival probe + update, one tx. */
+  async activateAlias(tenantId: string, id: string) {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        `SELECT ${cols('a', ALIAS)} FROM "CourierSettlementColumnAlias" a ` +
+          `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (found.length === 0) throw new NotFoundException('Mapping not found');
+      const alias = mapRow(found[0], ALIAS);
+      const rivals = await tx.query(
+        `SELECT a."sourceHeader" AS "sourceHeader" ` +
+          `FROM "CourierSettlementColumnAlias" a WHERE a.tenant_id = $1 ` +
+          `AND a.courier = $2 AND a.field = $3 AND a.active = true ` +
+          `AND a."sourceHeader" <> $4 ORDER BY a.id ASC LIMIT 1`,
+        [tenantId, alias.courier, alias.field, alias.sourceHeader],
+      );
+      if (rivals.length > 0) {
+        throw new ConflictException(
+          `"${rivals[0].sourceHeader}" already claims this field for ${alias.courier}. Deactivate it first.`,
+        );
+      }
+      const rows = await tx.query(
+        `UPDATE "CourierSettlementColumnAlias" SET active = true, ` +
+          `confidence = '1.0', "lastUsedAt" = ${NOW_UTC}, ` +
+          `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 ` +
+          `RETURNING ${ret('CourierSettlementColumnAlias', ALIAS)}`,
+        [tenantId, id],
+      );
+      if (rows.length === 0) throw new NotFoundException('Mapping not found');
+      return { alias, updated: mapRow(rows[0], ALIAS) };
+    });
+  }
+
+  /** deactivate(): alias + update, one tx. */
+  async deactivateAlias(tenantId: string, id: string) {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        `SELECT ${cols('a', ALIAS)} FROM "CourierSettlementColumnAlias" a ` +
+          `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      if (found.length === 0) throw new NotFoundException('Mapping not found');
+      const alias = mapRow(found[0], ALIAS);
+      const rows = await tx.query(
+        `UPDATE "CourierSettlementColumnAlias" SET active = false, ` +
+          `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 ` +
+          `RETURNING ${ret('CourierSettlementColumnAlias', ALIAS)}`,
+        [tenantId, id],
+      );
+      if (rows.length === 0) throw new NotFoundException('Mapping not found');
+      return { alias, updated: mapRow(rows[0], ALIAS) };
+    });
+  }
+
+  /** activeFor(): exact Prisma select, take 100. */
+  async activeAliases(tenantId: string, courier: string) {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT a.courier AS courier, a."sourceHeader" AS "sourceHeader", ` +
+          `a.field AS field, a.active AS active ` +
+          `FROM "CourierSettlementColumnAlias" a WHERE a.tenant_id = $1 ` +
+          `AND a.courier = $2 AND a.active = true ORDER BY a.id ASC LIMIT 100`,
+        [tenantId, courier],
+      );
+      return rows.map((r) => ({
+        courier: r.courier as string,
+        sourceHeader: r.sourceHeader as string,
+        field: r.field as string,
+        active: r.active as boolean,
+      }));
+    });
+  }
+
+  /** materialize(): existing + delete/update/create, one tx. */
+  async materializeExceptions(
+    tenantId: string,
+    input: {
+      invoiceId: string; rowId?: string | null; orderId?: string | null;
+      dispatchId?: string | null;
+      findings: { id: string; severity: string; blocking: boolean; message: string }[];
+      context?: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId, input.invoiceId];
+      let where: string;
+      if (input.rowId) {
+        params.push(input.rowId);
+        where = `e."rowId" = $3`;
+      } else {
+        params.push(input.orderId ?? null);
+        where = `e."rowId" IS NULL AND e."orderId" IS NOT DISTINCT FROM $3`;
+      }
+      const existingRows = await tx.query(
+        `SELECT ${cols('e', EXCEPTION_FULL)} FROM "CourierSettlementException" e ` +
+          `WHERE e.tenant_id = $1 AND e."invoiceId" = $2 AND ${where} ` +
+          `ORDER BY e.id ASC`,
+        params,
+      );
+      const existing = existingRows.map((r) => mapRow(r, EXCEPTION_FULL));
+      try {
+        for (const ex of existing) {
+          if (!input.findings.some((f) => f.id === ex.ruleId)) {
+            await tx.query(
+              `DELETE FROM "CourierSettlementException" ` +
+                `WHERE tenant_id = $1 AND id = $2`,
+              [tenantId, ex.id],
+            );
+          }
+        }
+        for (const finding of input.findings) {
+          const prior = existing.find((e) => e.ruleId === finding.id);
+          const blocked = finding.blocking || finding.severity === 'red';
+          if (prior) {
+            const rows = await tx.query(
+              `UPDATE "CourierSettlementException" SET severity = $3, ` +
+                `blocked = $4, message = $5, context = $6::jsonb, ` +
+                `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 ` +
+                `RETURNING id`,
+              [
+                tenantId, prior.id, finding.severity, blocked,
+                finding.message, JSON.stringify(input.context ?? {}),
+              ],
+            );
+            if (rows.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementException)');
+            continue;
+          }
+          await tx.query(
+            `INSERT INTO "CourierSettlementException" (tenant_id, id, ` +
+              `"invoiceId", "rowId", "orderId", "dispatchId", "ruleId", ` +
+              `severity, blocked, status, message, context, ` +
+              `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, ` +
+              `$7, $8, $9, 'open', $10, $11::jsonb, ${NOW_UTC}, ${NOW_UTC})`,
+            [
+              tenantId, randomUUID(), input.invoiceId, input.rowId ?? null,
+              input.orderId ?? null, input.dispatchId ?? null, finding.id,
+              finding.severity, blocked, finding.message,
+              JSON.stringify(input.context ?? {}),
+            ],
+          );
+        }
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  /** acknowledge(): find + update, one tx (refresh stays separate). */
+  async acknowledgeException(
+    tenantId: string, invoiceId: string, exceptionId: string,
+    actor?: string | null,
+  ) {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        `SELECT ${cols('e', EXCEPTION_FULL)} FROM "CourierSettlementException" e ` +
+          `WHERE e.tenant_id = $1 AND e.id = $2 AND e."invoiceId" = $3 ` +
+          `ORDER BY e.id ASC LIMIT 1`,
+        [tenantId, exceptionId, invoiceId],
+      );
+      if (found.length === 0) throw new NotFoundException('Exception not found');
+      const ex = mapRow(found[0], EXCEPTION_FULL);
+      if (ex.severity === 'red') {
+        throw new NotFoundException(
+          'Red exceptions cannot be acknowledged; resolve the underlying issue',
+        );
+      }
+      const rows = await tx.query(
+        `UPDATE "CourierSettlementException" SET status = 'acknowledged', ` +
+          `"resolvedAt" = ${NOW_UTC}, "resolvedBy" = $3, ` +
+          `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 ` +
+          `RETURNING ${ret('CourierSettlementException', EXCEPTION_FULL)}`,
+        [tenantId, ex.id, actor ?? null],
+      );
+      if (rows.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementException)');
+      return mapRow(rows[0], EXCEPTION_FULL);
+    });
+  }
+
+  /**
+   * refreshInvoiceState(): invoice state + open counts + pre-finalize
+   * state update, one tx. Activity record stays a separate service
+   * call exactly as Prisma (after the update).
+   */
+  async refreshInvoiceState(tenantId: string, invoiceId: string) {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        `SELECT i.state::text AS state FROM "CourierSettlementInvoice" i ` +
+          `WHERE i.tenant_id = $1 AND i.id = $2 LIMIT 1`,
+        [tenantId, invoiceId],
+      );
+      if (found.length === 0) return { kind: 'missing' as const };
+      const state = found[0].state as string;
+      const pre = [
+        'UPLOADED', 'ANALYZED', 'MAPPING_REQUIRED', 'IMPORTING',
+        'READY_FOR_REVIEW', 'REVIEW_REQUIRED', 'ISSUE_FOUND',
+      ];
+      if (!pre.includes(state)) return { kind: 'missing' as const };
+      const counts = await tx.query(
+        `SELECT count(*) FILTER (WHERE severity = 'red')::text AS red, ` +
+          `count(*) FILTER (WHERE severity = 'yellow')::text AS yellow ` +
+          `FROM "CourierSettlementException" WHERE tenant_id = $1 ` +
+          `AND "invoiceId" = $2 AND status = 'open'`,
+        [tenantId, invoiceId],
+      );
+      const red = Number(counts[0].red);
+      const yellow = Number(counts[0].yellow);
+      const next = red > 0 ? 'ISSUE_FOUND' : yellow > 0 ? 'REVIEW_REQUIRED' : 'READY_FOR_REVIEW';
+      if (next === state) return { kind: 'unchanged' as const, state };
+      const rows = await tx.query(
+        `UPDATE "CourierSettlementInvoice" SET ` +
+          `state = $3::"CourierSettlementInvoiceState", ` +
+          `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 ` +
+          `RETURNING id`,
+        [tenantId, invoiceId, next],
+      );
+      if (rows.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementInvoice)');
+      return { kind: 'changed' as const, from: state, to: next };
+    });
+  }
+
+  /** activity.record(): create; dedupe unique -> null (P2002 parity). */
+  async recordActivity(
+    tenantId: string,
+    input: {
+      invoiceId: string; action: string; actor?: string | null;
+      detail?: Record<string, unknown>; dedupeKey?: string | null;
+    },
+  ) {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "CourierSettlementActivity" (tenant_id, id, ` +
+            `"invoiceId", action, actor, timestamp, detail, "dedupeKey") ` +
+            `VALUES ($1, $2, $3, $4::"CourierSettlementActivityAction", ` +
+            `$5, ${NOW_UTC}, $6::jsonb, $7) ` +
+            `RETURNING ${ret('CourierSettlementActivity', ACTIVITY)}`,
+          [
+            tenantId, randomUUID(), input.invoiceId, input.action,
+            input.actor ?? null, JSON.stringify(input.detail ?? {}),
+            input.dedupeKey ?? null,
+          ],
+        );
+        return mapRow(rows[0], ACTIVITY);
+      } catch (err) {
+        if ((err as { code?: string })?.code === '23505') return null;
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  /**
+   * manualMatch(): row + order + dispatches + row match update +
+   * NO_MATCH deleteMany + final row, one tx. Match fields only —
+   * no declared/effective money column. credentialSetId is an id
+   * only, never a secret column. Activity/refresh stay separate
+   * service calls in Prisma order.
+   */
+  async manualMatchRow(
+    tenantId: string, rowId: string, orderId: string,
+    reason: string | undefined, actor?: string | null,
+  ) {
+    return this.write(tenantId, async (tx) => {
+      const rowRows = await tx.query(
+        `SELECT ${cols('r', SETTLEMENT_ROW)} FROM "CourierSettlementRow" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, rowId],
+      );
+      if (rowRows.length === 0) throw new NotFoundException('Row not found');
+      const row = mapRow(rowRows[0], SETTLEMENT_ROW);
+      const orderRows = await tx.query(
+        `SELECT o.id AS id, o."displayId" AS "displayId" FROM "Order" o ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1`,
+        [tenantId, orderId],
+      );
+      if (orderRows.length === 0) throw new NotFoundException('Order not found');
+      const order = orderRows[0];
+      const dispatches = await tx.query(
+        `SELECT d.id AS id, d."consignmentId" AS "consignmentId", ` +
+          `d."credentialSetId" AS "credentialSetId" FROM "Dispatch" d ` +
+          `WHERE d.tenant_id = $1 AND d."orderId" = $2 ORDER BY d.id ASC`,
+        [tenantId, orderId],
+      );
+      const pinned = row.consignmentId
+        ? dispatches.filter((d) => d.consignmentId === row.consignmentId)
+        : dispatches;
+      const accountIds = new Set(
+        pinned.map((d) => d.credentialSetId as string | null).filter((v): v is string => !!v),
+      );
+      const credentialSetId = accountIds.size === 1 ? [...accountIds][0] : null;
+      const dispatchId = pinned.length === 1 ? (pinned[0].id as string) : row.dispatchId;
+      try {
+        const updated = await tx.query(
+          `UPDATE "CourierSettlementRow" SET "orderId" = $3, ` +
+            `"dispatchId" = $4, "credentialSetId" = $5, ` +
+            `"matchMethod" = 'MANUAL', "matchedAt" = ${NOW_UTC}, ` +
+            `"matchContext" = $6::jsonb, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+          [
+            tenantId, rowId, orderId, dispatchId, credentialSetId,
+            JSON.stringify({
+              manualBy: actor ?? null, reason: reason ?? null,
+              orderDisplayId: order.displayId,
+            }),
+          ],
+        );
+        if (updated.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementRow)');
+        await tx.query(
+          `DELETE FROM "CourierSettlementException" WHERE tenant_id = $1 ` +
+            `AND "rowId" = $2 AND "ruleId" = 'NO_MATCH' ` +
+            `AND status <> 'acknowledged'`,
+          [tenantId, rowId],
+        );
+      } catch (err) {
+        rethrowMapped(err);
+      }
+      const finalRows = await tx.query(
+        `SELECT ${cols('r', SETTLEMENT_ROW)} FROM "CourierSettlementRow" r ` +
+          `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, rowId],
+      );
+      return {
+        row: finalRows[0] ? mapRow(finalRows[0], SETTLEMENT_ROW) : null,
+        invoiceId: row.invoiceId as string,
+        rowNumber: row.rowNumber as number,
+      };
+    });
+  }
+
+  /** rematchRow() reads: row + invoice provider + match indexes. */
+  async rematchPrepare(tenantId: string, rowId: string) {
+    return this.read(tenantId, async (tx) => {
+      const rowRows = await tx.query(
+        `SELECT ${cols('r', SETTLEMENT_ROW)}, i.provider AS "invoice__provider" ` +
+          `FROM "CourierSettlementRow" r ` +
+          `JOIN "CourierSettlementInvoice" i ON i.id = r."invoiceId" ` +
+          `AND i.tenant_id = $1 WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, rowId],
+      );
+      if (rowRows.length === 0) return null;
+      const row = mapRow(rowRows[0], SETTLEMENT_ROW);
+      row.invoice = { provider: rowRows[0]['invoice__provider'] ?? null };
+      const normalized = (row.normalized ?? {}) as Record<string, unknown>;
+      const str = (v: unknown): string | null => {
+        if (v === null || v === undefined) return null;
+        const s = String(v).trim();
+        return s === '' ? null : s;
+      };
+      const consignmentIds = [row.consignmentId, str(normalized.consignmentId)].filter(Boolean) as string[];
+      const displayIds = [str(normalized.displayId)].filter(Boolean) as string[];
+      const trackingCodes = [str(normalized.trackingCode)].filter(Boolean) as string[];
+      const dispatchByConsignment = new Map<string, { id: string; orderId: string | null; credentialSetId: string | null }>();
+      const dispatchByTracking = new Map<string, { id: string; orderId: string | null; credentialSetId: string | null }>();
+      const orderByDisplayId = new Map<string, { id: string }>();
+      const orderByConsignment = new Map<string, { id: string }>();
+      const orderByTracking = new Map<string, { id: string }>();
+      // norm() mirror (matcher.ts): trim + slice(0,100) + lowercase.
+      const normKey = (v: string) => String(v).trim().slice(0, 100).toLowerCase();
+      if (consignmentIds.length || trackingCodes.length) {
+        const dispatches = await tx.query(
+          `SELECT d.id AS id, d."orderId" AS "orderId", ` +
+            `d."consignmentId" AS "consignmentId", ` +
+            `d."trackingCode" AS "trackingCode", ` +
+            `d."credentialSetId" AS "credentialSetId" FROM "Dispatch" d ` +
+            `WHERE d.tenant_id = $1 AND (d."consignmentId" = ANY($2::text[]) ` +
+            `OR d."trackingCode" = ANY($3::text[])) ORDER BY d.id ASC`,
+          [tenantId, consignmentIds, trackingCodes],
+        );
+        for (const d of dispatches) {
+          if (!d.orderId) continue;
+          const ref = {
+            id: d.id as string, orderId: d.orderId as string | null,
+            credentialSetId: d.credentialSetId as string | null,
+          };
+          if (d.consignmentId) dispatchByConsignment.set(normKey(d.consignmentId as string), ref);
+          if (d.trackingCode) dispatchByTracking.set(normKey(d.trackingCode as string), ref);
+        }
+      }
+      if (displayIds.length || consignmentIds.length || trackingCodes.length) {
+        const orders = await tx.query(
+          `SELECT o.id AS id, o."displayId" AS "displayId", ` +
+            `o."courierConsignmentId" AS "courierConsignmentId", ` +
+            `o."courierTrackingCode" AS "courierTrackingCode" FROM "Order" o ` +
+            `WHERE o.tenant_id = $1 AND (o."displayId" = ANY($2::text[]) ` +
+            `OR o."courierConsignmentId" = ANY($3::text[]) ` +
+            `OR o."courierTrackingCode" = ANY($4::text[])) ORDER BY o.id ASC`,
+          [tenantId, displayIds, consignmentIds, trackingCodes],
+        );
+        for (const o of orders) {
+          if (o.displayId) orderByDisplayId.set(normKey(o.displayId as string), { id: o.id as string });
+          if (o.courierConsignmentId) orderByConsignment.set(normKey(o.courierConsignmentId as string), { id: o.id as string });
+          if (o.courierTrackingCode) orderByTracking.set(normKey(o.courierTrackingCode as string), { id: o.id as string });
+        }
+      }
+      return {
+        row,
+        indexes: {
+          dispatchByConsignment, dispatchByTracking,
+          orderByDisplayId, orderByExternalId: new Map(),
+          orderByConsignment, orderByTracking,
+        },
+      };
+    });
+  }
+
+  /** rematchRow() row match update (match fields only). */
+  async rematchApply(
+    tenantId: string, rowId: string,
+    data: {
+      matchMethod: string; matchContext: unknown;
+      orderId: string | null; dispatchId: string | null;
+      credentialSetId: string | null; matchedAt: Date | null;
+    },
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `UPDATE "CourierSettlementRow" SET "matchMethod" = $3, ` +
+            `"matchContext" = $4::jsonb, "orderId" = $5, ` +
+            `"dispatchId" = $6, "credentialSetId" = $7, ` +
+            `"matchedAt" = $8::timestamp, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+          [
+            tenantId, rowId, data.matchMethod,
+            JSON.stringify(data.matchContext ?? null), data.orderId,
+            data.dispatchId, data.credentialSetId,
+            data.matchedAt ? wall(data.matchedAt) : null,
+          ],
+        );
+        if (rows.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementRow)');
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  /** revalidateRow() read: full row + invoice provider, or null. */
+  async revalidateRowData(tenantId: string, rowId: string) {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${cols('r', SETTLEMENT_ROW)}, i.provider AS "invoice__provider" ` +
+          `FROM "CourierSettlementRow" r ` +
+          `JOIN "CourierSettlementInvoice" i ON i.id = r."invoiceId" ` +
+          `AND i.tenant_id = $1 WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+        [tenantId, rowId],
+      );
+      if (rows.length === 0) return null;
+      const row = mapRow(rows[0], SETTLEMENT_ROW);
+      row.invoice = { provider: rows[0]['invoice__provider'] ?? null };
+      return row;
+    });
+  }
+
+  /**
+   * approveFinanceRule() write closure: existing + archive version
+   * + bump, or create, one tx. Validation + courier-enabled
+   * credentials probe stay in the service on Prisma (pinned).
+   */
+  async approveFinanceRuleWrite(
+    tenantId: string,
+    input: { courier: string; format?: string },
+    data: {
+      netRule: string; chargeComponents: unknown;
+      identifierOrder: unknown; residualThreshold: number;
+      tolerance: number; note: string | null; approvedById: string | null;
+      approvedAt: Date;
+    },
+  ) {
+    return this.write(tenantId, async (tx) => {
+      const params: unknown[] = [tenantId, input.courier];
+      let formatSql: string;
+      if (input.format == null) {
+        formatSql = 'r.format IS NULL';
+      } else {
+        params.push(input.format);
+        formatSql = 'r.format = $3';
+      }
+      const existingRows = await tx.query(
+        `SELECT ${cols('r', FINANCE_RULE)} FROM "CourierSettlementFinanceRule" r ` +
+          `WHERE r.tenant_id = $1 AND r.courier = $2 AND ${formatSql} ` +
+          `ORDER BY r.id ASC LIMIT 1`,
+        params,
+      );
+      const existing = existingRows[0] ? mapRow(existingRows[0], FINANCE_RULE) : null;
+      try {
+        if (existing) {
+          await tx.query(
+            `INSERT INTO "CourierSettlementFinanceRuleVersion" (tenant_id, id, ` +
+              `"ruleId", version, snapshot, "approvedById", "approvedAt", ` +
+              `"createdAt") VALUES ($1, $2, $3, $4, $5::jsonb, $6, ` +
+              `$7::timestamp, ${NOW_UTC})`,
+            [
+              tenantId, randomUUID(), existing.id, existing.version,
+              JSON.stringify({
+                courier: existing.courier, format: existing.format,
+                netRule: existing.netRule,
+                chargeComponents: existing.chargeComponents ?? [],
+                residualThreshold: Number(existing.residualThreshold ?? 0),
+                tolerance: Number(existing.tolerance ?? 0),
+                identifierOrder: existing.identifierOrder ?? [],
+                note: existing.note,
+              }),
+              existing.approvedById,
+              existing.approvedAt ? wall(existing.approvedAt as Date) : null,
+            ],
+          );
+          const rows = await tx.query(
+            `UPDATE "CourierSettlementFinanceRule" SET "netRule" = $3, ` +
+              `"chargeComponents" = $4::jsonb, "identifierOrder" = $5::jsonb, ` +
+              `"residualThreshold" = $6, tolerance = $7, note = $8, ` +
+              `approved = true, "approvedById" = $9, ` +
+              `"approvedAt" = $10::timestamp, version = version + 1, ` +
+              `"updatedAt" = ${NOW_UTC} WHERE tenant_id = $1 AND id = $2 ` +
+              `RETURNING ${ret('CourierSettlementFinanceRule', FINANCE_RULE)}`,
+            [
+              tenantId, existing.id, data.netRule,
+              JSON.stringify(data.chargeComponents ?? []),
+              JSON.stringify(data.identifierOrder ?? []),
+              String(data.residualThreshold), String(data.tolerance),
+              data.note, data.approvedById, wall(data.approvedAt),
+            ],
+          );
+          if (rows.length === 0) throw codedError('P2025', 'Record to update not found (CourierSettlementFinanceRule)');
+          return mapRow(rows[0], FINANCE_RULE);
+        }
+        const rows = await tx.query(
+          `INSERT INTO "CourierSettlementFinanceRule" (tenant_id, id, courier, ` +
+            `format, "netRule", "chargeComponents", "residualThreshold", ` +
+            `tolerance, "identifierOrder", "isPrecedence", version, note, ` +
+            `approved, "approvedById", "approvedAt", "createdAt", "updatedAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, 0, 1, ` +
+            `$10, true, $11, $12::timestamp, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING ${ret('CourierSettlementFinanceRule', FINANCE_RULE)}`,
+          [
+            tenantId, randomUUID(), input.courier, input.format ?? null,
+            data.netRule, JSON.stringify(data.chargeComponents ?? []),
+            String(data.residualThreshold), String(data.tolerance),
+            JSON.stringify(data.identifierOrder ?? []), data.note,
+            data.approvedById, wall(data.approvedAt),
+          ],
+        );
+        return mapRow(rows[0], FINANCE_RULE);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
 }
 
 /**
@@ -650,6 +1342,33 @@ export function courierSettlementDrizzleRead(
   if (!database) {
     throw new Error(
       'Closure "courier-settlement.reads" is enabled but ' +
+        'DatabaseService is not wired into CourierSettlementModule; ' +
+        'refusing to silently fall back to Prisma',
+    );
+  }
+  return {
+    repository: new CourierSettlementDrizzleRepository(database),
+    tenantId: requireTenantId(),
+  };
+}
+
+/**
+ * Packet19-D writes selection: 'courier-settlement.writes'
+ * (proposed closure, flag OFF until coordinator registers it +
+ * env companions; ClosureKey cast goes away then). Same
+ * fail-to-Prisma / enabled-but-unwired-throws contract as reads.
+ */
+export function courierSettlementDrizzleWrite(
+  database: DatabaseService | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: CourierSettlementDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled('courier-settlement.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!database) {
+    throw new Error(
+      'Closure "courier-settlement.writes" is enabled but ' +
         'DatabaseService is not wired into CourierSettlementModule; ' +
         'refusing to silently fall back to Prisma',
     );

@@ -36,6 +36,11 @@ import {
   StoresDrizzleRepository,
   storesDrizzleRead,
 } from '../stores-drizzle.repository';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from '../stores-writes-drizzle.repository';
+import { getTenantContext } from '../../tenancy/tenant-context';
 import { SyncRunService } from '../sync/sync-run.service';
 import { SyncQueuesService } from '../sync/sync-queues.service';
 import { WEBHOOK_PRIORITY } from '../sync/webhook-priority';
@@ -115,9 +120,20 @@ export class WebhookFailuresService {
     this.drizzleReads = database
       ? new StoresDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
+
+  /** Packet19a ('stores.writes', flag OFF): ignore + day-bucket
+   * record only. Delivery-keyed record/resolve + replay stay
+   * Prisma — sync exactly-once (see writes repository header). */
+  private drizzleWrite() {
+    return storesDrizzleWrite(this.flags, this.drizzleWrites);
+  }
 
   /**
    * Record a failure (upsert). Delivery-keyed rows bump `occurrences`
@@ -270,6 +286,8 @@ export class WebhookFailuresService {
    * (the processor calls this after the re-fetch). Returns true when
    * the row flipped to RESOLVED.
    */
+  // PINNED Prisma (packet19a): verified replay resolution is
+  // sync exactly-once — excluded from 'stores.writes'.
   async resolveReplay(failureId: string, storeId: string, externalOrderId: string): Promise<boolean> {
     const mapping = await this.prisma.storeOrderMapping.findUnique({
       where: { storeId_externalOrderId: { storeId, externalOrderId } },
@@ -286,6 +304,7 @@ export class WebhookFailuresService {
    * Resolve any OPEN row for a delivery whose ingest eventually
    * succeeded (BullMQ retry). Returns the number of rows resolved.
    */
+  // PINNED Prisma (packet19a): delivery-key exactly-once.
   async resolveByDeliveryKey(deliveryKey: string): Promise<number> {
     const res = await this.prisma.storeWebhookFailure.updateMany({
       where: { deliveryKey, status: 'OPEN' as any },
@@ -296,6 +315,12 @@ export class WebhookFailuresService {
 
   /** Operator dismiss: OPEN → IGNORED. RESOLVED rows stay RESOLVED. */
   async ignore(failureId: string, storeId: string): Promise<unknown> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.ignoreWebhookFailure(
+        drizzle.tenantId, failureId, storeId,
+      );
+    }
     const row: any = await this.prisma.storeWebhookFailure.findUnique({
       where: { id: failureId },
     });
@@ -320,6 +345,8 @@ export class WebhookFailuresService {
     };
   }
 
+  // PINNED Prisma (packet19a): deliveryKey dedupe/occurrences
+  // is the exactly-once record — excluded from 'stores.writes'.
   private async recordByDeliveryKey(input: FailurePayloadInput): Promise<unknown> {
     const deliveryKey = input.deliveryKey as string;
     const existing: any = await this.prisma.storeWebhookFailure.findUnique({
@@ -362,6 +389,19 @@ export class WebhookFailuresService {
 
   private async recordByDayBucket(input: FailurePayloadInput): Promise<unknown> {
     const dayStart = startOfTodayUtc();
+    // Context-less intake (UNKNOWN_STORE before tenant
+    // resolution) stays Prisma: there is no tenant to scope a
+    // withTenant write to, and the Prisma row write fails/
+    // succeeds exactly as before. With a tenant context the
+    // day-bucket write dual-paths under 'stores.writes'.
+    if (getTenantContext()?.tenantId) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        return drizzle.repository.recordFailureDayBucket(
+          drizzle.tenantId, input, dayStart,
+        );
+      }
+    }
     // NOTE: find-then-create is not atomic — two concurrent keyless
     // failures for the same (store, reason, day) can land two rows
     // instead of one. Benign (same bucket, occurrences split across two

@@ -38,6 +38,8 @@ import {
   InboxDrizzleRepository,
   inboxDrizzleRead,
   inboxDrizzleReadFor,
+  inboxDrizzleWrite,
+  inboxDrizzleWriteFor,
 } from './inbox-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
@@ -292,6 +294,21 @@ export class InboxChannelsService {
   /** Dual-path selection for reads keyed by a validated tenantId param. */
   private drizzleReadFor(tenantId: string) {
     return inboxDrizzleReadFor(this.drizzleReads, this.flags, tenantId);
+  }
+
+  /**
+   * Dual-path write selection (packet19c): 'inbox.writes' only,
+   * safe non-send/non-ingest writes here (website toggle,
+   * createEntity, linkConnectionEntity scalar, audit insert).
+   * OAuth/connect/disconnect (credentials), sends, ingest and
+   * provider state stay Prisma — see repository header.
+   */
+  private drizzleWrite() {
+    return inboxDrizzleWrite(this.drizzleReads, this.flags);
+  }
+
+  private drizzleWriteFor(tenantId: string) {
+    return inboxDrizzleWriteFor(this.drizzleReads, this.flags, tenantId);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -600,29 +617,35 @@ export class InboxChannelsService {
         'Website live chat requires the Storefront feature. Add Storefront to activate it.',
       );
     }
-    const connection = await this.prisma.inboxChannelConnection.upsert({
-      where: {
-        tenantId_channel_externalAccountId: {
-          tenantId,
-          channel: 'WEBSITE',
-          externalAccountId: 'website',
-        },
-      },
-      create: {
-        tenantId,
-        channel: 'WEBSITE',
-        externalAccountId: 'website',
-        status,
-        displayName: 'Website chat',
-        connectedAt: status === 'CONNECTED' ? new Date() : null,
-      },
-      update: {
-        status,
-        displayName: 'Website chat',
-        lastError: null,
-        connectedAt: status === 'CONNECTED' ? new Date() : null,
-      },
-    });
+    const write = this.drizzleWrite();
+    const connection = write
+      ? await write.repository.upsertWebsiteConnectionWrite(
+          write.tenantId,
+          status,
+        )
+      : await this.prisma.inboxChannelConnection.upsert({
+          where: {
+            tenantId_channel_externalAccountId: {
+              tenantId,
+              channel: 'WEBSITE',
+              externalAccountId: 'website',
+            },
+          },
+          create: {
+            tenantId,
+            channel: 'WEBSITE',
+            externalAccountId: 'website',
+            status,
+            displayName: 'Website chat',
+            connectedAt: status === 'CONNECTED' ? new Date() : null,
+          },
+          update: {
+            status,
+            displayName: 'Website chat',
+            lastError: null,
+            connectedAt: status === 'CONNECTED' ? new Date() : null,
+          },
+        });
     await this.audit(tenantId, `website.${status.toLowerCase()}`, 'WEBSITE', connection.id);
     const enabled = await this.websiteChatEnabled(tenantId);
     return this.channelView('WEBSITE', connection as never, false, {
@@ -811,6 +834,16 @@ export class InboxChannelsService {
     if (channel === 'WHATSAPP' && !dto.phone?.trim()) {
       throw new BadRequestException('WhatsApp number is required');
     }
+    const write = this.drizzleWrite();
+    if (write) {
+      return write.repository.createSalesChannelEntityWrite(write.tenantId, {
+        platform,
+        name,
+        username: dto.username?.trim() || null,
+        link: dto.link?.trim() || null,
+        phone: dto.phone?.trim() || null,
+      });
+    }
     return this.prisma.salesChannelEntity.create({
       data: {
         tenantId,
@@ -858,18 +891,25 @@ export class InboxChannelsService {
         );
       }
     }
-    const updated = await this.prisma.inboxChannelConnection.update({
-      where: { id: connection.id },
-      data: { salesChannelEntityId },
-      include: {
-        salesChannelEntity: {
-          select: {
-            id: true, name: true, platform: true, username: true,
-            phone: true, link: true, isActive: true, logoUrl: true,
+    const write = this.drizzleWrite();
+    const updated = write
+      ? await write.repository.linkConnectionEntityWrite(
+          write.tenantId,
+          connection.id,
+          salesChannelEntityId,
+        )
+      : await this.prisma.inboxChannelConnection.update({
+          where: { id: connection.id },
+          data: { salesChannelEntityId },
+          include: {
+            salesChannelEntity: {
+              select: {
+                id: true, name: true, platform: true, username: true,
+                phone: true, link: true, isActive: true, logoUrl: true,
+              },
+            },
           },
-        },
-      },
-    });
+        });
     if (salesChannelEntityId && this.profilePictures) {
       const url = connectionProfilePicture(connection.metadata);
       if (url) {
@@ -4277,13 +4317,25 @@ window.fbAsyncInit=function(){
     metadata?: Record<string, unknown>,
   ) {
     try {
-      await this.prisma.inboxAuditLog.create({
-        data: {
-          tenantId, action, channel, entityId,
-          actorUserId: actorUserId ?? null,
-          ...(metadata ? { metadata: metadata as never } : {}),
-        },
-      });
+      const write = this.drizzleWriteFor(tenantId);
+      if (write) {
+        await write.repository.createAuditLogWrite(
+          write.tenantId,
+          action,
+          channel,
+          entityId,
+          actorUserId ?? null,
+          metadata,
+        );
+      } else {
+        await this.prisma.inboxAuditLog.create({
+          data: {
+            tenantId, action, channel, entityId,
+            actorUserId: actorUserId ?? null,
+            ...(metadata ? { metadata: metadata as never } : {}),
+          },
+        });
+      }
     } catch (error) {
       this.logger.warn(`Inbox audit write failed: ${error instanceof Error ? error.message : String(error)}`);
     }

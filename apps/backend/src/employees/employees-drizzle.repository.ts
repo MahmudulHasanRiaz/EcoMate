@@ -1,4 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { DatabaseService } from '../database/database.service';
 import type {
   EmployeeAccessPresetSummary,
@@ -384,6 +388,134 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedErrorEmp(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** 23505 -> P2002, 23503 -> P2003 (Prisma shapes); else raw. */
+function rethrowMappedEmp(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === 'P2025') throw err;
+  if (code === '23505') {
+    throw codedErrorEmp('P2002', 'Unique constraint failed (Employee)', err);
+  }
+  if (code === '23503') {
+    throw codedErrorEmp('P2003', 'Foreign key constraint failed (Employee)', err);
+  }
+  throw err;
+}
+
+// Coordinator registers 'employees.writes' + env companions in
+// the packet19 integration packet (not touched here; cast goes
+// away then) — until registered, production warns + fails to
+// Prisma and dev/test throw on the unknown key.
+const EMPLOYEES_WRITES_KEY = 'employees.writes' as ClosureKey;
+
+export function employeesDrizzleWrite(
+  repository: EmployeesDrizzleRepository | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: EmployeesDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled(EMPLOYEES_WRITES_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "employees.writes" is enabled but DatabaseService ' +
+        'is not wired into EmployeesModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+export interface EmployeeHistoryRowInput {
+  employeeId: string;
+  field: string;
+  oldValue: string | null;
+  newValue: string | null;
+  effectiveFrom: Date;
+  changedById: string | null;
+}
+
+export type EmployeeShiftPlan =
+  | { kind: 'preset'; shiftPresetId: string; days: number[] }
+  | {
+      kind: 'rotations';
+      items: Array<{ dayOfWeek: number; shiftPresetId: string }>;
+    };
+
+const dateBind = (ph: string) => `(${ph}::timestamptz AT TIME ZONE 'UTC')`;
+const plainBind = (ph: string) => ph;
+
+/**
+ * Whitelisted scalar update fields (packet19c). Salary, bank
+ * account number/name and the identity link are deliberately
+ * absent: a DTO carrying them is ineligible and stays Prisma.
+ */
+export const EMPLOYEE_UPDATE_FIELDS: Record<
+  string,
+  { column: string; bind: (ph: string) => string }
+> = {
+  departmentId: { column: '"departmentId"', bind: plainBind },
+  designationId: { column: '"designationId"', bind: plainBind },
+  accessPresetId: { column: '"accessPresetId"', bind: plainBind },
+  reportingToId: { column: '"reportingToId"', bind: plainBind },
+  employmentType: {
+    column: '"employmentType"',
+    bind: (ph) => `${ph}::"EmploymentType"`,
+  },
+  status: { column: 'status', bind: (ph) => `${ph}::"EmployeeStatus"` },
+  joiningDate: { column: '"joiningDate"', bind: dateBind },
+  exitDate: { column: '"exitDate"', bind: dateBind },
+  profilePictureUrl: { column: '"profilePictureUrl"', bind: plainBind },
+  notes: { column: 'notes', bind: plainBind },
+  dateOfBirth: { column: '"dateOfBirth"', bind: dateBind },
+  gender: { column: 'gender', bind: (ph) => `${ph}::"EmployeeGender"` },
+  nationality: { column: 'nationality', bind: plainBind },
+  nidNumber: { column: '"nidNumber"', bind: plainBind },
+  presentAddress: { column: '"presentAddress"', bind: plainBind },
+  permanentAddress: { column: '"permanentAddress"', bind: plainBind },
+  emergencyContactName: { column: '"emergencyContactName"', bind: plainBind },
+  emergencyContactPhone: {
+    column: '"emergencyContactPhone"',
+    bind: plainBind,
+  },
+  emergencyContactRelation: {
+    column: '"emergencyContactRelation"',
+    bind: plainBind,
+  },
+  confirmationDate: { column: '"confirmationDate"', bind: dateBind },
+  exitReason: { column: '"exitReason"', bind: plainBind },
+  attendanceMethod: {
+    column: '"attendanceMethod"',
+    bind: (ph) => `${ph}::"AttendanceMethod"`,
+  },
+};
+
+/** remove() delete-guard tables (DELETE_GUARD_MODELS in service). */
+const DELETE_GUARD_TABLES = [
+  'Payslip',
+  'SalaryStructure',
+  'EmployeeEarning',
+  'EmployeeDeduction',
+  'CommissionRule',
+  'CommissionEarning',
+  'LeaveRequest',
+  'AttendanceDay',
+  'EmployeeBankAccount',
+  'EmploymentHistory',
+  'WeeklyOff',
+] as const;
+
 export class EmployeesDrizzleRepository {
   constructor(
     private readonly database: Pick<DatabaseService, 'withTenant'>,
@@ -629,5 +761,300 @@ export class EmployeesDrizzleRepository {
         betterAuthUserId: r.betterAuthUserId as string,
       }));
     }, READ_OPTIONS);
+  }
+
+  // ── Writes (packet19c, 'employees.writes', flag-off) ─────────
+  // Safe non-salary-money writes only: conditional update (no
+  // salary / bankAccountNo / bankName / salaryStructure /
+  // bankAccount / customAccess in the DTO — those stay Prisma,
+  // see EmployeesService.update eligibility) incl. shift
+  // assignments + employment history in ONE tx, and remove()
+  // delete-guard + delete. PINNED to Prisma: create (salary
+  // structure + bank + counter + central-auth identity),
+  // salary/bank/custom-access update legs, all bank-account
+  // mutations (financial identifiers + history snapshots).
+  // Return shapes keep the existing includes (bankAccounts read
+  // in-tx for shape parity; never written here). 23505 -> P2002,
+  // 23503 -> P2003, missing-row update/delete -> P2025.
+
+  /**
+   * update() tx leg: employee scalar update (whitelisted fields
+   * only) -> shift plan -> employment-history createMany, one
+   * withTenant tx, Prisma order preserved. A bad shift preset
+   * rolls the employee update back, as the Prisma tx did.
+   */
+  async updateEmployeeWrite(
+    tenantId: string,
+    id: string,
+    updateData: Record<string, unknown>,
+    historyRows: EmployeeHistoryRowInput[],
+    shiftPlan: EmployeeShiftPlan | null,
+    actorId?: string,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId, id];
+        const sets: string[] = [];
+        for (const [field, spec] of Object.entries(EMPLOYEE_UPDATE_FIELDS)) {
+          if (updateData[field] !== undefined) {
+            params.push(updateData[field]);
+            sets.push(`${spec.column} = ${spec.bind(`$${params.length}`)}`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        let updated: Record<string, unknown>;
+        try {
+          const rows = await tx.query(
+            `UPDATE "Employee" AS e SET ${sets.join(', ')} ` +
+              `WHERE e.tenant_id = $1 AND e.id = $2 ` +
+              `RETURNING ${EMPLOYEE_COLUMNS}`,
+            params,
+          );
+          if (!rows.length) {
+            throw codedErrorEmp(
+              'P2025',
+              'Record to update not found (Employee)',
+            );
+          }
+          updated = rows[0];
+        } catch (err) {
+          rethrowMappedEmp(err);
+        }
+
+        const allHistory = [...historyRows];
+        if (shiftPlan) {
+          const now = new Date();
+          const changedById = actorId ?? null;
+          const items =
+            shiftPlan.kind === 'preset'
+              ? shiftPlan.days.map((dayOfWeek) => ({
+                  dayOfWeek,
+                  shiftPresetId: shiftPlan.shiftPresetId,
+                }))
+              : shiftPlan.items;
+          // Prisma preset branch resolved the preset once, before
+          // the day loop; rotations resolved per item after the
+          // open-assignment read. Both orders preserved.
+          let presetOnce: { id: string; name: string } | null = null;
+          if (shiftPlan.kind === 'preset') {
+            presetOnce = await this.shiftPresetOrThrow(
+              tx,
+              tenantId,
+              shiftPlan.shiftPresetId,
+            );
+          }
+          for (const item of items) {
+            const openRows = await tx.query(
+              `SELECT sa.id, sa."shiftPresetId", sa."dayOfWeek", ` +
+                `sp.name AS "presetName" FROM "ShiftAssignment" sa ` +
+                `LEFT JOIN "ShiftPreset" sp ON sp.tenant_id = $1 ` +
+                `AND sp.id = sa."shiftPresetId" ` +
+                `WHERE sa.tenant_id = $1 AND sa."employeeId" = $2 ` +
+                `AND sa."dayOfWeek" = $3 AND sa."effectiveTo" IS NULL ` +
+                `ORDER BY sa."createdAt" ASC, sa.id ASC LIMIT 1`,
+              [tenantId, id, item.dayOfWeek],
+            );
+            const open = openRows.length
+              ? {
+                  id: openRows[0].id as string,
+                  shiftPresetId: openRows[0].shiftPresetId as string,
+                  dayOfWeek: openRows[0].dayOfWeek as number,
+                  presetName: openRows[0].presetName as string | null,
+                }
+              : null;
+            const preset =
+              presetOnce ??
+              (await this.shiftPresetOrThrow(tx, tenantId, item.shiftPresetId));
+            if (open?.shiftPresetId !== item.shiftPresetId) {
+              try {
+                if (open) {
+                  await tx.query(
+                    `UPDATE "ShiftAssignment" AS sa ` +
+                      `SET "effectiveTo" = ($3::timestamptz AT TIME ZONE 'UTC'), ` +
+                      `"updatedAt" = ${NOW_UTC} ` +
+                      `WHERE sa.tenant_id = $1 AND sa.id = $2 ` +
+                      `RETURNING sa.id`,
+                    [tenantId, open.id, now],
+                  );
+                }
+                await tx.query(
+                  `INSERT INTO "ShiftAssignment" AS sa ` +
+                    `(tenant_id, id, "employeeId", "shiftPresetId", ` +
+                    `"dayOfWeek", "effectiveFrom", "createdById", ` +
+                    `"createdAt", "updatedAt") ` +
+                    `VALUES ($1, $2, $3, $4, $5, ` +
+                    `($6::timestamptz AT TIME ZONE 'UTC'), $7, ` +
+                    `${NOW_UTC}, ${NOW_UTC}) RETURNING sa.id`,
+                  [
+                    tenantId,
+                    randomUUID(),
+                    id,
+                    preset.id,
+                    item.dayOfWeek,
+                    now,
+                    changedById,
+                  ],
+                );
+              } catch (err) {
+                rethrowMappedEmp(err);
+              }
+              allHistory.push({
+                employeeId: id,
+                field: 'shift',
+                oldValue: open
+                  ? `${open.dayOfWeek}:${open.presetName}`
+                  : null,
+                newValue: `${item.dayOfWeek}:${preset.name}`,
+                effectiveFrom: now,
+                changedById,
+              });
+            }
+          }
+        }
+
+        if (allHistory.length > 0) {
+          const histParams: unknown[] = [tenantId];
+          const tuples: string[] = [];
+          for (const row of allHistory) {
+            const base = histParams.length;
+            histParams.push(
+              randomUUID(),
+              row.employeeId,
+              row.field,
+              row.oldValue,
+              row.newValue,
+              row.effectiveFrom,
+              row.changedById,
+            );
+            tuples.push(
+              `($1, $${base + 1}, $${base + 2}, ` +
+                `$${base + 3}::"EmploymentHistoryField", $${base + 4}, ` +
+                `$${base + 5}, ($${base + 6}::timestamptz AT TIME ZONE 'UTC'), ` +
+                `$${base + 7}, ${NOW_UTC})`,
+            );
+          }
+          try {
+            await tx.query(
+              `INSERT INTO "EmploymentHistory" AS eh ` +
+                `(tenant_id, id, "employeeId", field, "oldValue", ` +
+                `"newValue", "effectiveFrom", "changedById", "createdAt") ` +
+                `VALUES ${tuples.join(', ')} RETURNING eh.id`,
+              histParams,
+            );
+          } catch (err) {
+            rethrowMappedEmp(err);
+          }
+        }
+
+        const includeRows = await tx.query(
+          `SELECT ${INCLUDE_COLUMNS} FROM "Employee" e ${INCLUDE_JOINS} ` +
+            `WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        const bankRows = await tx.query(
+          `SELECT ${BANK_ACCOUNT_COLUMNS} FROM "EmployeeBankAccount" ` +
+            `WHERE tenant_id = $1 AND "employeeId" = $2 ` +
+            `ORDER BY "isPrimary" DESC, "createdAt" ASC, id ASC`,
+          [tenantId, id],
+        );
+        const listRow = mapEmployeeListRow({
+          ...updated,
+          ...(includeRows[0] ?? {}),
+        });
+        const { reportingTo: _reportingTo, ...rest } = listRow;
+        return {
+          ...rest,
+          bankAccounts: bankRows.map(mapEmployeeBankAccountRow),
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  private async shiftPresetOrThrow(
+    tx: { query: (t: string, p?: unknown[]) => Promise<Record<string, unknown>[]> },
+    tenantId: string,
+    shiftPresetId: string,
+  ): Promise<{ id: string; name: string }> {
+    const rows = await tx.query(
+      `SELECT sp.id, sp.name, sp."isActive" FROM "ShiftPreset" sp ` +
+        `WHERE sp.tenant_id = $1 AND sp.id = $2 LIMIT 1`,
+      [tenantId, shiftPresetId],
+    );
+    if (!rows.length) {
+      throw new BadRequestException(
+        `Shift preset ${shiftPresetId} does not exist`,
+      );
+    }
+    if (!rows[0].isActive) {
+      throw new BadRequestException(
+        'That shift preset is retired and cannot be assigned',
+      );
+    }
+    return { id: rows[0].id as string, name: rows[0].name as string };
+  }
+
+  /** remove() pre-check: any delete-guard row for the employee. */
+  async deleteGuardBlocked(tenantId: string, id: string): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => this.guardBlockedInTx(tx, tenantId, id),
+      READ_OPTIONS,
+    );
+  }
+
+  private async guardBlockedInTx(
+    tx: { query: (t: string, p?: unknown[]) => Promise<Record<string, unknown>[]> },
+    tenantId: string,
+    id: string,
+  ): Promise<boolean> {
+    const exists = DELETE_GUARD_TABLES.map(
+      (table) =>
+        `EXISTS (SELECT 1 FROM "${table}" g ` +
+        `WHERE g.tenant_id = $1 AND g."employeeId" = $2)`,
+    ).join(' OR ');
+    const rows = await tx.query(
+      `SELECT (${exists}) AS blocked`,
+      [tenantId, id],
+    );
+    return rows[0]?.blocked === true;
+  }
+
+  /**
+   * remove() tx leg: guard re-check + DELETE, one tx. Blocked
+   * throws the service's Conflict message; an FK firing at
+   * delete time maps 23503 -> P2003 (service converts it to the
+   * same Conflict, as on the Prisma path).
+   */
+  async deleteEmployeeWrite(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        if (await this.guardBlockedInTx(tx, tenantId, id)) {
+          throw new ConflictException(
+            'Employee has financial/history records — archive instead of deleting.',
+          );
+        }
+        try {
+          const rows = await tx.query(
+            `DELETE FROM "Employee" AS e ` +
+              `WHERE e.tenant_id = $1 AND e.id = $2 ` +
+              `RETURNING ${EMPLOYEE_COLUMNS}`,
+            [tenantId, id],
+          );
+          if (!rows.length) {
+            throw codedErrorEmp(
+              'P2025',
+              'Record to delete not found (Employee)',
+            );
+          }
+          return mapEmployeeRow(rows[0]);
+        } catch (err) {
+          rethrowMappedEmp(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
   }
 }

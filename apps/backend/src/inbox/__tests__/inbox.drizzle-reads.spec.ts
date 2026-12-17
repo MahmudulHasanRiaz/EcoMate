@@ -170,6 +170,13 @@ function makeDatabase(routes: Array<[string, Record<string, unknown>[]]>) {
 }
 
 const REGISTERED = {
+  // packet19c: write selection is consulted on write methods;
+  // registry entry lands in packet19 integration.
+  'inbox.writes': {
+    owner: 'drizzle-migration',
+    description: 'Inbox safe writes (packet19c).',
+    expiry: 'Remove with the inbox Prisma write path at L3.',
+  },
   'inbox.reads': {
     owner: 'drizzle-migration',
     description:

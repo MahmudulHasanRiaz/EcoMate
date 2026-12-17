@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { TenantTx } from '../database/database.types';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { extractScanIdentifier } from '../scanner/scanner-resolver';
@@ -242,6 +245,55 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+function wallTime(d: Date): string {
+  return d.toISOString().replace('Z', '');
+}
+function codedError(code: string, message: string): Error {
+  return new Prisma.PrismaClientKnownRequestError(message, {
+    code,
+    clientVersion: 'packet19e',
+  });
+}
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed (Orders)');
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed (Orders)');
+  throw err;
+}
+
+/**
+ * Packet19-E write selection ('orders.writes', flag OFF;
+ * registry entry + DRIZZLE_CLOSURE_ORDERS_WRITES companions
+ * proposed for the integration packet, cast goes away then).
+ * Default off / unwired flags = Prisma; enabled but no
+ * DatabaseService wired throws (never silent fallback).
+ */
+export function selectOrdersWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: OrdersDrizzleRepository | undefined,
+): { repository: OrdersDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled('orders.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "orders.writes" is enabled but DatabaseService is not wired ' +
+        'into OrdersModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
 
 type Tx = Pick<TenantTx, 'query'>;
 type Row = Record<string, unknown>;
@@ -2130,6 +2182,733 @@ export class OrdersDrizzleRepository {
         firstName: r.firstName as string,
         lastName: r.lastName as string,
       }));
+    });
+  }
+
+  // ── Packet19-E writes ('orders.writes', flag OFF) ──────────
+
+  private write<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.database.withTenant(tenantId, fn, WRITE_OPTIONS);
+  }
+
+  /** addNote: timeline append + status/customer include shape. */
+  async addOrderNote(
+    tenantId: string,
+    orderId: string,
+    entry: Record<string, unknown>,
+  ): Promise<Row | null> {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT o.timeline, o."trashedAt", o."statusId", o."customerId" ' +
+          'FROM "Order" AS o WHERE o.tenant_id = $1 AND o.id = $2',
+        [tenantId, orderId],
+      );
+      if (found.length === 0 || found[0].trashedAt) return null;
+      const timeline = [
+        ...(Array.isArray(found[0].timeline) ? found[0].timeline : []),
+        entry,
+      ];
+      const rows = await tx.query(
+        `UPDATE "Order" AS o SET timeline = $3::jsonb, ` +
+          `"updatedAt" = ${NOW_UTC} ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 ` +
+          `RETURNING ${colsSql('o', ORDER_SPEC)}`,
+        [tenantId, orderId, JSON.stringify(timeline)],
+      );
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to update not found (Order)');
+      const statusRows = await tx.query(
+        `SELECT ${colsSql('s', ORDER_STATUS_SPEC)} ` +
+          'FROM "OrderStatus" AS s WHERE s.tenant_id = $1 AND s.id = $2',
+        [tenantId, found[0].statusId],
+      );
+      let customer: Row | null = null;
+      if (found[0].customerId) {
+        const cust = await tx.query(
+          'SELECT c.id, c.name FROM "CustomerProfile" AS c ' +
+            'WHERE c.tenant_id = $1 AND c.id = $2',
+          [tenantId, found[0].customerId],
+        );
+        customer =
+          cust.length > 0
+            ? { id: cust[0].id as string, name: cust[0].name as string }
+            : null;
+      }
+      return {
+        ...mapOrderRow(rows[0]),
+        status:
+          statusRows.length > 0
+            ? mapSpecRow(statusRows[0], ORDER_STATUS_SPEC)
+            : null,
+        customer,
+      };
+    });
+  }
+
+  /** bulkAssign: non-trashed id set + one updateMany. */
+  async bulkAssignOrders(
+    tenantId: string,
+    ids: string[],
+    assignedToId: string | null,
+    assignedAt: Date | null,
+  ): Promise<{ foundIds: string[]; count: number }> {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT o.id FROM "Order" AS o WHERE o.tenant_id = $1 ' +
+          'AND o.id = ANY($2::text[]) AND o."trashedAt" IS NULL',
+        [tenantId, ids],
+      );
+      const foundIds = found.map((r) => r.id as string);
+      if (foundIds.length === 0) return { foundIds, count: 0 };
+      try {
+        const rows = await tx.query(
+          `UPDATE "Order" AS o SET "assignedToId" = $3, ` +
+            `"assignedAt" = $4::timestamp, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE o.tenant_id = $1 AND o.id = ANY($2::text[]) ` +
+            `RETURNING o.id`,
+          [
+            tenantId,
+            foundIds,
+            assignedToId,
+            assignedAt ? wallTime(assignedAt) : null,
+          ],
+        );
+        return { foundIds, count: rows.length };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  /** rotateViewToken: null = missing/trashed (service 404s). */
+  async rotateViewToken(
+    tenantId: string,
+    orderId: string,
+    viewToken: string,
+  ): Promise<Row | null> {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT o."trashedAt" FROM "Order" AS o ' +
+          'WHERE o.tenant_id = $1 AND o.id = $2',
+        [tenantId, orderId],
+      );
+      if (found.length === 0 || found[0].trashedAt) return null;
+      try {
+        const rows = await tx.query(
+          `UPDATE "Order" AS o SET "viewToken" = $3, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE o.tenant_id = $1 AND o.id = $2 ` +
+            `RETURNING o.id, o."viewToken", o."displayId"`,
+          [tenantId, orderId, viewToken],
+        );
+        if (rows.length === 0)
+          throw codedError('P2025', 'Record to update not found (Order)');
+        return {
+          id: rows[0].id as string,
+          viewToken: rows[0].viewToken as string,
+          displayId: rows[0].displayId as string,
+        };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  /** One bounded backfillViewTokens batch (id-ordered). */
+  async backfillViewTokensBatch(
+    tenantId: string,
+    cursor: string | null,
+    batch: number,
+  ): Promise<{ ids: string[]; updated: number }> {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT o.id FROM "Order" AS o WHERE o.tenant_id = $1 ' +
+          'AND o."viewToken" IS NULL ' +
+          'AND ($2::text IS NULL OR o.id > $2) ' +
+          'ORDER BY o.id ASC LIMIT $3',
+        [tenantId, cursor, batch],
+      );
+      const ids = found.map((r) => r.id as string);
+      let updated = 0;
+      for (const id of ids) {
+        try {
+          const rows = await tx.query(
+            `UPDATE "Order" AS o SET "viewToken" = $3, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
+            [tenantId, id, randomUUID()],
+          );
+          if (rows.length === 0)
+            throw codedError('P2025', 'Record to update not found (Order)');
+        } catch (err) {
+          rethrowMapped(err);
+        }
+        updated += 1;
+      }
+      return { ids, updated };
+    });
+  }
+
+  /**
+   * Trash write ONLY (goods-already-left branch: no stock
+   * release). Recognition patch fields whitelisted.
+   */
+  async trashOrderWrite(
+    tenantId: string,
+    orderId: string,
+    trashedAt: Date,
+    timeline: unknown[],
+    patch: {
+      firstDeliveredAt?: Date | null;
+      revenueDate?: Date | null;
+      revenueDateSource?: string | null;
+    },
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const sets = [
+        `"trashedAt" = $3::timestamp`,
+        `timeline = $4::jsonb`,
+        `"updatedAt" = ${NOW_UTC}`,
+      ];
+      const params: unknown[] = [
+        tenantId,
+        orderId,
+        wallTime(trashedAt),
+        JSON.stringify(timeline),
+      ];
+      const bind = (value: unknown) => {
+        params.push(value);
+        return `$${params.length}`;
+      };
+      if ('firstDeliveredAt' in patch)
+        sets.push(
+          `"firstDeliveredAt" = ${bind(
+            patch.firstDeliveredAt ? wallTime(patch.firstDeliveredAt) : null,
+          )}::timestamp`,
+        );
+      if ('revenueDate' in patch)
+        sets.push(
+          `"revenueDate" = ${bind(
+            patch.revenueDate ? wallTime(patch.revenueDate) : null,
+          )}::timestamp`,
+        );
+      if ('revenueDateSource' in patch)
+        sets.push(`"revenueDateSource" = ${bind(patch.revenueDateSource ?? null)}`);
+      const rows = await tx.query(
+        `UPDATE "Order" AS o SET ${sets.join(', ')} ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
+        params,
+      );
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to update not found (Order)');
+    });
+  }
+
+  /** Restore write ONLY (no-re-reserve branch). */
+  async restoreOrderWrite(
+    tenantId: string,
+    orderId: string,
+    timeline: unknown[],
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `UPDATE "Order" AS o SET "trashedAt" = NULL, ` +
+          `timeline = $3::jsonb, "updatedAt" = ${NOW_UTC} ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
+        [tenantId, orderId, JSON.stringify(timeline)],
+      );
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to update not found (Order)');
+    });
+  }
+
+  /** Order-status config update (not a status transition). */
+  async updateOrderStatusConfig(
+    tenantId: string,
+    id: string,
+    data: {
+      name?: string;
+      color?: string;
+      nextStatuses?: string[];
+      isInitial?: boolean;
+      isFinal?: boolean;
+      sortOrder?: number;
+    },
+  ): Promise<
+    | { kind: 'ok'; row: Row }
+    | { kind: 'missing' }
+    | { kind: 'invalid-next' }
+  > {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT s.id FROM "OrderStatus" AS s ' +
+          'WHERE s.tenant_id = $1 AND s.id = $2',
+        [tenantId, id],
+      );
+      if (found.length === 0) return { kind: 'missing' as const };
+      if (data.nextStatuses) {
+        const counted = await tx.query(
+          'SELECT count(*)::text AS n FROM "OrderStatus" AS s ' +
+            'WHERE s.tenant_id = $1 AND s.id = ANY($2::text[])',
+          [tenantId, data.nextStatuses],
+        );
+        if (Number(counted[0].n) !== data.nextStatuses.length)
+          return { kind: 'invalid-next' as const };
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [tenantId, id];
+      const bind = (value: unknown) => {
+        params.push(value);
+        return `$${params.length}`;
+      };
+      if (data.name !== undefined) sets.push(`name = ${bind(data.name)}`);
+      if (data.color !== undefined) sets.push(`color = ${bind(data.color)}`);
+      if (data.nextStatuses !== undefined)
+        sets.push(
+          `"nextStatuses" = ${bind(JSON.stringify(data.nextStatuses))}::jsonb`,
+        );
+      if (data.isInitial !== undefined)
+        sets.push(`"isInitial" = ${bind(data.isInitial)}`);
+      if (data.isFinal !== undefined)
+        sets.push(`"isFinal" = ${bind(data.isFinal)}`);
+      if (data.sortOrder !== undefined)
+        sets.push(`"sortOrder" = ${bind(data.sortOrder)}`);
+      try {
+        const rows =
+          sets.length === 0
+            ? await tx.query(
+                `SELECT ${colsSql('s', ORDER_STATUS_SPEC)} ` +
+                  'FROM "OrderStatus" AS s ' +
+                  'WHERE s.tenant_id = $1 AND s.id = $2',
+                params,
+              )
+            : await tx.query(
+                `UPDATE "OrderStatus" AS s SET ${sets.join(', ')} ` +
+                  `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+                  `RETURNING ${colsSql('s', ORDER_STATUS_SPEC)}`,
+                params,
+              );
+        if (rows.length === 0)
+          throw codedError('P2025', 'Record to update not found (OrderStatus)');
+        return {
+          kind: 'ok' as const,
+          row: mapSpecRow(rows[0], ORDER_STATUS_SPEC),
+        };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  // Edit-lock primitives (service logic/order preserved).
+
+  async editLockOrderExists(
+    tenantId: string,
+    orderId: string,
+  ): Promise<boolean> {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT o.id FROM "Order" AS o WHERE o.tenant_id = $1 AND o.id = $2',
+        [tenantId, orderId],
+      );
+      return rows.length > 0;
+    });
+  }
+
+  async findEditLock(tenantId: string, orderId: string): Promise<Row | null> {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colsSql('l', EDIT_LOCK_SPEC)} ` +
+          'FROM "OrderEditLock" AS l ' +
+          'WHERE l.tenant_id = $1 AND l."orderId" = $2',
+        [tenantId, orderId],
+      );
+      return rows.length > 0 ? mapSpecRow(rows[0], EDIT_LOCK_SPEC) : null;
+    });
+  }
+
+  async upsertEditLock(
+    tenantId: string,
+    orderId: string,
+    userId: string,
+    now: Date,
+    expiresAt: Date,
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "OrderEditLock" AS l ` +
+            `(tenant_id, id, "orderId", "userId", "acquiredAt", ` +
+            `"heartbeatAt", "expiresAt") ` +
+            `VALUES ($1, $2, $3, $4, $5::timestamp, $5::timestamp, ` +
+            `$6::timestamp) ` +
+            `ON CONFLICT ("orderId") DO UPDATE SET ` +
+            `"userId" = EXCLUDED."userId", ` +
+            `"heartbeatAt" = $5::timestamp, ` +
+            `"expiresAt" = EXCLUDED."expiresAt" ` +
+            `WHERE l.tenant_id = $1 ` +
+            `RETURNING ${colsSql('l', EDIT_LOCK_SPEC)}`,
+          [
+            tenantId,
+            randomUUID(),
+            orderId,
+            userId,
+            wallTime(now),
+            wallTime(expiresAt),
+          ],
+        );
+        if (rows.length === 0)
+          throw codedError('P2002', 'Unique constraint failed (OrderEditLock)');
+        return mapSpecRow(rows[0], EDIT_LOCK_SPEC);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  async createEditLock(
+    tenantId: string,
+    orderId: string,
+    userId: string,
+    expiresAt: Date,
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "OrderEditLock" AS l ` +
+            `(tenant_id, id, "orderId", "userId", "acquiredAt", ` +
+            `"heartbeatAt", "expiresAt") ` +
+            `VALUES ($1, $2, $3, $4, ${NOW_UTC}, ${NOW_UTC}, ` +
+            `$5::timestamp) ` +
+            `RETURNING ${colsSql('l', EDIT_LOCK_SPEC)}`,
+          [tenantId, randomUUID(), orderId, userId, wallTime(expiresAt)],
+        );
+        return mapSpecRow(rows[0], EDIT_LOCK_SPEC);
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  async editLockDisplayName(
+    tenantId: string,
+    userId: string,
+  ): Promise<string | null> {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT u."firstName", u."lastName" FROM "User" AS u ' +
+          'WHERE u.tenant_id = $1 AND u.id = $2',
+        [tenantId, userId],
+      );
+      if (rows.length === 0) return null;
+      const first = rows[0].firstName as string | null;
+      const last = rows[0].lastName as string | null;
+      return first || last ? `${first ?? ''} ${last ?? ''}`.trim() : null;
+    });
+  }
+
+  /** Audit timeline append (best-effort at the service). */
+  async appendEditLockAudit(
+    tenantId: string,
+    orderId: string,
+    entry: Record<string, unknown>,
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const found = await tx.query(
+        'SELECT o.timeline FROM "Order" AS o ' +
+          'WHERE o.tenant_id = $1 AND o.id = $2',
+        [tenantId, orderId],
+      );
+      if (found.length === 0) return;
+      const timeline = [
+        ...(Array.isArray(found[0].timeline) ? found[0].timeline : []),
+        entry,
+      ];
+      const rows = await tx.query(
+        `UPDATE "Order" AS o SET timeline = $3::jsonb, ` +
+          `"updatedAt" = ${NOW_UTC} ` +
+          `WHERE o.tenant_id = $1 AND o.id = $2 RETURNING o.id`,
+        [tenantId, orderId, JSON.stringify(timeline)],
+      );
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to update not found (Order)');
+    });
+  }
+
+  async heartbeatEditLock(
+    tenantId: string,
+    orderId: string,
+    now: Date,
+    expiresAt: Date,
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `UPDATE "OrderEditLock" AS l SET "heartbeatAt" = $3::timestamp, ` +
+          `"expiresAt" = $4::timestamp ` +
+          `WHERE l.tenant_id = $1 AND l."orderId" = $2 RETURNING l.id`,
+        [tenantId, orderId, wallTime(now), wallTime(expiresAt)],
+      );
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to update not found (OrderEditLock)');
+    });
+  }
+
+  async deleteEditLock(tenantId: string, orderId: string): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'DELETE FROM "OrderEditLock" AS l ' +
+          'WHERE l.tenant_id = $1 AND l."orderId" = $2 RETURNING l.id',
+        [tenantId, orderId],
+      );
+      if (rows.length === 0)
+        throw codedError('P2025', 'Record to delete not found (OrderEditLock)');
+    });
+  }
+
+  // Staff-event ledger (no caller tx only; service gates).
+
+  /** resolveEmployeeByUserId resolution chain, one tx. */
+  async resolveEmployeeIdForActor(
+    tenantId: string,
+    userId: string,
+  ): Promise<string | null> {
+    return this.write(tenantId, async (tx) => {
+      const direct = await tx.query(
+        'SELECT e.id FROM "Employee" AS e ' +
+          'WHERE e.tenant_id = $1 AND e.id = $2',
+        [tenantId, userId],
+      );
+      if (direct.length > 0) return direct[0].id as string;
+      const profile = await tx.query(
+        'SELECT u."betterAuthUserId" FROM "User" AS u ' +
+          'WHERE u.tenant_id = $1 AND u.id = $2',
+        [tenantId, userId],
+      );
+      const baId =
+        (profile[0]?.betterAuthUserId as string | null) ?? userId;
+      const emp = await tx.query(
+        'SELECT e.id FROM "Employee" AS e ' +
+          'WHERE e.tenant_id = $1 AND e."betterAuthUserId" = $2',
+        [tenantId, baId],
+      );
+      if (emp.length > 0) return emp[0].id as string;
+      const byEmail = await tx.query(
+        'SELECT u."betterAuthUserId" FROM "User" AS u ' +
+          'WHERE u.tenant_id = $1 AND u.email = $2',
+        [tenantId, userId],
+      );
+      if (!byEmail[0]?.betterAuthUserId) return null;
+      const empByEmail = await tx.query(
+        'SELECT e.id FROM "Employee" AS e ' +
+          'WHERE e.tenant_id = $1 AND e."betterAuthUserId" = $2',
+        [tenantId, byEmail[0].betterAuthUserId],
+      );
+      return empByEmail.length > 0 ? (empByEmail[0].id as string) : null;
+    });
+  }
+
+  async createStaffEvent(
+    tenantId: string,
+    data: {
+      orderId: string;
+      userId: string;
+      employeeId: string | null;
+      action: string;
+      fromStatus: string | null;
+      toStatus: string | null;
+      note: string | null;
+      metadata: unknown;
+      createdAt: Date;
+    },
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      try {
+        const rows = await tx.query(
+          `INSERT INTO "OrderStaffEvent" AS e ` +
+            `(tenant_id, id, "orderId", "employeeId", "userId", action, ` +
+            `"fromStatus", "toStatus", note, metadata, "createdAt") ` +
+            `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, ` +
+            `$11::timestamp) ` +
+            `RETURNING e.tenant_id AS "tenantId", e.id, e."orderId", ` +
+            `e."employeeId", e."userId", e.action, e."fromStatus", ` +
+            `e."toStatus", e.note, e.metadata, ` +
+            `(e."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+          [
+            tenantId,
+            randomUUID(),
+            data.orderId,
+            data.employeeId,
+            data.userId,
+            data.action,
+            data.fromStatus,
+            data.toStatus,
+            data.note,
+            JSON.stringify(data.metadata ?? {}),
+            wallTime(data.createdAt),
+          ],
+        );
+        const r = rows[0];
+        return { ...r, createdAt: toDate(r.createdAt) };
+      } catch (err) {
+        rethrowMapped(err);
+      }
+    });
+  }
+
+  async createStaffEvents(
+    tenantId: string,
+    rowsIn: Array<{
+      orderId: string;
+      userId: string;
+      employeeId: string | null;
+      action: string;
+      fromStatus: string | null;
+      toStatus: string | null;
+      note: string | null;
+      metadata: unknown;
+      createdAt: Date;
+    }>,
+  ): Promise<number> {
+    if (rowsIn.length === 0) return 0;
+    return this.write(tenantId, async (tx) => {
+      let count = 0;
+      for (const data of rowsIn) {
+        try {
+          await tx.query(
+            `INSERT INTO "OrderStaffEvent" AS e ` +
+              `(tenant_id, id, "orderId", "employeeId", "userId", action, ` +
+              `"fromStatus", "toStatus", note, metadata, "createdAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, ` +
+              `$11::timestamp) RETURNING e.id`,
+            [
+              tenantId,
+              randomUUID(),
+              data.orderId,
+              data.employeeId,
+              data.userId,
+              data.action,
+              data.fromStatus,
+              data.toStatus,
+              data.note,
+              JSON.stringify(data.metadata ?? {}),
+              wallTime(data.createdAt),
+            ],
+          );
+        } catch (err) {
+          rethrowMapped(err);
+        }
+        count += 1;
+      }
+      return count;
+    });
+  }
+
+  /** backfillFromTimeline page + existing + actor resolution. */
+  async staffBackfillPage(
+    tenantId: string,
+    pageSize: number,
+  ): Promise<{
+    orders: Array<{
+      id: string;
+      timeline: unknown;
+      assignedToId: string | null;
+      createdAt: Date;
+    }>;
+    existing: Array<{
+      orderId: string;
+      userId: string;
+      action: string;
+      toStatus: string | null;
+    }>;
+    employeesByActor: Map<string, string>;
+  }> {
+    return this.write(tenantId, async (tx) => {
+      const orderRows = await tx.query(
+        'SELECT o.id, o.timeline, o."assignedToId", ' +
+          `(o."createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+          'FROM "Order" AS o WHERE o.tenant_id = $1 ' +
+          // Prisma Json { not: '[]' } compares against the JSON
+          // string "[]", so empty-array timelines ARE included
+          // (golden-proven); preserved exactly, not "fixed".
+          `AND o.timeline <> '"[]"'::jsonb ` +
+          'ORDER BY o.id ASC LIMIT $2',
+        [tenantId, pageSize],
+      );
+      const orders = orderRows.map((r) => ({
+        id: r.id as string,
+        timeline: r.timeline,
+        assignedToId: r.assignedToId as string | null,
+        createdAt: toDate(r.createdAt),
+      }));
+      if (orders.length === 0)
+        return { orders, existing: [], employeesByActor: new Map() };
+      const orderIds = orders.map((o) => o.id);
+      const existingRows = await tx.query(
+        'SELECT e."orderId", e."userId", e.action, e."toStatus" ' +
+          'FROM "OrderStaffEvent" AS e WHERE e.tenant_id = $1 ' +
+          'AND e."orderId" = ANY($2::text[])',
+        [tenantId, orderIds],
+      );
+      const existing = existingRows.map((r) => ({
+        orderId: r.orderId as string,
+        userId: r.userId as string,
+        action: r.action as string,
+        toStatus: r.toStatus as string | null,
+      }));
+      // Actor set is derived by the service from timelines;
+      // resolution for every distinct performedBy happens here
+      // in the same three-query shape as resolveEmployeesByActors.
+      const actors = new Set<string>();
+      for (const ord of orders) {
+        const timeline = Array.isArray(ord.timeline) ? ord.timeline : [];
+        for (const entry of timeline as Array<Record<string, unknown>>) {
+          const actor = entry?.performedBy;
+          if (actor) actors.add(String(actor));
+        }
+      }
+      const employeesByActor = new Map<string, string>();
+      if (actors.size > 0) {
+        const actorList = [...actors];
+        const profilesByEmail = await tx.query(
+          'SELECT u.email, u."betterAuthUserId" FROM "User" AS u ' +
+            'WHERE u.tenant_id = $1 AND u.email = ANY($2::text[])',
+          [tenantId, actorList],
+        );
+        const byProfile = await tx.query(
+          'SELECT e.id, e."betterAuthUserId" FROM "Employee" AS e ' +
+            'WHERE e.tenant_id = $1 ' +
+            'AND e."betterAuthUserId" = ANY($2::text[])',
+          [tenantId, actorList],
+        );
+        const byEmployeeId = await tx.query(
+          'SELECT e.id FROM "Employee" AS e ' +
+            'WHERE e.tenant_id = $1 AND e.id = ANY($2::text[])',
+          [tenantId, actorList],
+        );
+        const employeeIdByCentralId = new Map(
+          byProfile.map((e) => [
+            e.betterAuthUserId as string,
+            e.id as string,
+          ]),
+        );
+        for (const p of profilesByEmail) {
+          if (!p.betterAuthUserId) continue;
+          const empId = employeeIdByCentralId.get(
+            p.betterAuthUserId as string,
+          );
+          if (empId) employeesByActor.set(p.email as string, empId);
+        }
+        for (const emp of byProfile) {
+          employeesByActor.set(
+            emp.betterAuthUserId as string,
+            emp.id as string,
+          );
+        }
+        for (const emp of byEmployeeId) {
+          employeesByActor.set(emp.id as string, emp.id as string);
+        }
+      }
+      return { orders, existing, employeesByActor };
     });
   }
 }

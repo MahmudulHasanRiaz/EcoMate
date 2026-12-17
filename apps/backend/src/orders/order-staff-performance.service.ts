@@ -7,7 +7,10 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import { OrdersDrizzleRepository } from './orders-drizzle.repository';
+import {
+  OrdersDrizzleRepository,
+  selectOrdersWrites,
+} from './orders-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
@@ -148,6 +151,13 @@ export class OrderStaffPerformanceService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /** Packet19-E 'orders.writes' (flag OFF). Staff-event
+   * recording/backfill only when no caller Prisma tx is
+   * passed; tx-composed calls stay Prisma-pinned. */
+  private drizzleWrite() {
+    return selectOrdersWrites(this.flags, this.drizzleReads);
+  }
+
   /**
    * Resolves canonical employee for a given actor id.
    *
@@ -236,8 +246,28 @@ export class OrderStaffPerformanceService {
   ) {
     const client = tx || this.prisma;
     try {
+      const dw = tx ? null : this.drizzleWrite();
       const employeeId =
-        data.employeeId || (await this.resolveEmployeeByUserId(data.userId));
+        data.employeeId ||
+        (dw
+          ? await dw.repository.resolveEmployeeIdForActor(
+              dw.tenantId,
+              data.userId,
+            )
+          : await this.resolveEmployeeByUserId(data.userId));
+      if (dw) {
+        return await dw.repository.createStaffEvent(dw.tenantId, {
+          orderId: data.orderId,
+          userId: data.userId,
+          employeeId: employeeId ?? null,
+          action: data.action,
+          fromStatus: data.fromStatus ?? null,
+          toStatus: data.toStatus ?? null,
+          note: data.note ?? null,
+          metadata: data.metadata ?? {},
+          createdAt: data.createdAt ?? new Date(),
+        });
+      }
 
       // No de-duplication here, deliberately.
       //
@@ -295,8 +325,30 @@ export class OrderStaffPerformanceService {
     if (data.orderIds.length === 0) return 0;
     const client = tx || this.prisma;
     try {
-      const employeeId = await this.resolveEmployeeByUserId(data.userId);
+      const dw = tx ? null : this.drizzleWrite();
+      const employeeId = dw
+        ? await dw.repository.resolveEmployeeIdForActor(
+            dw.tenantId,
+            data.userId,
+          )
+        : await this.resolveEmployeeByUserId(data.userId);
       const now = new Date();
+      if (dw) {
+        return await dw.repository.createStaffEvents(
+          dw.tenantId,
+          data.orderIds.map((orderId) => ({
+            orderId,
+            userId: data.userId,
+            employeeId: employeeId ?? null,
+            action: data.action,
+            fromStatus: data.fromStatus ?? null,
+            toStatus: data.toStatus ?? null,
+            note: data.note ?? null,
+            metadata: data.metadata ?? {},
+            createdAt: now,
+          })),
+        );
+      }
       const res = await client.orderStaffEvent.createMany({
         data: data.orderIds.map((orderId) => ({
           orderId,
@@ -916,6 +968,70 @@ export class OrderStaffPerformanceService {
    */
   async backfillFromTimeline(opts: { pageSize?: number } = {}) {
     const pageSize = Math.min(opts.pageSize ?? 500, 2000);
+
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const page = await dw.repository.staffBackfillPage(
+        dw.tenantId,
+        pageSize,
+      );
+      const orders = page.orders;
+      if (orders.length === 0) {
+        return { scanned: 0, inserted: 0, lastOrderId: null, hasMore: false };
+      }
+      const seen = new Set(
+        page.existing.map(
+          (e) => `${e.orderId}|${e.userId}|${e.action}|${e.toStatus ?? ''}`,
+        ),
+      );
+      const pending: Array<{
+        orderId: string;
+        userId: string;
+        employeeId: string | null;
+        action: string;
+        fromStatus: string | null;
+        toStatus: string | null;
+        note: string | null;
+        metadata: unknown;
+        createdAt: Date;
+      }> = [];
+      for (const ord of orders) {
+        const timeline = Array.isArray(ord.timeline)
+          ? (ord.timeline as any[])
+          : [];
+        for (const entry of timeline) {
+          const actor = entry?.performedBy;
+          if (!actor || NON_STAFF_ACTORS.has(String(actor))) continue;
+          const action = actionForStatus(entry.status);
+          const key = `${ord.id}|${actor}|${action}|${entry.status ?? ''}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const ts = entry.timestamp ? new Date(entry.timestamp) : ord.createdAt;
+          pending.push({
+            orderId: ord.id,
+            userId: String(actor),
+            employeeId: page.employeesByActor.get(String(actor)) ?? null,
+            action,
+            fromStatus: entry.oldStatus ?? null,
+            toStatus: entry.status ?? null,
+            note: entry.note ?? null,
+            metadata: {},
+            createdAt: isNaN(ts.getTime()) ? ord.createdAt : ts,
+          });
+        }
+      }
+      const inserted =
+        pending.length > 0
+          ? await dw.repository.createStaffEvents(dw.tenantId, pending)
+          : 0;
+      const lastOrderId = orders[orders.length - 1].id;
+      return {
+        scanned: orders.length,
+        inserted,
+        lastOrderId,
+        hasMore: orders.length === pageSize,
+      };
+    }
 
     const orders = await this.prisma.order.findMany({
       where: { timeline: { not: '[]' } },

@@ -15,9 +15,16 @@
  * the log line. Repeated-failure emails fan out best-effort via
  * SyncNotifyService (never throws into the engine).
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from '../stores-writes-drizzle.repository';
 import { currentCorrelationId, logSync } from './store-sync-logger';
 import { sanitizeIssueMessage } from './issue-message';
 import { SyncNotifyService } from './sync-notify.service';
@@ -62,8 +69,28 @@ export class SyncRunService {
     // manually keep working; production always wires it. Best-effort only
     // — a report failure never throws into the run flow (R-2).
     @Optional() private readonly bindingClient?: PlatformBindingClient,
-  ) {}
+    // Packet19a ('stores.writes', flag OFF): issue rows only
+    // (resolveIssue/upsertIssue). Run/attempt lifecycle stays
+    // Prisma — sync exactly-once. Trailing @Optional so manual
+    // spec constructions keep working.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
+  }
 
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
+
+  private drizzleWrite() {
+    return storesDrizzleWrite(this.flags, this.drizzleWrites);
+  }
+
+  // PINNED Prisma (packet19a): run/attempt lifecycle is sync
+  // exactly-once bookkeeping — excluded from 'stores.writes'.
   async begin(opts: {
     scope: SyncScope;
     triggerType?: TriggerType;
@@ -213,6 +240,13 @@ export class SyncRunService {
     objectKey: string,
     note: string,
   ): Promise<void> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.resolveSyncIssue(
+        drizzle.tenantId, storeId, code, objectKey, note,
+      );
+      return;
+    }
     await this.prisma.storeSyncIssue.updateMany({
       where: { storeId, code, objectKey, status: 'OPEN' as any },
       data: {
@@ -234,13 +268,17 @@ export class SyncRunService {
   }) {
     // Operator-facing: never persist UUIDs/hashes embedded in messages.
     issue = { ...issue, message: sanitizeIssueMessage(issue.message) };
+    const drizzle = this.drizzleWrite();
+    let row: any;
+    if (drizzle) {
+      row = await drizzle.repository.upsertSyncIssue(drizzle.tenantId, issue);
+    } else {
     const existing = await this.prisma.storeSyncIssue.findUnique({
       where: { storeId_code_objectKey: { storeId: issue.storeId, code: issue.code, objectKey: issue.objectKey } },
     });
     // BR-19 compact-state rule: repeated failures update ONE row (occurrences
     // + message), never N rows — 200 failed attempts yield exactly one OPEN
     // issue (proven in sync-retention.spec).
-    let row: any;
     if (existing) {
       row = await this.prisma.storeSyncIssue.update({
         where: { id: existing.id },
@@ -270,6 +308,7 @@ export class SyncRunService {
           status: 'OPEN' as any,
         },
       });
+    }
     }
     logSync(this.logger, 'warn', `sync-run: issue ${issue.code}`, {
       storeId: issue.storeId,

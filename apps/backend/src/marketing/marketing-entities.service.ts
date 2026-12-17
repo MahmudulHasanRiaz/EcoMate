@@ -32,6 +32,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
+  marketingDrizzleWrite,
 } from './marketing-drizzle.repository';
 
 export type { MarketingEntityLevel };
@@ -79,6 +80,15 @@ export class MarketingEntitiesService {
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet19-B safe writes ('marketing.writes', flag OFF):
+   * product-assignment closures only. Entity on/off stays
+   * Prisma pinned (provider send + token-bearing connection).
+   */
+  private drizzleWrite() {
+    return marketingDrizzleWrite(this.flags, this.drizzleReads);
   }
 
   // ── Entity loading ──────────────────────────────────────────────────
@@ -395,6 +405,18 @@ export class MarketingEntitiesService {
     source: 'manual' | 'auto' = 'manual',
     confidence?: number,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.assignProductsWrite(
+        drizzle.tenantId,
+        level,
+        id,
+        [...new Set(productIds)],
+        userId,
+        source,
+        confidence,
+      );
+    }
     await this.loadEntity(level, id);
     const unique = [...new Set(productIds)];
     const products = await this.prisma.product.findMany({
@@ -455,6 +477,17 @@ export class MarketingEntitiesService {
     productId: string | null,
     userId?: string,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const rows = await drizzle.repository.setSingleAssignmentWrite(
+        drizzle.tenantId,
+        level,
+        id,
+        productId,
+        userId,
+      );
+      return this.shapeSingleAssignment(rows);
+    }
     await this.loadEntity(level, id);
     const fk = this.entityFk(level, id);
     if (productId) {
@@ -484,6 +517,10 @@ export class MarketingEntitiesService {
       });
     }
     const rows = await this.listAssignments(level, id);
+    return this.shapeSingleAssignment(rows);
+  }
+
+  private shapeSingleAssignment(rows: any[]) {
     const first: any = rows[0] ?? null;
     return {
       assignedProduct: first
@@ -504,6 +541,17 @@ export class MarketingEntitiesService {
     productId: string,
     userId?: string,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.unassignProductWrite(
+        drizzle.tenantId,
+        level,
+        id,
+        productId,
+        userId,
+      );
+      return { success: true };
+    }
     const fk = this.entityFk(level, id);
     const existing = await this.prisma.marketingProductAssignment.findFirst({
       where: { level, ...fk, productId },

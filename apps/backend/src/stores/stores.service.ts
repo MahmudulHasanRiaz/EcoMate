@@ -31,6 +31,10 @@ import {
   StoresDrizzleRepository,
   storesDrizzleRead,
 } from './stores-drizzle.repository';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from './stores-writes-drizzle.repository';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
@@ -151,12 +155,24 @@ export class StoresService implements OnModuleInit {
     this.drizzleReads = database
       ? new StoresDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
 
   private drizzleRead() {
     return storesDrizzleRead(this.flags, this.drizzleReads);
+  }
+
+  /** Packet19a write selection ('stores.writes', flag OFF):
+   * safe store/health writes only — credential rows, sync
+   * exactly-once and stock/money stay Prisma (see
+   * stores-writes-drizzle.repository.ts header). */
+  private drizzleWrite() {
+    return storesDrizzleWrite(this.flags, this.drizzleWrites);
   }
 
   /** requireStore for pure-read methods: existence only on the
@@ -677,11 +693,16 @@ export class StoresService implements OnModuleInit {
       domain: domainNormalised,
     });
 
-    const existing = await this.prisma.store.findFirst({
-      where: {
-        OR: [{ identityFingerprint: fingerprint }, { kind: dto.kind as any, domainNormalised }],
-      },
-    });
+    const drizzle = this.drizzleWrite();
+    const existing: any = drizzle
+      ? await drizzle.repository.findStoreIdentityConflict(
+          drizzle.tenantId, fingerprint, dto.kind, domainNormalised,
+        )
+      : await this.prisma.store.findFirst({
+          where: {
+            OR: [{ identityFingerprint: fingerprint }, { kind: dto.kind as any, domainNormalised }],
+          },
+        });
     if (existing) {
       // §8.10: reconnect onto the same row — never a duplicate row.
       throw new ConflictException({
@@ -731,18 +752,27 @@ export class StoresService implements OnModuleInit {
 
     let store: any;
     try {
-      store = await this.prisma.store.create({
-        data: {
-          id: storeId,
-          kind: dto.kind as any,
-          name: dto.name,
-          domainNormalised,
-          identityFingerprint: fingerprint,
-          providerStoreId: dto.providerStoreId,
-          status: 'PENDING',
-          healthState: 'DISCONNECTED',
-        },
-      });
+      store = drizzle
+        ? await drizzle.repository.createStore(drizzle.tenantId, {
+            id: storeId,
+            kind: dto.kind,
+            name: dto.name,
+            domainNormalised,
+            identityFingerprint: fingerprint,
+            providerStoreId: dto.providerStoreId,
+          })
+        : await this.prisma.store.create({
+            data: {
+              id: storeId,
+              kind: dto.kind as any,
+              name: dto.name,
+              domainNormalised,
+              identityFingerprint: fingerprint,
+              providerStoreId: dto.providerStoreId,
+              status: 'PENDING',
+              healthState: 'DISCONNECTED',
+            },
+          });
     } catch (err: any) {
       if (claimed) {
         await this.bindingClient?.release(storeId).catch(() => undefined);
@@ -751,11 +781,15 @@ export class StoresService implements OnModuleInit {
       // between the check and the insert — answer with the reconnect
       // payload instead of a raw unique error.
       if (err?.code === 'P2002') {
-        const raced = await this.prisma.store.findFirst({
-          where: {
-            OR: [{ identityFingerprint: fingerprint }, { kind: dto.kind as any, domainNormalised }],
-          },
-        });
+        const raced: any = drizzle
+          ? await drizzle.repository.findStoreIdentityConflict(
+              drizzle.tenantId, fingerprint, dto.kind, domainNormalised,
+            )
+          : await this.prisma.store.findFirst({
+              where: {
+                OR: [{ identityFingerprint: fingerprint }, { kind: dto.kind as any, domainNormalised }],
+              },
+            });
         if (raced) {
           throw new ConflictException({
             message: 'This store is already registered. Reconnect to the existing store.',
@@ -857,17 +891,25 @@ export class StoresService implements OnModuleInit {
               : {}),
         }
       : undefined;
-    const updated = await this.prisma.store.update({
-      where: { id },
-      data: {
-        ...(dto.name !== undefined ? { name: dto.name } : {}),
-        ...(nextSettings !== undefined
-          ? { settings: nextSettings as unknown as Prisma.InputJsonValue }
-          : {}),
-        ...(dto.autoSyncEnabled !== undefined ? { autoSyncEnabled: dto.autoSyncEnabled } : {}),
-        ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl || null } : {}),
-      },
-    });
+    const drizzle = this.drizzleWrite();
+    const updated = drizzle
+      ? await drizzle.repository.updateStore(drizzle.tenantId, id, {
+          ...(dto.name !== undefined ? { name: dto.name } : {}),
+          ...(nextSettings !== undefined ? { settings: nextSettings } : {}),
+          ...(dto.autoSyncEnabled !== undefined ? { autoSyncEnabled: dto.autoSyncEnabled } : {}),
+          ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl || null } : {}),
+        })
+      : await this.prisma.store.update({
+          where: { id },
+          data: {
+            ...(dto.name !== undefined ? { name: dto.name } : {}),
+            ...(nextSettings !== undefined
+              ? { settings: nextSettings as unknown as Prisma.InputJsonValue }
+              : {}),
+            ...(dto.autoSyncEnabled !== undefined ? { autoSyncEnabled: dto.autoSyncEnabled } : {}),
+            ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl || null } : {}),
+          },
+        });
     return sanitizeStore(updated);
   }
 
@@ -933,6 +975,10 @@ export class StoresService implements OnModuleInit {
     return { credentials: incoming, secretChanged: false };
   }
 
+  // PINNED Prisma (packet19a): credential/token columns are
+  // excluded from 'stores.writes' — this append-only encrypted
+  // row (connect/rotate/reconnect/secret-ensure/token rotation)
+  // never moves to the Drizzle path in this packet.
   private async storeCredentialRow(storeId: string, credentials: Record<string, unknown>, actorId?: string) {
     return this.prisma.storeCredential.create({
       data: {
@@ -1125,14 +1171,21 @@ export class StoresService implements OnModuleInit {
   /** Persist the last ensure outcome into settings.webhookEnsure (surfaced by detail()). */
   private async persistWebhookEnsureOutcome(storeId: string, outcome: WebhookEnsureOutcome): Promise<void> {
     try {
-      const store = await this.requireStore(storeId);
-      const prevSettings = ((store.settings as Record<string, unknown> | null) ?? {});
-      await this.prisma.store.update({
-        where: { id: storeId },
-        data: {
-          settings: { ...prevSettings, [WEBHOOK_ENSURE_SETTINGS_KEY]: outcome } as unknown as Prisma.InputJsonValue,
-        },
-      });
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        await drizzle.repository.mergeStoreSettingsKey(
+          drizzle.tenantId, storeId, WEBHOOK_ENSURE_SETTINGS_KEY, outcome,
+        );
+      } else {
+        const store = await this.requireStore(storeId);
+        const prevSettings = ((store.settings as Record<string, unknown> | null) ?? {});
+        await this.prisma.store.update({
+          where: { id: storeId },
+          data: {
+            settings: { ...prevSettings, [WEBHOOK_ENSURE_SETTINGS_KEY]: outcome } as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
     } catch (err) {
       this.logger.warn(
         `webhook outcome persist failed for store ${storeId}: ${err instanceof Error ? err.message : String(err)}`,
@@ -1193,20 +1246,32 @@ export class StoresService implements OnModuleInit {
         capabilities: result.capabilities,
       },
     });
-    if (result.providerStoreId && !store.providerStoreId) {
-      await this.prisma.store.update({
-        where: { id },
-        data: { providerStoreId: result.providerStoreId },
-      });
-    }
     // Verified connection completes the wizard: PENDING → CONNECTED on the
     // first authenticated probe. DISCONNECTED is untouched (reconnect flows
     // through PENDING first); health vocabulary stays in healthState.
-    if (result.authenticated && (store as any).status === 'PENDING') {
-      await this.prisma.store.update({
-        where: { id },
-        data: { status: 'CONNECTED' as any },
-      });
+    const probeDrizzle = this.drizzleWrite();
+    if (probeDrizzle) {
+      await probeDrizzle.repository.applyProbeStoreUpdates(
+        probeDrizzle.tenantId, id, {
+          ...(result.providerStoreId && !store.providerStoreId
+            ? { providerStoreId: result.providerStoreId } : {}),
+          ...(result.authenticated && (store as any).status === 'PENDING'
+            ? { markConnected: true } : {}),
+        },
+      );
+    } else {
+      if (result.providerStoreId && !store.providerStoreId) {
+        await this.prisma.store.update({
+          where: { id },
+          data: { providerStoreId: result.providerStoreId },
+        });
+      }
+      if (result.authenticated && (store as any).status === 'PENDING') {
+        await this.prisma.store.update({
+          where: { id },
+          data: { status: 'CONNECTED' as any },
+        });
+      }
     }
     // Webhook lifecycle (G-01): a successful probe against the STORED
     // credentials auto-creates/heals the webhooks. Best-effort — never
@@ -1297,10 +1362,13 @@ export class StoresService implements OnModuleInit {
     );
     await this.storeCredentialRow(id, credentials, actorId);
     this.clearProviderTokenCache(store.kind as string, id);
-    const updated = await this.prisma.store.update({
-      where: { id },
-      data: { status: 'PENDING', lastError: null },
-    });
+    const drizzle = this.drizzleWrite();
+    const updated = drizzle
+      ? await drizzle.repository.reconnectStore(drizzle.tenantId, id)
+      : await this.prisma.store.update({
+          where: { id },
+          data: { status: 'PENDING', lastError: null },
+        });
     // D9: the retained binding returns to ACTIVE (reconnect reuses it).
     // Best-effort: intake re-checks the tenant row status, so a failed
     // update only delays webhook resolution until the operator retries.
@@ -1339,10 +1407,13 @@ export class StoresService implements OnModuleInit {
       throw new BadRequestException('NATIVE store cannot be disconnected (BR-20)');
     }
     // Retains identity, credential rows, mappings, history, ownership state.
-    const updated = await this.prisma.store.update({
-      where: { id },
-      data: { status: 'DISCONNECTED', healthState: 'DISCONNECTED' },
-    });
+    const drizzle = this.drizzleWrite();
+    const updated = drizzle
+      ? await drizzle.repository.disconnectStore(drizzle.tenantId, id)
+      : await this.prisma.store.update({
+          where: { id },
+          data: { status: 'DISCONNECTED', healthState: 'DISCONNECTED' },
+        });
     await this.recordHealthCheck(id, {
       state: 'DISCONNECTED',
       reason: 'disabled',
@@ -1384,23 +1455,32 @@ export class StoresService implements OnModuleInit {
    * force-unbind succeeds.
    */
   async releaseIdentity(storeId: string): Promise<{ released: boolean; storeId: string }> {
-    const updated = await this.prisma.store.updateMany({
-      where: { id: storeId, kind: { not: 'NATIVE' } },
-      data: {
-        identityFingerprint: null,
-        domainNormalised: null,
-        status: 'DISCONNECTED',
-      },
-    });
-    if (updated.count > 0) {
+    const drizzle = this.drizzleWrite();
+    const count = drizzle
+      ? await drizzle.repository.releaseStoreIdentity(drizzle.tenantId, storeId)
+      : (await this.prisma.store.updateMany({
+          where: { id: storeId, kind: { not: 'NATIVE' } },
+          data: {
+            identityFingerprint: null,
+            domainNormalised: null,
+            status: 'DISCONNECTED',
+          },
+        })).count;
+    if (count > 0) {
       this.logger.log(`Store identity released (force-unbind): ${storeId}`);
     }
-    return { released: updated.count > 0, storeId };
+    return { released: count > 0, storeId };
   }
 
   // ── NATIVE provisioning (BR-20) ─────────────────────────────────────
 
   async ensureNativeStore(): Promise<Record<string, unknown>> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return sanitizeStore(
+        await drizzle.repository.ensureNativeStore(drizzle.tenantId),
+      );
+    }
     const existing = await this.prisma.store.findFirst({
       where: { kind: 'NATIVE' as any },
     });
@@ -1536,6 +1616,13 @@ export class StoresService implements OnModuleInit {
       detail?: Record<string, unknown>;
     },
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.recordHealthCheck(
+        drizzle.tenantId, storeId, check,
+      );
+      return;
+    }
     await this.prisma.storeHealthCheck.create({
       data: {
         storeId,

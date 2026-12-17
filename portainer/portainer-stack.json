@@ -2172,6 +2172,76 @@
       "default": "",
       "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_TRACKING_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_STORES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stores.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_STORES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag marketing.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_MARKETING_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag marketing.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_MARKETING_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_INBOX_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_INBOX_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag employees.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_EMPLOYEES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag employees.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_EMPLOYEES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-settlement.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-settlement.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-manager.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-manager.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag orders.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Closure flag orders.writes (packet19, default off)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_WRITES_TENANTS"
     }
   ]
 }

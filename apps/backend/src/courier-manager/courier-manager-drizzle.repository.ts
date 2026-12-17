@@ -164,6 +164,35 @@ export function selectCourierManagerDrizzle(
   return { repository, tenantId: requireTenantId() };
 }
 
+/**
+ * Packet19-D writes selection: 'courier-manager.writes' (proposed
+ * closure, flag OFF until coordinator registers it + env
+ * companions). Safe cluster ONLY: tracking report-cache upsert,
+ * best-effort order timeline notes (name-transform / dispatch-
+ * failure). PINNED Prisma: dispatch booking + exactly-once claim
+ * writes, order/dispatch status writes, webhook status advance,
+ * dispatch log (COD payloads), every credential/secret surface,
+ * rate-limit capture middleware (no proven tenant context at
+ * capture time). Same fail-to-Prisma contract as reads.
+ */
+export function selectCourierManagerWrites(
+  repository: CourierManagerDrizzleRepository | undefined,
+  flags: ClosureFlagsService | undefined,
+): { repository: CourierManagerDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled('courier-manager.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "courier-manager.writes" is enabled but DatabaseService ' +
+        'is not wired into CourierManagerModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
@@ -697,7 +726,7 @@ export class CourierManagerDrizzleRepository {
     courier: string,
     phone: string,
     report: unknown,
-    courierStatus: string,
+    courierStatus: string | null,
     fetchedAt: Date,
     expiresAt: Date,
   ): Promise<void> {
@@ -1017,6 +1046,39 @@ export class CourierManagerDrizzleRepository {
           [tenantId, id],
         );
         return { deleted: true };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Packet19-D: best-effort timeline note append in ONE write tx
+   * (Prisma path reads then updates untransacted; this only
+   * tightens the read-modify-write). Missing/other-tenant order:
+   * Prisma update throws P2025, caught by the service's warn-skip;
+   * mirror that exactly. Timeline JSON only — no status/money.
+   */
+  async appendOrderTimeline(
+    tenantId: string,
+    orderId: string,
+    entry: Record<string, unknown>,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT timeline FROM "Order" WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+          [tenantId, orderId],
+        );
+        const timeline = ((rows[0]?.timeline as unknown[]) || []) as unknown[];
+        timeline.push(entry);
+        const updated = await tx.query(
+          'UPDATE "Order" SET timeline = $3::jsonb, ' +
+            `"updatedAt" = ${NOW_UTC} ` +
+            'WHERE tenant_id = $1 AND id = $2 RETURNING id',
+          [tenantId, orderId, JSON.stringify(timeline)],
+        );
+        if (updated.length === 0) throw p2025('Order');
       },
       WRITE_OPTIONS,
     );

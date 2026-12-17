@@ -26,6 +26,14 @@ const REGISTERED = {
     description: 'Stores read closure served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  // Packet19a: registered here (disabled) so write-selection
+  // checks resolve; enabling it is covered by
+  // stores.drizzle-writes.spec.ts.
+  'stores.writes': {
+    owner: 'drizzle-migration',
+    description: 'Stores safe write closures served by Drizzle.',
+    expiry: 'Remove with the stores Prisma write path at L3.',
+  },
 };
 const makeFlags = (env: Record<string, string>) =>
   new ClosureFlagsService({

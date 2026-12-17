@@ -275,6 +275,13 @@ function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
 }
 
 const REGISTERED = {
+  // packet19-E: orders.writes proposed for integration;
+  // registered here so the write selector resolves (off).
+  'orders.writes': {
+    owner: 'drizzle-migration',
+    description: 'Orders safe write closures (packet19-E).',
+    expiry: 'Remove with the orders Prisma write path at L3.',
+  },
   'orders.reads': {
     owner: 'drizzle-migration',
     description:
@@ -435,7 +442,7 @@ describe('Flag selection (fail-to-Prisma matrix)', () => {
     expect(prisma.order.findMany).not.toHaveBeenCalled();
   });
 
-  it('write exclusion: rotateViewToken stays Prisma flag-on', async () => {
+  it('write exclusion: rotateViewToken stays Prisma with reads-only flag-on (packet19-E writes off)', async () => {
     const prisma = makePrisma();
     prisma.order.findFirst.mockResolvedValue({
       id: 'order-1',

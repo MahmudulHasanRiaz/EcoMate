@@ -14,6 +14,7 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
+  marketingDrizzleWrite,
 } from './marketing-drizzle.repository';
 
 export interface AttributionInput {
@@ -77,6 +78,15 @@ export class MarketingAttributionService {
   /** Dual-path selection; see marketing-drizzle.repository.ts. */
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet19-B safe writes ('marketing.writes', flag OFF):
+   * setCampaignAliases only. Capture + attribution resolution
+   * stay Prisma pinned (exactly-once session/order rows).
+   */
+  private drizzleWrite() {
+    return marketingDrizzleWrite(this.flags, this.drizzleReads);
   }
 
   /**
@@ -632,6 +642,20 @@ export class MarketingAttributionService {
       }))
       .filter((a) => a.utmValue && a.campaignId);
 
+    const map: Record<string, string> = {};
+    for (const alias of cleaned)
+      map[alias.utmValue.toLowerCase()] = alias.campaignId;
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      // Campaign verify folds into the write tx (packet19-B).
+      return drizzle.repository.setCampaignAliasesWrite(
+        drizzle.tenantId,
+        cleaned,
+        map,
+      );
+    }
+
     for (const alias of cleaned) {
       const exists = await this.prisma.marketingCampaign.findFirst({
         where: { id: alias.campaignId },
@@ -643,10 +667,6 @@ export class MarketingAttributionService {
         );
       }
     }
-
-    const map: Record<string, string> = {};
-    for (const alias of cleaned)
-      map[alias.utmValue.toLowerCase()] = alias.campaignId;
 
     await this.prisma.systemSetting.upsert({
       where: {

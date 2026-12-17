@@ -39,7 +39,12 @@ import { sanitizePermissions } from '../common/permissions/effective-permissions
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { EmployeesDrizzleRepository } from './employees-drizzle.repository';
+import {
+  EmployeesDrizzleRepository,
+  employeesDrizzleWrite,
+  EMPLOYEE_UPDATE_FIELDS,
+  type EmployeeShiftPlan,
+} from './employees-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -249,6 +254,20 @@ export class EmployeesService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet19c): 'employees.writes'
+   * only, safe non-salary-money writes (conditional update
+   * without salary/bank/custom-access legs, remove guard +
+   * delete). Create, salary/bank/custom-access and all
+   * bank-account mutations stay Prisma even with the closure
+   * enabled — see repository header. Registry entry + env
+   * companions land in the packet19 integration packet;
+   * defaults off (fail-to-Prisma) until then.
+   */
+  private drizzleWrite() {
+    return employeesDrizzleWrite(this.drizzleReads, this.flags);
   }
 
   /** Central client or a fail-closed 503 (central mode without the client). */
@@ -1101,101 +1120,134 @@ export class EmployeesService {
       });
     }
 
-    const employee = await this.prisma.$transaction(async (tx) => {
-      // G-15 did not add nested fields to update; strip them defensively so a
-      // client cannot pass them into the scalar employee update.
-      const updateData: any = { ...dto };
-      // Custom access lives on the login row, not the employee row.
-      delete updateData.customAccessAdds;
-      delete updateData.customAccessRemoves;
-      delete updateData.salaryStructure;
-      delete updateData.bankAccount;
-      // Identity link is immutable after creation. PartialType inherits it from
-      // CreateEmployeeDto, so without this an update could silently re-point the
-      // employee at a different login — with no history row.
-      delete updateData.betterAuthUserId;
-      // Nested shift payloads are handled in their own blocks below, never as
-      // scalar columns.
-      delete updateData.shiftRotations;
-      delete updateData.shiftDays;
-      delete updateData.shiftPresetId;
-      // joiningDate is NOT NULL. A client that sends an explicit null (e.g. an
-      // edit dialog with the field blank) used to reach Prisma and throw,
-      // failing the whole save.
-      if (dto.joiningDate) updateData.joiningDate = new Date(dto.joiningDate);
-      else delete updateData.joiningDate;
-      if (dto.exitDate) updateData.exitDate = new Date(dto.exitDate);
-      if (dto.dateOfBirth) updateData.dateOfBirth = new Date(dto.dateOfBirth);
-      if (dto.confirmationDate) {
-        updateData.confirmationDate = new Date(dto.confirmationDate);
-      }
-      if (rehire) {
-        updateData.joiningDate = new Date(dto.joiningDate!);
-        updateData.exitDate = null;
-        updateData.exitReason = null;
-      }
+    // G-15 did not add nested fields to update; strip them defensively so a
+    // client cannot pass them into the scalar employee update.
+    const updateData: any = { ...dto };
+    // Custom access lives on the login row, not the employee row.
+    delete updateData.customAccessAdds;
+    delete updateData.customAccessRemoves;
+    delete updateData.salaryStructure;
+    delete updateData.bankAccount;
+    // Identity link is immutable after creation. PartialType inherits it from
+    // CreateEmployeeDto, so without this an update could silently re-point the
+    // employee at a different login — with no history row.
+    delete updateData.betterAuthUserId;
+    // Nested shift payloads are handled in their own blocks below, never as
+    // scalar columns.
+    delete updateData.shiftRotations;
+    delete updateData.shiftDays;
+    delete updateData.shiftPresetId;
+    // joiningDate is NOT NULL. A client that sends an explicit null (e.g. an
+    // edit dialog with the field blank) used to reach Prisma and throw,
+    // failing the whole save.
+    if (dto.joiningDate) updateData.joiningDate = new Date(dto.joiningDate);
+    else delete updateData.joiningDate;
+    if (dto.exitDate) updateData.exitDate = new Date(dto.exitDate);
+    if (dto.dateOfBirth) updateData.dateOfBirth = new Date(dto.dateOfBirth);
+    if (dto.confirmationDate) {
+      updateData.confirmationDate = new Date(dto.confirmationDate);
+    }
+    if (rehire) {
+      updateData.joiningDate = new Date(dto.joiningDate!);
+      updateData.exitDate = null;
+      updateData.exitReason = null;
+    }
 
-      const employee = await tx.employee.update({
-        where: { id },
-        data: updateData,
-        include: {
-          department: { select: { id: true, name: true, slug: true } },
-          designation: {
-            select: { id: true, name: true, slug: true, level: true },
-          },
-          // Preset permissions + custom access ride along so the HR edit dialog can
-  // render the effective access (preset + adds - removes) without a second
-  // fetch. Custom access is HR-only data; this include serves findOne only.
-  accessPreset: { select: { id: true, name: true, permissions: true } },
-          bankAccounts: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-      });
-
-      // G-19: audit changed personal + employment detail as structured JSON.
-      // Only fields the DTO actually touches can be "changed" — otherwise an
-      // unspecified joiningDate would appear cleared to null.
-      const oldSnap: Record<string, unknown> = {};
-      const newSnap: Record<string, unknown> = {};
-      for (const k of AUDIT_KEYS) {
-        const oldVal = serializeScalar((current as any)[k]);
-        let newVal: string | null;
-        if (k === 'joiningDate' && rehire) {
-          newVal = dto.joiningDate ? dto.joiningDate.slice(0, 10) : null;
-        } else if (k === 'exitDate' && rehire) {
-          newVal = null;
-        } else if ((dto as any)[k] === undefined) {
-          continue;
-        } else {
-          newVal = serializeScalar((dto as any)[k]);
-        }
-        if (oldVal !== newVal) {
-          oldSnap[k] = oldVal;
-          newSnap[k] = newVal;
-        }
+    // G-19: audit changed personal + employment detail as structured JSON.
+    // Only fields the DTO actually touches can be "changed" — otherwise an
+    // unspecified joiningDate would appear cleared to null. Computed
+    // before the tx (pure function of current + dto); row order in
+    // the createMany is unchanged (base, audit, shift).
+    const oldSnap: Record<string, unknown> = {};
+    const newSnap: Record<string, unknown> = {};
+    for (const k of AUDIT_KEYS) {
+      const oldVal = serializeScalar((current as any)[k]);
+      let newVal: string | null;
+      if (k === 'joiningDate' && rehire) {
+        newVal = dto.joiningDate ? dto.joiningDate.slice(0, 10) : null;
+      } else if (k === 'exitDate' && rehire) {
+        newVal = null;
+      } else if ((dto as any)[k] === undefined) {
+        continue;
+      } else {
+        newVal = serializeScalar((dto as any)[k]);
       }
-      if (Object.keys(newSnap).length > 0) {
-        for (const group of AUDIT_FIELD_GROUPS) {
-          const changedKeys = group.keys.filter((k) => k in newSnap);
-          if (changedKeys.length === 0) continue;
-          let newValue = JSON.stringify(pickRecord(newSnap, changedKeys));
-          if (rehire && group.field === 'employmentInformation') {
-            newValue = JSON.stringify({
-              ...pickRecord(newSnap, changedKeys),
-              rehire: true,
-            });
-          }
-          historyRows.push({
-            employeeId: id,
-            field: group.field,
-            oldValue: JSON.stringify(pickRecord(oldSnap, changedKeys)),
-            newValue,
-            effectiveFrom: new Date(),
-            changedById,
+      if (oldVal !== newVal) {
+        oldSnap[k] = oldVal;
+        newSnap[k] = newVal;
+      }
+    }
+    if (Object.keys(newSnap).length > 0) {
+      for (const group of AUDIT_FIELD_GROUPS) {
+        const changedKeys = group.keys.filter((k) => k in newSnap);
+        if (changedKeys.length === 0) continue;
+        let newValue = JSON.stringify(pickRecord(newSnap, changedKeys));
+        if (rehire && group.field === 'employmentInformation') {
+          newValue = JSON.stringify({
+            ...pickRecord(newSnap, changedKeys),
+            rehire: true,
           });
         }
+        historyRows.push({
+          employeeId: id,
+          field: group.field,
+          oldValue: JSON.stringify(pickRecord(oldSnap, changedKeys)),
+          newValue,
+          effectiveFrom: new Date(),
+          changedById,
+        });
       }
+    }
+
+    // Packet19c eligibility: salary / bank / custom-access legs
+    // (and any non-whitelisted scalar) pin the whole update to
+    // Prisma, even with 'employees.writes' enabled.
+    const writeEligible =
+      dto.salary === undefined &&
+      dto.bankAccountNo === undefined &&
+      dto.bankName === undefined &&
+      dto.salaryStructure === undefined &&
+      dto.bankAccount === undefined &&
+      dto.customAccessAdds === undefined &&
+      dto.customAccessRemoves === undefined &&
+      Object.keys(updateData).every((k) => k in EMPLOYEE_UPDATE_FIELDS);
+    const write = writeEligible ? this.drizzleWrite() : null;
+    const shiftPlan: EmployeeShiftPlan | null = dto.shiftPresetId
+      ? {
+          kind: 'preset',
+          shiftPresetId: dto.shiftPresetId,
+          days: Array.isArray(dto.shiftDays) ? dto.shiftDays : [0, 1, 2, 3, 4],
+        }
+      : dto.shiftRotations
+        ? { kind: 'rotations', items: dto.shiftRotations }
+        : null;
+
+    const employee = write
+      ? await write.repository.updateEmployeeWrite(
+          write.tenantId,
+          id,
+          updateData,
+          historyRows,
+          shiftPlan,
+          actorId,
+        )
+      : await this.prisma.$transaction(async (tx) => {
+          const employee = await tx.employee.update({
+            where: { id },
+            data: updateData,
+            include: {
+              department: { select: { id: true, name: true, slug: true } },
+              designation: {
+                select: { id: true, name: true, slug: true, level: true },
+              },
+              accessPreset: {
+                select: { id: true, name: true, permissions: true },
+              },
+              bankAccounts: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+          });
 
       // Update shift rotation if passed in update DTO
       if (dto.shiftPresetId || dto.shiftRotations) {
@@ -1291,12 +1343,12 @@ export class EmployeesService {
         }
       }
 
-      if (historyRows.length > 0) {
-        await tx.employmentHistory.createMany({ data: historyRows });
-      }
+          if (historyRows.length > 0) {
+            await tx.employmentHistory.createMany({ data: historyRows });
+          }
 
-      return employee;
-    });
+          return employee;
+        });
 
     // HR-only custom access (owner Q3): additions widen the preset,
     // removals narrow it. Written to the tenant-local
@@ -1352,6 +1404,7 @@ export class EmployeesService {
   async remove(id: string, actorId?: string) {
     void actorId; // reserved: employee deletion is not audited in G-19
     const emp = await this.findOne(id);
+    const write = this.drizzleWrite();
 
     // The member row is removed (or re-pointed at the restored staff
     // role) BEFORE the tx, fail-closed — the tx then only deletes the
@@ -1360,15 +1413,19 @@ export class EmployeesService {
     // still re-checks for races) so a refused delete never strands a
     // removed membership behind a surviving Employee row.
     {
-      const guardFlags = await Promise.all(
-        DELETE_GUARD_MODELS.map(async (model) => {
-          const count = await (this.prisma as any)[model].count({
-            where: { employeeId: id },
-          });
-          return count > 0;
-        }),
-      );
-      if (guardFlags.some(Boolean)) {
+      const blocked = write
+        ? await write.repository.deleteGuardBlocked(write.tenantId, id)
+        : (
+            await Promise.all(
+              DELETE_GUARD_MODELS.map(async (model) => {
+                const count = await (this.prisma as any)[model].count({
+                  where: { employeeId: id },
+                });
+                return count > 0;
+              }),
+            )
+          ).some(Boolean);
+      if (blocked) {
         throw new ConflictException(
           'Employee has financial/history records — archive instead of deleting.',
         );
@@ -1405,6 +1462,18 @@ export class EmployeesService {
       return flags.some(Boolean);
     };
 
+    if (write) {
+      try {
+        return await write.repository.deleteEmployeeWrite(write.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2003') {
+          throw new ConflictException(
+            'Employee has financial/history records — archive instead of deleting.',
+          );
+        }
+        throw err;
+      }
+    }
     return this.prisma.$transaction(async (tx) => {
       if (await guard(tx)) {
         throw new ConflictException(

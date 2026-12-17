@@ -1,3 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
@@ -138,10 +144,103 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * fully converted in packet13e (9 sites).
  */
 
+/**
+ * Packet19-B writes (proposed closure 'marketing.writes', flag
+ * OFF, registry/env land at integration): SAFE write closures
+ * only, each folded into ONE read-write withTenant tx (Prisma
+ * legs were separate autocommits; folding removes partial
+ * states — e.g. assignment written but audit lost, ad account
+ * deleted but audit lost — documented atomicity tightening):
+ * - MarketingEntitiesService.assignProducts /
+ *   setSingleAssignment / unassignProduct (assignment
+ *   create/update/deleteMany/delete + audit; secret-free
+ *   entity existence check, never the token-bearing
+ *   connection loadEntity joins).
+ * - MarketingConnectionsService.addAdAccount (re-enable
+ *   update / create + audit; entitlement assert callback runs
+ *   inside the tx after the secret-free connection+platform
+ *   load) / updateAdAccount / removeAdAccount (activity
+ *   counts + delete-or-soft-disconnect folded + audit) /
+ *   disconnectAdAccount / updateCampaign (name/isArchived
+ *   only; budget Decimals pass through RETURNING ::text ->
+ *   Prisma.Decimal exact, never written).
+ * - MarketingAttributionService.setCampaignAliases
+ *   (campaign verify + key-pinned SystemSetting upsert +
+ *   list; only 'marketing_campaign_aliases' is touched).
+ * EXCLUDED — stay Prisma pinned: every send/provider call
+ * (entity on/off, campaign pause/resume, discover, sync,
+ * OAuth), every secret/token write (connection
+ * create/update/disconnect/remove, token refresh, OAuth
+ * connect, webhook HMAC + raw payload), every money closure
+ * (funding/payment/consumption/allocation/snapshot/analysis
+ * summaries/insights + campaign/adset budget sync), and
+ * exactly-once capture/attribution resolution (sessionToken
+ * global-unique, OrderAttribution orderId-unique). Sync as a
+ * whole is pinned: token sends + budgets + insight money +
+ * consumption/allocation interleave in one closure and the
+ * worker has no request tenant context to mint from.
+ * Error parity: 23505 -> P2002, 23503 -> P2003, missing-row
+ * update/delete -> P2025 where Prisma surfaced it raw;
+ * service NotFound/BadRequest/Conflict messages preserved.
+ * Deliberate divergence: addAdAccount's Prisma include
+ * returns the full connection row INCLUDING
+ * accessTokenEnc/refreshTokenEnc to the API caller (bug,
+ * pinned-not-fixed on the Prisma path); the Drizzle path
+ * returns the sanitized connection shape (CONNECTION_COLS +
+ * platform, token columns never selected).
+ */
+
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505 -> P2002, 23503 -> P2003; anything else rethrows raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+/** Bind a JS instant as naive-UTC TIMESTAMP(3) (Prisma shape). */
+function nowBind(params: unknown[], now: Date): string {
+  params.push(now.toISOString());
+  return `($${params.length}::timestamptz AT TIME ZONE 'UTC')`;
+}
+
+export type MarketingEntityLevelName = 'campaign' | 'adset' | 'ad';
+
+const ENTITY_TABLE: Record<MarketingEntityLevelName, string> = {
+  campaign: '"MarketingCampaign"',
+  adset: '"MarketingAdSet"',
+  ad: '"MarketingAd"',
+};
+const ENTITY_FK: Record<MarketingEntityLevelName, string> = {
+  campaign: 'campaignId',
+  adset: 'adSetId',
+  ad: 'adId',
+};
+const ENTITY_NOT_FOUND: Record<MarketingEntityLevelName, string> = {
+  campaign: 'Campaign not found',
+  adset: 'Ad set not found',
+  ad: 'Ad not found',
+};
 
 type Tx = Pick<TenantTx, 'query'>;
 
@@ -215,6 +314,34 @@ export function marketingDrizzleRead(
   if (!repository) {
     throw new Error(
       'Closure "marketing.reads" is enabled but DatabaseService ' +
+        'is not wired into MarketingModule; refusing to silently ' +
+        'fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+/**
+ * Dual-path write selection (packet19-B): proposed closure
+ * 'marketing.writes' via DRIZZLE_CLOSURES /
+ * DRIZZLE_CLOSURE_MARKETING_WRITES (+ optional tenant cohort),
+ * gated by DRIZZLE_DATABASE_ENABLED. Registry entry + env
+ * companions land at packet19 integration (not touched here;
+ * the cast below goes away then); defaults off
+ * (fail-to-Prisma) until then. Enabled but unwired throws
+ * rather than silently serving Prisma.
+ */
+export function marketingDrizzleWrite(
+  flags: ClosureFlagsService | undefined,
+  repository: MarketingDrizzleRepository | undefined,
+): { repository: MarketingDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled('marketing.writes' as ClosureKey, tenantId)) {
+    return null;
+  }
+  if (!repository) {
+    throw new Error(
+      'Closure "marketing.writes" is enabled but DatabaseService ' +
         'is not wired into MarketingModule; refusing to silently ' +
         'fall back to Prisma',
     );
@@ -2174,9 +2301,19 @@ export class MarketingDrizzleRepository {
     level: 'campaign' | 'adset' | 'ad',
     id: string,
   ): Promise<Row[]> {
-    const fk =
-      level === 'campaign' ? 'campaignId' : level === 'adset' ? 'adSetId' : 'adId';
-    return this.read(tenantId, async (tx) => {
+    return this.read(tenantId, (tx) =>
+      this.assignmentsWithProductNamesTx(tx, tenantId, level, id),
+    );
+  }
+
+  private async assignmentsWithProductNamesTx(
+    tx: Tx,
+    tenantId: string,
+    level: 'campaign' | 'adset' | 'ad',
+    id: string,
+  ): Promise<Row[]> {
+    const fk = ENTITY_FK[level];
+    {
       const rows = await tx.query(
         `SELECT ${colList('pa', ASSIGNMENT_COLS)} ` +
           'FROM "MarketingProductAssignment" pa ' +
@@ -2196,7 +2333,7 @@ export class MarketingDrizzleRepository {
         productName: byId.get(r.productId as string)?.name ?? null,
         productSlug: byId.get(r.productId as string)?.slug ?? null,
       }));
-    });
+    }
   }
 
   /** suggestProducts attributed-order mix inputs: attribution
@@ -2271,4 +2408,635 @@ export class MarketingDrizzleRepository {
       };
     });
   }
+  // ── Packet19-B: safe writes ('marketing.writes', flag OFF) ──
+
+  private async write<T>(
+    tenantId: string,
+    fn: (tx: Tx) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.database.withTenant(tenantId, fn, WRITE_OPTIONS);
+    } catch (err) {
+      rethrowPgAsPrisma(err);
+    }
+  }
+
+  /** MarketingAuditLog insert leg (metadata default {} parity). */
+  private async auditTx(
+    tx: Tx,
+    tenantId: string,
+    action: string,
+    entityType: string,
+    entityId: string,
+    actorId: string | undefined,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
+    const params: unknown[] = [
+      tenantId,
+      randomUUID(),
+      action,
+      entityType,
+      entityId,
+      actorId ?? null,
+      JSON.stringify(metadata ?? {}),
+    ];
+    const created = nowBind(params, new Date());
+    await tx.query(
+      'INSERT INTO "MarketingAuditLog" ' +
+        '(tenant_id, id, action, "entityType", "entityId", ' +
+        `"actorId", metadata, "createdAt") VALUES ` +
+        `($1, $2, $3, $4, $5, $6, $7::jsonb, ${created})`,
+      params,
+    );
+  }
+
+  /** Secret-free entity existence (loadEntity NotFound parity). */
+  private async assertEntityTx(
+    tx: Tx,
+    tenantId: string,
+    level: MarketingEntityLevelName,
+    id: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT e.id FROM ${ENTITY_TABLE[level]} e ` +
+        'WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1',
+      [tenantId, id],
+    );
+    if (!rows.length) throw new NotFoundException(ENTITY_NOT_FOUND[level]);
+  }
+
+  /** assignProducts legs inside an open tx (shared by setSingle). */
+  private async assignProductsTx(
+    tx: Tx,
+    tenantId: string,
+    level: MarketingEntityLevelName,
+    id: string,
+    unique: string[],
+    userId: string | undefined,
+    source: 'manual' | 'auto',
+    confidence: number | undefined,
+  ): Promise<void> {
+    const fk = ENTITY_FK[level];
+    for (const productId of unique) {
+      const existing = await tx.query(
+        'SELECT pa.id, pa.source FROM "MarketingProductAssignment" pa ' +
+          'WHERE pa.tenant_id = $1 AND pa.level = $2 ' +
+          `AND pa."${fk}" = $3 AND pa."productId" = $4 LIMIT 1`,
+        [tenantId, level, id, productId],
+      );
+      if (existing.length) {
+        // Manual assignment overrides an auto guess's provenance.
+        if (source === 'manual' && existing[0].source !== 'manual') {
+          const params: unknown[] = [
+            tenantId,
+            existing[0].id,
+            userId ?? null,
+          ];
+          const updated = nowBind(params, new Date());
+          const rows = await tx.query(
+            'UPDATE "MarketingProductAssignment" SET source = \'manual\', ' +
+              `confidence = NULL, "createdBy" = $3, "updatedAt" = ${updated} ` +
+              'WHERE tenant_id = $1 AND id = $2 RETURNING id',
+            params,
+          );
+          if (!rows.length)
+            throw codedError(
+              'P2025',
+              'Record to update not found (MarketingProductAssignment)',
+            );
+        }
+        continue;
+      }
+      const params: unknown[] = [
+        tenantId,
+        randomUUID(),
+        level,
+        level === 'campaign' ? id : null,
+        level === 'adset' ? id : null,
+        level === 'ad' ? id : null,
+        productId,
+        source,
+        source === 'auto' && confidence !== undefined
+          ? String(confidence)
+          : null,
+        userId ?? null,
+      ];
+      const created = nowBind(params, new Date());
+      const updated = nowBind(params, new Date());
+      await tx.query(
+        'INSERT INTO "MarketingProductAssignment" ' +
+          '(tenant_id, id, level, "campaignId", "adSetId", "adId", ' +
+          '"productId", source, confidence, "createdBy", ' +
+          `"createdAt", "updatedAt") VALUES ` +
+          `($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, ` +
+          `${created}, ${updated})`,
+        params,
+      );
+    }
+    await this.auditTx(
+      tx,
+      tenantId,
+      'product_assignment.assign',
+      level,
+      id,
+      userId,
+      { productIds: unique, source },
+    );
+  }
+
+  /** assignProducts: entity + products verify, upsert-by-check
+   * per product, audit, list — one tx. Race on the tenant
+   * unique surfaces P2002, as Prisma did. */
+  async assignProductsWrite(
+    tenantId: string,
+    level: MarketingEntityLevelName,
+    id: string,
+    unique: string[],
+    userId: string | undefined,
+    source: 'manual' | 'auto',
+    confidence: number | undefined,
+  ): Promise<Row[]> {
+    return this.write(tenantId, async (tx) => {
+      await this.assertEntityTx(tx, tenantId, level, id);
+      const products = await tx.query(
+        'SELECT p.id FROM "Product" p ' +
+          'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])',
+        [tenantId, unique],
+      );
+      if (products.length !== unique.length) {
+        throw new BadRequestException(
+          'One or more products were not found',
+        );
+      }
+      await this.assignProductsTx(
+        tx, tenantId, level, id, unique, userId, source, confidence,
+      );
+      return this.assignmentsWithProductNamesTx(tx, tenantId, level, id);
+    });
+  }
+
+  /** setSingleAssignment: replace-semantics deleteMany + assign
+   * (or clear audit) + list, one tx. */
+  async setSingleAssignmentWrite(
+    tenantId: string,
+    level: MarketingEntityLevelName,
+    id: string,
+    productId: string | null,
+    userId: string | undefined,
+  ): Promise<Row[]> {
+    return this.write(tenantId, async (tx) => {
+      await this.assertEntityTx(tx, tenantId, level, id);
+      if (productId) {
+        const product = await tx.query(
+          'SELECT p.id FROM "Product" p ' +
+            'WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1',
+          [tenantId, productId],
+        );
+        if (!product.length)
+          throw new BadRequestException('Product not found');
+      }
+      const fk = ENTITY_FK[level];
+      if (productId) {
+        await tx.query(
+          'DELETE FROM "MarketingProductAssignment" ' +
+            'WHERE tenant_id = $1 AND level = $2 ' +
+            `AND "${fk}" = $3 AND "productId" <> $4`,
+          [tenantId, level, id, productId],
+        );
+        await this.assignProductsTx(
+          tx, tenantId, level, id, [productId], userId, 'manual', undefined,
+        );
+      } else {
+        await tx.query(
+          'DELETE FROM "MarketingProductAssignment" ' +
+            'WHERE tenant_id = $1 AND level = $2 ' +
+            `AND "${fk}" = $3`,
+          [tenantId, level, id],
+        );
+        await this.auditTx(
+          tx, tenantId, 'product_assignment.clear', level, id, userId,
+        );
+      }
+      return this.assignmentsWithProductNamesTx(tx, tenantId, level, id);
+    });
+  }
+
+  /** unassignProduct: existence, delete, audit — one tx. */
+  async unassignProductWrite(
+    tenantId: string,
+    level: MarketingEntityLevelName,
+    id: string,
+    productId: string,
+    userId: string | undefined,
+  ): Promise<void> {
+    return this.write(tenantId, async (tx) => {
+      const fk = ENTITY_FK[level];
+      const existing = await tx.query(
+        'SELECT pa.id FROM "MarketingProductAssignment" pa ' +
+          'WHERE pa.tenant_id = $1 AND pa.level = $2 ' +
+          `AND pa."${fk}" = $3 AND pa."productId" = $4 LIMIT 1`,
+        [tenantId, level, id, productId],
+      );
+      if (!existing.length)
+        throw new NotFoundException('Assignment not found');
+      const deleted = await tx.query(
+        'DELETE FROM "MarketingProductAssignment" ' +
+          'WHERE tenant_id = $1 AND id = $2 RETURNING id',
+        [tenantId, existing[0].id],
+      );
+      if (!deleted.length)
+        throw codedError(
+          'P2025',
+          'Record to delete not found (MarketingProductAssignment)',
+        );
+      await this.auditTx(
+        tx,
+        tenantId,
+        'product_assignment.unassign',
+        level,
+        id,
+        userId,
+        { productId },
+      );
+    });
+  }
+
+  /** Sanitized connection + platform for an ad-account row.
+   * Token columns are never selected (see header divergence). */
+  private async connectionWithPlatformTx(
+    tx: Tx,
+    tenantId: string,
+    connectionId: string,
+  ): Promise<Row | null> {
+    const rows = await tx.query(
+      `SELECT ${colList('c', CONNECTION_COLS)} ` +
+        'FROM "MarketingConnection" c ' +
+        'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+      [tenantId, connectionId],
+    );
+    if (!rows.length) return null;
+    const platforms = await this.platformsById(tx, [
+      rows[0].platformId as string,
+    ]);
+    return {
+      ...mapRow(rows[0], CONNECTION_COLS),
+      platform: platforms.get(rows[0].platformId as string) ?? null,
+    };
+  }
+
+  /**
+   * addAdAccount: secret-free connection load -> entitlement
+   * assert (sync callback, in-tx) -> existing-by-provider-id
+   * check -> re-enable update OR create -> audit, one tx.
+   * Conflict message preserved; race on (tenant,
+   * providerAccountId) unique surfaces P2002 as Prisma did.
+   */
+  async addAdAccountWrite(
+    tenantId: string,
+    dto: {
+      connectionId: string;
+      providerAccountId: string;
+      name: string;
+      currency?: string;
+      timezone?: string;
+      status?: string;
+    },
+    userId: string | undefined,
+    assertPlatform: (slug: string | undefined) => void,
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      const connection = await this.connectionWithPlatformTx(
+        tx, tenantId, dto.connectionId,
+      );
+      if (!connection) throw new NotFoundException('Connection not found');
+      assertPlatform(
+        (connection.platform as Row | null)?.slug as string | undefined,
+      );
+      const existing = await tx.query(
+        'SELECT a.id, a."isActive", a.status, a."connectionId", ' +
+          'c.status::text AS "connectionStatus" FROM "AdAccount" a ' +
+          'LEFT JOIN "MarketingConnection" c ' +
+          'ON c.tenant_id = $1 AND c.id = a."connectionId" ' +
+          'WHERE a.tenant_id = $1 AND a."providerAccountId" = $2 LIMIT 1',
+        [tenantId, dto.providerAccountId],
+      );
+      let account: Row;
+      if (existing.length) {
+        const row = existing[0];
+        const isDisconnected =
+          !row.isActive ||
+          row.status === 'DISCONNECTED' ||
+          row.connectionStatus !== 'connected';
+        if (!isDisconnected) {
+          throw new ConflictException(
+            'This ad account is already connected. It already exists in Marketing Attribution — no duplicate was created.',
+          );
+        }
+        const params: unknown[] = [
+          tenantId,
+          row.id,
+          dto.connectionId,
+          dto.name,
+          dto.status ?? 'ACTIVE',
+        ];
+        const updated = nowBind(params, new Date());
+        const rows = await tx.query(
+          'UPDATE "AdAccount" SET "connectionId" = $3, name = $4, ' +
+            `status = $5, "isActive" = true, "updatedAt" = ${updated} ` +
+            'WHERE tenant_id = $1 AND id = $2 ' +
+            `RETURNING ${colList('"AdAccount"', AD_ACCOUNT_COLS)}`,
+          params,
+        );
+        if (!rows.length)
+          throw codedError('P2025', 'Record to update not found (AdAccount)');
+        account = mapRow(rows[0], AD_ACCOUNT_COLS);
+        await this.auditTx(
+          tx, tenantId, 'ad_account.re_enable', 'ad_account',
+          account.id as string, userId,
+          { providerAccountId: dto.providerAccountId },
+        );
+      } else {
+        const params: unknown[] = [
+          tenantId,
+          randomUUID(),
+          dto.connectionId,
+          dto.providerAccountId,
+          dto.name,
+          dto.currency ?? 'USD',
+          dto.timezone ?? null,
+          dto.status ?? 'ACTIVE',
+        ];
+        const created = nowBind(params, new Date());
+        const updated = nowBind(params, new Date());
+        const rows = await tx.query(
+          'INSERT INTO "AdAccount" (tenant_id, id, "connectionId", ' +
+            '"providerAccountId", name, currency, timezone, status, ' +
+            `"createdAt", "updatedAt") VALUES ` +
+            `($1, $2, $3, $4, $5, $6, $7, $8, ${created}, ${updated}) ` +
+            `RETURNING ${colList('"AdAccount"', AD_ACCOUNT_COLS)}`,
+          params,
+        );
+        account = mapRow(rows[0], AD_ACCOUNT_COLS);
+        await this.auditTx(
+          tx, tenantId, 'ad_account.add', 'ad_account',
+          account.id as string, userId,
+          { providerAccountId: dto.providerAccountId },
+        );
+      }
+      return { ...account, connection };
+    });
+  }
+
+  /** updateAdAccount: name/status/isActive whitelist only. */
+  async updateAdAccountWrite(
+    tenantId: string,
+    id: string,
+    dto: { name?: string; status?: string; isActive?: boolean },
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      const existing = await tx.query(
+        'SELECT a.id FROM "AdAccount" a ' +
+          'WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1',
+        [tenantId, id],
+      );
+      if (!existing.length)
+        throw new NotFoundException('Ad account not found');
+      const params: unknown[] = [tenantId, id];
+      const sets: string[] = [];
+      if (dto.name !== undefined) {
+        params.push(dto.name);
+        sets.push(`name = $${params.length}`);
+      }
+      if (dto.status !== undefined) {
+        params.push(dto.status);
+        sets.push(`status = $${params.length}`);
+      }
+      if (dto.isActive !== undefined) {
+        params.push(dto.isActive);
+        sets.push(`"isActive" = $${params.length}`);
+      }
+      sets.push(`"updatedAt" = ${nowBind(params, new Date())}`);
+      const rows = await tx.query(
+        `UPDATE "AdAccount" SET ${sets.join(', ')} ` +
+          'WHERE tenant_id = $1 AND id = $2 ' +
+          `RETURNING ${colList('"AdAccount"', AD_ACCOUNT_COLS)}`,
+        params,
+      );
+      if (!rows.length)
+        throw codedError('P2025', 'Record to update not found (AdAccount)');
+      return mapRow(rows[0], AD_ACCOUNT_COLS);
+    });
+  }
+
+  /** disconnectAdAccount leg inside an open tx. */
+  private async disconnectAdAccountTx(
+    tx: Tx,
+    tenantId: string,
+    id: string,
+    userId: string | undefined,
+  ): Promise<Row> {
+    const params: unknown[] = [tenantId, id];
+    const updated = nowBind(params, new Date());
+    const rows = await tx.query(
+      'UPDATE "AdAccount" SET "isActive" = false, ' +
+        `status = 'DISCONNECTED', "updatedAt" = ${updated} ` +
+        'WHERE tenant_id = $1 AND id = $2 ' +
+        `RETURNING ${colList('"AdAccount"', AD_ACCOUNT_COLS)}`,
+      params,
+    );
+    if (!rows.length)
+      throw codedError('P2025', 'Record to update not found (AdAccount)');
+    await this.auditTx(
+      tx, tenantId, 'ad_account.soft_disconnect', 'ad_account', id, userId,
+    );
+    return mapRow(rows[0], AD_ACCOUNT_COLS);
+  }
+
+  /** disconnectAdAccount: existence, soft-disconnect, audit. */
+  async disconnectAdAccountWrite(
+    tenantId: string,
+    id: string,
+    userId: string | undefined,
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      const existing = await tx.query(
+        'SELECT a.id FROM "AdAccount" a ' +
+          'WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1',
+        [tenantId, id],
+      );
+      if (!existing.length)
+        throw new NotFoundException('Ad account not found');
+      return this.disconnectAdAccountTx(tx, tenantId, id, userId);
+    });
+  }
+
+  /**
+   * removeAdAccount: activity counts (campaigns / funding /
+   * payments / insights / assignments, tenant-scoped on every
+   * join) -> soft-disconnect when history exists, else delete
+   * + audit — folded into one tx (Prisma delegated to
+   * disconnectAdAccount as separate autocommits). A syncStatus
+   * FK still blocks delete with P2003, as on Prisma.
+   */
+  async removeAdAccountWrite(
+    tenantId: string,
+    id: string,
+    userId: string | undefined,
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      const counts = await tx.query(
+        'SELECT a.id, ' +
+          '(SELECT count(*)::int FROM "MarketingCampaign" x ' +
+          'WHERE x.tenant_id = $1 AND x."adAccountId" = a.id) AS campaigns, ' +
+          '(SELECT count(*)::int FROM "MarketingFundingEntry" x ' +
+          'WHERE x.tenant_id = $1 AND x."adAccountId" = a.id) AS funding, ' +
+          '(SELECT count(*)::int FROM "MarketingPayment" x ' +
+          'WHERE x.tenant_id = $1 AND x."adAccountId" = a.id) AS payments, ' +
+          '(SELECT count(*)::int FROM "MarketingCampaignInsight" x ' +
+          'JOIN "MarketingCampaign" c ON c.tenant_id = $1 AND c.id = x."campaignId" ' +
+          'WHERE x.tenant_id = $1 AND c."adAccountId" = a.id) AS insights, ' +
+          '(SELECT count(*)::int FROM "MarketingProductAssignment" x ' +
+          'WHERE x.tenant_id = $1 AND (' +
+          'EXISTS (SELECT 1 FROM "MarketingCampaign" c ' +
+          'WHERE c.tenant_id = $1 AND c.id = x."campaignId" ' +
+          'AND c."adAccountId" = a.id) OR ' +
+          'EXISTS (SELECT 1 FROM "MarketingAdSet" s ' +
+          'JOIN "MarketingCampaign" c ON c.tenant_id = $1 AND c.id = s."campaignId" ' +
+          'WHERE s.tenant_id = $1 AND s.id = x."adSetId" ' +
+          'AND c."adAccountId" = a.id) OR ' +
+          'EXISTS (SELECT 1 FROM "MarketingAd" d ' +
+          'JOIN "MarketingAdSet" s ON s.tenant_id = $1 AND s.id = d."adSetId" ' +
+          'JOIN "MarketingCampaign" c ON c.tenant_id = $1 AND c.id = s."campaignId" ' +
+          'WHERE d.tenant_id = $1 AND d.id = x."adId" ' +
+          'AND c."adAccountId" = a.id))) AS assignments ' +
+          'FROM "AdAccount" a WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1',
+        [tenantId, id],
+      );
+      if (!counts.length)
+        throw new NotFoundException('Ad account not found');
+      const c = counts[0];
+      const hasActivity =
+        (c.campaigns as number) > 0 ||
+        (c.funding as number) > 0 ||
+        (c.payments as number) > 0 ||
+        (c.insights as number) > 0 ||
+        (c.assignments as number) > 0;
+      if (hasActivity) {
+        const adAccount = await this.disconnectAdAccountTx(
+          tx, tenantId, id, userId,
+        );
+        return { success: true, deleted: false, disconnected: true, adAccount };
+      }
+      const deleted = await tx.query(
+        'DELETE FROM "AdAccount" WHERE tenant_id = $1 AND id = $2 ' +
+          'RETURNING id',
+        [tenantId, id],
+      );
+      if (!deleted.length)
+        throw codedError('P2025', 'Record to delete not found (AdAccount)');
+      await this.auditTx(
+        tx, tenantId, 'ad_account.delete', 'ad_account', id, userId,
+      );
+      return { success: true, deleted: true, disconnected: false };
+    });
+  }
+
+  /** updateCampaign: name/isArchived only; budgets never written. */
+  async updateCampaignWrite(
+    tenantId: string,
+    id: string,
+    dto: { name?: string; isArchived?: boolean },
+  ): Promise<Row> {
+    return this.write(tenantId, async (tx) => {
+      const existing = await tx.query(
+        'SELECT c.id FROM "MarketingCampaign" c ' +
+          'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+        [tenantId, id],
+      );
+      if (!existing.length)
+        throw new NotFoundException('Campaign not found');
+      const params: unknown[] = [tenantId, id];
+      const sets: string[] = [];
+      if (dto.name !== undefined) {
+        params.push(dto.name);
+        sets.push(`name = $${params.length}`);
+      }
+      if (dto.isArchived !== undefined) {
+        params.push(dto.isArchived);
+        sets.push(`"isArchived" = $${params.length}`);
+      }
+      sets.push(`"updatedAt" = ${nowBind(params, new Date())}`);
+      const rows = await tx.query(
+        `UPDATE "MarketingCampaign" SET ${sets.join(', ')} ` +
+          'WHERE tenant_id = $1 AND id = $2 ' +
+          `RETURNING ${colList('"MarketingCampaign"', CAMPAIGN_COLS)}`,
+        params,
+      );
+      if (!rows.length)
+        throw codedError(
+          'P2025',
+          'Record to update not found (MarketingCampaign)',
+        );
+      return mapRow(rows[0], CAMPAIGN_COLS);
+    });
+  }
+
+  /**
+   * setCampaignAliases: verify every campaign, upsert ONLY the
+   * 'marketing_campaign_aliases' SystemSetting row, return the
+   * list shape — one tx.
+   */
+  async setCampaignAliasesWrite(
+    tenantId: string,
+    cleaned: Array<{ utmValue: string; campaignId: string }>,
+    map: Record<string, string>,
+  ): Promise<
+    Array<{ utmValue: string; campaignId: string; campaignName: string | null }>
+  > {
+    return this.write(tenantId, async (tx) => {
+      for (const alias of cleaned) {
+        const exists = await tx.query(
+          'SELECT c.id FROM "MarketingCampaign" c ' +
+            'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+          [tenantId, alias.campaignId],
+        );
+        if (!exists.length) {
+          throw new BadRequestException(
+            `Unknown campaign for alias "${alias.utmValue}"`,
+          );
+        }
+      }
+      const params: unknown[] = [
+        tenantId,
+        'marketing_campaign_aliases',
+        JSON.stringify(map),
+      ];
+      const updated = nowBind(params, new Date());
+      await tx.query(
+        'INSERT INTO "SystemSetting" (tenant_id, key, value, "updatedAt") ' +
+          `VALUES ($1, $2, $3, ${updated}) ` +
+          'ON CONFLICT (tenant_id, key) DO UPDATE SET value = $3, ' +
+          `"updatedAt" = ${updated}`,
+        params,
+      );
+      const ids = [...new Set(Object.values(map))];
+      const nameById = new Map<string, string>();
+      if (ids.length) {
+        const rows = await tx.query(
+          'SELECT c.id, c.name FROM "MarketingCampaign" c ' +
+            'WHERE c.tenant_id = $1 AND c.id = ANY($2::text[])',
+          [tenantId, ids],
+        );
+        for (const r of rows) nameById.set(r.id as string, r.name as string);
+      }
+      return Object.entries(map)
+        .map(([utmValue, campaignId]) => ({
+          utmValue,
+          campaignId,
+          campaignName: nameById.get(campaignId) ?? null,
+        }))
+        .sort((a, b) => a.utmValue.localeCompare(b.utmValue));
+    });
+  }
+
 }

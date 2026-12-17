@@ -22,13 +22,20 @@
  * an error. The direct write mirrors its compact-state shape (one row
  * per store, occurrences incremented) with status RESOLVED from birth.
  */
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StoresService, WEBHOOK_HEALED_CODE } from '../stores.service';
 import { resolveWebhookCallbackBase } from './webhook-callback-base';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from '../stores-writes-drizzle.repository';
 
 export const WEBHOOK_HEALTH_TICK = 'webhook-health-tick';
 /** Hourly at :15 — offset from the :00 reconcile tick to spread load. */
@@ -50,7 +57,20 @@ export class WebhookHealthScheduler implements OnModuleInit {
     @InjectQueue('store-maintenance') private readonly maintenanceQ: Queue,
     private readonly prisma: PrismaService,
     private readonly stores: StoresService,
-  ) {}
+    // Packet19a ('stores.writes', flag OFF): healed-issue row
+    // only; sweep reads/probes keep their existing paths.
+    // Trailing @Optional so manual spec constructions work.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
 
   async onModuleInit() {
     // Worker split (WORKER_MODE): scheduler registration is scheduler work
@@ -168,6 +188,13 @@ export class WebhookHealthScheduler implements OnModuleInit {
     const message =
       `Webhook health check healed this store (recreated: ${recreated.join(', ') || 'none'}; hooks deleted: ${deleted}).`;
     try {
+      const drizzle = storesDrizzleWrite(this.flags, this.drizzleWrites);
+      if (drizzle) {
+        await drizzle.repository.recordHealedIssue(
+          drizzle.tenantId, storeId, WEBHOOK_HEALED_CODE, message,
+        );
+        return;
+      }
       const existing = await this.prisma.storeSyncIssue.findUnique({
         where: {
           storeId_code_objectKey: {

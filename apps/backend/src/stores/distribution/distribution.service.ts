@@ -26,6 +26,10 @@ import {
   StoresDrizzleRepository,
   storesDrizzleRead,
 } from '../stores-drizzle.repository';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from '../stores-writes-drizzle.repository';
 import { StoreAvailabilityService } from './store-availability.service';
 
 export const BULK_BG_THRESHOLD = 50;
@@ -96,12 +100,22 @@ export class DistributionService {
     this.drizzleReads = database
       ? new StoresDrizzleRepository(database)
       : undefined;
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
 
   private drizzleRead() {
     return storesDrizzleRead(this.flags, this.drizzleReads);
+  }
+
+  /** Packet19a ('stores.writes', flag OFF): availability
+   * override/rule flag writes only — never stock/money. */
+  private drizzleWrite() {
+    return storesDrizzleWrite(this.flags, this.drizzleWrites);
   }
 
   // ── Resolved view ────────────────────────────────────────────────
@@ -185,6 +199,17 @@ export class DistributionService {
    * already-exists. Missing product/store → 404, NATIVE store → 400.
    */
   async ensureAssignment(productId: string, storeId: string): Promise<{ created: boolean }> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.ensureAssignment(
+          drizzle.tenantId, productId, storeId,
+        );
+      } catch (err) {
+        if ((err as any)?.code === 'P2002') return { created: false };
+        throw err;
+      }
+    }
     await this.requireExternalStore(storeId);
     await this.requireProduct(productId);
     const existing = await this.prisma.productStoreAssignment.findUnique({
@@ -271,6 +296,18 @@ export class DistributionService {
   }
 
   async setOverride(productId: string, storeId: string, available: boolean | null) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      if (available === null) {
+        await drizzle.repository.clearAssignment(
+          drizzle.tenantId, productId, storeId,
+        );
+        return { cleared: true, productId, storeId };
+      }
+      return drizzle.repository.upsertAssignment(
+        drizzle.tenantId, productId, storeId, available, { guard: true },
+      );
+    }
     const store = await this.requireExternalStore(storeId);
     await this.requireProduct(productId);
     if (available === null) {
@@ -321,13 +358,22 @@ export class DistributionService {
       return { enqueued: true, jobId, updated: 0, total: external.length, excludedNativeCount };
     }
 
+    const drizzle = this.drizzleWrite();
     let updated = 0;
     for (const store of external) {
-      await this.prisma.productStoreAssignment.upsert({
-        where: { storeId_productId: { storeId: store.id, productId } },
-        create: { storeId: store.id, productId, source: 'MANUAL', available },
-        update: { source: 'MANUAL', available },
-      });
+      // Per-row tx on the Drizzle path: bulk partial-progress
+      // semantics preserved exactly (no all-or-nothing change).
+      if (drizzle) {
+        await drizzle.repository.upsertAssignment(
+          drizzle.tenantId, productId, store.id, available,
+        );
+      } else {
+        await this.prisma.productStoreAssignment.upsert({
+          where: { storeId_productId: { storeId: store.id, productId } },
+          create: { storeId: store.id, productId, source: 'MANUAL', available },
+          update: { source: 'MANUAL', available },
+        });
+      }
       updated += 1;
     }
     return { enqueued: false, updated, total: external.length, excludedNativeCount };
@@ -356,13 +402,20 @@ export class DistributionService {
     if (!job) return;
     try {
       const stores = await this.prisma.store.findMany({});
+      const drizzle = this.drizzleWrite();
       for (const store of stores.filter((s) => s.kind !== 'NATIVE')) {
         try {
-          await this.prisma.productStoreAssignment.upsert({
-            where: { storeId_productId: { storeId: store.id, productId } },
-            create: { storeId: store.id, productId, source: 'MANUAL', available },
-            update: { source: 'MANUAL', available },
-          });
+          if (drizzle) {
+            await drizzle.repository.upsertAssignment(
+              drizzle.tenantId, productId, store.id, available,
+            );
+          } else {
+            await this.prisma.productStoreAssignment.upsert({
+              where: { storeId_productId: { storeId: store.id, productId } },
+              create: { storeId: store.id, productId, source: 'MANUAL', available },
+              update: { source: 'MANUAL', available },
+            });
+          }
           job.done += 1;
         } catch (err) {
           job.failed += 1;
@@ -424,6 +477,12 @@ export class DistributionService {
     categoryId: string,
     input: { available: boolean; inheritFromParent?: boolean },
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.upsertAvailabilityRule(
+        drizzle.tenantId, storeId, categoryId, input,
+      );
+    }
     await this.requireExternalStore(storeId);
     const category = await this.prisma.category.findUnique({ where: { id: categoryId } });
     if (!category) throw new NotFoundException('Category not found');

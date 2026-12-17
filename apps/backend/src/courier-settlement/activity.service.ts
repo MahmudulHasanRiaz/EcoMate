@@ -6,7 +6,10 @@ import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+import {
+  courierSettlementDrizzleRead,
+  courierSettlementDrizzleWrite,
+} from './courier-settlement-drizzle.repository';
 
 import type { CourierSettlementActivityAction } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,6 +32,12 @@ export class CourierSettlementActivityService {
 
   /** Record an activity; a repeat with the same dedupeKey is a no-op. */
   async record(input: ActivityInput) {
+    // Packet19-D 'courier-settlement.writes' (flag OFF): standalone
+    // append, never inside a Prisma tx at any call site.
+    const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.recordActivity(drizzle.tenantId, input);
+    }
     try {
       return await this.prisma.courierSettlementActivity.create({
         data: {

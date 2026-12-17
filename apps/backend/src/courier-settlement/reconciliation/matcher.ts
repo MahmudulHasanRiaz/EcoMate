@@ -26,7 +26,7 @@ export interface OrderRef {
 }
 export interface DispatchRef {
   id: string;
-  orderId: string;
+  orderId: string | null;
   /** Booking courier account (Dispatch.credentialSetId); null/absent = legacy. */
   credentialSetId?: string | null;
 }
@@ -81,7 +81,7 @@ export function matchRow(
       const dispatch = indexes.dispatchByConsignment.get(key);
       if (dispatch) {
         return {
-          orderId: dispatch.orderId,
+          orderId: dispatch.orderId ?? undefined,
           dispatchId: dispatch.id,
           credentialSetId: dispatch.credentialSetId ?? null,
           matchMethod: 'BY_CONSIGNMENT',
@@ -123,7 +123,7 @@ export function matchRow(
       const dispatch = indexes.dispatchByTracking.get(key);
       if (dispatch) {
         return {
-          orderId: dispatch.orderId,
+          orderId: dispatch.orderId ?? undefined,
           dispatchId: dispatch.id,
           credentialSetId: dispatch.credentialSetId ?? null,
           matchMethod: 'BY_TRACKING',
