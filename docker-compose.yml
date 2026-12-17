@@ -1187,6 +1187,14 @@ services:
       # exact Unified Inbox OAuth callback / webhook URLs.
       PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-}
       PLATFORM_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/ecomate_platform
+      # Platform Prisma -> Drizzle (P1, flag OFF default = Prisma path).
+      PLATFORM_DRIZZLE_DATABASE_ENABLED: ${PLATFORM_DRIZZLE_DATABASE_ENABLED:-false}
+      PLATFORM_DRIZZLE_CLOSURES: ${PLATFORM_DRIZZLE_CLOSURES:-}
+      PLATFORM_DRIZZLE_CLOSURE_LEADS_READS: ${PLATFORM_DRIZZLE_CLOSURE_LEADS_READS:-}
+      PLATFORM_DRIZZLE_POOL_MAX: ${PLATFORM_DRIZZLE_POOL_MAX:-5}
+      PLATFORM_DB_POOL_MAX: ${PLATFORM_DB_POOL_MAX:-10}
+      # Reserved for role split after leads writes soak (D6); empty = existing URL.
+      PLATFORM_APP_DATABASE_URL: ${PLATFORM_APP_DATABASE_URL:-}
       PLATFORM_JWT_SECRET: ${PLATFORM_JWT_SECRET}
       PLATFORM_JWT_REFRESH_SECRET: ${PLATFORM_JWT_REFRESH_SECRET}
       # Real defaults (not empty): the auth service reads these with ??

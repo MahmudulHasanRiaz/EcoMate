@@ -1,0 +1,265 @@
+import {
+  InvalidPlatformContextError,
+  PlatformPurposeMismatchError,
+} from './database.errors';
+import {
+  PLATFORM_PURPOSES,
+  PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
+  PLATFORM_PURPOSE_ROLES,
+  PLATFORM_ROLES,
+  type OperationClass,
+  type PlatformContext,
+  type PlatformIdentity,
+  type PlatformPurpose,
+  type PlatformRole,
+} from './database.types';
+
+/**
+ * Context minters (PLATFORM-INFRA-DESIGN §2/§3). The ONLY way to obtain
+ * a PlatformContext: from guard-authenticated operator identity, the
+ * public-capture controller path, or a job's re-validated payload.
+ * Never from request body/query/header.
+ *
+ * Every minted instance is registered in a module-private WeakSet and
+ * frozen; PlatformDatabaseService rejects anything not registered, so
+ * a fabricated `{ operatorId }` object literal fails before checkout
+ * even if it is cast past the brand.
+ */
+
+const minted = new WeakSet<PlatformContext>();
+
+// Operator ids are PlatformUser UUIDs; anything else is rejected
+// before checkout. Existence is FK-proven by the audit row on writes.
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
+export interface MintOperatorContextInput {
+  /** Guard-authenticated PlatformUser.id (request.platformUser). */
+  operatorId: string;
+  role: PlatformRole;
+  purpose: PlatformPurpose;
+  operationClass?: OperationClass;
+  tenantIds?: readonly string[];
+  ip?: string;
+  userAgent?: string;
+}
+
+export interface MintPublicCaptureContextInput {
+  ip?: string;
+  userAgent?: string;
+}
+
+export interface MintSystemContextInput {
+  /** Job/webhook name, e.g. 'retention-sweep'. Recorded, never empty. */
+  job: string;
+  purpose: PlatformPurpose;
+  operationClass?: OperationClass;
+  tenantIds?: readonly string[];
+}
+
+function mint(
+  identity: PlatformIdentity,
+  purpose: PlatformPurpose,
+  operationClass: OperationClass,
+  extra: { tenantIds?: readonly string[]; ip?: string; userAgent?: string },
+): PlatformContext {
+  const ctx: PlatformContext = Object.freeze({
+    __brand: 'PlatformContext' as const,
+    identity: Object.freeze(identity),
+    purpose,
+    operationClass,
+    tenantIds: extra.tenantIds
+      ? Object.freeze([...extra.tenantIds])
+      : undefined,
+    ip: extra.ip,
+    userAgent: extra.userAgent,
+  });
+  assertValidPlatformContext(ctx);
+  minted.add(ctx);
+  return ctx;
+}
+
+/**
+ * Operator context. Validates UUID shape, role membership, and the
+ * purpose->roles table: a role/purpose mismatch (e.g. SUPPORT +
+ * leads.export, any operator + leads.public-capture) throws
+ * PlatformPurposeMismatchError at mint time, before any checkout.
+ */
+export function mintOperatorContext(
+  input: MintOperatorContextInput,
+): PlatformContext {
+  if (!input || typeof input.operatorId !== 'string') {
+    throw new InvalidPlatformContextError(
+      'mintOperatorContext requires an operatorId from authenticated identity',
+    );
+  }
+  return mint(
+    { kind: 'operator', operatorId: input.operatorId, role: input.role },
+    input.purpose,
+    input.operationClass ??
+      PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS[input.purpose],
+    input,
+  );
+}
+
+/**
+ * Public-capture context (design §3): purpose is fixed to
+ * `leads.public-capture`, operationClass 'write', no operatorId.
+ * Only the public controller path may call this; the repository
+ * surface it reaches is insert-one-lead only. Abuse controls (rate
+ * limit, Turnstile) stay outside the tx, unchanged.
+ */
+export function mintPublicCaptureContext(
+  input: MintPublicCaptureContextInput = {},
+): PlatformContext {
+  return mint(
+    { kind: 'public-capture', source: 'public-leads' },
+    'leads.public-capture',
+    'write',
+    input,
+  );
+}
+
+/**
+ * System context for jobs/webhooks with a re-validated payload.
+ * Cannot mint `leads.public-capture` (that identity class is
+ * public-controller-only) — each future pre-auth surface gets its own
+ * purpose, never a generic public/system write.
+ */
+export function mintSystemContext(
+  input: MintSystemContextInput,
+): PlatformContext {
+  if (!input || typeof input.job !== 'string' || !input.job.trim()) {
+    throw new InvalidPlatformContextError(
+      'mintSystemContext requires a non-empty job name',
+    );
+  }
+  return mint(
+    { kind: 'system', job: input.job },
+    input.purpose,
+    input.operationClass ??
+      PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS[input.purpose],
+    input,
+  );
+}
+
+/** True only for instances produced by the minters above. */
+export function isMintedPlatformContext(
+  ctx: unknown,
+): ctx is PlatformContext {
+  return (
+    typeof ctx === 'object' &&
+    ctx !== null &&
+    minted.has(ctx as PlatformContext)
+  );
+}
+
+/**
+ * Full context validation, run at mint time and again by the service
+ * before checkout (defence in depth). Throws typed errors only.
+ */
+export function assertValidPlatformContext(
+  ctx: PlatformContext,
+): asserts ctx is PlatformContext {
+  if (!ctx || typeof ctx !== 'object') {
+    throw new InvalidPlatformContextError(
+      'withPlatform requires a minted PlatformContext (see context.ts)',
+    );
+  }
+  if (!PLATFORM_PURPOSES.includes(ctx.purpose)) {
+    throw new InvalidPlatformContextError(
+      `Unknown platform purpose ${JSON.stringify(ctx.purpose)}; ` +
+        'purposes are an allowlisted enum (PLATFORM_PURPOSES)',
+    );
+  }
+  assertOperationClass(ctx.purpose, ctx.operationClass);
+  for (const tenantId of ctx.tenantIds ?? []) {
+    if (!UUID_RE.test(tenantId) || tenantId.toLowerCase() === NIL_UUID) {
+      throw new InvalidPlatformContextError(
+        `tenantIds must be valid UUIDs, got ${JSON.stringify(tenantId)}`,
+      );
+    }
+  }
+
+  const identity = ctx.identity;
+  if (!identity || typeof identity !== 'object') {
+    throw new InvalidPlatformContextError('PlatformContext has no identity');
+  }
+  switch (identity.kind) {
+    case 'operator': {
+      if (
+        typeof identity.operatorId !== 'string' ||
+        !UUID_RE.test(identity.operatorId) ||
+        identity.operatorId.toLowerCase() === NIL_UUID
+      ) {
+        throw new InvalidPlatformContextError(
+          'operatorId must be a valid PlatformUser UUID, got ' +
+            JSON.stringify(identity.operatorId),
+        );
+      }
+      if (!PLATFORM_ROLES.includes(identity.role)) {
+        throw new InvalidPlatformContextError(
+          `Unknown platform role ${JSON.stringify(identity.role)}`,
+        );
+      }
+      const allowed = PLATFORM_PURPOSE_ROLES[ctx.purpose];
+      if (!allowed.includes(identity.role)) {
+        throw new PlatformPurposeMismatchError(
+          `Role ${identity.role} may not mint purpose "${ctx.purpose}" ` +
+            `(allowed: ${allowed.length ? allowed.join(', ') : 'no operator roles'})`,
+        );
+      }
+      return;
+    }
+    case 'public-capture': {
+      if (ctx.purpose !== 'leads.public-capture') {
+        throw new PlatformPurposeMismatchError(
+          `public-capture identity may only mint "leads.public-capture", ` +
+            `got "${ctx.purpose}"`,
+        );
+      }
+      return;
+    }
+    case 'system': {
+      if (typeof identity.job !== 'string' || !identity.job.trim()) {
+        throw new InvalidPlatformContextError(
+          'system identity requires a non-empty job name',
+        );
+      }
+      if (ctx.purpose === 'leads.public-capture') {
+        throw new PlatformPurposeMismatchError(
+          'system identity may not mint "leads.public-capture"; that ' +
+            'purpose is public-controller-only (mintPublicCaptureContext)',
+        );
+      }
+      return;
+    }
+    default:
+      throw new InvalidPlatformContextError(
+        `Unknown platform identity kind ${JSON.stringify(
+          (identity as { kind?: unknown }).kind,
+        )}`,
+      );
+  }
+}
+
+function assertOperationClass(
+  purpose: PlatformPurpose,
+  operationClass: OperationClass,
+): void {
+  const allowed: Record<PlatformPurpose, readonly OperationClass[]> = {
+    'leads.read': ['read'],
+    'leads.write': ['write', 'money'],
+    // 'read' = plain read-only export rows; 'write' = audited export
+    // (AuditLog row in the same read-write tx, design §4).
+    'leads.export': ['read', 'write'],
+    'leads.public-capture': ['write'],
+  };
+  if (!allowed[purpose].includes(operationClass)) {
+    throw new PlatformPurposeMismatchError(
+      `Purpose "${purpose}" does not allow operationClass ` +
+        `"${operationClass}" (allowed: ${allowed[purpose].join(', ')})`,
+    );
+  }
+}

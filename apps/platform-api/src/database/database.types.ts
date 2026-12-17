@@ -1,0 +1,167 @@
+import type { SQL } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+
+/**
+ * Context types for the platform Drizzle facade (PLATFORM-INFRA-DESIGN
+ * §2/§3, decisions D2/D8).
+ *
+ * There is exactly one entry point — `withPlatform(ctx, fn)` — and no
+ * bare `db`/pool handle in application code. Contexts are branded and
+ * minted only by context.ts from validated identity; the tx handle is
+ * a branded facade hiding `$client`/pool that throws StaleTxError once
+ * its transaction ends.
+ *
+ * No tenant dimension: the platform DB has no tenant_id/RLS today, so
+ * the tx-local GUCs the facade sets are defence-in-depth + future
+ * policy hooks, NOT isolation proof (design §1). Until the §7 role
+ * split lands, converted code runs on the existing runtime URL
+ * (superuser posture today) — explicit predicates, purpose/role checks
+ * and golden negatives are the mitigation, stated plainly.
+ */
+
+/**
+ * Allowlisted purposes (D8: enum, never free text). Adding a purpose
+ * is a reviewed change in the closure packet that needs it.
+ * Naming: `<module>.<action-class>`; export is separate because bulk
+ * PII must be distinguishable in audit from ordinary reads.
+ */
+export const PLATFORM_PURPOSES = [
+  'leads.read',
+  'leads.write',
+  'leads.export',
+  'leads.public-capture',
+] as const;
+
+export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
+
+/** PlatformUserRole enum values (prisma/schema.prisma). */
+export const PLATFORM_ROLES = [
+  'SUPERADMIN',
+  'BILLING',
+  'SUPPORT',
+  'READONLY',
+] as const;
+
+export type PlatformRole = (typeof PLATFORM_ROLES)[number];
+
+/**
+ * Purpose -> operator roles allowed to mint it (design §2). The guard
+ * (ConsoleAuthModeGuard/RolesGuard) stays the primary gate; this table
+ * is defence-in-depth that catches a service called from the wrong
+ * controller. `leads.public-capture` has NO operator roles: it is
+ * minted only by mintPublicCaptureContext (design §3).
+ */
+export const PLATFORM_PURPOSE_ROLES: Readonly<
+  Record<PlatformPurpose, readonly PlatformRole[]>
+> = {
+  'leads.read': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  'leads.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  'leads.export': ['SUPERADMIN', 'BILLING'],
+  'leads.public-capture': [],
+};
+
+export type OperationClass = 'read' | 'write' | 'money';
+
+/** Default operationClass per purpose; minters may narrow/override
+ *  within the combinations context.ts validates. `leads.export`
+ *  defaults to 'read'; the audited export path overrides to 'write'
+ *  so the AuditLog row lands in the same read-write tx (design §4). */
+export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
+  Record<PlatformPurpose, OperationClass>
+> = {
+  'leads.read': 'read',
+  'leads.write': 'write',
+  'leads.export': 'read',
+  'leads.public-capture': 'write',
+};
+
+export type PlatformIdentity =
+  | { kind: 'operator'; operatorId: string; role: PlatformRole }
+  /** Pre-auth public lead capture (design §3). No operatorId — never
+   *  mint a fake/system operator user for it. */
+  | { kind: 'public-capture'; source: 'public-leads' }
+  /** Jobs/webhooks, re-validated payload (later packets). */
+  | { kind: 'system'; job: string };
+
+/**
+ * Branded, minted-only context. Application code cannot fabricate one:
+ * context.ts registers every minted instance and the service rejects
+ * unregistered objects before checkout. Identity never comes from
+ * request body/query/header.
+ */
+export interface PlatformContext {
+  readonly __brand: 'PlatformContext';
+  readonly identity: PlatformIdentity;
+  readonly purpose: PlatformPurpose;
+  readonly operationClass: OperationClass;
+  /** Tenants touched, when known up front; recorded in audit. */
+  readonly tenantIds?: readonly string[];
+  readonly ip?: string;
+  readonly userAgent?: string;
+}
+
+/**
+ * One AuditLog row per operation, inserted by the facade inside the
+ * same tx after the mutation, before COMMIT (D1, design §4 option B).
+ * `entityId` is required-but-nullable: updates/deletes know it up
+ * front, export passes null, inserts resolve it via the function form
+ * of `audit` in WithPlatformOptions. actorType/actorId/ip/userAgent
+ * are derived from the context, never from the descriptor.
+ */
+export interface PlatformAuditDescriptor {
+  action: string;
+  entity: string;
+  entityId: string | null;
+  tenantId?: string | null;
+  before?: unknown;
+  after?: unknown;
+}
+
+export interface WithPlatformOptions<T = unknown> {
+  /**
+   * Audit descriptor, or a resolver receiving the closure result (for
+   * insert closures whose entityId comes from RETURNING). Required
+   * for operationClass 'write'/'money' — fail-closed (D1): a write
+   * that cannot be audited does not run. Forbidden for 'read' (the tx
+   * is READ ONLY; audited reads like export use operationClass
+   * 'write' with a read closure, design §4).
+   */
+  audit?:
+    | PlatformAuditDescriptor
+    | ((result: T) => PlatformAuditDescriptor);
+  /** Tx-local overrides; lock must stay below statement. Export gets
+   *  a bounded purpose-level statement override here (design §5). */
+  statementTimeoutMs?: number;
+  lockTimeoutMs?: number;
+  /**
+   * Whole-tx retry bound for 40001/40P01 (default 3 attempts).
+   * 'money' never auto-retries unless idempotencyKey is set.
+   */
+  maxAttempts?: number;
+  idempotencyKey?: string;
+}
+
+/**
+ * Tx facade surface. `query` is parameterized pure SQL ($1
+ * placeholders, Rust/SQLx-shareable); `execute` takes a Drizzle `sql`
+ * template only, never a raw string. Query-builder methods delegate
+ * to the internal Drizzle instance bound to the checked-out client.
+ * No `$client`, session, or pool accessor.
+ */
+export interface PlatformTx {
+  readonly __brand: 'PlatformTx';
+  readonly purpose: PlatformPurpose;
+  readonly operationClass: OperationClass;
+  readonly accessMode: 'read-only' | 'read-write';
+  query<T extends Record<string, unknown> = Record<string, unknown>>(
+    text: string,
+    params?: readonly unknown[],
+  ): Promise<T[]>;
+  execute: (query: SQL) => ReturnType<NodePgDatabase['execute']>;
+  select: NodePgDatabase['select'];
+  insert: NodePgDatabase['insert'];
+  update: NodePgDatabase['update'];
+  delete: NodePgDatabase['delete'];
+  with: NodePgDatabase['with'];
+  $with: NodePgDatabase['$with'];
+}

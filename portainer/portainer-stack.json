@@ -2242,6 +2242,36 @@
       "default": "",
       "label": "Closure flag orders.writes (packet19, default off)",
       "name": "DRIZZLE_CLOSURE_ORDERS_WRITES_TENANTS"
+    },
+    {
+      "default": "false",
+      "label": "Platform Prisma -> Drizzle master gate (default false = Prisma path)",
+      "name": "PLATFORM_DRIZZLE_DATABASE_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Enabled platform Drizzle closure keys, comma-separated (e.g. leads.reads)",
+      "name": "PLATFORM_DRIZZLE_CLOSURES"
+    },
+    {
+      "default": "",
+      "label": "Platform leads.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_LEADS_READS"
+    },
+    {
+      "default": "5",
+      "label": "Platform Drizzle pool max (coexistence 5, D7)",
+      "name": "PLATFORM_DRIZZLE_POOL_MAX"
+    },
+    {
+      "default": "10",
+      "label": "Platform Prisma pool max",
+      "name": "PLATFORM_DB_POOL_MAX"
+    },
+    {
+      "default": "",
+      "label": "Reserved platform_app DSN for role split after leads soak (D6, empty = PLATFORM_DATABASE_URL)",
+      "name": "PLATFORM_APP_DATABASE_URL"
     }
   ]
 }

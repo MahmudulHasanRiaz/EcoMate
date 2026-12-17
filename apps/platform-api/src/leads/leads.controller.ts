@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentPlatformUser } from '../auth/current-platform-user.decorator';
+import type { PlatformRequestUser } from '../auth/current-platform-user.decorator';
 import { ConsoleAuthModeGuard } from '../auth/console-auth-mode.guard';
 import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -45,8 +46,12 @@ export class LeadsController {
     @Query('status') status?: string,
     @Query('search') search?: string,
     @Query('overdue') overdue?: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
   ) {
-    return this.leads.list({ page, limit, status, search, overdue });
+    return this.leads.list(
+      { page, limit, status, search, overdue },
+      user ? { id: user.id, role: user.role } : undefined,
+    );
   }
 
   // NOTE: 'assignees' must be declared BEFORE ':id' like 'export' —
@@ -54,8 +59,10 @@ export class LeadsController {
   /** Assignee roster for the lead detail drawer (Batch 2, item 12). */
   @Get('assignees')
   @Roles(...READ_ROLES)
-  assignees() {
-    return this.leads.assignees();
+  assignees(@CurrentPlatformUser() user?: PlatformRequestUser) {
+    return this.leads.assignees(
+      user ? { id: user.id, role: user.role } : undefined,
+    );
   }
 
   // NOTE: 'export' must be declared BEFORE ':id' or 'export' matches the
@@ -65,19 +72,20 @@ export class LeadsController {
   async export(
     @Query('status') status?: string,
     @Query('search') search?: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
     @Query('overdue') overdue?: string,
   ) {
-    const { rows, truncated } = await this.leads.exportRows({
-      status,
-      search,
-      overdue,
-    });
+    const { rows, truncated, audited } = await this.leads.exportRows(
+      { status, search, overdue },
+      user ? { id: user.id, role: user.role } : undefined,
+    );
     const stamp = new Date()
       .toISOString()
       .replace(/[-:T]/g, '')
       .slice(0, 14);
-    await this.audit.record({
+    // Flag-on dual-path audits in-tx fail-closed (D1); Prisma path keeps
+    // this post-write audit. Never both.
+    if (!audited) await this.audit.record({
       actorId: user?.id,
       action: 'lead.export',
       entity: 'Lead',
@@ -97,8 +105,14 @@ export class LeadsController {
 
   @Get(':id')
   @Roles(...READ_ROLES)
-  detail(@Param('id', ParseUUIDPipe) id: string) {
-    return this.leads.detail(id);
+  detail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.detail(
+      id,
+      user ? { id: user.id, role: user.role } : undefined,
+    );
   }
 
   @Patch(':id/status')

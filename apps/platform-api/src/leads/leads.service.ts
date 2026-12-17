@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { csvCell } from '../common/csv-cell';
 import { AdDispatchService } from '../ad-dispatch/ad-dispatch.service';
@@ -19,6 +20,25 @@ import { UpdateLeadFollowUpDto } from './dto/update-lead-followup.dto';
 import { UpdateLeadNotesDto } from './dto/update-lead-notes.dto';
 import { UpdateLeadStatusDto } from './dto/update-lead-status.dto';
 import { classifyContact } from './lead-contact';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+} from '../database';
+import {
+  detailLead,
+  exportLeadRows,
+  listAssignees,
+  listLeads,
+} from './leads.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface LeadActor {
+  id: string;
+  role: string;
+}
 
 const IP_LIMIT = 5;
 const IP_WINDOW_MS = 10 * 60_000;
@@ -103,7 +123,37 @@ export class LeadsService {
     // keep working; the hooks guard with `?.` (Nest always injects it
     // — LeadsModule imports AdDispatchModule).
     private readonly adDispatch?: AdDispatchService,
+    // Platform P1 dual-path (flag OFF = Prisma byte-identical). Optional
+    // for direct-construction specs; Nest injects via LeadsModule imports.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private leadsReadsEnabled(): boolean {
+    return !!(this.platformDb && this.closureFlags?.isEnabled('leads.reads'));
+  }
+
+  private operatorCtx(
+    actor: LeadActor | undefined,
+    purpose: 'leads.read' | 'leads.export',
+    operationClass: 'read' | 'write',
+  ) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as never,
+      purpose,
+      operationClass,
+    });
+  }
 
   async create(dto: CreateLeadDto, meta: LeadRequestMeta = {}) {
     const ipKey = meta.ip || 'unknown';
@@ -246,15 +296,40 @@ export class LeadsService {
     return where;
   }
 
-  async list(query: {
-    page?: string;
-    limit?: string;
-    status?: string;
-    search?: string;
-    overdue?: string;
-  }) {
+  async list(
+    query: {
+      page?: string;
+      limit?: string;
+      status?: string;
+      search?: string;
+      overdue?: string;
+    },
+    actor?: LeadActor,
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    if (this.leadsReadsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor, 'leads.read', 'read'),
+        (tx) =>
+          listLeads(tx, {
+            page,
+            limit,
+            status: query.status,
+            search: query.search,
+            overdue: query.overdue,
+          }),
+      );
+      return {
+        data,
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    }
     const where = this.buildWhere(query);
 
     const [data, total] = await this.prisma.$transaction([
@@ -287,11 +362,37 @@ export class LeadsService {
    * first, capped at LEAD_EXPORT_MAX_ROWS. `truncated` tells the caller
    * the cap bit. The controller audits the export.
    */
-  async exportRows(query: {
-    status?: string;
-    search?: string;
-    overdue?: string;
-  }) {
+  async exportRows(
+    query: {
+      status?: string;
+      search?: string;
+      overdue?: string;
+    },
+    actor?: LeadActor,
+  ) {
+    if (this.leadsReadsEnabled()) {
+      // D1: export audit in-tx fail-closed (design §4); controller must
+      // not double-audit when `audited` is true.
+      const result = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor, 'leads.export', 'write'),
+        (tx) => exportLeadRows(tx, { ...query, cap: LEAD_EXPORT_MAX_ROWS }),
+        {
+          audit: (r: { rows: unknown[]; truncated: boolean }) => ({
+            action: 'lead.export',
+            entity: 'Lead',
+            entityId: 'export',
+            after: {
+              rows: r.rows.length,
+              truncated: r.truncated,
+              status: query.status ?? null,
+              search: query.search ?? null,
+              overdue: query.overdue ?? null,
+            },
+          }),
+        },
+      );
+      return { ...result, audited: true };
+    }
     const where = this.buildWhere(query);
     const rows = await this.prisma.lead.findMany({
       where,
@@ -299,7 +400,7 @@ export class LeadsService {
       take: LEAD_EXPORT_MAX_ROWS + 1,
     });
     const truncated = rows.length > LEAD_EXPORT_MAX_ROWS;
-    return { rows: rows.slice(0, LEAD_EXPORT_MAX_ROWS), truncated };
+    return { rows: rows.slice(0, LEAD_EXPORT_MAX_ROWS), truncated, audited: false };
   }
 
   toCsv(rows: any[]): string {
@@ -342,7 +443,15 @@ export class LeadsService {
     return [header.join(','), ...lines].join('\n');
   }
 
-  async detail(id: string) {
+  async detail(id: string, actor?: LeadActor) {
+    if (this.leadsReadsEnabled()) {
+      const lead = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor, 'leads.read', 'read'),
+        (tx) => detailLead(tx, id),
+      );
+      if (!lead) throw new NotFoundException('Lead not found');
+      return lead;
+    }
     const lead = await this.prisma.lead.findUnique({
       where: { id },
       include: LEAD_DETAIL_INCLUDE,
@@ -384,7 +493,13 @@ export class LeadsService {
    * alternative: ACTIVE operators in a triage role, name + email only
    * (no password hashes, no MFA state, no status beyond ACTIVE).
    */
-  async assignees() {
+  async assignees(actor?: LeadActor) {
+    if (this.leadsReadsEnabled()) {
+      return this.platformDb!.withPlatform(
+        this.operatorCtx(actor, 'leads.read', 'read'),
+        (tx) => listAssignees(tx),
+      );
+    }
     return this.prisma.platformUser.findMany({
       where: {
         status: 'ACTIVE',
