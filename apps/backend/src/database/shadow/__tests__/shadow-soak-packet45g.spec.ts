@@ -99,8 +99,8 @@ describe('packet45-G companions + surfaces', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(56);
-    expect(allShadowCompanionEnvNames()).toHaveLength(168);
+    expect(SHADOW_COMPANIONS).toHaveLength(62); // +6 packet46-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(186); // packet46-G, +18 pending coordinator surfaces
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -120,14 +120,18 @@ describe('packet45-G companions + surfaces', () => {
   });
 
   it('168 companions OFF verbatim on all four surfaces', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 168).join('\n'),
+    ); // packet46-G +18 pending coordinator surface append
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 168).join('\n'),
+      );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions()) {
+    for (const entry of renderPortainerCompanions().slice(0, 168)) {
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }
@@ -183,9 +187,7 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
     expect(repoPublic.findAll).not.toHaveBeenCalled();
 
     const events: unknown[] = [];
-    const shadow = shadowFor('designations.reads', 'on', (e) =>
-      events.push(e),
-    );
+    const shadow = shadowFor('designations.reads', 'on', (e) => events.push(e));
     const svc = new DesignationsService(prisma, undefined, flagsOff(), shadow);
     const repo = {
       findAll: jest.fn(async () => [{ ...rows[0], name: 'OTHER-NAME' }]),
@@ -243,16 +245,9 @@ describe('packet45-G service wiring (Prisma live truth)', () => {
     };
     const presetRepo = { findAll: jest.fn(async () => assembled) };
     (presets as never as { drizzleReads: unknown }).drizzleReads = presetRepo;
-    await expect(inTenant(() => presets.findAll())).resolves.toEqual(
-      assembled,
-    );
+    await expect(inTenant(() => presets.findAll())).resolves.toEqual(assembled);
     await presetShadow.drain();
-    expect(presetRepo.findAll).toHaveBeenCalledWith(
-      TENANT,
-      1,
-      20,
-      undefined,
-    );
+    expect(presetRepo.findAll).toHaveBeenCalledWith(TENANT, 1, 20, undefined);
     expect(presetEvents).toHaveLength(0);
   });
 

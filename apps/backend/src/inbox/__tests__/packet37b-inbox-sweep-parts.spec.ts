@@ -474,6 +474,21 @@ describe('packet45-D sweep actor/approval parity (Go Packet44-D)', () => {
     expect(sql).toContain(
       "COALESCE(m.metadata -> 'send' ->> 'approvalState', '')",
     );
+    // Packet46-D eligibility (Go verbatim): held rows and
+    // future-nextAttemptAt deferrals excluded in SQL, held
+    // counted by its own leg — batch cannot starve.
+    expect(sql).toContain("IN ('', 'approved')");
+    expect(sql).toContain('pg_input_is_valid(');
+    expect(sql).toContain("'nextAttemptAt'");
+    const heldSql = query.mock.calls
+      .map((c: Array<unknown>) => String(c[0]))
+      .find(
+        (t: string) =>
+          t.includes('count(*)') &&
+          t.includes("NOT (\n  COALESCE") &&
+          t.includes("IN ('', 'approved')"),
+      );
+    expect(heldSql).toBeDefined();
   });
 
   it('buildGoSendJob carries swept actor; create path stays staff', () => {

@@ -272,14 +272,19 @@ test('hashTree/diffTrees: changed and removed files detected', () => {
   ]);
 });
 
+const CANONICAL_POLICY =
+  '* permissive=true roles=["public"] ' +
+  "qual=(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid) " +
+  "check=(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)";
+
 test('rlsViolations planted: unforced tenant table fails, forced passes', () => {
   const rows = [
     { section: 'columns', key: 'public.Order.tenant_id', definition: '1 uuid' },
     { section: 'tables', key: 'public.Order', definition: 'r owner=x rls=true force=false acl=' },
-    { section: 'policies', key: 'public.Order.tenant_isolation', definition: 'ALL' },
+    { section: 'policies', key: 'public.Order.tenant_isolation', definition: CANONICAL_POLICY },
     { section: 'columns', key: 'public.Brand.tenant_id', definition: '1 uuid' },
     { section: 'tables', key: 'public.Brand', definition: 'r owner=x rls=true force=true acl=' },
-    { section: 'policies', key: 'public.Brand.tenant_isolation', definition: 'ALL' },
+    { section: 'policies', key: 'public.Brand.tenant_isolation', definition: CANONICAL_POLICY },
     { section: 'columns', key: 'public.MarketingPlatform.id', definition: '1 text' },
   ];
   assert.deepEqual(rlsViolations(rows), ['Order: RLS not FORCED']);
@@ -536,7 +541,7 @@ test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
   assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
   assert.equal(
     (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
-    7); // 43H: + schemas section; 44H: + types section
+    9); // 43H: + schemas; 44H: + types; 46H: + rules/collations
   // default_acl key carries the schema (role+objtype alone collided).
   assert.ok(sql.includes('defaclnamespace'));
 });
@@ -723,6 +728,86 @@ test('45H planted: dollar-quote/nested-comment cannot create; DROP TABLE kills i
     'relispartition', 'relpartbound', 'attstattarget', 'attoptions',
     'connoinherit', 'indisclustered', 'tgoldtable', 'prosupport',
     'pg_publication', 'pg_statistic_ext', 'seq_ownedby',
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
+});
+
+// --- Packet 46 batch H: RLS policy shape, DROP INDEX list, kit outside-write
+import { symlinkSync } from 'node:fs';
+test('46H planted: weakened tenant_isolation policy fails RLS assertion', () => {
+  const rowsFor = (policy, relkind = 'r') => [
+    { section: 'columns', key: 'public.Order.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'public.Order',
+      definition: `${relkind} owner=x rls=true force=true acl=` },
+    { section: 'policies', key: 'public.Order.tenant_isolation', definition: policy },
+  ];
+  assert.deepEqual(rlsViolations(rowsFor(CANONICAL_POLICY)), []);
+  // Each passed by name alone before.
+  for (const weakened of [
+    CANONICAL_POLICY.replace(/qual=\(tenant_id[^)]*\)/, 'qual=true'),
+    CANONICAL_POLICY.replace('permissive=true', 'permissive=false'),
+    CANONICAL_POLICY.replace(/^\* /, 'r '),
+    CANONICAL_POLICY.replace('roles=["public"]', 'roles=["ecomate_app"]'),
+    CANONICAL_POLICY.replace(/ check=.*$/, ' check='),
+    'ALL',
+  ]) {
+    assert.ok(rlsViolations(rowsFor(weakened))
+      .some((v) => v.includes('policy shape weakened')), weakened);
+  }
+  // A view carrying tenant_id is not a tenant table (false-failed before).
+  assert.deepEqual(rlsViolations([
+    { section: 'columns', key: 'public.tenant_view.tenant_id', definition: '1 uuid' },
+    { section: 'tables', key: 'public.tenant_view',
+      definition: 'v owner=x rls=false force=false acl=' },
+  ]), []);
+});
+
+test('46H planted: DROP INDEX list, unnamed CREATE, kit outside-write fail', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  // DROP INDEX name list: only the first name was removed before.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX other_idx ON m(id); CREATE INDEX "m_id_idx" ON m(id);',
+    'DROP INDEX IF EXISTS other_idx, public."m_id_idx";',
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  // Unnamed CREATE INDEX registered a live index named "on" before.
+  const onSchema = 'model M {\n  id String @id\n  @@index([id], map: "on")\n  @@map("m")\n}';
+  assert.deepEqual(indexDrift(onSchema, [
+    'CREATE INDEX ON m(id);',
+  ]).missing.map((x) => x.name), ['on']);
+  // Kit writing outside the out dir (config out elsewhere) passed before.
+  const root = fixtureApp();
+  const outside = generateDiff(root, 'backend', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => '0.31.11',
+    runKit: (kit, cwd) => {
+      mkdirSync(join(cwd, 'elsewhere'), { recursive: true });
+      writeFileSync(join(cwd, 'elsewhere', '0001_new.sql'), 'ALTER TABLE t ADD c text;');
+    },
+  });
+  assert.equal(outside.status, 'diff');
+  assert.deepEqual(outside.outside.added, ['elsewhere/0001_new.sql']);
+  const mutated = generateDiff(root, 'backend', {
+    kit: '/fake/drizzle-kit',
+    kitVersion: () => '0.31.11',
+    runKit: (kit, cwd) =>
+      writeFileSync(join(cwd, 'drizzle.config.ts'), 'export default { out: "x" };'),
+  });
+  assert.equal(mutated.status, 'diff');
+  assert.deepEqual(mutated.outside.changed, ['drizzle.config.ts']);
+  // A migration file replaced by a symlink was invisible to hashTree.
+  const linkRoot = fixtureApp();
+  const migDir = join(linkRoot, 'apps', 'backend', 'drizzle');
+  symlinkSync('0000_init.sql', join(migDir, '0001_link.sql'));
+  const linkBefore = hashTree(migDir);
+  assert.ok('0001_link.sql' in linkBefore);
+  // Catalog surface needles: tgargs values, sqlbody, enum ACL,
+  // publication schemas, rules, collations, matview populated.
+  const sql = catalogSql();
+  for (const needle of [
+    'encode(t.tgargs', 'prosqlbody', 'proretset', 'typacl',
+    'pg_publication_namespace', 'pg_rewrite', 'pg_collation',
+    'relispopulated',
   ]) {
     assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
   }

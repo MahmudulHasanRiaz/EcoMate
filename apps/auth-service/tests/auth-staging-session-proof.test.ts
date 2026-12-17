@@ -160,12 +160,22 @@ function mockFetch(
           opts.mintExpiresAt ??
           new Date(NOW + 7 * 24 * 3600_000).toISOString(),
       });
+      // 46 F: register the mint under its actual cookie pair too,
+      // so self-revocation of an oddly-named mint is testable.
+      for (const sc of Array.isArray(opts.mintAttrs) ? opts.mintAttrs : [opts.mintAttrs ?? '']) {
+        const pair = sc.split(';')[0].trim();
+        if (/session_token=/.test(pair)) {
+          const entry = [...sessions.values()][sessions.size - 1];
+          sessions.delete(`better-auth.session_token=${token}.sig`);
+          sessions.set(pair, entry);
+        }
+      }
       const headers = new Headers({ 'content-type': 'application/json' });
       for (const sc of Array.isArray(opts.mintAttrs)
         ? opts.mintAttrs
         : [
             opts.mintAttrs ??
-              `better-auth.session_token=${token}.sig; Path=/; HttpOnly; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
+              `better-auth.session_token=${token}.sig; Max-Age=604800; Path=/; HttpOnly${opts.dropSecureAfterFirst && signIns > 1 ? '' : '; Secure'}; SameSite=Lax`,
           ]) {
         headers.append('set-cookie', sc);
       }
@@ -176,7 +186,10 @@ function mockFetch(
     }
     if (path.startsWith('/api/better-auth/get-session')) {
       assert.ok(path.includes('disableCookieCache=true'), 'DB-forced read');
-      const s = sessions.get(headers.cookie ?? '');
+      // Resolve by the session_token pair, like a real server
+      // (46 F: replay may also carry session_data).
+      const pair = (headers.cookie ?? '').split('; ').find((c) => c.includes('session_token='));
+      const s = pair ? sessions.get(pair) : undefined;
       if (!s) return Response.json(null, { status: 200 });
       return Response.json({
         session: {
@@ -188,7 +201,8 @@ function mockFetch(
       });
     }
     if (path === '/api/better-auth/sign-out') {
-      if (opts.signOutRevokes !== false) sessions.delete(headers.cookie ?? '');
+      const pair = (headers.cookie ?? '').split('; ').find((c) => c.includes('session_token='));
+      if (opts.signOutRevokes !== false && pair) sessions.delete(pair);
       return Response.json({ success: true });
     }
     return new Response('not found', { status: 404 });
@@ -500,7 +514,9 @@ test('43F unresolved shape strict: 401/HTML/{} never fake dead/revoked', async (
     }) as typeof fetch;
     await assert.rejects(
       runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
-      /only 200 bare-null counts as unresolved; state kept/,
+      // 46 F: the HTML shape now trips the JSON content-type pin
+      // first; same fail-closed outcome, state kept either way.
+      /only 200 bare-null counts as unresolved; state kept|non-JSON content-type; state kept/,
     );
     assert.ok(m.get(), 'state kept: dead/revoked not proven');
   }
@@ -668,11 +684,11 @@ test('45F non-200 sign-in carrying a session cookie self-revokes', async () => {
 
 test('45F cookie attrs pinned to config at mint, session_data too', async () => {
   const cases: [string | string[], RegExp][] = [
-    ['better-auth.session_token=token-1.sig; Path=/api; HttpOnly; Secure; SameSite=Lax', /Path is not \//],
-    ['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=None', /SameSite is not Lax/],
-    ['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=Lax; Domain=example.test', /Domain scope/],
+    ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/api; HttpOnly; Secure; SameSite=Lax', /Path is not \//],
+    ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=None', /SameSite is not Lax/],
+    ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax; Domain=example.test', /Domain scope/],
     // session_data without Secure used to pass (only token checked).
-    [['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=Lax', 'better-auth.session_data=cache; Path=/; HttpOnly; SameSite=Lax'], /session_data cookie missing Secure/],
+    [['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', 'better-auth.session_data=cache; Max-Age=300; Path=/; HttpOnly; SameSite=Lax'], /session_data cookie missing Secure/],
   ];
   for (const [mintAttrs, want] of cases) {
     const bad = mockFetch({ mintAttrs });
@@ -703,4 +719,159 @@ test('45F boot line exact keys + mixed get-session identity fails', async () => 
   assert.equal(m.get(), null);
   // Sign-out still attempted despite the unprovable pre-check.
   assert.equal(mixed.sessions.size, 0);
+});
+
+test('46F cookie lifetime + exact names/attrs; dont_remember/chunked refused', async () => {
+  const good =
+    'better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const cases: [string | string[], RegExp][] = [
+    // Max-Age was excluded + unchecked: 0/short/absent all passed
+    // while a browser dropped the cookie at once / on close.
+    ['better-auth.session_token=token-1.sig; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax', /Max-Age=0 is not the configured 604800s/],
+    ['better-auth.session_token=token-1.sig; Max-Age=3600; Path=/; HttpOnly; Secure; SameSite=Lax', /Max-Age=3600 is not the configured/],
+    ['better-auth.session_token=token-1.sig; Path=/; HttpOnly; Secure; SameSite=Lax', /Max-Age=\(absent\) is not the configured/],
+    [[good, 'better-auth.session_data=cache; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax'], /session_data cookie Max-Age=604800 is not the configured 300s/],
+    // Conflicting duplicates: includes() + sorted fingerprint used
+    // to pass Path=/api;Path=/ and SameSite=None;SameSite=Lax.
+    ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/api; Path=/; HttpOnly; Secure; SameSite=Lax', /duplicate attributes/],
+    ['better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=None; SameSite=Lax', /duplicate attributes/],
+    // Unknown attr BA never emits (Expires in the past included).
+    [`${good}; Partitioned`, /unexpected attribute partitioned/],
+    [`${good}; Expires=Thu, 01 Jan 1970 00:00:00 GMT`, /unexpected attribute expires/],
+    // Arbitrary prefix is not the configured cookie name.
+    ['evil.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax', /unexpected session cookie name/],
+    // dont-remember browser-session mint + chunked cache cookie
+    // used to be silently dropped from the replay.
+    [[good, 'better-auth.dont_remember=true; Path=/; HttpOnly; Secure; SameSite=Lax'], /dont_remember \(browser-session mint\)/],
+    [[good, 'better-auth.session_data.0=chunk; Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax'], /chunked .*session_data\.0/],
+  ];
+  for (const [mintAttrs, want] of cases) {
+    const bad = mockFetch({ mintAttrs });
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), bad.fetchFn, m.io, { nowMs: NOW }),
+      want,
+    );
+    assert.equal(m.get(), null);
+    assert.equal(bad.sessions.size, 0, 'bad-lifetime mint revoked');
+  }
+  // Emptied dont_remember (BA clearing a prior one) + __Secure-
+  // prefixed real names pass.
+  const ok = mockFetch({
+    mintAttrs: [
+      '__Secure-better-auth.session_token=token-1.sig; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax',
+      '__Secure-better-auth.session_data=cache; Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax',
+      '__Secure-better-auth.dont_remember=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+    ],
+  });
+  // Mock resolves only its own cookie key; point it at the
+  // __Secure- pair the harness will replay.
+  const okFetch = (async (input: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    if (String(input).includes('/get-session') || String(input).includes('/sign-out')) {
+      const pair = (headers.cookie ?? '').split('; ').find((c) => c.includes('session_token='));
+      if (pair && !ok.sessions.has(pair)) {
+        const s = [...ok.sessions.values()][0];
+        if (s) ok.sessions.set(pair, s);
+      }
+    }
+    return ok.fetchFn(input, init);
+  }) as typeof fetch;
+  const mOk = memIo();
+  const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), okFetch, mOk.io, { nowMs: NOW });
+  assert.match(out, /PASS baseline-prisma/);
+});
+
+test('46F JSON content-type pin: text null / HTML never fake unresolved or mint', async () => {
+  // Cleanup against a proxy answering text/plain `null`: used to
+  // count as bare-null dead, state deleted, session possibly live.
+  const { fetchFn, sessions } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const textNull = (async (input: string, init?: RequestInit) => {
+    if (String(input).includes('/get-session')) {
+      return new Response('null', { status: 200, headers: { 'content-type': 'text/plain' } });
+    }
+    return fetchFn(input, init);
+  }) as typeof fetch;
+  await assert.rejects(
+    runPhase('cleanup', baseEnv('prisma'), textNull, m.io, { nowMs: NOW }),
+    /non-JSON content-type; state kept/,
+  );
+  assert.ok(m.get(), 'state kept');
+  assert.equal(sessions.size, 1, 'session not falsely declared dead');
+  // 200 HTML sign-in still carrying a session cookie: self-revoked.
+  const html = mockFetch();
+  const htmlFetch = (async (input: string, init?: RequestInit) => {
+    const res = await html.fetchFn(input, init);
+    if (String(input).includes('/sign-in/email')) {
+      const headers = new Headers(res.headers);
+      headers.set('content-type', 'text/html');
+      return new Response('<html>maintenance</html>', { status: 200, headers });
+    }
+    return res;
+  }) as typeof fetch;
+  const m2 = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), htmlFetch, m2.io, { nowMs: NOW }),
+    /status 200 non-JSON.*carried a session cookie; minted session revoked/,
+  );
+  assert.equal(html.sessions.size, 0, 'HTML-mint not orphaned');
+});
+
+test('46F tamper flips token part too; prod<N>/prd hosts; field types', async () => {
+  // Adapter resolving an unknown TOKEN (first-char flip) while
+  // rejecting a bad signature (last-char flip) used to pass.
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -120_000), fetchFn, m.io, { nowMs: NOW });
+  const laxToken = (async (input: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    if (
+      String(input).includes('/get-session') &&
+      (headers.cookie ?? '').includes('session_token=Aoken-1.sig')
+    ) {
+      return Response.json({
+        session: {
+          token: 'token-1',
+          expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(),
+          userId: 'u1',
+        },
+        user: { id: 'u1', email: 'proof@example.test' },
+      });
+    }
+    return fetchFn(input, init);
+  }) as typeof fetch;
+  await assert.rejects(
+    runPhase('verify-drizzle', baseEnv('drizzle', -60_000), laxToken, m.io, { nowMs: NOW }),
+    /tampered cookie \(first char\) resolved/,
+  );
+  assert.equal(m.get()!.phase, 'baseline-prisma', 'state not advanced');
+  // Prod-shaped widening: prod2/prd refused even when allowlisted.
+  for (const host of ['auth-prod2.example.test', 'auth-prd.example.test']) {
+    assert.throws(
+      () => validateEnv(
+        { ...baseEnv('prisma'), AUTH_STAGING_BASE_URL: `https://${host}`, AUTH_STAGING_ALLOWED_HOST: host },
+        'baseline-prisma', NOW),
+      /looks like production/,
+    );
+  }
+  // Numeric token in get-session: clean fail-closed, mint revoked
+  // attempt made (sign-out), no sha256 TypeError escape.
+  const numeric = mockFetch();
+  const numericFetch = (async (input: string, init?: RequestInit) => {
+    if (String(input).includes('/get-session')) {
+      return Response.json({
+        session: { token: 123, expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(), userId: 'u1' },
+        user: { id: 'u1', email: 'proof@example.test' },
+      });
+    }
+    return numeric.fetchFn(input, init);
+  }) as typeof fetch;
+  const m3 = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), numericFetch, m3.io, { nowMs: NOW }),
+    /field types malformed/,
+  );
+  assert.equal(m3.get(), null);
 });

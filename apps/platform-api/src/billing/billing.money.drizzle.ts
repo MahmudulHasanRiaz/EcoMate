@@ -123,8 +123,12 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   (Packet32-D), settleInvoice (Packet42-E whole-op below),
  *   applyOpenCredit (Packet43-E whole-op below),
  *   BillingModeService.applyPaidDeposit (Packet44-E whole-op
- *   below) and OffersService.recordRedemption (Packet45-E
- *   whole-op below) dual-path when identity threaded.
+ *   below), OffersService.recordRedemption (Packet45-E
+ *   whole-op below) and BillingService.applyOneTimePurchaseEffect
+ *   (Packet46-E whole-op below) dual-path when identity threaded.
+ *   Remaining caller-tx primitive applyPaidInvoiceEffects
+ *   (settings snapshots + transitioned semantics; SQL form runs
+ *   inside converted whole-ops).
  *   Remaining caller-tx primitive nextInvoiceNumber
  *   (pricing/provisioning/tenants/offers txs): SQL form
  *   exists here only as an in-closure step, never split-tx.
@@ -1087,6 +1091,21 @@ async function invoiceEffectRow(
 }
 
 /**
+ * RATE_TIER per-order rate exact text: Decimal(12,4), bignumber
+ * from the effect JSON number's shortest round-trip text, rounded
+ * ONCE HALF_UP at 4dp (DEC-13). Null = Prisma no-op (non-number,
+ * non-finite or negative rate leaves the override untouched).
+ */
+export function perOrderRateText(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return bn(String(value))
+    .decimalPlaces(4, BigNumber.ROUND_HALF_UP)
+    .toFixed(4);
+}
+
+/**
  * BillingService.applyOneTimePurchaseEffect shape: conditional
  * PENDING/PAID claim, then LIMIT_INCREASE (additive override,
  * plan-unlimited keys skipped), RATE_TIER (per_order_rate
@@ -1183,13 +1202,8 @@ async function applyOneTimePurchaseEffectSql(
   }
 
   if (purchase.type === 'RATE_TIER') {
-    const rate =
-      typeof effect.perOrderRate === 'number' ? effect.perOrderRate : null;
-    if (rate !== null && Number.isFinite(rate) && rate >= 0) {
-      // Decimal(12,4): exact text, rounded once HALF_UP at 4dp.
-      const rateText = bn(String(rate))
-        .decimalPlaces(4, BigNumber.ROUND_HALF_UP)
-        .toFixed(4);
+    const rateText = perOrderRateText(effect.perOrderRate);
+    if (rateText !== null) {
       const nowText = wallTime(new Date());
       await query(
         tx,
@@ -2789,6 +2803,94 @@ export async function applyPaidDepositRow(
 }
 
 export const applyOneTimePurchaseEffectRow = applyOneTimePurchaseEffectSql;
+
+export interface ApplyOneTimePurchaseEffectWholeOpResult {
+  id: string;
+  type: string;
+  tenantId: string;
+  feeKey: string;
+  invoiceId: string;
+  /** Exact RATE_TIER rate after 4dp HALF_UP rounding-once, else null. */
+  perOrderRate: number | null;
+  skippedUnlimitedLimits: PaidInvoiceEffectsResult['skippedUnlimitedLimits'];
+}
+
+/** Sentinel: no purchase effect applied by this tx — roll back, no audit. */
+export class NoPurchaseEffectError extends Error {
+  constructor() {
+    super('applyOneTimePurchaseEffect applied nothing (rollback, no audit)');
+  }
+}
+
+/**
+ * Packet46-E: BillingService.applyOneTimePurchaseEffect standalone
+ * whole-op (caller-tx leaf promoted, recordRedemption Packet45-E
+ * pattern). Same conditional PENDING/PAID claim + LIMIT_INCREASE /
+ * RATE_TIER / FEATURE_UNLOCK effects as the in-closure step;
+ * gated audit: only a claim won by THIS tx commits with the
+ * caller's D1 descriptor (billing.purchase.applied). No purchase /
+ * already APPLIED/CANCELLED / concurrent claim winner rolls back
+ * via sentinel — no AuditLog spam, no override move (exactly-once;
+ * audit in-tx fail-closed). Purchase tenant/fee/type/effect are
+ * read in-tx for the descriptor (immutable snapshot fields; the
+ * conditional claim is the guard). RATE_TIER money exact:
+ * perOrderRateText bignumber HALF_UP 4dp once, stored Decimal(12,4)
+ * and audited as the same exact value. Existing billing.money
+ * closure/purpose only (flag OFF, money class, operator or
+ * registered system job identity by the caller); no secret columns
+ * selected. Caller-tx legs keep the Prisma primitive; converted
+ * SQL callers compose applyOneTimePurchaseEffectRow.
+ */
+export async function applyOneTimePurchaseEffectWholeOpRow(
+  tx: PlatformTx,
+  invoiceId: string,
+  now: Date,
+): Promise<ApplyOneTimePurchaseEffectWholeOpResult> {
+  const purchases = await query<{
+    id: string;
+    tenantId: string;
+    type: string;
+    feeKey: string;
+    effect: Record<string, unknown> | null;
+    status: string;
+  }>(
+    tx,
+    'SELECT id, "tenantId", type::text AS type, "feeKey", effect, ' +
+      'status::text AS status FROM "TenantPurchase" ' +
+      'WHERE "invoiceId" = $1 LIMIT 1',
+    [invoiceId],
+  );
+  const purchase = purchases[0];
+  if (
+    !purchase ||
+    (purchase.status !== 'PENDING' && purchase.status !== 'PAID')
+  ) {
+    throw new NoPurchaseEffectError();
+  }
+  const skipped: PaidInvoiceEffectsResult['skippedUnlimitedLimits'] = [];
+  const applied = await applyOneTimePurchaseEffectSql(
+    tx,
+    invoiceId,
+    now,
+    skipped,
+  );
+  if (!applied) throw new NoPurchaseEffectError();
+  const rateText =
+    purchase.type === 'RATE_TIER'
+      ? perOrderRateText(
+          ((purchase.effect ?? {}) as Record<string, unknown>).perOrderRate,
+        )
+      : null;
+  return {
+    id: applied.id,
+    type: applied.type,
+    tenantId: purchase.tenantId,
+    feeKey: purchase.feeKey,
+    invoiceId,
+    perOrderRate: rateText === null ? null : Number(rateText),
+    skippedUnlimitedLimits: skipped,
+  };
+}
 
 export interface ApplyDiscountRowResult {
   invoice: BillingRow;

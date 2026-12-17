@@ -400,3 +400,49 @@ Generator output identical on packet-44 vs packet-45 catalogs
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 46 batch H — policy/PK-index/kit-write/invisible-surface closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; rows unchanged backend 5,548 / platform
+1,280 / auth 194 — rules/collations sections empty in scratch,
+definitions richer):
+
+1. **Scratch-PG RLS assertion was name-only.** A `tenant_isolation`
+   policy with `USING(true)`, restrictive, select-only, wrong roles
+   or no WITH CHECK passed if ENABLE+FORCE were set — the exact
+   weakening the assertion exists to catch. Policy shape is now
+   exact-canonical (all 240 backend policies measured canonical);
+   views/matviews carrying `tenant_id` no longer false-fail.
+2. **PK backing index was skipped in the verifier.** Invalid/
+   not-ready, DESC, opclass, INCLUDE, partial or wrong-column PK
+   indexes — and a missing PK index row — verified clean. Shape is
+   now checked exactly (unique btree, PK columns ASC NULLS LAST, no
+   opclass/INCLUDE/WHERE); clustered/tablespace/storage residuals
+   cover the PK index too.
+3. **Index-drift / generate-diff holes.** `DROP INDEX a, b` removed
+   only `a` (b stayed live forever); an unnamed `CREATE INDEX ON …`
+   registered a live index literally named `on`. Generate-diff only
+   hashed the committed out dir, so a config whose `out` points
+   elsewhere (kit writes there, out dir untouched) passed with real
+   schema drift — the whole scratch app is now hashed and any
+   outside-out-dir write/change/removal is drift; `hashTree` also
+   sees symlinks (a migration replaced by a symlink was invisible).
+4. **Invisible catalog surface.** Trigger argument values (count
+   only — `f('a')` → `f('b')` diffed equal), function
+   retset/SQL-standard body (`prosrc` empty, md5 constant)/C-library
+   path, enum owner/ACL, `FOR TABLES IN SCHEMA` publication schemas,
+   matview populated state, and whole rewrite-rules + custom-
+   collations sections all diffed equal or had no section. Rules/
+   collations/enum owner+ACL are residual-enumerated in the verifier.
+
+Proof: planted tests 45 → 48. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs
+6/6, policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs).
+Generator output identical on packet-45 vs packet-46 catalogs
+(backend+platform, discrepancies []). Drift check OK (291 backend +
+78 platform closures), index-drift strict OK.
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

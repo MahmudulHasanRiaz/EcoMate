@@ -28,6 +28,7 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
 } from '../database';
 import {
@@ -58,12 +59,17 @@ import {
   updatePaymentMethod,
 } from './billing.writes.drizzle';
 import {
+  NoPurchaseEffectError,
+  applyOneTimePurchaseEffectWholeOpRow,
   approveProofRow,
   billingMoneyEnabled,
   createAppliedCreditNoteRow,
   createInvoiceRow,
   createOpenCreditNoteRow,
+  perOrderRateText,
   runBillingMoney,
+  type ApplyOneTimePurchaseEffectWholeOpResult,
+  type BillingMoneyIdentity,
   type MissingGrantApply,
   type PaidEffectsSettings,
 } from './billing.money.drizzle';
@@ -133,6 +139,25 @@ export class BillingService {
 
   private readDeps(): BillingReadDeps {
     return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet46-E: standalone (no caller tx) dual-path gate, same
+   * registration guard as InvoiceService.moneyIdentity — operator
+   * actor, or a system job already registered for billing.money
+   * (unregistered jobs keep Prisma, never a mint throw).
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
   }
 
   /** Settings snapshots for the SQL paid-effects top-up credit. */
@@ -755,10 +780,90 @@ export class BillingService {
    * runtime within the refresh window.
    */
   async applyOneTimePurchaseEffect(
-    tx: Prisma.TransactionClient,
+    tx: Prisma.TransactionClient | null,
     invoiceId: string,
     now: Date,
+    identity?: BillingMoneyIdentity,
   ): Promise<{ id: string; type: string } | null> {
+    // Packet46-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-effect sentinel = no audit row); flag OFF / no identity
+    // = Prisma $transaction, audit post-commit only when an
+    // effect was actually applied. No standalone caller existed
+    // before this packet, so the audit row is new on BOTH paths
+    // alike (exact same shape; RATE_TIER rate exact bignumber
+    // HALF_UP 4dp once via perOrderRateText). Caller-tx legs
+    // (tx non-null, e.g. applyPaidInvoiceEffects/purchases) keep
+    // the Prisma primitive byte-identical — never split across
+    // pools; converted SQL callers compose the PlatformTx leaf.
+    if (!tx) {
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyOneTimePurchaseEffectWholeOpResult) => ({
+              action: 'billing.purchase.applied',
+              entity: 'TenantPurchase',
+              entityId: r.id,
+              tenantId: r.tenantId,
+              after: {
+                invoiceId,
+                type: r.type,
+                feeKey: r.feeKey,
+                ...(r.perOrderRate === null
+                  ? {}
+                  : { perOrderRate: r.perOrderRate }),
+              },
+            }),
+            (sqlTx) =>
+              applyOneTimePurchaseEffectWholeOpRow(sqlTx, invoiceId, now),
+          );
+          this.logPaidEffectsNotes({
+            missingGrantApplies: [],
+            skippedUnlimitedLimits: result.skippedUnlimitedLimits,
+          });
+          return { id: result.id, type: result.type };
+        } catch (err) {
+          if (err instanceof NoPurchaseEffectError) return null;
+          throw err;
+        }
+      }
+      const applied = await this.prisma.$transaction((ptx) =>
+        this.applyOneTimePurchaseEffect(ptx, invoiceId, now),
+      );
+      if (applied) {
+        const purchase = await this.prisma.tenantPurchase.findUnique({
+          where: { id: applied.id },
+          select: { tenantId: true, feeKey: true, effect: true },
+        });
+        const rateText =
+          applied.type === 'RATE_TIER'
+            ? perOrderRateText(
+                ((purchase?.effect ?? {}) as Record<string, unknown>)
+                  .perOrderRate,
+              )
+            : null;
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId: purchase?.tenantId,
+          action: 'billing.purchase.applied',
+          entity: 'TenantPurchase',
+          entityId: applied.id,
+          after: {
+            invoiceId,
+            type: applied.type,
+            feeKey: purchase?.feeKey,
+            ...(rateText === null
+              ? {}
+              : { perOrderRate: Number(rateText) }),
+          },
+        });
+      }
+      return applied;
+    }
     const purchase = await tx.tenantPurchase.findUnique({
       where: { invoiceId },
     });

@@ -1365,6 +1365,96 @@
     },
     {
       "default": "",
+      "label": "Shadow override for employees.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for employees.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for employees.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow override for activity-logs.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ACTIVITY_LOGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for activity-logs.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ACTIVITY_LOGS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for activity-logs.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ACTIVITY_LOGS_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow override for hr-leave.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for hr-leave.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for hr-leave.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow override for hr-shifts.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for hr-shifts.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for hr-shifts.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow override for hr-attendance.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for hr-attendance.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for hr-attendance.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow override for job-applications.reads (dual-read shadow; true/false, empty = DRIZZLE_SHADOW_CLOSURES list decides, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_JOB_APPLICATIONS_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow tenant-cohort allowlist for job-applications.reads (comma-separated tenant UUIDs; empty/* = all tenants, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_JOB_APPLICATIONS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow sample rate 0..1 for job-applications.reads (empty = global DRIZZLE_SHADOW_SAMPLE_RATE, packet38)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_JOB_APPLICATIONS_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
       "label": "Per-closure override for departments.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
       "name": "DRIZZLE_CLOSURE_DEPARTMENTS_READS"
     },
@@ -5037,6 +5127,22 @@
     },
     {
       "name": "DRIZZLE_CLOSURE_SYSTEM_SETTINGS_TRACKING_DESTINATION_SECRET_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_DAILY_OVERVIEW",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_DAILY_OVERVIEW_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_LEGACY_CREDENTIAL_SECRET",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_COURIER_MANAGER_LEGACY_CREDENTIAL_SECRET_TENANTS",
       "value": ""
     }
   ]

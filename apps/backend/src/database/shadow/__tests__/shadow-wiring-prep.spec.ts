@@ -71,6 +71,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
     expect(offenders.sort()).toEqual([
       'apps/backend/src/access-presets/access-presets.module.ts',
       'apps/backend/src/access-presets/access-presets.service.ts',
+      'apps/backend/src/activity-logs/activity-logs.module.ts',
+      'apps/backend/src/activity-logs/activity-logs.service.ts',
       'apps/backend/src/addresses/addresses.module.ts',
       'apps/backend/src/addresses/addresses.service.ts',
       'apps/backend/src/attributes/attributes.module.ts',
@@ -97,12 +99,22 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/designations/designations.service.ts',
       'apps/backend/src/discounts/discounts.module.ts',
       'apps/backend/src/discounts/discounts.service.ts',
+      'apps/backend/src/employees/employees.module.ts',
+      'apps/backend/src/employees/employees.service.ts',
       'apps/backend/src/expense-categories/expense-categories.module.ts',
       'apps/backend/src/expense-categories/expense-categories.service.ts',
+      'apps/backend/src/hr-attendance/hr-attendance.module.ts',
+      'apps/backend/src/hr-attendance/hr-attendance.service.ts',
+      'apps/backend/src/hr-leave/hr-leave.module.ts',
+      'apps/backend/src/hr-leave/hr-leave.service.ts',
+      'apps/backend/src/hr-shifts/hr-shifts.module.ts',
+      'apps/backend/src/hr-shifts/hr-shifts.service.ts',
       'apps/backend/src/inbox/inbox.module.ts',
       'apps/backend/src/inbox/inbox.service.ts',
       'apps/backend/src/inventory/inventory.module.ts',
       'apps/backend/src/inventory/inventory.service.ts',
+      'apps/backend/src/job-applications/job-applications.module.ts',
+      'apps/backend/src/job-applications/job-applications.service.ts',
       'apps/backend/src/job-postings/job-postings.module.ts',
       'apps/backend/src/job-postings/job-postings.service.ts',
       'apps/backend/src/landing-pages/landing-pages.module.ts',
@@ -185,7 +197,7 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('168 per-closure companions present OFF in every env surface (packet39-C+45-G)', () => {
+  it('168 per-closure companions present OFF in surfaces (packet46-G +18 pending coordinator)', () => {
     // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
     // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
     // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.

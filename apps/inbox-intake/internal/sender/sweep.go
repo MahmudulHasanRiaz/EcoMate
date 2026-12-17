@@ -28,6 +28,12 @@ import (
 // budget) are alert-only, never granted a second provider
 // budget. The claim fence makes a duplicate job a no-op.
 //
+// Packet46-D eligibility (Node identical): held-approval
+// rows are excluded in SQL and counted via
+// StuckHeldApprovalCount, so they cannot starve the bounded
+// relay batch; rows deferred by a future nextAttemptAt
+// (backoff stamp) are not relayed early. Stuck counts held.
+//
 // Dark: main wires this only inside INBOX_SENDER_ENABLED
 // (default OFF) and only for explicit
 // INBOX_GO_SEND_TENANT_IDS tenants. "*" cannot be
@@ -183,15 +189,24 @@ func (s *Sweeper) sweepTenant(ctx context.Context, tenantID string, summary *Swe
 			fmt.Sprintf("tenant %s: %v", tenantID, err))
 		return
 	}
+	held, err := s.Store.StuckHeldApprovalCount(ctx, tenantID, store.StuckQueuedSeconds)
+	if err != nil {
+		summary.Errors = append(summary.Errors,
+			fmt.Sprintf("tenant %s: %v", tenantID, err))
+		return
+	}
 	summary.TenantsSwept++
 	summary.Exhausted += exhausted
-	summary.Stuck += len(rows)
+	summary.HeldApproval += held
+	summary.Stuck += len(rows) + held
 	for _, row := range rows {
 		if row.AgeSeconds > summary.OldestAgeSeconds {
 			summary.OldestAgeSeconds = row.AgeSeconds
 		}
-		// Packet44-D approval seam: a stamped pending/
-		// rejected row is held, never swept as approved.
+		// Packet44-D approval seam, defence in depth: SQL
+		// already excludes held rows (Packet46-D), but a
+		// stamped pending/rejected row reaching here is
+		// still held, never swept as approved.
 		if row.ApprovalState != "" &&
 			row.ApprovalState != domain.ApprovalApproved {
 			summary.HeldApproval++

@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -112,7 +112,15 @@ and either mint is self-revoked; 45 F: expiry is pinned both sides
 of the 7d window, a non-200 sign-in carrying a session cookie is
 self-revoked too, every kept cookie must carry the configured
 HttpOnly/Secure/Path=/ /SameSite=Lax/host-only attrs, and the boot
-line must be exactly the 6 logger-written keys). State and evidence paths must be
+line must be exactly the 6 logger-written keys; 46 F: cookie
+lifetime is pinned too — session_token Max-Age must be the
+configured 604800s and session_data 300s, exact BA cookie names and
+attribute set only, duplicate/conflicting attrs, a live
+dont_remember, or chunked session_data all refuse the mint, and
+every counted response must be JSON content-type so a proxy text
+`null`/HTML page cannot fake unresolved or a mint; the tamper
+control flips the token part and the signature part separately).
+State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
 succeeded and state advanced: fix the evidence path and file the
@@ -135,6 +143,7 @@ PASS line manually; re-running is out-of-order by design.
 | verify-drizzle FAIL after `baseline session already revoked` | fresh mint/check/write failed after baseline revocation (fresh mint self-revoked) | run cleanup to clear the dead-baseline state, roll back, root-cause, re-run from baseline |
 | any FAIL (`WARNING minted session could NOT be proven revoked`) | a failed mint may still be live and untracked | revoke the proof account's sessions via internal ops before re-running anything |
 | baseline/verify FAIL (cookie attrs / short-of-7d / body-token / mixed identity) | mint does not match the configured session policy, or the response mixed two sessions | mint self-revoked (sign-out attempted even when unprovable); fix staging cookie/session config, re-run from baseline |
+| baseline/verify FAIL (Max-Age / dont_remember / chunked / duplicate or unexpected cookie attr / non-JSON) | cookie lifetime or shape is not the configured BA cookie (browser would drop or mis-send it), or a proxy answered instead of BA | mint self-revoked; fix staging cookie/session config or routing, re-run from baseline |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

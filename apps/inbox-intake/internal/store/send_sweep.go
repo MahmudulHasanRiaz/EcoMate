@@ -19,6 +19,21 @@ import (
 // (claim stamps bump updatedAt), attempts budget D8=5.
 // Enqueue/alert stay the caller's (single target per tenant,
 // never both queues); this is only the store boundary.
+//
+// Packet46-D sweep eligibility parity (Node identical SQL,
+// flag OFF, Go 0 live): StuckQueued excludes held-approval
+// rows (pending/rejected stamp — Packet44/45-D held them in
+// the caller, but they consumed the bounded 100-row batch
+// oldest-first, so >=100 held AI drafts starved every
+// recoverable row behind them; StuckHeldApprovalCount now
+// counts them alert-only, exhausted pattern) and rows
+// deferred by a future metadata.send.nextAttemptAt (this
+// service's own release-for-retry backoff stamp, D8 — the
+// sweep force re-enqueue bypassed that backoff and burned
+// provider attempts early). A malformed nextAttemptAt is
+// not a deferral (pg_input_is_valid guard, PG16+): the row
+// stays sweepable instead of cast-poisoning the tenant
+// query. Summary semantics preserved: stuck counts held.
 
 // StuckQueuedSeconds is D4=A: QUEUED older than this with no
 // live claim is stuck (Node INBOX_STUCK_QUEUED_SECONDS).
@@ -64,11 +79,21 @@ type SweepStore interface {
 	// StuckQueued lists recoverable stuck rows for one
 	// tenant: OUTBOUND QUEUED, created over olderThanSeconds
 	// ago (<=0 = StuckQueuedSeconds), no live claim, retry
-	// budget remaining. Oldest first, bounded by limit
-	// (<=0 = 100). The caller re-enqueues each to the
-	// tenant's single target; the claim fence makes a
-	// duplicate job a no-op.
+	// budget remaining, approval-eligible and not
+	// backoff-deferred (Packet46-D — held/deferred rows
+	// never occupy the bounded relay batch). Oldest first,
+	// bounded by limit (<=0 = 100). The caller re-enqueues
+	// each to the tenant's single target; the claim fence
+	// makes a duplicate job a no-op.
 	StuckQueued(ctx context.Context, tenantID string, olderThanSeconds, limit int) ([]StuckQueuedRow, error)
+
+	// StuckHeldApprovalCount counts held-approval rows
+	// (Packet46-D): stuck, budget remaining, no live claim,
+	// stamp approvalState pending/rejected (any non-approved
+	// value). Alert-only like exhausted — only a human
+	// approval re-enqueue may flip them. Exhausted held
+	// rows count as exhausted only (Packet44/45-D parity).
+	StuckHeldApprovalCount(ctx context.Context, tenantID string, olderThanSeconds int) (int, error)
 
 	// StuckExhaustedCount counts exhausted-but-QUEUED rows
 	// (attempts at/over budget, stuck, no live claim): the
@@ -84,6 +109,19 @@ type SweepStore interface {
 	// parts/actor/unknown keys exactly like Node.
 	MarkSendFailed(ctx context.Context, tenantID, messageID, reason string, countAttempt bool) (applied bool, err error)
 }
+
+// approvalEligibleSQL / notDeferredSQL are Node
+// APPROVAL_ELIGIBLE / NOT_DEFERRED verbatim (Packet46-D).
+const approvalEligibleSQL = `(
+	COALESCE(m.metadata -> 'send' ->> 'approvalState', '') IN ('', 'approved')
+)`
+
+const notDeferredSQL = `NOT (
+	COALESCE(m.metadata -> 'send' ->> 'nextAttemptAt', '') <> ''
+	AND pg_input_is_valid(
+		m.metadata -> 'send' ->> 'nextAttemptAt', 'timestamptz')
+	AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz > now()
+)`
 
 // liveClaimSQL is Node LIVE_CLAIM verbatim (alias m).
 const liveClaimSQL = `(
@@ -121,6 +159,7 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 			AND m.status = 'QUEUED'
 			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
 			AND m.attempts < $3 AND NOT `+liveClaimSQL+`
+			AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
 		tenantID, olderThanSeconds, SendMaxAttempts, limit)
 	if err != nil {
@@ -161,6 +200,30 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 			AND m.attempts >= $3 AND NOT `+liveClaimSQL,
 		tenantID, olderThanSeconds, SendMaxAttempts).Scan(&n); err != nil {
 		return 0, fmt.Errorf("stuck exhausted count: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID string, olderThanSeconds int) (int, error) {
+	olderThanSeconds, _ = stuckDefaults(olderThanSeconds, 0)
+	tx, err := s.beginTenantTx(ctx, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var n int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*)::int AS n FROM "InboxMessage" m
+		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
+			AND m.status = 'QUEUED'
+			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
+			AND m.attempts < $3 AND NOT `+liveClaimSQL+`
+			AND NOT `+approvalEligibleSQL,
+		tenantID, olderThanSeconds, SendMaxAttempts).Scan(&n); err != nil {
+		return 0, fmt.Errorf("stuck held approval count: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err

@@ -42,6 +42,12 @@
  * alert-only on BOTH targets — BullMQ attemptSend has no
  * approval gate, so holding here is the only fence on that
  * leg; only a human approval re-enqueue may flip it.
+ *
+ * Packet46-D eligibility (Go identical): held rows are
+ * excluded in SQL and counted via stuckHeldApprovalCount,
+ * so they cannot starve the bounded relay batch; rows
+ * deferred by a future nextAttemptAt (Go backoff stamp)
+ * are not relayed early. stuck still counts held rows.
  */
 import {
   Inject,
@@ -257,15 +263,22 @@ export class InboxStuckSendSweepService
       tenantId,
       INBOX_STUCK_QUEUED_SECONDS,
     );
-    summary.stuck += rows.length;
+    // Packet46-D: held rows counted by leg, not relay batch.
+    const held = await claim.repository.stuckHeldApprovalCount(
+      tenantId,
+      INBOX_STUCK_QUEUED_SECONDS,
+    );
+    summary.heldApproval += held;
+    summary.stuck += rows.length + held;
     for (const row of rows) {
       summary.oldestAgeSeconds = Math.max(
         summary.oldestAgeSeconds,
         row.ageSeconds,
       );
-      // Packet45-D approval seam (Go parity): a stamped
-      // pending/rejected row is held, never swept as
-      // approved — on either target.
+      // Packet45-D approval seam (Go parity), defence in
+      // depth: SQL already excludes held rows (Packet46-D),
+      // but a stamped pending/rejected row reaching here is
+      // still held, never swept as approved — either target.
       if (row.approvalState !== '' && row.approvalState !== 'approved') {
         summary.heldApproval += 1;
         continue;

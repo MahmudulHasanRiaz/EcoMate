@@ -26,6 +26,7 @@ const CATALOG = [
   { section: 'constraints', key: 'public.Product.Product_brandId_fkey', definition: 'FOREIGN KEY ("brandId") REFERENCES "Brand"(id) ON UPDATE CASCADE ON DELETE SET NULL validated=true deferrable=false' },
   { section: 'constraints', key: 'public.Product.Product_status_check', definition: "CHECK ((status <> 'x'::text)) validated=true deferrable=false" },
   { section: 'indexes', key: 'public.Brand_pkey', definition: 'CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id) valid=true ready=true' },
+  { section: 'indexes', key: 'public.Product_pkey', definition: 'CREATE UNIQUE INDEX "Product_pkey" ON public."Product" USING btree (id) valid=true ready=true' },
   { section: 'indexes', key: 'public.Brand_tenant_id_name_key', definition: 'CREATE UNIQUE INDEX "Brand_tenant_id_name_key" ON public."Brand" USING btree (tenant_id, name) valid=true ready=true' },
   { section: 'indexes', key: 'public.Product_name_trgm_idx', definition: 'CREATE INDEX "Product_name_trgm_idx" ON public."Product" USING gin ("brandId" gin_trgm_ops) valid=true ready=true' },
   { section: 'indexes', key: 'public.Product_status_desc_idx', definition: 'CREATE INDEX "Product_status_desc_idx" ON public."Product" USING btree (status DESC NULLS LAST) valid=true ready=true' },
@@ -535,4 +536,46 @@ test('45H planted: unlogged/replident/reloptions/compression/noinherit fail', ()
   assert.equal(res.residuals.nonPublicObjects.length, 2);
   assert.equal(res.residuals.publications.length, 1);
   assert.equal(res.residuals.statistics.length, 1);
+});
+
+// --- Packet 46 batch H: PK index shape, rules/collations/enum ACL residuals
+test('46H planted: PK index invalid/DESC/opclass/include/missing fail', () => {
+  const mutatePk = (definition) => CATALOG.map((r) =>
+    r.key === 'public.Brand_pkey' ? { ...r, definition } : r);
+  // Each verified clean before (PK index skipped in the index loop).
+  for (const [definition, needle] of [
+    ['CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id) valid=false ready=true', 'PK index shape'],
+    ['CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id) valid=true ready=false', 'PK index shape'],
+    ['CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id DESC) valid=true ready=true', 'PK index shape'],
+    ['CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id text_pattern_ops) valid=true ready=true', 'PK index shape'],
+    ['CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (id) INCLUDE (name) valid=true ready=true', 'PK index shape'],
+    ['CREATE UNIQUE INDEX "Brand_pkey" ON public."Brand" USING btree (name) valid=true ready=true', 'PK index shape'],
+    ['CREATE INDEX "Brand_pkey" ON public."Brand" USING btree (id) valid=true ready=true', 'PK index shape'],
+  ]) {
+    assert.ok(diffSchemaCatalog(fixtureDesc(), mutatePk(definition)).diffs
+      .some((d) => d.includes(needle)), definition);
+  }
+  // No PK index row at all also passed before.
+  const noPkIdx = CATALOG.filter((r) => r.key !== 'public.Brand_pkey');
+  assert.ok(diffSchemaCatalog(fixtureDesc(), noPkIdx).diffs
+    .some((d) => d.includes('PK index missing in catalog')));
+  // Rules/collations/enum owner+ACL: residuals, not hidden/diffs.
+  const withResiduals = [...CATALOG,
+    { section: 'rules', key: 'public.Brand.rogue_rule',
+      definition: 'evtype=3 enabled=O instead=false def_md5=abc' },
+    { section: 'collations', key: 'public.ci_collation',
+      definition: 'owner=postgres provider=i deterministic=false' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withResiduals);
+  assert.deepEqual(res.diffs, []);
+  assert.equal(res.residuals.rules.length, 1);
+  assert.equal(res.residuals.collations.length, 1);
+  // Enum definition with owner/acl prefix parses labels exactly.
+  const enumAcl = CATALOG.map((r) => r.section === 'enums'
+    ? { ...r, definition: 'owner=postgres acl={postgres=U/postgres} labels=["draft", "active"]' }
+    : r);
+  const enumRes = diffSchemaCatalog(fixtureDesc(), enumAcl);
+  assert.deepEqual(enumRes.diffs, []);
+  assert.deepEqual(enumRes.residuals.enumDetails,
+    ['Status owner=postgres acl={postgres=U/postgres}']);
 });

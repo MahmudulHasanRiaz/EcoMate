@@ -18,6 +18,11 @@ import {
 } from '../database/flags';
 import { HrShiftsDrizzleRepository } from './hr-shifts-drizzle.repository';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   HrShiftsRotationResolutionDrizzleRepository,
   selectHrShiftsRotationResolution,
 } from './hr-shifts-rotation-resolution-drizzle.repository';
@@ -52,6 +57,9 @@ export class ShiftService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new HrShiftsDrizzleRepository(database)
@@ -176,16 +184,32 @@ export class ShiftService {
     if (drizzle) {
       return drizzle.repository.listPresets(drizzle.tenantId, includeInactive);
     }
-    return this.prisma.shiftPreset.findMany({
-      where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
-      include: {
-        assignments: {
-          where: { effectiveTo: null },
-          select: { id: true, employeeId: true },
+    // Packet46-G shadow dual-read (hr-shifts.reads), OFF default;
+    // preset/rotation writes + rotation-resolution never shadowed.
+    const prismaRead = () =>
+      this.prisma.shiftPreset.findMany({
+        where: includeInactive ? undefined : { isActive: true },
+        orderBy: { name: 'asc' },
+        include: {
+          assignments: {
+            where: { effectiveTo: null },
+            select: { id: true, employeeId: true },
+          },
         },
-      },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'hr-shifts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.listPresets(tenantId, includeInactive)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async getPreset(id: string) {
@@ -195,10 +219,20 @@ export class ShiftService {
       if (!preset) throw new NotFoundException('Shift preset not found');
       return preset;
     }
-    const preset = await this.prisma.shiftPreset.findFirst({
-      where: { id },
-      include: { assignments: { where: { effectiveTo: null } } },
-    });
+    const prismaRead = () =>
+      this.prisma.shiftPreset.findFirst({
+        where: { id },
+        include: { assignments: { where: { effectiveTo: null } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const preset = await (shadowReadOrNull(
+      this.shadow,
+      'hr-shifts.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.getPreset(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!preset) throw new NotFoundException('Shift preset not found');
     return preset;
   }

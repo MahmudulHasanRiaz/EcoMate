@@ -54,7 +54,11 @@ def parse(app):
             # preflight pin this -- a planted DEFAULT '2000-01-01'
             # previously passed both while changing INSERT semantics.
             has_default = "@default(now())" in line
-            rows.append((table, column, tz, has_default))
+            # 46H: nullability pin -- dropping NOT NULL (or adding it
+            # to the one nullable @updatedAt) passed verify/preflight
+            # while changing INSERT/UPDATE semantics.
+            notnull = not re.match(r"\s*\w+\s+DateTime\?", line)
+            rows.append((table, column, tz, has_default, notnull))
     return rows
 
 
@@ -72,7 +76,7 @@ def clock_expr(tz):
 
 def render(app, rows):
     lines = [HEADER.format(app=app, n=len(rows))]
-    combos = sorted({(c, tz) for _, c, tz, _ in rows})
+    combos = sorted({(c, tz) for _, c, tz, _, _ in rows})
     for column, tz in combos:
         fn = fn_name(column, tz)
         lines.append(
@@ -88,7 +92,7 @@ def render(app, rows):
             f"END;\n"
             f"$$;\n"
         )
-    for table, column, tz, _ in rows:
+    for table, column, tz, _, _ in rows:
         trigger = f"{snake(column)}_touch"
         lines.append(
             f'DROP TRIGGER IF EXISTS "{trigger}" ON public."{table}";\n'
@@ -102,9 +106,9 @@ def render(app, rows):
 def render_rollback(app, rows):
     lines = [HEADER.format(app=app, n=len(rows)).replace(
         "updatedAt trigger prep", "updatedAt trigger ROLLBACK prep")]
-    for table, column, _tz, _ in rows:
+    for table, column, _tz, _, _ in rows:
         lines.append(f'DROP TRIGGER IF EXISTS "{snake(column)}_touch" ON public."{table}";')
-    for column, tz in sorted({(c, tz) for _, c, tz, _ in rows}):
+    for column, tz in sorted({(c, tz) for _, c, tz, _, _ in rows}):
         lines.append(f'DROP FUNCTION IF EXISTS public."{fn_name(column, tz)}"();')
     return "\n".join(lines) + "\n"
 
@@ -126,7 +130,7 @@ def sql_quote(v):
 
 
 def fn_expected_cte(rows):
-    combos = sorted({(c, tz) for _, c, tz, _ in rows})
+    combos = sorted({(c, tz) for _, c, tz, _, _ in rows})
     values = ", ".join(
         f"({sql_quote(fn_name(c, tz))}, {sql_quote(fn_body(c, tz))})"
         for c, tz in combos
@@ -149,6 +153,8 @@ SHAPE_OK = """t.tgenabled = 'O' AND (t.tgtype & 19) = 19
           AND (t.tgtype & 108) = 0 AND t.tgattr::text = ''
           AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0
           AND fn.nspname = 'public'
+          AND p.prorettype = 'pg_catalog.trigger'::regtype
+          AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND EXISTS (SELECT 1 FROM fn_expected f
                       JOIN pg_language l ON l.oid = p.prolang
                       WHERE f.fnname = p.proname
@@ -189,6 +195,8 @@ SHAPE_OK = """t.tgenabled = 'O' AND (t.tgtype & 19) = 19
 GUARD_FN_OK = """EXISTS (SELECT 1 FROM pg_language l
                       WHERE l.oid = p.prolang AND l.lanname = 'plpgsql')
           AND NOT p.prosecdef AND p.provolatile = 'v'
+          AND p.prorettype = 'pg_catalog.trigger'::regtype
+          AND p.proargtypes::text = '' AND p.prokind = 'f'
           AND p.proconfig IS NULL"""
 GUARD_OK = f"""(t.tgname = 'tenant_id_guard'
           AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
@@ -248,8 +256,23 @@ COLUMN_SHAPE_COUNT = f"""(SELECT count(*) FROM expected e
         WHERE c.relname = e.relname AND a.attname = e.attname
           AND a.attnum > 0 AND NOT a.attisdropped
           AND format_type(a.atttypid, a.atttypmod) = e.expected_type
+          AND a.attnotnull = e.expected_notnull
           AND a.attgenerated = '' AND a.attidentity = ''
           AND {DEFAULT_OK}))"""
+# 46H: a touch-function OVERLOAD (touch_updated_at(int)) or wrong
+# signature passed verify (only the trigger's function was inspected)
+# and preflight (body/config matched). Any public function carrying a
+# touch name must be exactly the generated signature+shape.
+FUNCTION_SHAPE_COUNT = """(SELECT count(*) FROM fn_expected f
+      JOIN pg_proc p ON p.proname = f.fnname
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      JOIN pg_language l ON l.oid = p.prolang
+      WHERE p.prorettype <> 'pg_catalog.trigger'::regtype
+         OR p.proargtypes::text <> '' OR p.prokind <> 'f'
+         OR p.prosecdef OR p.prosrc <> f.expected_src
+         OR l.lanname <> 'plpgsql' OR p.provolatile <> 'v'
+         OR p.proparallel <> 'u' OR p.proleakproof OR p.proisstrict
+         OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public'])"""
 RULE_COUNT = """(SELECT count(*) FROM pg_rewrite rw
       JOIN pg_class c ON c.oid = rw.ev_class
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -262,13 +285,14 @@ def render_verify(app, rows):
     # FOR EACH ROW, enabled), not just name presence -- a disabled or
     # wrong-function *_touch trigger previously passed verify 0/0.
     expected = ", ".join(
-        "('{}', '{}', '{}', '{}', '{}', '{}')".format(
+        "('{}', '{}', '{}', '{}', {}, '{}', '{}')".format(
             t, c,
             "timestamp(6) with time zone" if tz
             else "timestamp(3) without time zone",
             "CURRENT_TIMESTAMP" if has_default else "",
+            "true" if notnull else "false",
             f"{snake(c)}_touch", fn_name(c, tz))
-        for t, c, tz, has_default in rows
+        for t, c, tz, has_default, notnull in rows
     )
     return (
         HEADER.format(app=app, n=len(rows)).replace(
@@ -285,7 +309,7 @@ def render_verify(app, rows):
 -- DEFAULT or generated/identity (45H). A disabled/
 -- wrong-function/AFTER/conditional touch trigger counts as both
 -- missing and extra.
-WITH expected(relname, attname, expected_type, expected_default, tgname, fnname) AS (VALUES {expected}),
+WITH expected(relname, attname, expected_type, expected_default, expected_notnull, tgname, fnname) AS (VALUES {expected}),
 {fn_expected_cte(rows)},
 actual AS (
   SELECT c.relname, t.tgname, p.proname,
@@ -309,7 +333,8 @@ SELECT
       AND NOT EXISTS (SELECT 1 FROM expected e
                       WHERE e.relname = a.relname AND e.tgname = a.tgname
                         AND e.fnname = a.proname AND a.shape_ok)
-  ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {COLUMN_SHAPE_COUNT} AS extra;
+  ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {COLUMN_SHAPE_COUNT}
+    + {FUNCTION_SHAPE_COUNT} AS extra;
 """
     )
 
@@ -318,13 +343,14 @@ def render_preflight(app, rows):
     def q(v):
         return "'" + v.replace("'", "''") + "'"
     expected = ",\n    ".join(
-        "({}, {}, {}, {}, {}, {})".format(
+        "({}, {}, {}, {}, {}, {}, {})".format(
             q(t), q(c),
             q("timestamp(6) with time zone" if tz
               else "timestamp(3) without time zone"),
             q("CURRENT_TIMESTAMP" if has_default else ""),
+            "true" if notnull else "false",
             q(f"{snake(c)}_touch"), q(fn_name(c, tz)))
-        for t, c, tz, has_default in rows
+        for t, c, tz, has_default, notnull in rows
     )
     return (
         HEADER.format(app=app, n=len(rows)).replace(
@@ -335,7 +361,7 @@ def render_preflight(app, rows):
 -- existing_expected_triggers: 0 pre-apply, {len(rows)} post-apply, 0 post-rollback.
 -- A *_touch trigger/function that is not exactly the generated shape is
 -- a blocker, never silently overwritten -- adjudicate it first.
-WITH expected(relname, attname, expected_type, expected_default, tgname, fnname) AS (
+WITH expected(relname, attname, expected_type, expected_default, expected_notnull, tgname, fnname) AS (
   VALUES
     {expected}
 ),
@@ -388,6 +414,12 @@ counts AS (
       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
       WHERE NOT ({DEFAULT_OK})
     ) AS default_mismatches,
+    (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE a.attnotnull <> e.expected_notnull
+    ) AS notnull_mismatches,
     {RULE_COUNT} AS unexpected_rules,
     {EVENT_TRIGGER_COUNT} AS unexpected_event_triggers,
     {GENERATED_COUNT} AS generated_columns,
@@ -400,6 +432,8 @@ counts AS (
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
       JOIN pg_language l ON l.oid = p.prolang
       WHERE p.prosecdef
+        OR p.prorettype <> 'pg_catalog.trigger'::regtype
+        OR p.proargtypes::text <> '' OR p.prokind <> 'f'
         OR p.prosrc <> f.expected_src
         OR l.lanname <> 'plpgsql'
         OR p.provolatile <> 'v' OR p.proparallel <> 'u'
@@ -409,12 +443,13 @@ counts AS (
 )
 SELECT current_user AS run_as,
   current_setting('server_version') AS server_version,
-  missing_columns, type_mismatches, default_mismatches,
+  missing_columns, type_mismatches, default_mismatches, notnull_mismatches,
   existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + default_mismatches
+    + notnull_mismatches
     + conflicting_triggers
     + unexpected_touch_triggers + unexpected_rules
     + unexpected_event_triggers + generated_columns

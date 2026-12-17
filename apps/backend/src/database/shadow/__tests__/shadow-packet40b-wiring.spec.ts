@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 35 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 41 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -105,6 +105,12 @@ describe('wiring census: all 35 dual-read closures, no money/stock site', () => 
       'sales-channel/sales-channel.service.ts',
     ],
     'tasks.reads': ['tasks/tasks.service.ts'],
+    'employees.reads': ['employees/employees.service.ts'],
+    'activity-logs.reads': ['activity-logs/activity-logs.service.ts'],
+    'hr-leave.reads': ['hr-leave/hr-leave.service.ts'],
+    'hr-shifts.reads': ['hr-shifts/hr-shifts.service.ts'],
+    'hr-attendance.reads': ['hr-attendance/hr-attendance.service.ts'],
+    'job-applications.reads': ['job-applications/job-applications.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {

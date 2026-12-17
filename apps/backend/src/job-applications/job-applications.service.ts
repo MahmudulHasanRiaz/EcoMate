@@ -27,6 +27,11 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { JobApplicationsDrizzleRepository } from './job-applications-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { ApplyJobDto } from './dto/apply-job.dto';
 import { UpdateJobApplicationDto } from './dto/update-job-application.dto';
 
@@ -67,6 +72,9 @@ export class JobApplicationsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new JobApplicationsDrizzleRepository(database)
@@ -91,12 +99,7 @@ export class JobApplicationsService {
     tenantId: string;
   } | null {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled(
-        'job-applications.reads',
-        tenantId,
-      )
-    ) {
+    if (!this.flags?.isClosureEnabled('job-applications.reads', tenantId)) {
       return null;
     }
     if (!this.drizzleReads) {
@@ -249,26 +252,49 @@ export class JobApplicationsService {
         perPage,
       });
     }
-    const where: Record<string, unknown> = {};
-    if (query.jobId) where.jobPostingId = query.jobId;
-    if (query.status) where.status = query.status;
+    // Packet46-G shadow dual-read (job-applications.reads), OFF
+    // default; apply/update/deleteCv/CV download never shadowed.
+    const prismaRead = async () => {
+      const where: Record<string, unknown> = {};
+      if (query.jobId) where.jobPostingId = query.jobId;
+      if (query.status) where.status = query.status;
 
-    const [data, total] = await Promise.all([
-      this.prisma.jobApplication.findMany({
-        where,
-        include: {
-          jobPosting: { select: { id: true, title: true, slug: true } },
-        },
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.jobApplication.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      const [data, total] = await Promise.all([
+        this.prisma.jobApplication.findMany({
+          where,
+          include: {
+            jobPosting: { select: { id: true, title: true, slug: true } },
+          },
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.jobApplication.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'job-applications.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.listAdmin(tenantId, {
+                jobId: query.jobId,
+                status: query.status,
+                page,
+                perPage,
+              })
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findAdmin(id: string) {
@@ -282,20 +308,30 @@ export class JobApplicationsService {
       if (!application) throw new NotFoundException('Application not found');
       return application;
     }
-    const application = await this.prisma.jobApplication.findFirst({
-      where: { id },
-      include: {
-        jobPosting: {
-          select: {
-            id: true,
-            title: true,
-            slug: true,
-            location: true,
-            employmentType: true,
+    const prismaRead = () =>
+      this.prisma.jobApplication.findFirst({
+        where: { id },
+        include: {
+          jobPosting: {
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              location: true,
+              employmentType: true,
+            },
           },
         },
-      },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const application = await (shadowReadOrNull(
+      this.shadow,
+      'job-applications.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.findAdmin(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!application) throw new NotFoundException('Application not found');
     return application;
   }

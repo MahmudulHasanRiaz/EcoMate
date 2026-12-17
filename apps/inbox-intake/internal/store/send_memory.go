@@ -320,7 +320,24 @@ func liveClaimed(m *domain.Message, now time.Time) bool {
 		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now)
 }
 
-func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, exhausted bool) []*domain.Message {
+// stuckClass is the Packet46-D eligibility split, identical
+// to the Postgres/Node predicates: recoverable (relay batch),
+// heldApproval (alert-only count), exhausted (alert-only
+// count). A future nextAttemptAt defers recoverable only.
+type stuckClass int
+
+const (
+	stuckRecoverable stuckClass = iota
+	stuckHeldApproval
+	stuckExhausted
+)
+
+func approvalEligible(m *domain.Message) bool {
+	return m.Send == nil || m.Send.ApprovalState == "" ||
+		m.Send.ApprovalState == domain.ApprovalApproved
+}
+
+func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class stuckClass) []*domain.Message {
 	now := nowMS()
 	cutoff := now.Add(-time.Duration(olderThanSeconds) * time.Second)
 	var out []*domain.Message
@@ -331,8 +348,21 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, exhaust
 			liveClaimed(m, now) {
 			continue
 		}
-		if exhausted != (m.Attempts >= SendMaxAttempts) {
-			continue
+		switch class {
+		case stuckExhausted:
+			if m.Attempts < SendMaxAttempts {
+				continue
+			}
+		case stuckHeldApproval:
+			if m.Attempts >= SendMaxAttempts || approvalEligible(m) {
+				continue
+			}
+		default: // recoverable
+			if m.Attempts >= SendMaxAttempts || !approvalEligible(m) ||
+				(m.Send != nil && m.Send.NextAttemptAt != nil &&
+					m.Send.NextAttemptAt.After(now)) {
+				continue
+			}
 		}
 		out = append(out, m)
 	}
@@ -354,7 +384,7 @@ func (s *MemoryStore) StuckQueued(_ context.Context, tenantID string, olderThanS
 	defer s.mu.Unlock()
 	now := nowMS()
 	var out []StuckQueuedRow
-	for _, m := range s.stuckLocked(tenantID, olderThanSeconds, false) {
+	for _, m := range s.stuckLocked(tenantID, olderThanSeconds, stuckRecoverable) {
 		if len(out) >= limit {
 			break
 		}
@@ -379,7 +409,17 @@ func (s *MemoryStore) StuckExhaustedCount(_ context.Context, tenantID string, ol
 	olderThanSeconds, _ = stuckDefaults(olderThanSeconds, 0)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.stuckLocked(tenantID, olderThanSeconds, true)), nil
+	return len(s.stuckLocked(tenantID, olderThanSeconds, stuckExhausted)), nil
+}
+
+func (s *MemoryStore) StuckHeldApprovalCount(_ context.Context, tenantID string, olderThanSeconds int) (int, error) {
+	if err := requireTenant(tenantID); err != nil {
+		return 0, err
+	}
+	olderThanSeconds, _ = stuckDefaults(olderThanSeconds, 0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.stuckLocked(tenantID, olderThanSeconds, stuckHeldApproval)), nil
 }
 
 func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, reason string, countAttempt bool) (bool, error) {

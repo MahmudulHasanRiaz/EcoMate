@@ -25,6 +25,11 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 46H: planted NOT NULL drop on expected column (nullability
+// was unpinned) and touch-function overload (signature unpinned --
+// verify inspected only the trigger's function); behaviour adds
+// INSERT..SELECT untouched (backend), equal-old re-stamp +
+// UPDATE..FROM (platform), equal-old re-stamp + CTE UPDATE (auth).
 // Packet 45H: planted guard/writer function-body replacement (name-
 // only allowlist passed it), planted DEFAULT / dropped expected
 // column (verify inspected triggers only), per-DB default plants;
@@ -368,6 +373,16 @@ async function plantedBlockers(db, app, table) {
         `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
       ok('backend CTE UPDATE stamps updatedAt',
         cteRow.name === 'cte-update' && !cteRow.u.startsWith('2019'), cteRow);
+
+      // 46H: INSERT..SELECT is still INSERT -- explicit value kept.
+      await db.query(
+        `INSERT INTO "Department"(tenant_id,id,name,slug,"updatedAt")
+         SELECT tenant_id,'d3','C','c','2020-01-01 00:00:00'
+         FROM "Department" WHERE id='d1'`);
+      const insSel = await one(db,
+        `SELECT "updatedAt"::text AS u FROM "Department" WHERE id='d3'`);
+      ok('backend INSERT..SELECT untouched (explicit value kept)',
+        insSel.u.startsWith('2020-01-01'), insSel);
     },
   });
 
@@ -615,6 +630,34 @@ async function plantedBlockers(db, app, table) {
   ok('backend verify clean after column default/drop restore',
     Number(colClean.missing) === 0 && Number(colClean.extra) === 0, colClean);
 
+  // 46H planted: NOT NULL dropped from expected column and a
+  // touch-function overload -- both passed verify+preflight before.
+  await db.exec(`ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" DROP NOT NULL;`);
+  const nnVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted updatedAt NOT NULL drop fails',
+    Number(nnVerify.extra) >= 1 && Number(nnVerify.missing) === 0, nnVerify);
+  const nnPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted updatedAt NOT NULL drop blocks',
+    Number(nnPre.notnull_mismatches) === 1 && Number(nnPre.blockers) >= 1, nnPre);
+  await db.exec(`ALTER TABLE public."Department"
+                   ALTER COLUMN "updatedAt" SET NOT NULL;`);
+  // (A RETURNS trigger overload cannot take arguments in PG; the
+  // rogue same-name shape is a void(int) function.)
+  await db.exec(`CREATE FUNCTION public.touch_updated_at(int) RETURNS void
+                   LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$;`);
+  const ovVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted touch-function overload fails',
+    Number(ovVerify.extra) >= 1 && Number(ovVerify.missing) === 0, ovVerify);
+  const ovPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted touch-function overload blocks',
+    Number(ovPre.conflicting_functions) >= 1 && Number(ovPre.blockers) >= 1,
+    ovPre);
+  await db.exec('DROP FUNCTION public.touch_updated_at(int)');
+  const nnClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after notnull/overload restore',
+    Number(nnClean.missing) === 0 && Number(nnClean.extra) === 0, nnClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -711,6 +754,30 @@ async function plantedBlockers(db, app, table) {
          RETURNING "updatedAt"::text AS u`);
       ok('platform UPDATE..RETURNING returns stamped updatedAt',
         !pReturning.u.startsWith('2019'), pReturning);
+
+      // 46H: explicit equal-old re-stamps (accepted edge, backend
+      // before) and UPDATE..FROM stamps (auth before).
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2021-06-01 12:00:00'
+         WHERE key='p37h'`);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2021-06-01 12:00:00'
+         WHERE key='p37h'`);
+      const pEqualOld = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform explicit equal-old value re-stamps (accepted edge)',
+        !pEqualOld.startsWith('2021-06-01'), pEqualOld);
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.query(
+        `UPDATE "PlatformSetting" p SET value=s.v::jsonb
+         FROM (VALUES ('p37h', '{"a":10}')) AS s(key, v)
+         WHERE p.key = s.key`);
+      const pFrom = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform UPDATE..FROM stamps updatedAt',
+        !pFrom.startsWith('2019'), pFrom);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
@@ -727,6 +794,18 @@ async function plantedBlockers(db, app, table) {
     pDefPre);
   await db.exec(`ALTER TABLE public."PlatformSetting"
                    ALTER COLUMN "updatedAt" DROP DEFAULT;`);
+  // 46H planted NOT NULL drop (post-rollback state).
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+                   ALTER COLUMN "updatedAt" DROP NOT NULL;`);
+  const pNnVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted updatedAt NOT NULL drop fails',
+    Number(pNnVerify.extra) >= 1, pNnVerify);
+  const pNnPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted updatedAt NOT NULL drop blocks',
+    Number(pNnPre.notnull_mismatches) === 1 && Number(pNnPre.blockers) >= 1,
+    pNnPre);
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+                   ALTER COLUMN "updatedAt" SET NOT NULL;`);
   await db.close();
 }
 
@@ -840,6 +919,31 @@ async function plantedBlockers(db, app, table) {
          WHERE email='p37h@example.com'`);
       ok('auth UPDATE..FROM stamps updatedAt',
         !aFrom.u.startsWith('2019'), aFrom);
+
+      // 46H: explicit equal-old re-stamps (accepted edge) and
+      // data-modifying CTE UPDATE stamps (backend before).
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2021-06-01 12:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2021-06-01 12:00:00'
+         WHERE email='p37h@example.com'`);
+      const aEqualOld = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth explicit equal-old value re-stamps (accepted edge)',
+        !aEqualOld.startsWith('2021-06-01'), aEqualOld);
+      await db.query(
+        `UPDATE login_lockout SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE email='p37h@example.com'`);
+      await db.query(
+        `WITH u AS (UPDATE login_lockout SET "failedAttempts"=7
+                    WHERE email='p37h@example.com' RETURNING email)
+         SELECT count(*) FROM u`);
+      const aCte = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout
+         WHERE email='p37h@example.com'`)).u;
+      ok('auth CTE UPDATE stamps updatedAt', !aCte.startsWith('2019'), aCte);
     },
   });
   await plantedBlockers(db, 'auth-service', 'login_lockout');
@@ -855,6 +959,18 @@ async function plantedBlockers(db, app, table) {
     aDefPre);
   await db.exec(`ALTER TABLE public.login_lockout
                    ALTER COLUMN "updatedAt" DROP DEFAULT;`);
+  // 46H planted NOT NULL drop (post-rollback state).
+  await db.exec(`ALTER TABLE public.login_lockout
+                   ALTER COLUMN "updatedAt" DROP NOT NULL;`);
+  const aNnVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted updatedAt NOT NULL drop fails',
+    Number(aNnVerify.extra) >= 1, aNnVerify);
+  const aNnPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted updatedAt NOT NULL drop blocks',
+    Number(aNnPre.notnull_mismatches) === 1 && Number(aNnPre.blockers) >= 1,
+    aNnPre);
+  await db.exec(`ALTER TABLE public.login_lockout
+                   ALTER COLUMN "updatedAt" SET NOT NULL;`);
   await db.close();
 }
 

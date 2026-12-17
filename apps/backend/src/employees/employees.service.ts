@@ -26,9 +26,7 @@ import {
   mapOrgRoleToUserRole,
   mapUserRoleToOrgRole,
 } from '../auth/central-auth.client';
-import {
-  loadProfileDisplays,
-} from '../common/identity/profile-display';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { CreateBankAccountDto } from './dto/create-bank-account.dto';
@@ -39,6 +37,11 @@ import { sanitizePermissions } from '../common/permissions/effective-permissions
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   EmployeesDrizzleRepository,
   employeesDrizzleWrite,
@@ -206,8 +209,12 @@ export class EmployeesService {
     // construction never connects (lazy pool), so flag-off boot is
     // unchanged.
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
-    @Optional() @Inject(CLOSURE_FLAGS)
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new EmployeesDrizzleRepository(database)
@@ -311,7 +318,10 @@ export class EmployeesService {
           drizzle.tenantId,
           centralIds,
         );
-        const profiles = new Map<string, { centralUserId: string; name: string; email: string }>();
+        const profiles = new Map<
+          string,
+          { centralUserId: string; name: string; email: string }
+        >();
         for (const row of parts.profiles) {
           if (!row.betterAuthUserId) continue;
           profiles.set(row.betterAuthUserId, {
@@ -320,7 +330,10 @@ export class EmployeesService {
             email: row.email ?? '',
           });
         }
-        return { profiles, overrides: parts.overrides as UserPermissionOverride[] };
+        return {
+          profiles,
+          overrides: parts.overrides as UserPermissionOverride[],
+        };
       }
       const [profiles, overrides] = await Promise.all([
         loadProfileDisplays(this.prisma, centralIds),
@@ -446,7 +459,10 @@ export class EmployeesService {
 
   async findAll(query: EmployeeListQuery = {}) {
     const page = query.page ?? 1;
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 20) || 20));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 20) || 20),
+    );
     const drizzle = this.drizzleRead();
     if (drizzle) {
       const { data, meta } = await drizzle.repository.findAll(
@@ -455,104 +471,135 @@ export class EmployeesService {
       );
       return { data: await this.attachIdentities(data), meta };
     }
-    const where: any = {};
-    if (query.status) where.status = query.status;
-    if (query.departmentId) where.departmentId = query.departmentId;
-    if (query.designationId) where.designationId = query.designationId;
-    if (query.reportingToId) where.reportingToId = query.reportingToId;
-    if (query.attendanceMethod) where.attendanceMethod = query.attendanceMethod;
-    if (query.search) {
-      // Names/emails live on UserProfile now — resolve the matching
-      // central ids among THIS tenant's employees first (staff-bounded),
-      // then filter on the scalar. The old query filtered through the
-      // deleted betterAuthUser relation.
-      const staffIds = await this.prisma.employee.findMany({
-        select: { betterAuthUserId: true },
-      });
-      const matching = await this.prisma.userProfile.findMany({
-        where: {
-          betterAuthUserId: {
-            in: staffIds.map((e) => e.betterAuthUserId),
+    // Packet46-G shadow dual-read (employees.reads), OFF default;
+    // compares pre-identity {data,meta}; salary/bank writes and
+    // identity assembly are never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const where: any = {};
+      if (query.status) where.status = query.status;
+      if (query.departmentId) where.departmentId = query.departmentId;
+      if (query.designationId) where.designationId = query.designationId;
+      if (query.reportingToId) where.reportingToId = query.reportingToId;
+      if (query.attendanceMethod)
+        where.attendanceMethod = query.attendanceMethod;
+      if (query.search) {
+        // Names/emails live on UserProfile now — resolve the matching
+        // central ids among THIS tenant's employees first (staff-bounded),
+        // then filter on the scalar. The old query filtered through the
+        // deleted betterAuthUser relation.
+        const staffIds = await this.prisma.employee.findMany({
+          select: { betterAuthUserId: true },
+        });
+        const matching = await this.prisma.userProfile.findMany({
+          where: {
+            betterAuthUserId: {
+              in: staffIds.map((e) => e.betterAuthUserId),
+            },
+            OR: [
+              { firstName: { contains: query.search, mode: 'insensitive' } },
+              { lastName: { contains: query.search, mode: 'insensitive' } },
+              { email: { contains: query.search, mode: 'insensitive' } },
+            ],
           },
-          OR: [
-            { firstName: { contains: query.search, mode: 'insensitive' } },
-            { lastName: { contains: query.search, mode: 'insensitive' } },
-            { email: { contains: query.search, mode: 'insensitive' } },
-          ],
-        },
-        select: { betterAuthUserId: true },
-      });
-      where.OR = [
-        { employeeId: { contains: query.search, mode: 'insensitive' } },
-        {
-          betterAuthUserId: {
-            in: matching
-              .map((m) => m.betterAuthUserId)
-              .filter((v): v is string => !!v),
-          },
-        },
-      ];
-    }
-
-    const sortDir = query.sortOrder === 'asc' ? ('asc' as const) : ('desc' as const);
-    let orderBy: Prisma.EmployeeOrderByWithRelationInput;
-    switch (query.sortBy) {
-      case 'joiningDate':
-        orderBy = { joiningDate: sortDir };
-        break;
-      case 'employeeId':
-        orderBy = { employeeId: sortDir };
-        break;
-      // NOTE (identity collapse): name lives on UserProfile, not on the
-      // Employee row — a DB sort by name is no longer possible. Fall
-      // back to createdAt; the page still carries the resolved names.
-      case 'name':
-      default:
-        orderBy = { createdAt: sortDir };
-        break;
-    }
-
-    const [data, total] = await Promise.all([
-      this.prisma.employee.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy,
-        include: {
-          department: { select: { id: true, name: true, slug: true } },
-          designation: {
-            select: { id: true, name: true, slug: true, level: true },
-          },
-          // Preset permissions + custom access ride along so the HR edit dialog can
-  // render the effective access (preset + adds - removes) without a second
-  // fetch. Custom access is HR-only data; this include serves findOne only.
-  accessPreset: { select: { id: true, name: true, permissions: true } },
-          reportingTo: {
-            select: {
-              id: true,
-              employeeId: true,
-              betterAuthUserId: true,
+          select: { betterAuthUserId: true },
+        });
+        where.OR = [
+          { employeeId: { contains: query.search, mode: 'insensitive' } },
+          {
+            betterAuthUserId: {
+              in: matching
+                .map((m) => m.betterAuthUserId)
+                .filter((v): v is string => !!v),
             },
           },
-        },
-      }),
-      this.prisma.employee.count({ where }),
-    ]);
+        ];
+      }
 
-    return {
-      data: await this.attachIdentities(data),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      const sortDir =
+        query.sortOrder === 'asc' ? ('asc' as const) : ('desc' as const);
+      let orderBy: Prisma.EmployeeOrderByWithRelationInput;
+      switch (query.sortBy) {
+        case 'joiningDate':
+          orderBy = { joiningDate: sortDir };
+          break;
+        case 'employeeId':
+          orderBy = { employeeId: sortDir };
+          break;
+        // NOTE (identity collapse): name lives on UserProfile, not on the
+        // Employee row — a DB sort by name is no longer possible. Fall
+        // back to createdAt; the page still carries the resolved names.
+        case 'name':
+        default:
+          orderBy = { createdAt: sortDir };
+          break;
+      }
+
+      const [data, total] = await Promise.all([
+        this.prisma.employee.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy,
+          include: {
+            department: { select: { id: true, name: true, slug: true } },
+            designation: {
+              select: { id: true, name: true, slug: true, level: true },
+            },
+            // Preset permissions + custom access ride along so the HR edit dialog can
+            // render the effective access (preset + adds - removes) without a second
+            // fetch. Custom access is HR-only data; this include serves findOne only.
+            accessPreset: {
+              select: { id: true, name: true, permissions: true },
+            },
+            reportingTo: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+              },
+            },
+          },
+        }),
+        this.prisma.employee.count({ where }),
+      ]);
+
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const { data, meta } = await (shadowReadOrNull(
+      this.shadow,
+      'employees.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? () => repo.findAll(tenantId, { ...query, page, perPage })
+        : null,
+    ) ?? prismaRead());
+    return { data: await this.attachIdentities(data), meta };
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.employee.findFirst({
+        where: { id },
+        include: EMPLOYEE_DETAIL_INCLUDE,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const employee = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.employee.findFirst({
-          where: { id },
-          include: EMPLOYEE_DETAIL_INCLUDE,
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'employees.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!employee) throw new NotFoundException('Employee not found');
     return this.attachIdentity(employee);
   }
@@ -588,7 +635,11 @@ export class EmployeesService {
     return employee;
   }
 
-  async create(dto: CreateEmployeeDto, actorId?: string, actorPermissions?: string[]) {
+  async create(
+    dto: CreateEmployeeDto,
+    actorId?: string,
+    actorPermissions?: string[],
+  ) {
     // The central-user existence check runs against the central service
     // (never the tenant BA rows — they are deleted). The user's name is
     // kept for the bank-account default below.
@@ -660,10 +711,7 @@ export class EmployeesService {
         orgId,
         dto.betterAuthUserId,
       );
-      const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set([
-        'admin',
-        'superadmin',
-      ]);
+      const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set(['admin', 'superadmin']);
       const currentRole = currentOrgRole
         ? mapOrgRoleToUserRole(currentOrgRole)
         : null;
@@ -688,7 +736,12 @@ export class EmployeesService {
 
     const created = await this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
-        where: { tenantId_date_family: tenantCompound({   date: this.dateStr(), family: 'EMP'   }) },
+        where: {
+          tenantId_date_family: tenantCompound({
+            date: this.dateStr(),
+            family: 'EMP',
+          }),
+        },
         create: { date: this.dateStr(), family: 'EMP', seq: 1 },
         update: { seq: { increment: 1 } },
       });
@@ -714,7 +767,9 @@ export class EmployeesService {
             exitDate: dto.exitDate ? new Date(dto.exitDate) : undefined,
             profilePictureUrl: dto.profilePictureUrl,
             notes: dto.notes,
-            dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined,
+            dateOfBirth: dto.dateOfBirth
+              ? new Date(dto.dateOfBirth)
+              : undefined,
             gender: dto.gender,
             nationality: dto.nationality,
             nidNumber: dto.nidNumber,
@@ -735,9 +790,11 @@ export class EmployeesService {
               select: { id: true, name: true, slug: true, level: true },
             },
             // Preset permissions + custom access ride along so the HR edit dialog can
-  // render the effective access (preset + adds - removes) without a second
-  // fetch. Custom access is HR-only data; this include serves findOne only.
-  accessPreset: { select: { id: true, name: true, permissions: true } },
+            // render the effective access (preset + adds - removes) without a second
+            // fetch. Custom access is HR-only data; this include serves findOne only.
+            accessPreset: {
+              select: { id: true, name: true, permissions: true },
+            },
           },
         });
       } catch (err) {
@@ -825,13 +882,20 @@ export class EmployeesService {
       }
 
       // Shift assignment during creation
-      if (dto.shiftPresetId || (dto.shiftRotations && dto.shiftRotations.length > 0)) {
+      if (
+        dto.shiftPresetId ||
+        (dto.shiftRotations && dto.shiftRotations.length > 0)
+      ) {
         const now = new Date();
         if (dto.shiftPresetId) {
           // An explicit empty array means "no days chosen" — only an absent
           // shiftDays falls back to the Sun-Thu default.
-          const days = Array.isArray(dto.shiftDays) ? dto.shiftDays : [0, 1, 2, 3, 4];
-          const preset = await tx.shiftPreset.findFirst({ where: { id: dto.shiftPresetId } });
+          const days = Array.isArray(dto.shiftDays)
+            ? dto.shiftDays
+            : [0, 1, 2, 3, 4];
+          const preset = await tx.shiftPreset.findFirst({
+            where: { id: dto.shiftPresetId },
+          });
           if (!preset) {
             throw new BadRequestException(
               `Shift preset ${dto.shiftPresetId} does not exist`,
@@ -865,7 +929,9 @@ export class EmployeesService {
           }
         } else if (dto.shiftRotations) {
           for (const item of dto.shiftRotations) {
-            const preset = await tx.shiftPreset.findFirst({ where: { id: item.shiftPresetId } });
+            const preset = await tx.shiftPreset.findFirst({
+              where: { id: item.shiftPresetId },
+            });
             if (!preset) {
               throw new BadRequestException(
                 `Shift preset ${item.shiftPresetId} does not exist`,
@@ -915,7 +981,12 @@ export class EmployeesService {
     });
   }
 
-  async update(id: string, dto: UpdateEmployeeDto, actorId?: string, actorPermissions?: string[]) {
+  async update(
+    id: string,
+    dto: UpdateEmployeeDto,
+    actorId?: string,
+    actorPermissions?: string[],
+  ) {
     const current = await this.prisma.employee.findFirst({
       where: { id },
       select: {
@@ -962,20 +1033,29 @@ export class EmployeesService {
     }
 
     let newDepartment: { id: string; name: string } | null = null;
-    if (dto.departmentId !== undefined && dto.departmentId !== current.departmentId) {
+    if (
+      dto.departmentId !== undefined &&
+      dto.departmentId !== current.departmentId
+    ) {
       newDepartment = await this.prisma.department.findFirst({
         where: { id: dto.departmentId },
       });
       if (!newDepartment) throw new NotFoundException('Department not found');
     }
     let newDesignation: { id: string; name: string } | null = null;
-    if (dto.designationId !== undefined && dto.designationId !== current.designationId) {
+    if (
+      dto.designationId !== undefined &&
+      dto.designationId !== current.designationId
+    ) {
       newDesignation = await this.prisma.designation.findFirst({
         where: { id: dto.designationId },
       });
       if (!newDesignation) throw new NotFoundException('Designation not found');
     }
-    if (dto.accessPresetId !== undefined && dto.accessPresetId !== current.accessPresetId) {
+    if (
+      dto.accessPresetId !== undefined &&
+      dto.accessPresetId !== current.accessPresetId
+    ) {
       const preset = await this.prisma.accessPreset.findFirst({
         where: { id: dto.accessPresetId },
       });
@@ -987,7 +1067,10 @@ export class EmployeesService {
       employeeId: string;
       betterAuthUserId: string;
     } | null = null;
-    if (dto.reportingToId !== undefined && dto.reportingToId !== current.reportingToId) {
+    if (
+      dto.reportingToId !== undefined &&
+      dto.reportingToId !== current.reportingToId
+    ) {
       if (dto.reportingToId === current.id) {
         throw new BadRequestException('Employee cannot report to themselves');
       }
@@ -1004,10 +1087,13 @@ export class EmployeesService {
 
     // Manager display names live on UserProfile now — resolve them in
     // one batch for the history rows below.
-    const managerProfiles = await loadProfileDisplays(this.prisma, [
-      current.reportingTo?.betterAuthUserId,
-      newManager?.betterAuthUserId,
-    ].filter((v): v is string => !!v));
+    const managerProfiles = await loadProfileDisplays(
+      this.prisma,
+      [
+        current.reportingTo?.betterAuthUserId,
+        newManager?.betterAuthUserId,
+      ].filter((v): v is string => !!v),
+    );
 
     // G-08: rehire = a terminal employee returning to active with a NEW
     // employment start. Requires joiningDate and clears the previous exit data.
@@ -1097,10 +1183,13 @@ export class EmployeesService {
       dto.reportingToId !== undefined &&
       dto.reportingToId !== current.reportingToId
     ) {
-      const reporterLabel = (emp: {
-        employeeId: string;
-        betterAuthUserId: string | null;
-      } | null, fallback: string | null): string | null => {
+      const reporterLabel = (
+        emp: {
+          employeeId: string;
+          betterAuthUserId: string | null;
+        } | null,
+        fallback: string | null,
+      ): string | null => {
         if (!emp) return fallback;
         const name = emp.betterAuthUserId
           ? (managerProfiles.get(emp.betterAuthUserId)?.name ?? '')
@@ -1249,99 +1338,113 @@ export class EmployeesService {
             },
           });
 
-      // Update shift rotation if passed in update DTO
-      if (dto.shiftPresetId || dto.shiftRotations) {
-        const now = new Date();
-        const changedById = actorId ?? null;
-        if (dto.shiftPresetId) {
-          const days = Array.isArray(dto.shiftDays) ? dto.shiftDays : [0, 1, 2, 3, 4];
-          const preset = await tx.shiftPreset.findFirst({ where: { id: dto.shiftPresetId } });
-          if (!preset) {
-            throw new BadRequestException(
-              `Shift preset ${dto.shiftPresetId} does not exist`,
-            );
-          }
-          if (!preset.isActive) {
-            throw new BadRequestException(
-              'That shift preset is retired and cannot be assigned',
-            );
-          }
-          for (const dayOfWeek of days) {
-              const open = await tx.shiftAssignment.findFirst({
-                where: { employeeId: id, dayOfWeek, effectiveTo: null },
-                include: { shiftPreset: true },
+          // Update shift rotation if passed in update DTO
+          if (dto.shiftPresetId || dto.shiftRotations) {
+            const now = new Date();
+            const changedById = actorId ?? null;
+            if (dto.shiftPresetId) {
+              const days = Array.isArray(dto.shiftDays)
+                ? dto.shiftDays
+                : [0, 1, 2, 3, 4];
+              const preset = await tx.shiftPreset.findFirst({
+                where: { id: dto.shiftPresetId },
               });
-              if (open?.shiftPresetId !== dto.shiftPresetId) {
-                if (open) {
-                  await tx.shiftAssignment.update({
-                    where: { id: open.id },
-                    data: { effectiveTo: now },
+              if (!preset) {
+                throw new BadRequestException(
+                  `Shift preset ${dto.shiftPresetId} does not exist`,
+                );
+              }
+              if (!preset.isActive) {
+                throw new BadRequestException(
+                  'That shift preset is retired and cannot be assigned',
+                );
+              }
+              for (const dayOfWeek of days) {
+                const open = await tx.shiftAssignment.findFirst({
+                  where: { employeeId: id, dayOfWeek, effectiveTo: null },
+                  include: { shiftPreset: true },
+                });
+                if (open?.shiftPresetId !== dto.shiftPresetId) {
+                  if (open) {
+                    await tx.shiftAssignment.update({
+                      where: { id: open.id },
+                      data: { effectiveTo: now },
+                    });
+                  }
+                  await tx.shiftAssignment.create({
+                    data: {
+                      employeeId: id,
+                      shiftPresetId: preset.id,
+                      dayOfWeek,
+                      effectiveFrom: now,
+                      createdById: changedById,
+                    },
+                  });
+                  historyRows.push({
+                    employeeId: id,
+                    field: 'shift',
+                    oldValue: open
+                      ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+                      : null,
+                    newValue: `${dayOfWeek}:${preset.name}`,
+                    effectiveFrom: now,
+                    changedById,
                   });
                 }
-                await tx.shiftAssignment.create({
-                  data: {
+              }
+            } else if (dto.shiftRotations) {
+              for (const item of dto.shiftRotations) {
+                const open = await tx.shiftAssignment.findFirst({
+                  where: {
                     employeeId: id,
-                    shiftPresetId: preset.id,
-                    dayOfWeek,
-                    effectiveFrom: now,
-                    createdById: changedById,
+                    dayOfWeek: item.dayOfWeek,
+                    effectiveTo: null,
                   },
+                  include: { shiftPreset: true },
                 });
-                historyRows.push({
-                  employeeId: id,
-                  field: 'shift',
-                  oldValue: open ? `${open.dayOfWeek}:${open.shiftPreset.name}` : null,
-                  newValue: `${dayOfWeek}:${preset.name}`,
-                  effectiveFrom: now,
-                  changedById,
+                const preset = await tx.shiftPreset.findFirst({
+                  where: { id: item.shiftPresetId },
                 });
+                if (!preset) {
+                  throw new BadRequestException(
+                    `Shift preset ${item.shiftPresetId} does not exist`,
+                  );
+                }
+                if (!preset.isActive) {
+                  throw new BadRequestException(
+                    'That shift preset is retired and cannot be assigned',
+                  );
+                }
+                if (open?.shiftPresetId !== item.shiftPresetId) {
+                  if (open) {
+                    await tx.shiftAssignment.update({
+                      where: { id: open.id },
+                      data: { effectiveTo: now },
+                    });
+                  }
+                  await tx.shiftAssignment.create({
+                    data: {
+                      employeeId: id,
+                      shiftPresetId: preset.id,
+                      dayOfWeek: item.dayOfWeek,
+                      effectiveFrom: now,
+                      createdById: changedById,
+                    },
+                  });
+                  historyRows.push({
+                    employeeId: id,
+                    field: 'shift',
+                    oldValue: open
+                      ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+                      : null,
+                    newValue: `${item.dayOfWeek}:${preset.name}`,
+                    effectiveFrom: now,
+                    changedById,
+                  });
+                }
               }
-          }
-        } else if (dto.shiftRotations) {
-          for (const item of dto.shiftRotations) {
-            const open = await tx.shiftAssignment.findFirst({
-              where: { employeeId: id, dayOfWeek: item.dayOfWeek, effectiveTo: null },
-              include: { shiftPreset: true },
-            });
-            const preset = await tx.shiftPreset.findFirst({ where: { id: item.shiftPresetId } });
-            if (!preset) {
-              throw new BadRequestException(
-                `Shift preset ${item.shiftPresetId} does not exist`,
-              );
-            }
-            if (!preset.isActive) {
-              throw new BadRequestException(
-                'That shift preset is retired and cannot be assigned',
-              );
-            }
-            if (open?.shiftPresetId !== item.shiftPresetId) {
-              if (open) {
-                await tx.shiftAssignment.update({
-                  where: { id: open.id },
-                  data: { effectiveTo: now },
-                });
-              }
-              await tx.shiftAssignment.create({
-                data: {
-                  employeeId: id,
-                  shiftPresetId: preset.id,
-                  dayOfWeek: item.dayOfWeek,
-                  effectiveFrom: now,
-                  createdById: changedById,
-                },
-              });
-              historyRows.push({
-                employeeId: id,
-                field: 'shift',
-                oldValue: open ? `${open.dayOfWeek}:${open.shiftPreset.name}` : null,
-                newValue: `${item.dayOfWeek}:${preset.name}`,
-                effectiveFrom: now,
-                changedById,
-              });
             }
           }
-        }
-      }
 
           if (historyRows.length > 0) {
             await tx.employmentHistory.createMany({ data: historyRows });
@@ -1357,7 +1460,10 @@ export class EmployeesService {
     // unchanged. Additions are bounded by the actor's own access, so HR
     // staff cannot mint access they do not hold. Failure propagates,
     // exactly as the legacy update did.
-    if (dto.customAccessAdds !== undefined || dto.customAccessRemoves !== undefined) {
+    if (
+      dto.customAccessAdds !== undefined ||
+      dto.customAccessRemoves !== undefined
+    ) {
       // Sanitize first (unknown keys strip silently, as before), then bound
       // the known remainder by the actor's own access.
       assertNoEscalation(
@@ -1442,8 +1548,7 @@ export class EmployeesService {
       const currentRole = currentOrgRole
         ? mapOrgRoleToUserRole(currentOrgRole)
         : null;
-      const restoredRole =
-        currentRole === 'employee' ? null : currentRole;
+      const restoredRole = currentRole === 'employee' ? null : currentRole;
       await client.updateCentralUser(emp.betterAuthUserId, {
         organizationId: client.resolveTenantIdForOrg(),
         orgRole: restoredRole ? mapUserRoleToOrgRole(restoredRole) : null,
@@ -1724,7 +1829,8 @@ export class EmployeesService {
           const orgRole = memberRoles.get(u.id);
           return {
             ...u,
-            role: (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer',
+            role:
+              (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer',
           };
         }),
     };

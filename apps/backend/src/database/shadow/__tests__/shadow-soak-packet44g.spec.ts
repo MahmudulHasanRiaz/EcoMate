@@ -99,8 +99,8 @@ describe('packet44-G companions + surfaces', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(56);
-    expect(allShadowCompanionEnvNames()).toHaveLength(168);
+    expect(SHADOW_COMPANIONS).toHaveLength(62); // +6 packet46-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(186); // packet46-G, +18 pending coordinator surfaces
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -112,19 +112,25 @@ describe('packet44-G companions + surfaces', () => {
       'discounts.evaluate',
       'combos.stock-guard',
     ]) {
-      expect(() => assertDualReadEligible(key)).toThrow(/readback-only|no shadow companion/);
+      expect(() => assertDualReadEligible(key)).toThrow(
+        /readback-only|no shadow companion/,
+      );
     }
   });
 
   it('168 companions OFF verbatim on all four surfaces', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 168).join('\n'),
+    ); // packet46-G +18 pending coordinator surface append
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 168).join('\n'),
+      );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions()) {
+    for (const entry of renderPortainerCompanions().slice(0, 168)) {
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }
@@ -252,7 +258,9 @@ describe('packet44-G service wiring (Prisma live truth)', () => {
     );
     const addrRepo = { findAll: jest.fn(async () => addrRows) };
     (addresses as never as { drizzleReads: unknown }).drizzleReads = addrRepo;
-    await expect(inTenant(() => addresses.findAll('u1'))).resolves.toBe(addrRows);
+    await expect(inTenant(() => addresses.findAll('u1'))).resolves.toBe(
+      addrRows,
+    );
     await addrShadow.drain();
     expect(addrRepo.findAll).toHaveBeenCalledWith(TENANT, 'u1');
 

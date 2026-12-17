@@ -2,7 +2,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { BrandsService } from '../../../brands/brands.service';
 import { runWithTenant } from '../../../tenancy/tenant-context';
-import { CLOSURE_REGISTRY, type ClosureKey } from '../../flags/closure-flags.registry';
+import {
+  CLOSURE_REGISTRY,
+  type ClosureKey,
+} from '../../flags/closure-flags.registry';
 import { ClosureFlagsService } from '../../flags/closure-flags.service';
 import type { ClosureShadowSnapshot } from '../shadow-metrics';
 import { ShadowCompareService } from '../shadow.service';
@@ -87,9 +90,7 @@ describe('DEC-27 soak verdict harness', () => {
       snapshot({ runs: 3, shadowRuns: 3, diffRuns: 1, diffEntries: 2 }),
     );
     expect(report.verdict).toBe('fail');
-    expect(report.gates.find((g) => g.id === 'zero-diff')?.status).toBe(
-      'fail',
-    );
+    expect(report.gates.find((g) => g.id === 'zero-diff')?.status).toBe('fail');
     expect(report.gates.find((g) => g.id === 'sample-size')?.status).toBe(
       'insufficient-data',
     );
@@ -128,21 +129,19 @@ describe('DEC-27 soak verdict harness', () => {
       }),
     );
     expect(empty.verdict).toBe('insufficient-data');
-    expect(
-      evaluateSoakVerdict(snapshot({ shadowRuns: 999 })).verdict,
-    ).toBe('insufficient-data');
+    expect(evaluateSoakVerdict(snapshot({ shadowRuns: 999 })).verdict).toBe(
+      'insufficient-data',
+    );
   });
 
   it('error-rate excess over Prisma baseline fails; equal passes', () => {
     expect(
-      evaluateSoakVerdict(
-        snapshot({ prismaErrors: 10, shadowErrors: 11 }),
-      ).verdict,
+      evaluateSoakVerdict(snapshot({ prismaErrors: 10, shadowErrors: 11 }))
+        .verdict,
     ).toBe('fail');
     expect(
-      evaluateSoakVerdict(
-        snapshot({ prismaErrors: 10, shadowErrors: 10 }),
-      ).verdict,
+      evaluateSoakVerdict(snapshot({ prismaErrors: 10, shadowErrors: 10 }))
+        .verdict,
     ).toBe('pass');
     // Pre-soak amendment is expressible and recorded in the report.
     const amended = evaluateSoakVerdict(
@@ -187,14 +186,12 @@ describe('DEC-27 soak verdict harness', () => {
   });
 
   it('excess concurrency drops fail the proposed evidence-bias gate', () => {
-    const report = evaluateSoakVerdict(
-      snapshot({ droppedConcurrency: 100 }),
-    );
+    const report = evaluateSoakVerdict(snapshot({ droppedConcurrency: 100 }));
     expect(report.droppedRatio).toBeCloseTo(100 / 1100);
     expect(report.verdict).toBe('fail');
-    expect(
-      report.gates.find((g) => g.id === 'dropped-ratio')?.status,
-    ).toBe('fail');
+    expect(report.gates.find((g) => g.id === 'dropped-ratio')?.status).toBe(
+      'fail',
+    );
   });
 
   it('garbled thresholds throw instead of loosening a gate', () => {
@@ -256,9 +253,9 @@ describe('per-closure soak checklist generation', () => {
     expect(new Set(all.map((c) => c.key)).size).toBe(all.length);
     expect(buildAllSoakChecklists()).toEqual(all);
     const byMode = (mode: string) => all.filter((c) => c.mode === mode);
-    expect(byMode('dual-read')).toHaveLength(35); // +6 packet45-G
+    expect(byMode('dual-read')).toHaveLength(41); // +6 packet46-G
     expect(byMode('readback-only')).toHaveLength(21); // +pos-write packet41-G
-    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 56);
+    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 62); // packet46-G
   });
 
   it('departments.reads: wired dual-read, exact env names, golden render', () => {
@@ -283,18 +280,20 @@ describe('per-closure soak checklist generation', () => {
     expect(md).toContain('minShadowRuns: 1000');
     expect(md).toContain('Gate:            C-G6 departments.reads');
     expect(md).toContain('Head SHA:        90d9bdae');
-    expect(renderSoakChecklistMarkdown(checklist, {
-      headSha: '90d9bdae',
-      environment: 'staging',
-    })).toBe(md);
+    expect(
+      renderSoakChecklistMarkdown(checklist, {
+        headSha: '90d9bdae',
+        environment: 'staging',
+      }),
+    ).toBe(md);
   });
 
   it('wired dual-read (packet40-B/41-G) and money write blockers', () => {
     const products = buildSoakChecklist('products.reads');
     expect(products.shadowWired).toBe(true);
-    expect(
-      products.preconditions.some((g) => g.id === 'C-P8-wiring'),
-    ).toBe(false);
+    expect(products.preconditions.some((g) => g.id === 'C-P8-wiring')).toBe(
+      false,
+    );
     expect(products.blockers.join(' ')).not.toMatch(/not wired/);
 
     const orders = buildSoakChecklist('orders.create');
@@ -309,9 +308,9 @@ describe('per-closure soak checklist generation', () => {
   });
 
   it('unknown closure throws; thresholds recorded per checklist', () => {
-    expect(() =>
-      buildSoakChecklist('nope.reads' as ClosureKey),
-    ).toThrow(/Unknown closure/);
+    expect(() => buildSoakChecklist('nope.reads' as ClosureKey)).toThrow(
+      /Unknown closure/,
+    );
     expect(
       buildSoakChecklist('brands.reads', {
         thresholds: { minShadowRuns: 250 },
@@ -335,14 +334,15 @@ describe('per-closure soak checklist generation', () => {
             /(?:shadowReadOrNull|shadowRead)\([\s\S]{0,200}?['"]([a-z][a-z0-9.-]+)['"]|key:\s*['"]([a-z][a-z0-9.-]+)['"]/g,
           )) {
             const k = m[1] ?? m[2];
-            if (k && WIRED_DUAL_READ_KEYS.includes(k as ClosureKey)) wired.add(k);
+            if (k && WIRED_DUAL_READ_KEYS.includes(k as ClosureKey))
+              wired.add(k);
           }
         }
       }
     };
     walk(src);
     expect([...wired].sort()).toEqual([...WIRED_DUAL_READ_KEYS].sort());
-    expect(WIRED_DUAL_READ_KEYS).toHaveLength(35); // +6 packet45-G
+    expect(WIRED_DUAL_READ_KEYS).toHaveLength(41); // +6 packet46-G
   });
 });
 
@@ -360,7 +360,10 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
         path.join(ROOT, entry.controllerFile),
         'utf8',
       );
-      const service = fs.readFileSync(path.join(ROOT, entry.serviceFile), 'utf8');
+      const service = fs.readFileSync(
+        path.join(ROOT, entry.serviceFile),
+        'utf8',
+      );
       expect(controller).toContain('@Public()');
       // Same selection shape in all five: cohort check on context
       // tenant, requireTenantId only once Drizzle is selected.
@@ -417,9 +420,7 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
     const { service, prisma, withTenant } = brandsWith({});
     await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
     await runWithTenant({ tenantId: TENANT, slug: 't' }, async () => {
-      await expect(service.findAll()).resolves.toEqual([
-        { id: 'prisma-row' },
-      ]);
+      await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
     });
     expect(prisma.brand.findMany).toHaveBeenCalledTimes(2);
     expect(withTenant).not.toHaveBeenCalled();
@@ -434,9 +435,7 @@ describe('public-route tenant-context proof prep (C-P2)', () => {
     // Context-less public caller: cohort unproven -> Prisma (safe).
     await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
     await runWithTenant({ tenantId: OTHER, slug: 'o' }, async () => {
-      await expect(service.findAll()).resolves.toEqual([
-        { id: 'prisma-row' },
-      ]);
+      await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
     });
     await runWithTenant({ tenantId: TENANT, slug: 't' }, async () => {
       const rows = await service.findAll();

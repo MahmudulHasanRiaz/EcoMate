@@ -7,6 +7,12 @@ import {
   CourierManagerDrizzleRepository,
   selectCourierManagerDrizzle,
 } from './courier-manager-drizzle.repository';
+import {
+  CourierLegacyCredentialSecretDrizzleRepository,
+  LEGACY_CREDENTIAL_SECRET_FIELDS,
+  selectCourierLegacyCredentialSecret,
+  type LegacyCredentialSecretField,
+} from './courier-legacy-credential-secret-drizzle.repository';
 import { CourierManagerService } from './courier-manager.service';
 import { CourierTrackingService } from './courier-tracking.service';
 import { CourierWebhookService } from './courier-webhook.service';
@@ -49,12 +55,31 @@ export class CourierManagerController {
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
+    this.drizzleLegacyCredentialRepo = database
+      ? new CourierLegacyCredentialSecretDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+  private readonly drizzleLegacyCredentialRepo?: CourierLegacyCredentialSecretDrizzleRepository;
 
   private drizzle() {
     return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
+
+  /**
+   * Packet46-C 'courier-manager.legacy-credential-secret'
+   * selector (flag OFF): legacy CourierCredentials masked
+   * list/upsert/enabled-toggle; presence/write-only, stored
+   * secrets never leave PostgreSQL on this path. Reveal +
+   * generate-webhook-secret stay Prisma (secret-returning
+   * by design). Resolved only inside those three routes.
+   */
+  private drizzleLegacyCredentialSecret() {
+    return selectCourierLegacyCredentialSecret(
+      this.drizzleLegacyCredentialRepo,
+      this.flags,
+    );
   }
 
   /** Feature key per courier provider; unknown couriers stay under admin_courier only. */
@@ -138,6 +163,17 @@ export class CourierManagerController {
 
   @Get('credentials')
   async listCredentials() {
+    const drizzle = this.drizzleLegacyCredentialSecret();
+    if (drizzle) {
+      const defaults = ['steadfast', 'pathao', 'redx', 'carrybee'].filter(
+        (c) => this.courierEntitled(c),
+      );
+      const rows = await drizzle.repository.listMasked(
+        drizzle.tenantId,
+        defaults,
+      );
+      return rows.filter((r) => this.courierEntitled(r.courier));
+    }
     const existing = await this.prisma.courierCredentials.findMany({
       orderBy: { courier: 'asc' },
     });
@@ -260,6 +296,31 @@ export class CourierManagerController {
     // wipe a stored secret — only a non-empty value overwrites it. (There
     // is deliberately no way to clear a single secret through this route;
     // use a direct DB edit for that rare case.)
+    const drizzle = this.drizzleLegacyCredentialSecret();
+    if (drizzle) {
+      // Packet46-C: only supplied non-blank values cross;
+      // blank/absent = keep-stored merge in SQL.
+      const secrets: Partial<
+        Record<LegacyCredentialSecretField, string>
+      > = {};
+      for (const field of LEGACY_CREDENTIAL_SECRET_FIELDS) {
+        const v = dto[field];
+        if (typeof v === 'string' && v.trim() !== '') secrets[field] = v;
+      }
+      const credsDto = dto['credentials'];
+      return drizzle.repository.upsertMasked(drizzle.tenantId, courier, {
+        enabled:
+          typeof dto['enabled'] === 'boolean' ? dto['enabled'] : undefined,
+        mode: typeof dto['mode'] === 'string' ? dto['mode'] : undefined,
+        secrets,
+        credentials:
+          credsDto &&
+          typeof credsDto === 'object' &&
+          Object.keys(credsDto as object).length > 0
+            ? credsDto
+            : undefined,
+      });
+    }
     const existing = await this.prisma.courierCredentials.findFirst({
       where: { courier },
     });
@@ -317,6 +378,14 @@ export class CourierManagerController {
     @Body() dto: UpdateCourierEnabledDto,
   ): Promise<{ courier: string; enabled: boolean }> {
     this.assertCourierEntitled(courier);
+    const drizzle = this.drizzleLegacyCredentialSecret();
+    if (drizzle) {
+      return drizzle.repository.setEnabled(
+        drizzle.tenantId,
+        courier,
+        dto.enabled,
+      );
+    }
     // Missing row (P2025) is mapped to 404 by GlobalExceptionFilter.
     return this.prisma.courierCredentials.update({
       where: { tenantId_courier: tenantCompound({  courier  }) },

@@ -20,6 +20,7 @@ const describeGolden =
   process.env.PACKET37B_GOLDEN === '1' ? describe : describe.skip;
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const TENANT_C = '33333333-3333-4333-8333-333333333333';
 const TENANT_COL = `"tenant_id" UUID NOT NULL DEFAULT (NULLIF(current_setting('app.tenant_id'::text, true), ''))::uuid`;
 
 const SCHEMA_SQL = `
@@ -307,6 +308,84 @@ describeGolden('packet37-B inbox sweep+parts golden', () => {
       outcome: 'failed',
       parts: records,
     });
+  });
+
+  it('packet46-D eligibility: held/deferred never starve batch; 16 claims -> 1', async () => {
+    // Held rows are OLDEST: pre-46 they consumed the bounded
+    // batch and starved recoverable rows behind them.
+    await seed(TENANT_C, 'held-pending', {
+      ageSeconds: 7200,
+      metadata: { send: { actor: { kind: 'ai' }, approvalState: 'pending' } },
+    });
+    await seed(TENANT_C, 'held-rejected', {
+      ageSeconds: 7100,
+      metadata: { send: { actor: { kind: 'ai' }, approvalState: 'rejected' } },
+    });
+    await seed(TENANT_C, 'held-exhausted', {
+      ageSeconds: 7050,
+      attempts: 5,
+      metadata: { send: { approvalState: 'pending' } },
+    });
+    // Future nextAttemptAt (Go backoff stamp): not relayed early.
+    await seed(TENANT_C, 'deferred', {
+      ageSeconds: 7000,
+      attempts: 1,
+      metadata: {
+        send: {
+          approvalState: 'approved',
+          nextAttemptAt: '2999-01-01T00:00:00.000Z',
+        },
+      },
+    });
+    await seed(TENANT_C, 'deferral-past', {
+      ageSeconds: 800,
+      attempts: 1,
+      metadata: {
+        send: {
+          approvalState: 'approved',
+          nextAttemptAt: '2000-01-01T00:00:00.000Z',
+        },
+      },
+    });
+    // Malformed nextAttemptAt: sweepable, no cast-poison.
+    await seed(TENANT_C, 'deferral-bad', {
+      ageSeconds: 700,
+      attempts: 1,
+      metadata: {
+        send: { approvalState: 'approved', nextAttemptAt: 'not-a-date' },
+      },
+    });
+    await seed(TENANT_C, 'recoverable', { ageSeconds: 600 });
+
+    expect(
+      (await repo.stuckQueued(TENANT_C, 300, 2)).map((r) => r.id),
+    ).toEqual(['deferral-past', 'deferral-bad']);
+    expect((await repo.stuckQueued(TENANT_C)).map((r) => r.id)).toEqual([
+      'deferral-past',
+      'deferral-bad',
+      'recoverable',
+    ]);
+    // Held counted by leg; exhausted-held counts exhausted only.
+    expect(await repo.stuckHeldApprovalCount(TENANT_C)).toBe(2);
+    expect(await repo.stuckExhaustedCount(TENANT_C)).toBe(1);
+    expect(await repo.stuckHeldApprovalCount(TENANT_A)).toBe(0);
+
+    // Claim fence on a sweep-selected row: 16 -> exactly 1.
+    const outcomes = await Promise.all(
+      Array.from({ length: 16 }, (_, i) =>
+        repo.claimSend(TENANT_C, 'recoverable', `node:p46-${i}`),
+      ),
+    );
+    expect(outcomes.filter((o) => o.outcome === 'claimed')).toHaveLength(1);
+    expect(
+      outcomes.filter((o) => o.outcome === 'already_claimed'),
+    ).toHaveLength(15);
+    // Live claim leaves the sweep; held count unchanged.
+    expect((await repo.stuckQueued(TENANT_C)).map((r) => r.id)).toEqual([
+      'deferral-past',
+      'deferral-bad',
+    ]);
+    expect(await repo.stuckHeldApprovalCount(TENANT_C)).toBe(2);
   });
 
   it('isolation: no-GUC sees 0 rows', async () => {

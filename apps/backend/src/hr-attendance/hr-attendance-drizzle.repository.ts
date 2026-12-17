@@ -29,11 +29,13 @@ import type { DatabaseService } from '../database/database.service';
  *   the writes they serve.
  * - history: unbounded nested days/sessions/breaks for one
  *   employee — no page bound, outside this batch.
- * - dailyOverview (groupBy/aggregate tiles) and report
- *   (overtime/late rollup over days + leave + weekly-offs,
- *   payroll-adjacent): aggregate/derived reads, stay Prisma
- *   until their own closure (hr-leave balances/calendar
- *   precedent). No money column is read here at all: worked/
+ * - dailyOverview (groupBy/aggregate tiles): converted
+ *   packet46-B as its own closure
+ *   ('hr-attendance.daily-overview', see
+ *   hr-attendance-daily-overview-drizzle.repository.ts).
+ *   report (overtime/late rollup over days + leave +
+ *   weekly-offs, payroll-adjacent) stays Prisma until its own
+ *   closure. No money column is read here at all: worked/
  *   overtime/late minutes are INTEGERs, copied verbatim, never
  *   recomputed on this path.
  * - The `employee.betterAuthUser.name` compatibility shape and

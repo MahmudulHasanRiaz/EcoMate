@@ -271,11 +271,25 @@ Standalone Go sweep now surfaces the row's `metadata.send`
 actor/approvalState: pending/rejected rows are held
 (alert-only, `HeldApproval`), approved AI/system rows keep
 their actor — never forged staff/approved. Warn log
-throttled 15m (Node OpsAlerts parity). Node sweep still
-forges staff/approved via `buildGoSendJob` — pinned
-divergence; Node leg owed the same fix before any
-AI-pending row exists on a swept tenant. Still dark
-(`INBOX_SENDER_ENABLED=false`), Go 0 live traffic.
+throttled 15m (Node OpsAlerts parity). Node sweep got the
+identical fix in Packet45-D (original stamp actor, held
+pending/rejected on both targets) — parity closed. Still
+dark (`INBOX_SENDER_ENABLED=false`), Go 0 live traffic.
+
+## Sweep eligibility parity (Packet46-D)
+
+Held-approval rows are excluded in SQL on both engines and
+counted by a separate leg (`StuckHeldApprovalCount` /
+`stuckHeldApprovalCount`, alert-only like exhausted), so
+>=100 held AI drafts can no longer starve the bounded
+100-row relay batch. Rows deferred by a future
+`metadata.send.nextAttemptAt` (Go backoff stamp) are not
+relayed early on either engine; a malformed
+`nextAttemptAt` stays sweepable (`pg_input_is_valid`
+guard, PG16+) instead of cast-poisoning the tenant sweep.
+Summary semantics preserved (`stuck` counts held). Flag
+OFF, send behaviour unchanged, Go still 0 live traffic,
+standalone service only (never a Node library).
 
 ## Unverified
 

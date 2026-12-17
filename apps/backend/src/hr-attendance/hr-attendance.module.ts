@@ -5,6 +5,7 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { HrShiftsModule } from '../hr-shifts/hr-shifts.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -26,7 +27,13 @@ import { ClosureFlagsModule } from '../database/flags';
 @Module({
   // HrShiftsModule owns ShiftService (shift resolution). It imports nothing but
   // PrismaModule, so there is no cycle.
-  imports: [PrismaModule, HrShiftsModule, DatabaseModule, ClosureFlagsModule],
+  imports: [
+    PrismaModule,
+    HrShiftsModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
+  ],
   controllers: [HrAttendanceController],
   providers: [HrAttendanceService],
   exports: [HrAttendanceService],

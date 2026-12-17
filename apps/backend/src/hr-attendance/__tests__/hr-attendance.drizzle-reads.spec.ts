@@ -36,9 +36,10 @@ import {
  * the production selection logic, not a stub.
  *
  * Scope under test: ONLY findAll/listAdjustments flip. Writes +
- * internal checks, getSettings/getDayState, history,
- * dailyOverview and report (overtime/payroll-adjacent) stay on
- * Prisma even with the closure enabled — asserted below. The
+ * internal checks, getSettings/getDayState, history and report
+ * (overtime/payroll-adjacent) stay on Prisma even with the
+ * closure enabled — asserted below; dailyOverview (packet46-B,
+ * own closure, not enabled here) likewise stays Prisma. The
  * employee name attach (loadProfileDisplays via Prisma) and
  * missingCheckout derivation run on both paths.
  *
@@ -242,6 +243,15 @@ function makeDatabase(responses: Record<string, unknown>[][] = [[rawDayRow]]) {
 }
 
 const REGISTERED = {
+  // Packet46-B key registered here (not enabled) so the
+  // dailyOverview-stays-Prisma assertion exercises selection
+  // instead of UnknownClosureError; shipped registry entry is
+  // coordinator-owned at integration.
+  'hr-attendance.daily-overview': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
   'hr-attendance.reads': {
     owner: 'drizzle-migration',
     description:
@@ -668,7 +678,7 @@ describe('HrAttendanceService closure-flag read selection', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('enabled: settings/day-state/history/overview/report stay on Prisma (never flip)', async () => {
+  it('enabled: settings/day-state/history/overview/report stay on Prisma (overview own closure not enabled)', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase();
     const service = makeService(prisma, database, listEnabledFlags());

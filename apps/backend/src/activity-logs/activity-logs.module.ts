@@ -5,6 +5,7 @@ import { ActivityLogsService } from './activity-logs.service';
 import { ActivityLogInterceptor } from './activity-log.interceptor';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -26,7 +27,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * module-boot time in tests.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [ActivityLogsController],
   providers: [
     ActivityLogsService,

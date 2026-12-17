@@ -4,6 +4,7 @@ import { HrLeaveController } from './hr-leave.controller';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -21,7 +22,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * Existing PrismaModule import is kept as-is.
  */
 @Module({
-  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [HrLeaveController],
   providers: [HrLeaveService],
   exports: [HrLeaveService],

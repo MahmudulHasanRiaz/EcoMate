@@ -27,6 +27,13 @@
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * sequences, non-public schemas/tables/enums, functions, extensions,
  * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 46 batch H: the PK backing index was skipped entirely in
+ * the index loop -- an invalid/not-ready, DESC, opclass, INCLUDE,
+ * partial or wrong-column PK index (or no PK index row at all)
+ * verified clean; it is now shape-checked exactly (schema primaryKey
+ * cannot express any non-default form). Rewrite rules / custom
+ * collations / enum owner+ACL are residual-enumerated (new catalog
+ * sections), matview populated state is in view residuals.
  * Packet 45 batch H: table persistence/reloptions/replident and
  * column storage/compression were parsed (44H) then dropped here --
  * an unlogged table, REPLICA IDENTITY FULL, fillfactor or lz4 column
@@ -343,6 +350,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     publications: [], statistics: [], nonPublicObjects: [],
     tableShapeDetails: [], columnShapeDetails: [],
     indexShapeDetails: [], constraintShapeDetails: [],
+    rules: [], collations: [], enumDetails: catalog.enumDetails ?? [],
   };
   // 43H: every catalog section is diffed, residual-enumerated, or a
   // named diff -- an unknown/ignored section previously false-passed.
@@ -350,7 +358,7 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     'tables', 'columns', 'constraints', 'indexes', 'enums', 'policies',
     'triggers', 'functions', 'extensions', 'schemas', 'roles',
     'role_members', 'default_acl', 'types', 'event_triggers',
-    'publications', 'statistics',
+    'publications', 'statistics', 'rules', 'collations',
   ]);
   for (const row of catalogRows) {
     if (!KNOWN_SECTIONS.has(row.section)) {
@@ -395,6 +403,12 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (row.section === 'statistics') {
       residuals.statistics.push(`${row.key} = ${row.definition}`);
     }
+    if (row.section === 'rules') {
+      residuals.rules.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'collations') {
+      residuals.collations.push(`${row.key} = ${row.definition}`);
+    }
     // 45H: parseCatalog skips non-public rows; columns/constraints/
     // indexes/policies in another schema were invisible here (only
     // the table/enum was residual-enumerated).
@@ -410,7 +424,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (t.relkind === 'v' || t.relkind === 'm') {
       residuals.views.push(name);
       residuals.viewDetails.push(
-        `${name} owner=${t.owner} viewdef_md5=${t.viewdefMd5 ?? ''} acl=${t.acl}`);
+        `${name} owner=${t.owner} viewdef_md5=${t.viewdefMd5 ?? ''} ` +
+        `ispopulated=${t.isPopulated ?? ''} acl=${t.acl}`);
     } else if (t.relkind === 'S') {
       residuals.sequences.push(
         `${name} owner=${t.owner} seq=${t.seq ?? ''} ` +
@@ -602,8 +617,35 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       }
     }
     const schIdx = new Map(sch.indexes.map((i) => [i.name, i]));
+    // 46H: PK backing index shape was never checked (skipped below):
+    // invalid/not-ready, DESC/opclass/INCLUDE/partial/wrong-column PK
+    // indexes -- and a missing PK index row -- verified clean. The
+    // schema primaryKey description can express only the canonical
+    // unique btree ASC NULLS LAST form, so any other shape is a diff.
+    if (cat.pkName && !cat.indexes.some((i) => i.name === cat.pkName)) {
+      diffs.push(`${name}: PK index missing in catalog: ${cat.pkName}`);
+    }
     for (const idx of cat.indexes) {
-      if (idx.name === cat.pkName) continue;
+      if (idx.name === cat.pkName) {
+        const canonicalEntries = (cat.pk ?? []).map((column) => ({
+          column, opClass: null, order: 'asc', nulls: 'last',
+        }));
+        if (!idx.unique || idx.method !== 'btree' || idx.where
+            || idx.include.length || idx.valid === false || idx.ready === false
+            || JSON.stringify(idx.entries) !== JSON.stringify(canonicalEntries)) {
+          diffs.push(
+            `${idx.name}: PK index shape catalog=${JSON.stringify(idx)} ` +
+            'not expressible in Gate A schema description');
+        }
+        if (idx.clustered || (idx.tablespace && idx.tablespace !== 'pg_default')
+            || (idx.persistence && idx.persistence !== 'p') || idx.reloptions) {
+          residuals.indexShapeDetails.push(
+            `${idx.name} clustered=${idx.clustered} ` +
+            `tablespace=${idx.tablespace ?? ''} ` +
+            `persistence=${idx.persistence ?? ''} reloptions=${idx.reloptions ?? ''}`);
+        }
+        continue;
+      }
       const hit = schIdx.get(idx.name);
       if (!hit) { diffs.push(`${name}: index missing in schema: ${idx.name}`); continue; }
       if (hit.unique !== idx.unique) diffs.push(`${idx.name}: unique schema=${hit.unique} catalog=${idx.unique}`);
@@ -709,6 +751,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.columnShapeDetails.sort();
   residuals.indexShapeDetails.sort();
   residuals.constraintShapeDetails.sort();
+  residuals.rules.sort();
+  residuals.collations.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema
@@ -809,7 +853,9 @@ export function main(argv = process.argv.slice(2)) {
     `table-shape=${residuals.tableShapeDetails.length} ` +
     `column-shape=${residuals.columnShapeDetails.length} ` +
     `index-shape=${residuals.indexShapeDetails.length} ` +
-    `constraint-shape=${residuals.constraintShapeDetails.length}`,
+    `constraint-shape=${residuals.constraintShapeDetails.length} ` +
+    `rules=${residuals.rules.length} collations=${residuals.collations.length} ` +
+    `enum-owner-acl=${residuals.enumDetails.length}`,
   );
   for (const d of residuals.intentionalDiffs ?? []) console.log(` - intentional (allowlisted exact): ${d}`);
   for (const d of diffs.slice(0, 100)) console.error(` - DIFF ${d}`);

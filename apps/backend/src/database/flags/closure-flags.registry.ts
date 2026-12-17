@@ -1918,6 +1918,21 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the system-settings.tracking-destination-secret Prisma path at L3.',
   },
+  'hr-attendance.daily-overview': {
+    owner: 'drizzle-migration',
+    packetId: 'packet46',
+    description:
+      'hr-attendance.daily-overview dual-path (packet46, pure parameterized SQL withTenant explicit tenant_id, whole dailyOverview aggregate op in one read-only tx, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-attendance.daily-overview Prisma path at L3.',
+  },
+  'courier-manager.legacy-credential-secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet46',
+    description:
+      'courier-manager.legacy-credential-secret dual-path (packet46, pure parameterized SQL withTenant explicit tenant_id, legacy credential masked CRUD presence/write-only keep-stored merge in SQL never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the courier-manager.legacy-credential-secret Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

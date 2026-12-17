@@ -24,7 +24,16 @@
 // session; every kept cookie pinned to the configured attrs
 // HttpOnly/Secure(https)/Path=/ /SameSite=Lax/host-only, session_data
 // included; boot line exact key set; get-session user.id vs
-// session.userId disagreement fails closed). Runbook:
+// session.userId disagreement fails closed) + packet 46 batch F
+// (cookie LIFETIME pinned: Max-Age was excluded from the fingerprint
+// and never validated, so a Max-Age=0/short/absent — dont-remember
+// browser-session — mint passed while a real browser dropped it;
+// exact cookie names + exact attribute-name set, duplicate/
+// conflicting attrs refused; dont_remember / chunked session_data
+// refused instead of silently dropped; JSON content-type required
+// so a proxy text `null`/HTML page cannot fake unresolved; tamper
+// control flips token part AND signature part; get-session field
+// types pinned; prod-shaped host widened to prod<N>/prd). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -240,7 +249,7 @@ export function validateEnvDetailed(
   if (url.host !== allowed) {
     throw new Error(`host ${url.host} != AUTH_STAGING_ALLOWED_HOST ${allowed}`);
   }
-  if (!isLocal && /(^|[.-])prod(uction)?([.-]|$)/i.test(url.hostname)) {
+  if (!isLocal && /(^|[.-])(prod(uction)?\d*|prd)([.-]|$)/i.test(url.hostname)) {
     throw new Error(`host ${url.hostname} looks like production; staging proof only`);
   }
   const adapter = expectedAdapter(phase, env);
@@ -360,7 +369,10 @@ export function parseState(raw: unknown): ProofState {
   const names = pairs.map((pair) => pair.slice(0, pair.indexOf('=')));
   if (
     pairs.some((pair) => pair.indexOf('=') <= 0 || pair.indexOf('=') === pair.length - 1) ||
-    names.some((n) => !/session_(token|data)$/.test(n)) ||
+    // 46 F: exact BA names only (default prefix better-auth,
+    // __Secure- when useSecureCookies) — an arbitrary
+    // *session_token cookie is not the configured session cookie.
+    names.some((n) => !/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(n)) ||
     names.filter((n) => /session_token$/.test(n)).length !== 1 ||
     // 43 F: duplicate session_data replay is ambiguous (server may
     // read either copy); cookiePair() never keeps two.
@@ -376,7 +388,7 @@ export function parseState(raw: unknown): ProofState {
   const attrNames = attrEntries.map((e) => e.slice(0, e.indexOf('[')));
   if (
     attrEntries.some(
-      (e) => !/^[\w.\-]*session_(token|data)\[[a-z0-9.;=\/_-]*\]$/.test(e),
+      (e) => !/^(?:__Secure-)?better-auth\.session_(token|data)\[[a-z0-9.;=\/_-]*\]$/.test(e),
     ) ||
     JSON.stringify([...attrNames].sort()) !==
       JSON.stringify([...names].sort())
@@ -421,6 +433,8 @@ async function call(
   setCookie: string[];
   /** Body was exactly bare JSON `null` (BA session-less shape). */
   bareNull: boolean;
+  /** 46 F: response declared a JSON content-type. */
+  isJson: boolean;
 }> {
   const headers: Record<string, string> = {
     origin: url.origin,
@@ -449,11 +463,17 @@ async function call(
   } catch {
     json = null;
   }
+  const isJson = /\bapplication\/json\b/i.test(
+    res.headers.get('content-type') ?? '',
+  );
   return {
     status: res.status,
     json,
     setCookie: res.headers.getSetCookie?.() ?? [],
-    bareNull: text.trim() === 'null',
+    // 46 F: a proxy/WAF text/plain `null` is not BA's session-less
+    // shape and must not fake unresolved/revoked.
+    bareNull: isJson && text.trim() === 'null',
+    isJson,
   };
 }
 
@@ -467,21 +487,70 @@ function cookiePair(
     const parts = sc.split(';').map((x) => x.trim());
     const pair = parts[0];
     const eq = pair.indexOf('=');
-    if (eq <= 0 || eq === pair.length - 1) continue;
+    if (eq <= 0) continue;
     const name = pair.slice(0, eq);
+    const value = pair.slice(eq + 1);
+    // 46 F: cookies the harness used to silently drop. A live
+    // dont_remember means the mint is a browser-session cookie a
+    // real browser drops on close (BA also strips its Max-Age);
+    // chunked session_data.* means the replayed header is not the
+    // cookie set the browser holds. An emptied dont_remember is
+    // BA clearing a prior one and is fine.
+    if (/^(?:__Secure-)?better-auth\.dont_remember$/.test(name)) {
+      if (value !== '' && value !== 'false' && value !== '0') {
+        throw new Error('sign-in set dont_remember (browser-session mint); refusing proof');
+      }
+      continue;
+    }
+    if (/session_(token|data)\.\d+$/.test(name)) {
+      throw new Error(`sign-in returned chunked ${name} cookie; refusing proof`);
+    }
+    if (eq === pair.length - 1) continue;
     if (!/session_(token|data)$/.test(name)) continue;
-    // Attributes only, never values; expires/max-age excluded (they
-    // differ per mint by design), everything else pinned verbatim.
-    const attrs = [
-      ...new Set(
-        parts
-          .slice(1)
-          .map((a) => a.toLowerCase())
-          .filter(
-            (a) => a && !a.startsWith('expires=') && !a.startsWith('max-age='),
-          ),
-      ),
-    ].sort();
+    // 46 F: exact BA names only (see parseState).
+    if (!/^(?:__Secure-)?better-auth\.session_(token|data)$/.test(name)) {
+      throw new Error(`sign-in returned unexpected session cookie name ${name}; refusing proof`);
+    }
+    // Attributes only, never values; max-age excluded from the
+    // fingerprint but value-pinned below (46 F). Duplicates are
+    // kept here so conflicting repeats (Path=/api; Path=/,
+    // SameSite=None; SameSite=Lax — browser last-wins, sorted
+    // fingerprint order-blind) can be refused, not deduped away.
+    const rawAttrs = parts.slice(1).map((a) => a.toLowerCase()).filter(Boolean);
+    const attrNames = rawAttrs.map((a) => a.split('=')[0]);
+    if (new Set(attrNames).size !== attrNames.length) {
+      throw new Error(`${name} cookie carries duplicate attributes; refusing proof`);
+    }
+    if (rawAttrs.some((a) => a.startsWith('domain='))) {
+      throw new Error(`${name} cookie carries a Domain scope (config is host-only); refusing proof`);
+    }
+    // 46 F: exact attribute-name set BA's serializer emits
+    // (better-call serializeCookieValue + auth-options); Expires/
+    // Partitioned/Priority/anything else is not the configured
+    // cookie, however harmless it looks.
+    const ALLOWED_ATTRS = ['max-age', 'path', 'httponly', 'secure', 'samesite'];
+    const unknown = attrNames.filter((a) => !ALLOWED_ATTRS.includes(a));
+    if (unknown.length > 0) {
+      throw new Error(`${name} cookie carries unexpected attribute ${unknown[0]}; refusing proof`);
+    }
+    // 46 F: lifetime pin. Max-Age was excluded and never checked:
+    // Max-Age=0/short/absent passed both phases while a browser
+    // dropped the cookie immediately / on close. BA sets
+    // session_token maxAge=expiresIn (7d) and session_data
+    // maxAge=cookieCache.maxAge (300s) on every mint.
+    const maxAgeRaw = rawAttrs.find((a) => a.startsWith('max-age='))?.slice(8);
+    const wantMaxAge = /session_token$/.test(name) ? 7 * 24 * 3600 : 300;
+    const maxAgeMargin = /session_token$/.test(name) ? 3600 : 60;
+    if (
+      maxAgeRaw === undefined ||
+      !/^\d+$/.test(maxAgeRaw) ||
+      Math.abs(Number(maxAgeRaw) - wantMaxAge) > maxAgeMargin
+    ) {
+      throw new Error(
+        `${name} cookie Max-Age=${maxAgeRaw ?? '(absent)'} is not the configured ${wantMaxAge}s lifetime; refusing proof`,
+      );
+    }
+    const attrs = rawAttrs.filter((a) => !a.startsWith('max-age=')).sort();
     kept.push({ pair, name, attrs });
   }
   const tokens = kept.filter((k) => /session_token$/.test(k.name));
@@ -514,9 +583,6 @@ function cookiePair(
     }
     if (!k.attrs.includes('samesite=lax')) {
       throw new Error(`${k.name} cookie SameSite is not Lax; refusing proof`);
-    }
-    if (k.attrs.some((a) => a.startsWith('domain='))) {
-      throw new Error(`${k.name} cookie carries a Domain scope (config is host-only); refusing proof`);
     }
   }
   const cookieAttrs = kept
@@ -561,6 +627,11 @@ async function getSessionRaw(
     { cookie },
   );
   if (r.status === 200 && r.bareNull) return null;
+  // 46 F: a 200 non-JSON body (proxy/maintenance page embedding
+  // JSON-shaped text) is not BA resolving a session.
+  if (r.status === 200 && !r.isJson) {
+    throw new Error('get-session 200 with non-JSON content-type; state kept');
+  }
   const token = r.json?.session?.token;
   const expiresAt = r.json?.session?.expiresAt;
   // 45 F: user.id and session.userId disagreeing is a malformed/
@@ -576,6 +647,17 @@ async function getSessionRaw(
     );
   }
   const userId = r.json?.user?.id ?? r.json?.session?.userId;
+  // 46 F: field types pinned — a numeric token/userId/email used
+  // to crash sha256/toLowerCase instead of failing closed cleanly.
+  if (
+    (token !== undefined && typeof token !== 'string') ||
+    (userId !== undefined && typeof userId !== 'string') ||
+    (r.json?.user?.email !== undefined &&
+      r.json?.user?.email !== null &&
+      typeof r.json.user.email !== 'string')
+  ) {
+    throw new Error('get-session field types malformed; state kept');
+  }
   if (r.status !== 200 || !token || !expiresAt || !userId) {
     throw new Error(
       `get-session (disableCookieCache) status ${r.status}, session unresolved (only 200 bare-null counts as unresolved; state kept)`,
@@ -607,15 +689,32 @@ async function assertTamperedRejected(
   url: URL,
   cookie: string,
 ): Promise<void> {
-  const tampered = cookie.replace(
-    /(session_token=)([^;]+)/,
-    (_m, prefix: string, value: string) =>
-      prefix + value.slice(0, -1) + (value.endsWith('A') ? 'B' : 'A'),
-  );
-  if (tampered === cookie) throw new Error('could not tamper cookie for negative control');
-  const s = await getSessionRaw(fetchFn, url, tampered);
-  if (s) {
-    throw new Error('tampered cookie resolved a session — preservation proof INVALID');
+  // 46 F: flip BOTH ends in separate controls. The signed value is
+  // token.signature; flipping only the last char tests signature
+  // rejection before any DB lookup, so an adapter that resolved
+  // unknown tokens would still pass. The first-char flip tampers
+  // the token part itself and must miss in the DB.
+  const flip = (at: 'first' | 'last'): string =>
+    cookie.replace(
+      /(session_token=)([^;]+)/,
+      (_m, prefix: string, value: string) => {
+        if (value.length < 2) return prefix + value;
+        const ch = at === 'first' ? value[0] : value[value.length - 1];
+        const flipped = ch === 'A' ? 'B' : 'A';
+        return at === 'first'
+          ? prefix + flipped + value.slice(1)
+          : prefix + value.slice(0, -1) + flipped;
+      },
+    );
+  for (const at of ['first', 'last'] as const) {
+    const tampered = flip(at);
+    if (tampered === cookie) throw new Error('could not tamper cookie for negative control');
+    const s = await getSessionRaw(fetchFn, url, tampered);
+    if (s) {
+      throw new Error(
+        `tampered cookie (${at} char) resolved a session — preservation proof INVALID`,
+      );
+    }
   }
 }
 
@@ -708,18 +807,24 @@ async function signIn(
   const r = await call(fetchFn, url, '/api/better-auth/sign-in/email', {
     body: { email, password },
   });
-  if (r.status !== 200) {
+  if (r.status !== 200 || !r.isJson) {
+    // 46 F: a 200 non-JSON sign-in (proxy/maintenance page) can
+    // still carry a minted cookie; same self-revoke as non-200.
     // 45 F: a non-200 sign-in can still carry a minted
     // session_token cookie (error after session creation, proxy
     // rewriting the status, redirect shape). 44 F self-revocation
     // only ran after a 200, so this orphaned a live session.
     const cookies = revocableCookies(r.setCookie);
     if (cookies.length === 0) {
-      throw new Error(`sign-in status ${r.status}, expected 200`);
+      throw new Error(
+        r.status === 200
+          ? 'sign-in 200 with non-JSON content-type, expected BA JSON'
+          : `sign-in status ${r.status}, expected 200`,
+      );
     }
     const proven = await revokeMinted(fetchFn, url, cookies);
     throw new Error(
-      `sign-in status ${r.status}, expected 200, but it carried a session cookie${revokeNote(proven)}`,
+      `sign-in status ${r.status}${r.isJson ? '' : ' non-JSON'}, expected 200 JSON, but it carried a session cookie${revokeNote(proven)}`,
     );
   }
   // 44 F: from here a session may exist server-side; any validation

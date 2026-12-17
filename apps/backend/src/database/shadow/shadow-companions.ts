@@ -54,7 +54,16 @@ import {
  * access-presets/campaigns/sales-channel/tasks pure reads),
  * same wiring — 56 companions / 168 env names, OFF. Their
  * write/money legs (expense money, campaign send, task timer,
- * source-platform seed writes) are NOT shadowed. Remaining read
+ * source-platform seed writes) are NOT shadowed. Packet46-G adds
+ * the HR/admin tranche (employees/activity-logs/hr-leave/
+ * hr-shifts/hr-attendance/job-applications pure reads), same
+ * wiring — 62 companions / 186 env names, OFF. Their write legs
+ * (salary/bank, activity record/flush/prune, leave decisions,
+ * rotation writes, attendance punches/adjust, application
+ * apply/update/CV) are NOT shadowed. The +18 env names are
+ * reported to the packet46 coordinator for the shared surfaces
+ * (compose/.env.example/portainer append, empty/OFF); until that
+ * append lands the surfaces carry the first 168 names. Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
  *
@@ -80,10 +89,7 @@ export interface ShadowCompanion {
   rationale: string;
 }
 
-const dual = (
-  key: ClosureKey,
-  rationale: string,
-): ShadowCompanion => ({
+const dual = (key: ClosureKey, rationale: string): ShadowCompanion => ({
   key,
   mode: 'dual-read',
   class: 'high-traffic-read',
@@ -126,14 +132,22 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   write('stock.physical-reservation', 'stock', 'physical reservation'),
   write('inventory.adjust', 'stock', 'inventory adjustment'),
   write('inventory.transfer', 'stock', 'inventory transfer legs'),
-  write('inventory.managed-ledger', 'stock', 'packet37 managed ledger (mode unproven read-only: conservative)'),
+  write(
+    'inventory.managed-ledger',
+    'stock',
+    'packet37 managed ledger (mode unproven read-only: conservative)',
+  ),
   write('orders.status-transition', 'stock', 'status transition + stock legs'),
   write('orders.cancel-return-stock', 'stock', 'cancel return-stock restore'),
   write('purchases.grn', 'stock', 'GRN stock-in, exactly-once'),
   write('dispatch.create', 'stock', 'dispatch create + stock leaves'),
   // POS write added packet40-D, companion prep packet41-G (at end
   // so rendered env blocks stay contiguous appends on surfaces).
-  write('pos.customer-lookup-create', 'pos-write', 'POS customer lookup+create, duplicate-create risk'),
+  write(
+    'pos.customer-lookup-create',
+    'pos-write',
+    'POS customer lookup+create, duplicate-create risk',
+  ),
   // Packet42-G tranche: storefront catalogue reads (dual-read, wired
   // at primary read sites; public routes without tenant context stay
   // Prisma-only via shadowReadOrNull's tenant requirement).
@@ -151,28 +165,67 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual('size-charts.reads', 'size chart list/detail (PDP adjunct)'),
   dual('suppliers.reads', 'supplier list/detail (purchases adjunct)'),
   // Packet44-G tranche: customer/checkout-adjacent pure reads.
-  dual('customers.reads', 'customer list + profile header (money aggregate excluded)'),
+  dual(
+    'customers.reads',
+    'customer list + profile header (money aggregate excluded)',
+  ),
   dual('addresses.reads', 'user address list/detail'),
-  dual('coupons.reads', 'coupon admin list/detail/usage (validate/apply excluded)'),
+  dual(
+    'coupons.reads',
+    'coupon admin list/detail/usage (validate/apply excluded)',
+  ),
   dual('discounts.reads', 'discount admin list/detail (evaluate excluded)'),
   dual('combos.reads', 'combo list/detail (stock-guard excluded)'),
-  dual('notifications.reads', 'notification settings/log lists (send excluded)'),
+  dual(
+    'notifications.reads',
+    'notification settings/log lists (send excluded)',
+  ),
   // Packet45-G tranche: admin/ops pure reads.
   dual('designations.reads', 'designation list/detail (HR adjunct)'),
-  dual('expense-categories.reads', 'expense category list/detail (expense money excluded)'),
+  dual(
+    'expense-categories.reads',
+    'expense category list/detail (expense money excluded)',
+  ),
   dual('access-presets.reads', 'access preset list/detail'),
   dual('campaigns.reads', 'campaign/template admin reads (send excluded)'),
-  dual('sales-channel.reads', 'source platform registry + website entity reads'),
+  dual(
+    'sales-channel.reads',
+    'source platform registry + website entity reads',
+  ),
   dual('tasks.reads', 'task list/detail (timer/writes excluded)'),
+  // Packet46-G tranche: HR/admin pure reads (pre-identity/name
+  // assembled shapes compared; identity assembly stays live-only).
+  dual(
+    'employees.reads',
+    'employee list/detail pre-identity (salary/bank writes excluded)',
+  ),
+  dual(
+    'activity-logs.reads',
+    'activity list/actors/categories (record/flush/prune excluded)',
+  ),
+  dual(
+    'hr-leave.reads',
+    'leave type/request lists (decisions/balances-calendar excluded)',
+  ),
+  dual(
+    'hr-shifts.reads',
+    'shift preset list/detail (rotation writes/resolution excluded)',
+  ),
+  dual(
+    'hr-attendance.reads',
+    'attendance day/adjustment lists (punches/adjust/report excluded)',
+  ),
+  dual(
+    'job-applications.reads',
+    'application admin list/detail (apply/update/CV excluded)',
+  ),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(
   SHADOW_COMPANIONS.map((c) => [c.key, c]),
 );
 
-export function shadowCompanionFor(
-  key: string,
-): ShadowCompanion | undefined {
+export function shadowCompanionFor(key: string): ShadowCompanion | undefined {
   return BY_KEY.get(key);
 }
 

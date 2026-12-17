@@ -65,6 +65,17 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 46 batch H: scratch-pg RLS assertion is policy-shape-exact
+ * (a tenant_isolation policy with USING(true)/restrictive/select-only
+ * passed by name), index-drift DROP INDEX lists drop every name (only
+ * the first was removed) and an unnamed CREATE INDEX no longer
+ * registers a live index literally named "on", generate-diff fails
+ * when the kit writes outside the committed out dir (a config whose
+ * out points elsewhere passed with schema drift) and hashTree sees
+ * symlinks, and catalog queries dump trigger argument VALUES (count
+ * only before), function retset/sqlbody/bin, enum owner/ACL,
+ * publication schemas, matview populated state, rewrite rules and
+ * custom collations (all invisible before). Adoption NOT-READY.
  * Packet 45 batch H: catalog canonicalisation is literal-aware
  * (whitespace collapse + reviewed rewrites previously rewrote string
  * literals, so 'a  b' == 'a b' and a literal 'CURRENT_TIMESTAMP'
@@ -111,6 +122,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -296,8 +308,13 @@ export function parseMigrationIndexes(sqlTexts) {
     const scan = (re, kind) => {
       for (const m of clean.matchAll(re)) events.push({ at: m.index, kind, m });
     };
+    // 46H: name is optional in PG syntax -- an unnamed CREATE INDEX
+    // previously registered a live index literally named "on" (the ON
+    // keyword), false-passing a declared index of that name and hiding
+    // the real auto-named index. Unnamed now registers nothing
+    // (fail-closed: declared stays missing until named in history).
     scan(new RegExp(
-      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?${QUAL_IDENT}(?:\s+ON\s+(?:ONLY\s+)?${QUAL_IDENT})?`, 'gi'),
+      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?(?:${QUAL_IDENT}\s+)?ON\s+(?:ONLY\s+)?${QUAL_IDENT}`, 'gi'),
     'create');
     scan(new RegExp(
       String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
@@ -309,9 +326,11 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`CREATE\s+(?:UNLOGGED\s+|TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\((?:[^();]|\([^()]*\))*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
     'create-table-constraint');
+    // 46H: DROP INDEX takes a name LIST -- only the first name was
+    // removed before, so `DROP INDEX a, b` left b live forever.
     scan(new RegExp(
-      String.raw`DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
-    'drop');
+      String.raw`DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
+    'drop-index');
     scan(new RegExp(
       String.raw`DROP CONSTRAINT\s+(?:IF EXISTS\s+)?${IDENT}`, 'gi'), 'drop');
     scan(new RegExp(
@@ -329,11 +348,24 @@ export function parseMigrationIndexes(sqlTexts) {
     events.sort((a, b) => a.at - b.at);
     for (const { kind, m } of events.splice(0)) {
       if (kind === 'create') {
-        // groups: [schemaQ, schemaU, nameQ, nameU, tblSchemaQ/U, tblQ, tblU]
+        // groups: [nameSchemaQ/U, nameQ, nameU, tblSchemaQ/U, tblQ, tblU]
         const name = identName(m, 3);
-        live.add(name); dropped.delete(name);
         const table = identName(m, 7);
-        if (table) owner.set(name, table);
+        if (name) {
+          live.add(name); dropped.delete(name);
+          if (table) owner.set(name, table);
+        }
+      } else if (kind === 'drop-index') {
+        const list = m[0].replace(
+          /^DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?/i, '');
+        const names = [...list.matchAll(new RegExp(QUAL_IDENT, 'g'))]
+          .map((mm) => identName(mm, 3))
+          .filter(Boolean);
+        for (const name of names) {
+          live.delete(name);
+          owner.delete(name);
+          dropped.add(name);
+        }
       } else if (kind === 'add-constraint') {
         // groups: [tblSchemaQ, tblSchemaU, tblQ, tblU, nameQ, nameU]
         const name = identName(m, 5);
@@ -530,6 +562,9 @@ export const CATALOG_QUERIES = {
            JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid
            WHERE d.objid = c.oid AND d.classid = 'pg_class'::regclass
              AND d.deptype IN ('a', 'i')), '')
+      -- 46H: an unpopulated materialized view diffed equal to a
+      -- populated one (reads error on the former).
+      || ' ispopulated=' || c.relispopulated::text
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -593,7 +628,12 @@ export const CATALOG_QUERIES = {
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
   enums: `SELECT 'enums' AS section, n.nspname || '.' || t.typname AS key,
-    jsonb_agg(e.enumlabel ORDER BY e.enumsortorder)::text AS definition
+    -- 46H: enum owner/ACL diffed equal before (labels only). Labels
+    -- last so parseCatalog can JSON.parse the tail unambiguously.
+    'owner=' || min(pg_get_userbyid(t.typowner))
+      || ' acl=' || min(coalesce(t.typacl::text, ''))
+      || ' labels=' || jsonb_agg(e.enumlabel ORDER BY e.enumsortorder)::text
+      AS definition
     FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
     JOIN pg_namespace n ON n.oid = t.typnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
@@ -619,6 +659,9 @@ export const CATALOG_QUERIES = {
     pg_get_triggerdef(t.oid)
       || ' enabled=' || t.tgenabled::text
       || ' args=' || t.tgnargs::text
+      -- 46H: argument VALUES were invisible (count only) -- changing
+      -- EXECUTE FUNCTION f('a') to f('b') catalog-diffed equal.
+      || ' argvals=' || encode(t.tgargs, 'hex')
       -- 45H: partition-clone parent + transition table names.
       || ' parent=' || (t.tgparentid <> 0)::text
       || ' oldtable=' || coalesce(t.tgoldtable, '')
@@ -650,6 +693,12 @@ export const CATALOG_QUERIES = {
             JOIN pg_namespace n2 ON n2.oid = p2.pronamespace
             WHERE p2.oid = p.prosupport), '')
       || ' transform=' || coalesce(p.protrftypes::text, '')
+      -- 46H: set-returning flag, SQL-standard body (prosrc is empty
+      -- for BEGIN ATOMIC functions, so src_md5 was constant) and the
+      -- C-library path all diffed equal before.
+      || ' retset=' || p.proretset::text
+      || ' sqlbody_md5=' || md5(coalesce(p.prosqlbody::text, ''))
+      || ' bin=' || coalesce(p.probin, '')
       || ' config=' || coalesce(p.proconfig::text, '')
       || ' acl=' || coalesce(p.proacl::text, '')
       || ' src_md5=' || md5(p.prosrc) AS definition
@@ -735,6 +784,13 @@ export const CATALOG_QUERIES = {
            JOIN pg_class tc ON tc.oid = pr.prrelid
            JOIN pg_namespace tn ON tn.oid = tc.relnamespace
            WHERE pr.prpubid = pub.oid), '')
+      -- 46H: FOR TABLES IN SCHEMA publications were invisible
+      -- (only the explicit table list was dumped).
+      || ' schemas=' || coalesce((SELECT string_agg(sn.nspname, ','
+           ORDER BY sn.nspname)
+           FROM pg_publication_namespace pn
+           JOIN pg_namespace sn ON sn.oid = pn.pnnspid
+           WHERE pn.pnpubid = pub.oid), '')
       AS definition
     FROM pg_publication pub ORDER BY 2`,
   statistics: `SELECT 'statistics' AS section,
@@ -750,6 +806,33 @@ export const CATALOG_QUERIES = {
     JOIN pg_class tc ON tc.oid = st.stxrelid
     JOIN pg_namespace tn ON tn.oid = tc.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+    ORDER BY 2`,
+  // 46H: rewrite rules and custom collations had no section at all --
+  // creating either was invisible to catalog-diff and the verifier
+  // (a rule can rewrite UPDATEs exactly like a rogue trigger).
+  rules: `SELECT 'rules' AS section,
+    n.nspname || '.' || c.relname || '.' || rw.rulename AS key,
+    'evtype=' || rw.ev_type::text || ' enabled=' || rw.ev_enabled::text
+      || ' instead=' || rw.is_instead::text
+      || ' def_md5=' || md5(pg_get_ruledef(rw.oid)) AS definition
+    FROM pg_rewrite rw
+    JOIN pg_class c ON c.oid = rw.ev_class
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE rw.rulename <> '_RETURN'
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY 2`,
+  collations: `SELECT 'collations' AS section,
+    n.nspname || '.' || col.collname AS key,
+    'owner=' || pg_get_userbyid(col.collowner)
+      || ' provider=' || col.collprovider::text
+      || ' deterministic=' || col.collisdeterministic::text
+      || ' encoding=' || col.collencoding::text
+      || ' collate=' || coalesce(col.collcollate, '')
+      || ' ctype=' || coalesce(col.collctype, '')
+      || ' version=' || coalesce(col.collversion, '') AS definition
+    FROM pg_collation col
+    JOIN pg_namespace n ON n.oid = col.collnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
     ORDER BY 2`,
 };
 
@@ -1254,7 +1337,13 @@ export function hashTree(dir, base = dir, out = {}) {
   )) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) hashTree(path, base, out);
-    else if (entry.isFile()) {
+    else if (entry.isSymbolicLink()) {
+      // 46H: a migration file replaced by a symlink was invisible
+      // (neither file nor directory in Dirent terms).
+      out[relative(base, path)] = createHash('sha256')
+        .update(`symlink:${readlinkSync(path)}`)
+        .digest('hex');
+    } else if (entry.isFile()) {
       out[relative(base, path)] = createHash('sha256')
         .update(readFileSync(path))
         .digest('hex');
@@ -1336,11 +1425,24 @@ export function generateDiff(root, app, opts = {}) {
       const src = join(pre.appDir, rel);
       if (existsSync(src)) cpSync(src, join(scratchApp, rel), { recursive: true });
     }
+    // 46H: a config whose `out` points elsewhere (or a kit writing
+    // anywhere else) left the committed out dir untouched and passed
+    // with real schema drift. Hash the whole scratch app; any change
+    // outside the out dir is drift too.
+    const beforeTree = hashTree(scratchApp);
     runKit(pre.kitPath, scratchApp);
     const generated = hashTree(join(scratchApp, pre.outDir));
     const diff = diffTrees(committed, generated);
-    const clean = !diff.added.length && !diff.removed.length && !diff.changed.length;
-    return { status: clean ? 'pass' : 'diff', ...pre, version, diff };
+    const outsideAll = diffTrees(beforeTree, hashTree(scratchApp));
+    const inOut = (k) => k === pre.outDir || k.startsWith(`${pre.outDir}/`);
+    const outside = {
+      added: outsideAll.added.filter((k) => !inOut(k)),
+      removed: outsideAll.removed.filter((k) => !inOut(k)),
+      changed: outsideAll.changed.filter((k) => !inOut(k)),
+    };
+    const clean = !diff.added.length && !diff.removed.length && !diff.changed.length
+      && !outside.added.length && !outside.removed.length && !outside.changed.length;
+    return { status: clean ? 'pass' : 'diff', ...pre, version, diff, outside };
   } catch (err) {
     return { status: 'error', ...pre, error: String(err?.message ?? err).slice(0, 500) };
   } finally {
@@ -1388,6 +1490,16 @@ export function listMigrations(root, app) {
  * tenant_id column must have ENABLE+FORCE and a tenant_isolation
  * policy. Returns violation strings (empty = pass).
  */
+// Canonical tenant_isolation shape (measured: all 240 backend
+// policies). 46H: name-only presence passed USING(true), restrictive,
+// select-only and wrong-role policies -- the exact weakening this
+// assertion exists to catch.
+const TENANT_POLICY_RE = new RegExp(
+  String.raw`^\* permissive=true roles=\["public"\] ` +
+  String.raw`qual=\(?tenant_id = \(NULLIF\(current_setting\('app\.tenant_id'(?:::text)?, true\), ''(?:::text)?\)\)::uuid\)? ` +
+  String.raw`check=\(?tenant_id = \(NULLIF\(current_setting\('app\.tenant_id'(?:::text)?, true\), ''(?:::text)?\)\)::uuid\)?$`,
+);
+
 export function rlsViolations(rows) {
   const tenantTables = new Set();
   for (const row of rows) {
@@ -1398,16 +1510,24 @@ export function rlsViolations(rows) {
   const tables = new Map(
     rows.filter((r) => r.section === 'tables').map((r) => [r.key, r.definition]),
   );
-  const policies = new Set(
-    rows.filter((r) => r.section === 'policies').map((r) => r.key),
+  const policies = new Map(
+    rows.filter((r) => r.section === 'policies').map((r) => [r.key, r.definition]),
   );
   const violations = [];
   for (const table of [...tenantTables].sort()) {
     const def = tables.get(`public.${table}`) ?? '';
+    // 46H: views/matviews carrying a tenant_id column are not tenant
+    // tables (RLS lives on the base table) -- they false-failed here.
+    const relkind = def.split(' ')[0];
+    if (relkind === 'v' || relkind === 'm') continue;
     if (!/rls=true/.test(def)) violations.push(`${table}: RLS not ENABLED`);
     if (!/force=true/.test(def)) violations.push(`${table}: RLS not FORCED`);
-    if (!policies.has(`public.${table}.tenant_isolation`)) {
+    const policy = policies.get(`public.${table}.tenant_isolation`);
+    if (policy === undefined) {
       violations.push(`${table}: no tenant_isolation policy`);
+    } else if (!TENANT_POLICY_RE.test(policy)) {
+      violations.push(
+        `${table}: tenant_isolation policy shape weakened: ${policy}`);
     }
   }
   return violations;
@@ -1616,6 +1736,9 @@ export async function main(argv = process.argv.slice(2)) {
         for (const k of result.diff.added) console.error(` - added ${k}`);
         for (const k of result.diff.changed) console.error(` - changed ${k}`);
         for (const k of result.diff.removed) console.error(` - removed ${k}`);
+        for (const k of result.outside?.added ?? []) console.error(` - added outside out dir ${k}`);
+        for (const k of result.outside?.changed ?? []) console.error(` - changed outside out dir ${k}`);
+        for (const k of result.outside?.removed ?? []) console.error(` - removed outside out dir ${k}`);
         code = 1;
       } else {
         console.error(`generate-diff ${app}: ERROR ${result.error}`);

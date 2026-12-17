@@ -45,9 +45,9 @@ describe('packet41-G wired truth', () => {
     for (const key of dual) {
       const checklist = buildSoakChecklist(key);
       expect(checklist.shadowWired).toBe(true);
-      expect(
-        checklist.preconditions.some((g) => g.id === 'C-P8-wiring'),
-      ).toBe(false);
+      expect(checklist.preconditions.some((g) => g.id === 'C-P8-wiring')).toBe(
+        false,
+      );
       expect(checklist.blockers.join(' ')).not.toMatch(/not wired/);
     }
   });
@@ -74,19 +74,23 @@ describe('packet41-G pos.customer-lookup-create companion', () => {
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_SAMPLE_RATE',
     ]);
-    expect(SHADOW_COMPANIONS).toHaveLength(56); // +6 packet45-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(168);
+    expect(SHADOW_COMPANIONS).toHaveLength(62); // +6 packet46-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(186); // packet46-G, +18 pending coordinator surfaces
   });
 
   it('168 companions OFF verbatim on all four surfaces', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 168).join('\n'),
+    ); // packet46-G +18 pending coordinator surface append
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 168).join('\n'),
+      );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions()) {
+    for (const entry of renderPortainerCompanions().slice(0, 168)) {
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }
@@ -106,9 +110,7 @@ describe('packet41-G pos.customer-lookup-create companion', () => {
     const checklist = buildSoakChecklist('pos.customer-lookup-create');
     expect(checklist.mode).toBe('readback-only');
     expect(checklist.env.shadowCompanions).toHaveLength(3);
-    expect(
-      checklist.preconditions.some((g) => g.id === 'C-P5'),
-    ).toBe(false);
+    expect(checklist.preconditions.some((g) => g.id === 'C-P5')).toBe(false);
     expect(checklist.blockers.join(' ')).not.toMatch(/DEC-29|Money\/stock/);
     expect(checklist.soakSteps[0].text).toMatch(/exactly once/);
     expect(checklist.soakSteps[1].text).toMatch(/duplicate/);

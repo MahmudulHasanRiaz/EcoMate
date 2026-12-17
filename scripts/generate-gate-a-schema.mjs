@@ -34,6 +34,9 @@
  * qual/check, constraints carry validated/deferrable/deferred, UNIQUE
  * constraints parse instead of throwing, columns carry identity/
  * generated. The verifier diffs all of these; none is stripped silently.
+ * Packet 46 batch H: enum owner/ACL parsed (labels-only before --
+ * an enum GRANT/owner change was invisible), tables carry
+ * ispopulated (unpopulated matview diffed equal to populated).
  * Packet 45 batch H: tables carry tablespace/ispartition/partbound/
  * seq-owned-by, columns stattarg/options, constraints NO INHERIT/
  * inheritance flags, indexes clustered/tablespace/persistence/
@@ -116,6 +119,7 @@ export function parseCatalog(rows) {
     return tables.get(name);
   };
   const enums = new Map();
+  const enumDetails = [];
   const nonPublicEnums = [];
   // Packet 42H: duplicate catalog rows must fail closed. Previously a
   // repeated section+key silently overwrote/pushed (enum, table) or
@@ -137,10 +141,17 @@ export function parseCatalog(rows) {
         continue;
       }
       const name = dot > 0 ? row.key.slice(dot + 1) : row.key;
-      // 43H: JSON array definition; legacy comma-joined still parses.
-      enums.set(name, !row.definition ? []
-        : row.definition.startsWith('[') ? JSON.parse(row.definition)
-        : row.definition.split(','));
+      // 46H: owner=/acl=/labels=<json>; 43H JSON array and legacy
+      // comma-joined definitions still parse for old fixtures.
+      const labelsAt = row.definition.indexOf(' labels=');
+      if (labelsAt >= 0) {
+        enumDetails.push(`${name} ${row.definition.slice(0, labelsAt)}`);
+        enums.set(name, JSON.parse(row.definition.slice(labelsAt + 8)));
+      } else {
+        enums.set(name, !row.definition ? []
+          : row.definition.startsWith('[') ? JSON.parse(row.definition)
+          : row.definition.split(','));
+      }
       continue;
     }
     if (!row.key.startsWith('public.')) continue;
@@ -161,6 +172,7 @@ export function parseCatalog(rows) {
       t.isPartition = / ispartition=true/.test(row.definition);
       t.partbound = row.definition.match(/ partbound=(.*?) seq_ownedby=/)?.[1] ?? null;
       t.seqOwnedBy = row.definition.match(/ seq_ownedby=(\S*)/)?.[1] ?? null;
+      t.isPopulated = row.definition.match(/ ispopulated=(true|false)/)?.[1] ?? null;
       t.acl = row.definition.match(/ acl=(.*)$/)?.[1] ?? null;
     } else if (row.section === 'columns') {
       const idx = rest.lastIndexOf('.');
@@ -321,7 +333,11 @@ export function parseCatalog(rows) {
       throw new Error(`duplicate column attnum on table ${t.name}`);
     }
   }
-  return { tables, enums, nonPublicEnums: nonPublicEnums.sort() };
+  return {
+    tables, enums,
+    enumDetails: enumDetails.sort(),
+    nonPublicEnums: nonPublicEnums.sort(),
+  };
 }
 
 /** Existing hand-written schema exports: table/enum name -> {varName, file}. */

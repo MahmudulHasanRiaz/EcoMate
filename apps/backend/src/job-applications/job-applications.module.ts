@@ -4,6 +4,7 @@ import { JobApplicationsService } from './job-applications.service';
 import { StorageService } from '../storage/storage.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule imported for the
@@ -12,7 +13,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * registry entry + env companions land in the integration packet.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [JobApplicationsController],
   providers: [JobApplicationsService, StorageService],
   exports: [JobApplicationsService],

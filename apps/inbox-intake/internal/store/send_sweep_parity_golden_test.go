@@ -220,4 +220,53 @@ func TestPostgresSendSweepParity(t *testing.T) {
 		string(raw["futureField"]) != `{"x": 1}` {
 		t.Fatalf("stamp merge lost parts/unknown: %v", raw)
 	}
+
+	// Packet46-D eligibility on tenant B (stuckTenantB, 600s,
+	// recoverable): held rows are OLDEST and must not starve
+	// the bounded batch; future nextAttemptAt defers; past
+	// and malformed nextAttemptAt stay sweepable (malformed
+	// must not cast-poison the tenant query).
+	convB := ""
+	if err := c.Admin(t).QueryRow(ctx, `
+		SELECT "conversationId" FROM "InboxMessage"
+		WHERE tenant_id = $1::uuid AND id = $2`,
+		c.TenantB, stuckTenantB).Scan(&convB); err != nil {
+		t.Fatal(err)
+	}
+	heldOld := seedQueuedExtra(t, s, c.TenantB, convB, "client-held-1")
+	heldOld2 := seedQueuedExtra(t, s, c.TenantB, convB, "client-held-2")
+	deferred := seedQueuedExtra(t, s, c.TenantB, convB, "client-deferred")
+	deferralPast := seedQueuedExtra(t, s, c.TenantB, convB, "client-deferral-past")
+	deferralBad := seedQueuedExtra(t, s, c.TenantB, convB, "client-deferral-bad")
+	adminAge(t, c, c.TenantB, heldOld, 7200, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, heldOld2, 7100, 0, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, deferred, 7000, 1, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, deferralPast, 800, 1, "QUEUED", "OUTBOUND")
+	adminAge(t, c, c.TenantB, deferralBad, 700, 1, "QUEUED", "OUTBOUND")
+	adminSetSendStamp(t, c, c.TenantB, heldOld,
+		`{"actor":{"kind":"ai"},"approvalState":"pending"}`)
+	adminSetSendStamp(t, c, c.TenantB, heldOld2,
+		`{"actor":{"kind":"ai"},"approvalState":"rejected"}`)
+	adminSetSendStamp(t, c, c.TenantB, deferred,
+		`{"approvalState":"approved","nextAttemptAt":"2999-01-01T00:00:00.000Z"}`)
+	adminSetSendStamp(t, c, c.TenantB, deferralPast,
+		`{"approvalState":"approved","nextAttemptAt":"2000-01-01T00:00:00.000Z"}`)
+	adminSetSendStamp(t, c, c.TenantB, deferralBad,
+		`{"approvalState":"approved","nextAttemptAt":"not-a-date"}`)
+
+	batch, err := s.StuckQueued(ctx, c.TenantB, StuckQueuedSeconds, 2)
+	if err != nil || len(batch) != 2 ||
+		batch[0].ID != deferralPast || batch[1].ID != deferralBad {
+		t.Fatalf("eligibility batch = %+v %v, want [past bad] (held/deferred excluded)", batch, err)
+	}
+	all, err := s.StuckQueued(ctx, c.TenantB, 0, 0)
+	if err != nil || len(all) != 3 || all[2].ID != stuckTenantB {
+		t.Fatalf("eligibility all = %+v %v, want 3 recoverable", all, err)
+	}
+	if n, err := s.StuckHeldApprovalCount(ctx, c.TenantB, 0); err != nil || n != 2 {
+		t.Fatalf("held B = %d %v, want 2", n, err)
+	}
+	if n, err := s.StuckHeldApprovalCount(ctx, c.TenantA, 0); err != nil || n != 0 {
+		t.Fatalf("held A = %d %v, want 0 (tenant isolation)", n, err)
+	}
 }

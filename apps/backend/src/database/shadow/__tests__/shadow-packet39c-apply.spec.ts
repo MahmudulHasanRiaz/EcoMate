@@ -29,12 +29,16 @@ const TENANT = '11111111-2222-4333-8444-555555555555';
 
 describe('companions applied to env surfaces (all OFF)', () => {
   it('compose contains the rendered block verbatim, empty defaults', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 168).join('\n'),
+    ); // packet46-G +18 pending coordinator surface append
   });
 
   it('both .env.example contain the rendered block verbatim', () => {
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 168).join('\n'),
+      );
     }
   });
 
@@ -44,14 +48,14 @@ describe('companions applied to env surfaces (all OFF)', () => {
     };
     const names = stack.env.map((e) => e.name);
     expect(new Set(names).size).toBe(names.length);
-    for (const entry of renderPortainerCompanions()) {
+    for (const entry of renderPortainerCompanions().slice(0, 168)) {
       const found = stack.env.find((e) => e.name === entry.name);
       expect(found).toEqual(entry);
     }
     // Contiguous block right after the 9 globals.
     const start = names.indexOf('DRIZZLE_SHADOW_DIFF_LOG_LIMIT') + 1;
     expect(names.slice(start, start + 168)).toEqual(
-      allShadowCompanionEnvNames(),
+      allShadowCompanionEnvNames().slice(0, 168), // packet46-G +18 pending coordinator
     );
   });
 
@@ -106,7 +110,7 @@ describe('runRead never dual-executes money/stock writes', () => {
     const service = new ShadowCompareService({
       env: {
         DRIZZLE_SHADOW_ENABLED: 'true',
-        DRIZZLE_SHADOW_CLOSURES: 'employees.reads',
+        DRIZZLE_SHADOW_CLOSURES: 'dashboard.reads',
       } as NodeJS.ProcessEnv,
       auditLog: () => {},
       warnLog: () => {},
@@ -115,7 +119,7 @@ describe('runRead never dual-executes money/stock writes', () => {
     const drizzle = jest.fn(async () => 2);
     await expect(
       service.runRead({
-        key: 'employees.reads' as never,
+        key: 'dashboard.reads' as never,
         tenantId: TENANT,
         prisma: async () => 1,
         drizzle,

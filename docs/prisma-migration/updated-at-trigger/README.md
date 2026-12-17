@@ -242,3 +242,27 @@ UPDATE..RETURNING / auth UPDATE..FROM stamp pins.
 `generate.py --check` clean (153/44/6). Scratch proof is not staging
 proof; per-DB sign-off still owed, no live DDL, no push in this
 batch.
+
+## Proof update (packet 46H, scratch only)
+
+Verify/preflight hardened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL byte-identical):
+expected-column nullability was unpinned (dropping `NOT NULL`, or
+adding it to the one nullable `@updatedAt`, passed both while
+changing INSERT/UPDATE semantics) — expected now carries
+`expected_notnull`, preflight gains `notnull_mismatches` in blockers.
+Touch-function signature was unpinned: a same-name rogue function
+(`touch_updated_at(int)` RETURNS void — a RETURNS trigger overload
+cannot take arguments in PG) passed verify (only the trigger's own
+function was inspected) and preflight; shape now pins
+`prorettype=trigger`, empty `proargtypes`, `prokind='f'` for touch
+and allowlisted guard/writer functions, and verify `extra` counts
+any public touch-named function that is not exactly the generated
+signature+shape. Golden expanded 143 → **157/157 pass**: backend
+NOT NULL drop + touch overload plants each fail verify + block
+preflight (+ restore clean), platform/auth NOT NULL drop plants,
+backend INSERT..SELECT untouched, platform equal-old re-stamp +
+UPDATE..FROM, auth equal-old re-stamp + CTE UPDATE.
+`generate.py --check` clean (153/44/6). Scratch proof is not staging
+proof; per-DB sign-off still owed, no live DDL, no push in this
+batch.

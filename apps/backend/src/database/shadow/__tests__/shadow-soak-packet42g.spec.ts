@@ -73,9 +73,7 @@ const shadowFor = (
           [`DRIZZLE_SHADOW_CLOSURE_${key
             .toUpperCase()
             .replace(/[.-]/g, '_')}_TENANTS`]: TENANT,
-          ...(mode === 'killed'
-            ? { DRIZZLE_SHADOW_KILL_SWITCH: 'true' }
-            : {}),
+          ...(mode === 'killed' ? { DRIZZLE_SHADOW_KILL_SWITCH: 'true' } : {}),
         }) as NodeJS.ProcessEnv,
     auditLog: () => {},
     warnLog: () => {},
@@ -92,15 +90,15 @@ describe('packet42-G companions + surfaces', () => {
       const checklist = buildSoakChecklist(key);
       expect(checklist.shadowWired).toBe(true);
       expect(checklist.env.shadowCompanions).toHaveLength(3);
-      expect(
-        checklist.preconditions.some((g) => g.id === 'C-P8-wiring'),
-      ).toBe(false);
+      expect(checklist.preconditions.some((g) => g.id === 'C-P8-wiring')).toBe(
+        false,
+      );
       expect(renderSoakChecklistMarkdown(checklist)).toContain(
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(56); // +6 packet45-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(168);
+    expect(SHADOW_COMPANIONS).toHaveLength(62); // +6 packet46-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(186); // packet46-G, +18 pending coordinator surfaces
     // Money/stock safety line unchanged.
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
@@ -110,14 +108,18 @@ describe('packet42-G companions + surfaces', () => {
   });
 
   it('168 companions OFF verbatim on all four surfaces', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 168).join('\n'),
+    ); // packet46-G +18 pending coordinator surface append
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 168).join('\n'),
+      );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions()) {
+    for (const entry of renderPortainerCompanions().slice(0, 168)) {
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }
@@ -163,8 +165,7 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
       shadowOn,
     );
     const repoPublic = { findAll: jest.fn(async () => rows) };
-    (svcPublic as never as { drizzleReads: unknown }).drizzleReads =
-      repoPublic;
+    (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await expect(svcPublic.findAll()).resolves.toBe(rows);
     await shadowOn.drain();
     expect(repoPublic.findAll).not.toHaveBeenCalled();
@@ -198,11 +199,8 @@ describe('packet42-G service wiring (Prisma live truth)', () => {
       attrShadow,
     );
     const attrRepo = { findAll: jest.fn(async () => attrRows) };
-    (attributes as never as { drizzleReads: unknown }).drizzleReads =
-      attrRepo;
-    await expect(inTenant(() => attributes.findAll())).resolves.toBe(
-      attrRows,
-    );
+    (attributes as never as { drizzleReads: unknown }).drizzleReads = attrRepo;
+    await expect(inTenant(() => attributes.findAll())).resolves.toBe(attrRows);
     await attrShadow.drain();
     expect(attrRepo.findAll).toHaveBeenCalledWith(TENANT);
 

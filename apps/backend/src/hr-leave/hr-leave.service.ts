@@ -23,6 +23,11 @@ import {
 } from '../database/flags';
 import { HrLeaveDrizzleRepository } from './hr-leave-drizzle.repository';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   HrLeaveBalancesCalendarDrizzleRepository,
   selectHrLeaveBalancesCalendar,
 } from './hr-leave-balances-calendar-drizzle.repository';
@@ -45,6 +50,9 @@ export class HrLeaveService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new HrLeaveDrizzleRepository(database)
@@ -194,12 +202,29 @@ export class HrLeaveService {
     if (drizzle) {
       return drizzle.repository.listTypes(drizzle.tenantId, filter.isActive);
     }
-    const where: Prisma.LeaveTypeWhereInput = {};
-    if (filter.isActive !== undefined) where.isActive = filter.isActive;
-    return this.prisma.leaveType.findMany({
-      where,
-      orderBy: { createdAt: 'asc' },
-    });
+    // Packet46-G shadow dual-read (hr-leave.reads), OFF default;
+    // approve/reject/cancel + balances-calendar never shadowed.
+    const prismaRead = () => {
+      const where: Prisma.LeaveTypeWhereInput = {};
+      if (filter.isActive !== undefined) where.isActive = filter.isActive;
+      return this.prisma.leaveType.findMany({
+        where,
+        orderBy: { createdAt: 'asc' },
+      });
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'hr-leave.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.listTypes(tenantId, filter.isActive)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async updateType(id: string, dto: UpdateLeaveTypeDto) {
@@ -397,34 +422,58 @@ export class HrLeaveService {
       );
       return this.attachEmployeeNames(data, meta);
     }
-    const where: Prisma.LeaveRequestWhereInput = {};
-    if (filter.employeeId) where.employeeId = filter.employeeId;
-    if (filter.status) where.status = filter.status as any;
-    const [data, total] = await Promise.all([
-      this.prisma.leaveRequest.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          type: true,
-          employee: {
-            select: {
-              id: true,
-              employeeId: true,
-              betterAuthUserId: true,
+    const prismaRead = async () => {
+      const where: Prisma.LeaveRequestWhereInput = {};
+      if (filter.employeeId) where.employeeId = filter.employeeId;
+      if (filter.status) where.status = filter.status as any;
+      const [data, total] = await Promise.all([
+        this.prisma.leaveRequest.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            type: true,
+            employee: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+              },
             },
           },
+        }),
+        this.prisma.leaveRequest.count({ where }),
+      ]);
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          perPage,
+          totalPages: Math.ceil(total / perPage),
         },
-      }),
-      this.prisma.leaveRequest.count({ where }),
-    ]);
-    return this.attachEmployeeNames(data, {
-      total,
-      page,
-      perPage,
-      totalPages: Math.ceil(total / perPage),
-    });
+      };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const { data, meta } = await (shadowReadOrNull(
+      this.shadow,
+      'hr-leave.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? () =>
+            repo.listRequests(
+              tenantId,
+              page,
+              perPage,
+              filter.employeeId,
+              filter.status,
+            )
+        : null,
+    ) ?? prismaRead());
+    return this.attachEmployeeNames(data, meta);
   }
 
   /**

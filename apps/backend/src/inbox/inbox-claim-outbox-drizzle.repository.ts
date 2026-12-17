@@ -94,6 +94,23 @@ import {
  * provider calls stay Prisma pinned; visitor inbound create
  * stays ingest-side (D7), not a send-claim leg.
  *
+ * Packet46-D sweep eligibility parity (Node + standalone
+ * Go identical SQL, flag OFF): stuckQueued excludes (a)
+ * held-approval rows (pending/rejected stamp) — Packet44/45-D
+ * held them in the caller, but they consumed the bounded
+ * 100-row batch oldest-first, so >=100 held AI drafts
+ * starved every recoverable row behind them forever; they
+ * are now counted by stuckHeldApprovalCount (alert-only,
+ * exhausted pattern) and never occupy the relay batch — and
+ * (b) rows deferred by a future metadata.send.nextAttemptAt
+ * (Go release-for-retry backoff stamp, D8): the sweep force
+ * re-enqueue bypassed that backoff and burned provider
+ * attempts early. A malformed nextAttemptAt is not a
+ * deferral (pg_input_is_valid guard, PG16+) — the row stays
+ * sweepable instead of poisoning the whole tenant query
+ * with a cast error. Summary semantics preserved: stuck
+ * still counts held rows (caller adds the count leg).
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -296,6 +313,26 @@ const LIVE_CLAIM = `(
   COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
+)`;
+/**
+ * Packet46-D sweep eligibility (Go send_sweep.go verbatim):
+ * only unstamped/approved rows may be relayed; a stamped
+ * pending/rejected row is held (count leg, alert-only).
+ */
+const APPROVAL_ELIGIBLE = `(
+  COALESCE(m.metadata -> 'send' ->> 'approvalState', '') IN ('', 'approved')
+)`;
+/**
+ * Packet46-D: a future nextAttemptAt (Go backoff stamp) is
+ * not stuck yet — relaying it defeats D8 retry timing.
+ * pg_input_is_valid (PG16+) keeps a malformed stamp from
+ * cast-poisoning the tenant sweep; malformed = sweepable.
+ */
+const NOT_DEFERRED = `NOT (
+  COALESCE(m.metadata -> 'send' ->> 'nextAttemptAt', '') <> ''
+  AND pg_input_is_valid(
+    m.metadata -> 'send' ->> 'nextAttemptAt', 'timestamptz')
+  AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz > now()
 )`;
 const MERGE_STAMP = `metadata = jsonb_set(
   COALESCE(m.metadata, '{}'::jsonb) ||
@@ -580,9 +617,11 @@ export class InboxClaimOutboxDrizzleRepository {
 
   /**
    * Recoverable stuck rows for one tenant: OUTBOUND QUEUED,
-   * created over `olderThanSeconds` ago, no live claim, and
+   * created over `olderThanSeconds` ago, no live claim,
    * retry budget remaining (attempts < INBOX_SEND_MAX_ATTEMPTS,
-   * D8). Oldest first, bounded. The relay re-enqueues each to
+   * D8), approval-eligible and not backoff-deferred
+   * (Packet46-D — held/deferred rows never occupy the
+   * bounded relay batch). Oldest first, bounded. The relay re-enqueues each to
    * the tenant's single target (BullMQ or Go, never both);
    * the claim fence makes a duplicate job a no-op. Age is
    * createdAt (not updatedAt): claim/progress stamps bump
@@ -612,6 +651,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
             `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
+            `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
           [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS, limit],
         );
@@ -651,6 +691,38 @@ export class InboxClaimOutboxDrizzleRepository {
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
             `AND m.attempts >= $3 AND NOT ${LIVE_CLAIM}`,
+          [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS],
+        );
+        return Number((rows[0] as { n: unknown }).n);
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Held-approval count (Packet46-D): stuck, budget
+   * remaining, no live claim, but stamp approvalState is
+   * pending/rejected (or any non-approved value). Alert-only
+   * like exhausted — only a human approval re-enqueue may
+   * flip these. Counted separately so held rows never
+   * consume the bounded stuckQueued relay batch (starvation
+   * fix); exhausted held rows count as exhausted only,
+   * exactly as the Packet44/45-D caller behaved.
+   */
+  async stuckHeldApprovalCount(
+    tenantId: string,
+    olderThanSeconds: number = INBOX_STUCK_QUEUED_SECONDS,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
+            `AND m.status = 'QUEUED' ` +
+            `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
+            `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
+            `AND NOT ${APPROVAL_ELIGIBLE}`,
           [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS],
         );
         return Number((rows[0] as { n: unknown }).n);
