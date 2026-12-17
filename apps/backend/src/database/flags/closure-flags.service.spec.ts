@@ -105,6 +105,18 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'feed.reads',
         'dispatch.reads',
         'order-sms.reads',
+        'hr-schedule.reads',
+        'backup.reads',
+        'users.reads',
+        'feature-flags.reads',
+        'expenses.reads',
+        'discounts.reads',
+        'gateways.reads',
+        'inventory.reads',
+        'purchases.reads',
+        'returns.reads',
+        'courier-settlement.reads',
+        'commissions.reads',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -267,7 +279,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(66);
+    expect(audit).toHaveLength(78);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -344,6 +356,18 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'feed.reads',
         'dispatch.reads',
         'order-sms.reads',
+        'hr-schedule.reads',
+        'backup.reads',
+        'users.reads',
+        'feature-flags.reads',
+        'expenses.reads',
+        'discounts.reads',
+        'gateways.reads',
+        'inventory.reads',
+        'purchases.reads',
+        'returns.reads',
+        'courier-settlement.reads',
+        'commissions.reads',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

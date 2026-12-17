@@ -5,52 +5,35 @@
 // settlement event, so a closed period is never restated.
 
 import { Injectable } from '@nestjs/common';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { round2 } from './accounting/courier-accounting';
 import { codPosition, outstandingCod, payableToCourier } from './economics';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
+import {
+  accountFilter,
+  DRAFT_INVOICE_STATES,
+  type BalanceQuery,
+  type InvoiceListQuery,
+} from './overview-query';
 
-/** Analyzed-but-not-imported: resumable drafts, invisible to the normal list. */
-export const DRAFT_INVOICE_STATES = ['UPLOADED', 'ANALYZED', 'MAPPING_REQUIRED'];
-
-export interface InvoiceListQuery {
-  page?: number;
-  limit?: number;
-  state?: string;
-  draft?: boolean;
-  courier?: string;
-  /**
-   * Multiple Courier Accounts filter: a CourierCredentialSet id, or
-   * 'legacy' for the untagged legacy/default account (null). Absent =
-   * all accounts (pre-multi-account behaviour).
-   */
-  credentialSetId?: string;
-  search?: string;
-  from?: string;
-  to?: string;
-}
-
-export interface BalanceQuery {
-  from?: string;
-  to?: string;
-  courier?: string;
-  /** Same semantics as InvoiceListQuery.credentialSetId. */
-  credentialSetId?: string;
-}
-
-/** 'legacy' sentinel -> null (legacy/default); id -> id; absent -> undefined. */
-export function accountFilter(
-  credentialSetId?: string,
-): string | null | undefined {
-  if (!credentialSetId) return undefined;
-  return credentialSetId === 'legacy' ? null : credentialSetId;
-}
+export { accountFilter, DRAFT_INVOICE_STATES } from './overview-query';
+export type { BalanceQuery, InvoiceListQuery } from './overview-query';
 
 const FINALIZED = [...FINALIZED_INVOICE_STATES];
 
 @Injectable()
 export class CourierSettlementOverviewService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {}
 
   async listInvoices(query: InvoiceListQuery) {
     const page = Math.max(1, query.page ?? 1);
@@ -77,7 +60,12 @@ export class CourierSettlementOverviewService {
       };
     }
 
-    const [total, items] = await Promise.all([
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    const [total, items] = drizzle
+      ? await drizzle.repository
+          .listInvoicesRaw(drizzle.tenantId, query, page, limit)
+          .then((r) => [r.total, r.items] as const)
+      : await Promise.all([
       this.prisma.courierSettlementInvoice.count({ where }),
       this.prisma.courierSettlementInvoice.findMany({
         where,
@@ -119,86 +107,111 @@ export class CourierSettlementOverviewService {
     const to = query.to ? new Date(query.to) : new Date();
 
     const account = accountFilter(query.credentialSetId);
-    const invoiceAccountWhere =
-      account === undefined ? {} : { credentialSetId: account };
-    const [byState, exceptionCounts] = await Promise.all([
-      this.prisma.courierSettlementInvoice.groupBy({
-        by: ['state'],
-        where: invoiceAccountWhere,
-        _count: { _all: true },
-      }),
-      this.prisma.courierSettlementException.groupBy({
-        by: ['severity', 'status'],
-        where:
-          account === undefined
-            ? {}
-            : { invoice: { credentialSetId: account } },
-        _count: { _all: true },
-      }),
-    ]);
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    let byState: { state: string; _count: { _all: number } }[];
+    let exceptionCounts: { severity: string; status: string; _count: { _all: number } }[];
+    let flowSums: { _sum: Record<string, unknown> };
+    let flowPositive: { _sum: { effectiveNet: unknown } };
+    let flowNegative: { _sum: { effectiveNet: unknown } };
+    let shippingCharge: { _sum: { shippingCharge: unknown } };
+    let accountGroups: {
+      credentialSetId: string | null;
+      _count: { _all: number };
+      _sum: Record<string, unknown>;
+    }[];
+    let invariantCharges: unknown;
+    if (drizzle) {
+      const raw = await drizzle.repository.overviewRaw(drizzle.tenantId, from, to, account);
+      byState = raw.byState as typeof byState;
+      exceptionCounts = raw.exceptionCounts as typeof exceptionCounts;
+      flowSums = { _sum: raw.flowSums };
+      flowPositive = { _sum: { effectiveNet: raw.flowPositiveNet } };
+      flowNegative = { _sum: { effectiveNet: raw.flowNegativeNet } };
+      shippingCharge = { _sum: { shippingCharge: raw.shippingCharge } };
+      accountGroups = raw.accountGroups as typeof accountGroups;
+      invariantCharges = raw.invariantCharges;
+    } else {
+      const invoiceAccountWhere =
+        account === undefined ? {} : { credentialSetId: account };
+      [byState, exceptionCounts] = await Promise.all([
+        this.prisma.courierSettlementInvoice.groupBy({
+          by: ['state'],
+          where: invoiceAccountWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.courierSettlementException.groupBy({
+          by: ['severity', 'status'],
+          where:
+            account === undefined
+              ? {}
+              : { invoice: { credentialSetId: account } },
+          _count: { _all: true },
+        }),
+      ]);
 
-    // Flow: settled this period from finalized rows whose invoice finalized in
-    // range. Aggregated in the DB — loading every contributing row scales with
-    // total history, not with the answer size (§14/§16).
-    const flowWhere = {
-      supersededByRowId: null,
-      rowClass: 'DATA' as const,
-      ...(account === undefined ? {} : { credentialSetId: account }),
-      invoice: { state: { in: FINALIZED }, finalizedAt: { gte: from, lte: to } },
-    };
-    const [flowSums, flowPositive, flowNegative] = await Promise.all([
-      this.prisma.courierSettlementRow.aggregate({
-        where: flowWhere,
-        _sum: { effectiveCollected: true, effectiveCharges: true, effectiveNet: true },
-      }),
-      this.prisma.courierSettlementRow.aggregate({
-        where: { ...flowWhere, effectiveNet: { gt: 0 } },
-        _sum: { effectiveNet: true },
-      }),
-      this.prisma.courierSettlementRow.aggregate({
-        where: { ...flowWhere, effectiveNet: { lt: 0 } },
-        _sum: { effectiveNet: true },
-      }),
-    ]);
+      // Flow: settled this period from finalized rows whose invoice finalized in
+      // range. Aggregated in the DB — loading every contributing row scales with
+      // total history, not with the answer size (§14/§16).
+      const flowWhere = {
+        supersededByRowId: null,
+        rowClass: 'DATA' as const,
+        ...(account === undefined ? {} : { credentialSetId: account }),
+        invoice: { state: { in: FINALIZED }, finalizedAt: { gte: from, lte: to } },
+      };
+      [flowSums, flowPositive, flowNegative] = await Promise.all([
+        this.prisma.courierSettlementRow.aggregate({
+          where: flowWhere,
+          _sum: { effectiveCollected: true, effectiveCharges: true, effectiveNet: true },
+        }),
+        this.prisma.courierSettlementRow.aggregate({
+          where: { ...flowWhere, effectiveNet: { gt: 0 } },
+          _sum: { effectiveNet: true },
+        }),
+        this.prisma.courierSettlementRow.aggregate({
+          where: { ...flowWhere, effectiveNet: { lt: 0 } },
+          _sum: { effectiveNet: true },
+        }),
+      ]);
+      shippingCharge = await this.prisma.order.aggregate({
+        where: {
+          courierSettlementRows: {
+            some: {
+              supersededByRowId: null,
+              ...(account === undefined ? {} : { credentialSetId: account }),
+              invoice: { state: { in: FINALIZED } },
+            },
+          },
+        },
+        _sum: { shippingCharge: true },
+      });
+
+      // Per-account split of the same flow window (null = legacy/default).
+      // Always returned so the UI can offer the account filter/grouping
+      // even when no account is selected.
+      accountGroups = (await this.prisma.courierSettlementRow.groupBy({
+        by: ['credentialSetId'],
+        where: {
+          supersededByRowId: null,
+          rowClass: 'DATA' as const,
+          invoice: {
+            state: { in: FINALIZED },
+            finalizedAt: { gte: from, lte: to },
+          },
+        },
+        _count: { _all: true },
+        _sum: {
+          effectiveCollected: true,
+          effectiveCharges: true,
+          effectiveNet: true,
+        },
+      })) as unknown as typeof accountGroups;
+    }
     const collected = round2(num(flowSums._sum.effectiveCollected));
     const charges = round2(num(flowSums._sum.effectiveCharges));
     const net = round2(num(flowSums._sum.effectiveNet));
     const cashReceived = round2(num(flowPositive._sum.effectiveNet));
     const cashDisbursed = round2(-num(flowNegative._sum.effectiveNet));
 
-    const shippingCharge = await this.prisma.order.aggregate({
-      where: {
-        courierSettlementRows: {
-          some: {
-            supersededByRowId: null,
-            ...(account === undefined ? {} : { credentialSetId: account }),
-            invoice: { state: { in: FINALIZED } },
-          },
-        },
-      },
-      _sum: { shippingCharge: true },
-    });
-
-    // Per-account split of the same flow window (null = legacy/default).
-    // Always returned so the UI can offer the account filter/grouping
-    // even when no account is selected.
-    const accountGroups = await this.prisma.courierSettlementRow.groupBy({
-      by: ['credentialSetId'],
-      where: {
-        supersededByRowId: null,
-        rowClass: 'DATA' as const,
-        invoice: {
-          state: { in: FINALIZED },
-          finalizedAt: { gte: from, lte: to },
-        },
-      },
-      _count: { _all: true },
-      _sum: {
-        effectiveCollected: true,
-        effectiveCharges: true,
-        effectiveNet: true,
-      },
-    });
     const byAccount = accountGroups.map((g) => ({
       credentialSetId: g.credentialSetId ?? null,
       rows: g._count._all,
@@ -232,7 +245,16 @@ export class CourierSettlementOverviewService {
       invoicesByState: Object.fromEntries(byState.map((s) => [s.state, s._count._all])),
       byAccount,
       // Stock vs flow invariant: current effective == Σ over all periods.
-      invariant: await this.verifyFlowInvariant(charges, account),
+      invariant: drizzle
+        ? (() => {
+            const current = round2(num(invariantCharges));
+            return {
+              currentEffectiveCharges: current,
+              periodCharges: charges,
+              equal: Math.abs(current - charges) < 1e-6,
+            };
+          })()
+        : await this.verifyFlowInvariant(charges, account),
     };
   }
 
@@ -253,7 +275,10 @@ export class CourierSettlementOverviewService {
       };
     }
 
-    const orders = await this.prisma.order.findMany({
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    const orders = drizzle
+      ? await drizzle.repository.balancesOrders(drizzle.tenantId, query)
+      : await this.prisma.order.findMany({
       where,
       select: {
         id: true,

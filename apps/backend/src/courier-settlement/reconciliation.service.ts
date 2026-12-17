@@ -24,6 +24,12 @@ import {
 import { getDescriptor } from './parsing/descriptors';
 import { round2 } from './economics';
 import type { Provider } from './parsing/types';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+
 
 @Injectable()
 export class CourierSettlementReconciliationService {
@@ -32,6 +38,8 @@ export class CourierSettlementReconciliationService {
     private readonly activity: CourierSettlementActivityService,
     private readonly exceptions: CourierSettlementExceptionsService,
     private readonly importer: CourierSettlementImportService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   async manualMatch(rowId: string, orderId: string, reason: string | undefined, actor?: string | null) {
@@ -296,6 +304,10 @@ export class CourierSettlementReconciliationService {
   }
 
   async listFinanceRules() {
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listFinanceRules(drizzle.tenantId);
+    }
     return this.prisma.courierSettlementFinanceRule.findMany({
       orderBy: [{ courier: 'asc' }, { format: 'asc' }],
       include: {

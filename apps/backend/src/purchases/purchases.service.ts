@@ -14,14 +14,45 @@ import { UpdatePurchaseDto } from './dto/update-purchase.dto';
 import { ShortClosePurchaseDto } from './dto/short-close-purchase.dto';
 import { CancelPurchaseDto } from './dto/cancel-purchase.dto';
 import { PurchaseStatus, Prisma } from '@prisma/client';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { PurchasesDrizzleRepository } from './purchases-drizzle.repository';
 
 @Injectable()
 export class PurchasesService {
+  private readonly drizzleReads?: PurchasesDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     private stockService: StockService,
     private stockRouter: StockRouterService,
-  ) {}
+    // packet15-G dual-path reads ('purchases.reads', default OFF =
+    // fail-to-Prisma). Optional: unwired boot/tests keep Prisma path;
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new PurchasesDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead(): { repository: PurchasesDrizzleRepository; tenantId: string } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('purchases.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "purchases.reads" is enabled but DatabaseService is not wired; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
 
   private async recordEvent(
     tx: Prisma.TransactionClient,
@@ -216,6 +247,16 @@ export class PurchasesService {
 
   async findAll(page = 1, perPage = 10, status?: string, supplierId?: string, search?: string) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 10));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, total } = await drizzle.repository.findAll(
+        drizzle.tenantId, page, perPage, status, supplierId, search,
+      );
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
+    }
     const where: Record<string, unknown> = {};
 
     if (status) where.status = status;
@@ -263,6 +304,14 @@ export class PurchasesService {
   }
 
   async findOne(id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const purchase = await drizzle.repository.findOne(drizzle.tenantId, id);
+      if (!purchase) {
+        throw new NotFoundException(`Purchase with ID ${id} not found`);
+      }
+      return { ...purchase, summary: this.buildSummary(purchase) };
+    }
     const purchase = await this.prisma.purchase.findFirst({
       where: { id },
       include: {
@@ -1079,6 +1128,14 @@ export class PurchasesService {
   }
 
   async getGrns(purchaseId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const grns = await drizzle.repository.getGrns(drizzle.tenantId, purchaseId);
+      if (!grns) {
+        throw new NotFoundException(`Purchase with ID ${purchaseId} not found`);
+      }
+      return grns;
+    }
     const purchase = await this.prisma.purchase.findFirst({
       where: { id: purchaseId },
       select: { id: true },
@@ -1100,6 +1157,14 @@ export class PurchasesService {
   }
 
   async getGrn(grnId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const grn = await drizzle.repository.getGrn(drizzle.tenantId, grnId);
+      if (!grn) {
+        throw new NotFoundException(`GRN with ID ${grnId} not found`);
+      }
+      return grn;
+    }
     const grn = await this.prisma.goodsReceiptNote.findFirst({
       where: { id: grnId },
       include: {

@@ -78,13 +78,14 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * in the services via selectImportDrizzleRead below; this
  * repository is flag-agnostic.
  *
- * NOTE: 'import.reads' is NOT in the shipped closure registry yet.
- * The registry entry + env companions (DRIZZLE_CLOSURE_IMPORT_READS
- * [+_TENANTS] in docker-compose.yml, .env.example,
- * apps/backend/.env.example, portainer/portainer-stack.json) land
- * in the coordinator integration packet (not touched here; the
- * cast below goes away then); defaults off (fail-to-Prisma) until
- * then — in production an unknown key warns + stays off.
+ * 'import.reads' is in the shipped closure registry with env
+ * companions (DRIZZLE_CLOSURE_IMPORT_READS [+_TENANTS] in
+ * docker-compose.yml, .env.example, apps/backend/.env.example,
+ * portainer/portainer-stack.json), defaults off (fail-to-Prisma).
+ * Packet15 census re-verified: no further safe read sites remain in
+ * import/customization/delivery-areas — every remaining Prisma site
+ * is an exclusion above, a Prisma fallback branch of a converted
+ * preload, or (customization) no DB access at all.
  */
 
 export interface ImportCategoryRow {

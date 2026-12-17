@@ -7,6 +7,7 @@ import { MarketingAttributionService } from './marketing-attribution.service';
 import { MarketingEntitiesService } from './marketing-entities.service';
 import { MarketingFundingService } from './marketing-funding.service';
 import { MarketingSnapshotService } from './marketing-snapshot.service';
+import { MarketingConsumptionService } from './marketing-consumption.service';
 import {
   toNullablePrismaDecimal,
   toPrismaDecimal,
@@ -728,5 +729,81 @@ describe('Entities spend / snapshot / funding summary (Drizzle path)', () => {
         consumedAmount: 0,
       },
     ]);
+  });
+});
+
+describe('Packet15 consumption totals (Drizzle path)', () => {
+  it('totalConsumed unfiltered: tenant-scoped SUM ::text, Decimal exact', async () => {
+    const { database, withTenant, query } = makeDatabase([
+      [{ consumedAmount: '1234.5000', calculatedCost: '98765.43' }],
+    ]);
+    const prisma = { marketingConsumption: { aggregate: jest.fn() } };
+    const svc = new MarketingConsumptionService(
+      prisma as never,
+      {} as never,
+      undefined,
+      database as never,
+      enabledFlags(),
+    );
+    const result = await inTenant(() => svc.totalConsumed());
+    expect(result._sum.consumedAmount?.toString()).toBe('1234.5');
+    expect(result._sum.calculatedCost?.toString()).toBe('98765.43');
+    expect(prisma.marketingConsumption.aggregate).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledWith(
+      TENANT_ID,
+      expect.any(Function),
+      expect.objectContaining({ accessMode: 'read-only' }),
+    );
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('tenant_id = $1');
+    expect(sql).toContain('::text');
+    expect(params).toEqual([TENANT_ID]);
+  });
+
+  it('totalConsumed by adAccount: ledger join tenant-scoped both sides, zero rows -> null sums', async () => {
+    const { database, query } = makeDatabase([
+      [{ consumedAmount: null, calculatedCost: null }],
+    ]);
+    const svc = new MarketingConsumptionService(
+      {} as never,
+      {} as never,
+      undefined,
+      database as never,
+      enabledFlags(),
+    );
+    const result = await inTenant(() => svc.totalConsumed('acc1'));
+    expect(result._sum).toEqual({
+      consumedAmount: null,
+      calculatedCost: null,
+    });
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('"MarketingFundingLedger"');
+    expect(sql).toContain('l.tenant_id = $1');
+    expect(sql).toContain('c.tenant_id = $1');
+    expect(params).toEqual([TENANT_ID, 'acc1']);
+  });
+
+  it('flag off: totalConsumed serves Prisma, database never touched', async () => {
+    const { database, withTenant } = makeDatabase();
+    const prisma = {
+      marketingConsumption: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: {
+            consumedAmount: new Prisma.Decimal('1'),
+            calculatedCost: new Prisma.Decimal('2'),
+          },
+        }),
+      },
+    };
+    const svc = new MarketingConsumptionService(
+      prisma as never,
+      {} as never,
+      undefined,
+      database as never,
+      makeFlags({}),
+    );
+    const result = await inTenant(() => svc.totalConsumed('acc1'));
+    expect(result._sum.consumedAmount?.toString()).toBe('1');
+    expect(withTenant).not.toHaveBeenCalled();
   });
 });

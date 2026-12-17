@@ -367,12 +367,20 @@ export class StoresService implements OnModuleInit {
     ]);
   }
 
-  /** Website-list aggregates: orders today, linked products, last-14 run health dots. */
+  /** Website-list aggregates: orders today, linked products, last-14 run health dots.
+   * Packet15: the 5 aggregate reads dual-path under 'stores.reads'
+   * (pure reads; the list/detail store rows, lazy NATIVE ensure
+   * and probes around them stay Prisma). */
   private async withAggregates(stores: any[]) {
     if (!stores.length) return stores;
     const ids = stores.map((s) => s.id);
     const start = startOfDhakaDay();
-    const [orders, assignments, mappings, runs, issues] = await Promise.all([
+    const drizzle = this.drizzleRead();
+    const [orders, assignments, mappings, runs, issues] = drizzle
+      ? await drizzle.repository
+          .storeListAggregates(drizzle.tenantId, ids, start)
+          .then((a) => [a.orders, a.assignments, a.mappings, a.runs, a.issues] as const)
+      : await Promise.all([
       (this.prisma.order?.groupBy?.bind(this.prisma.order) ?? (async () => []))({ by: ['storeId'], where: { storeId: { in: ids }, createdAt: { gte: start } }, _count: true }),
       this.prisma.productStoreAssignment?.findMany ? this.prisma.productStoreAssignment.findMany({ where: { storeId: { in: ids }, available: true }, select: { storeId: true, productId: true }, take: 10000 }) : (async () => [])(),
       // Products-tab universe is assigned-available ∪ mapped; count must match it.

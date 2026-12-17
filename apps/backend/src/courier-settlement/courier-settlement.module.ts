@@ -28,6 +28,8 @@ import { processorsEnabled } from '../common/worker-mode';
 import { AccountingModule } from '../accounting/accounting.module';
 import { CacheModule } from '../cache/cache.module';
 import { CustomerCreditModule } from '../customer-credit/customer-credit.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
 @Module({
   imports: [
@@ -35,6 +37,10 @@ import { CustomerCreditModule } from '../customer-credit/customer-credit.module'
     CacheModule,
     CustomerCreditModule,
     BullModule.registerQueue({ name: 'courier-settlement-import' }),
+    // Closure-flag-gated Drizzle read path ('courier-settlement.reads',
+    // packet15-F). Safe while off: lazy pool, fail-to-Prisma.
+    DatabaseModule,
+    ClosureFlagsModule,
   ],
   controllers: [CourierSettlementController],
   providers: [

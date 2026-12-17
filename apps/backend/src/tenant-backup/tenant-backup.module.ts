@@ -3,6 +3,8 @@ import { BullModule } from '@nestjs/bullmq';
 import { ActivityLogsModule } from '../activity-logs/activity-logs.module';
 import { StorageService } from '../storage/storage.service';
 import { processorsEnabled } from '../common/worker-mode';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 import { TenantBackupController } from './tenant-backup.controller';
 import { TenantBackupProcessor } from './tenant-backup.processor';
 import {
@@ -22,6 +24,9 @@ import {
     // Singleton module: importing here does not double-register the
     // activity interceptor; it only makes ActivityLogsService injectable.
     ActivityLogsModule,
+    // 'backup.reads' dual-path list leg (packet15-H).
+    DatabaseModule,
+    ClosureFlagsModule,
   ],
   controllers: [TenantBackupController],
   providers: [

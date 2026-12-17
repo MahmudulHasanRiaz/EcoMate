@@ -1,5 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  FeatureFlagsDrizzleRepository,
+  selectFeatureFlagsReads,
+} from '../feature-flags/feature-flags-drizzle.repository';
 import { getTenantContext } from './tenant-context';
 import {
   TenantRegistryRecord,
@@ -94,7 +101,19 @@ export class TenantEntitlementsService {
   constructor(
     private readonly registry: TenantRegistryService,
     private readonly prisma: PrismaService,
-  ) {}
+    // Dual-path Drizzle quota count ('feature-flags.reads',
+    // packet15-H). Optional: unwired boot/tests stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new FeatureFlagsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: FeatureFlagsDrizzleRepository;
 
   /**
    * Single system-tenant test for every entitlement decision: the
@@ -218,19 +237,30 @@ export class TenantEntitlementsService {
     }
     const from = platform.periodStart ? new Date(platform.periodStart) : null;
     const to = platform.periodEnd ? new Date(platform.periodEnd) : null;
-    const used = await this.prisma.order.count({
-      where: {
-        trashedAt: null,
-        ...(from || to
-          ? {
-              createdAt: {
-                ...(from ? { gte: from } : {}),
-                ...(to ? { lt: to } : {}),
-              },
-            }
-          : {}),
-      },
-    });
+    const drizzle = selectFeatureFlagsReads(
+      this.closureFlags,
+      this.drizzleReads,
+      record.id,
+    );
+    const used = drizzle
+      ? await drizzle.repository.countQuotaOrders(
+          drizzle.tenantId,
+          from,
+          to,
+        )
+      : await this.prisma.order.count({
+          where: {
+            trashedAt: null,
+            ...(from || to
+              ? {
+                  createdAt: {
+                    ...(from ? { gte: from } : {}),
+                    ...(to ? { lt: to } : {}),
+                  },
+                }
+              : {}),
+          },
+        });
     const over = Math.max(0, used - platform.included);
     const state: QuotaState = {
       included: platform.included,

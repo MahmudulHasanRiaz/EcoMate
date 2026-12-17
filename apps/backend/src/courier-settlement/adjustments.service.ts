@@ -25,6 +25,12 @@ import { buildCorrectionEntry, round2, type Counterpart } from './accounting/cou
 import { INVOICE_DISPLAY_PREFIX } from './courier-settlement.constants';
 import { aggregateInvoiceTotals } from './snapshot.service';
 import { evaluateRules } from './reconciliation/rules';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+
 
 export type AdjustmentClass = 'source' | 'cost' | 'settlement';
 
@@ -65,6 +71,8 @@ export class CourierSettlementAdjustmentsService {
     private readonly reconciliation: CourierSettlementReconciliationService,
     private readonly exceptions: CourierSettlementExceptionsService,
     private readonly cache?: CacheService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   async create(input: CreateAdjustmentInput) {
@@ -370,6 +378,10 @@ export class CourierSettlementAdjustmentsService {
   }
 
   async list(invoiceId: string) {
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listAdjustments(drizzle.tenantId, invoiceId);
+    }
     return this.prisma.courierSettlementAdjustment.findMany({
       where: { invoiceId },
       orderBy: { createdAt: 'asc' },

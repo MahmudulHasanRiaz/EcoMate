@@ -18,6 +18,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CourierSettlementActivityService } from './activity.service';
 import { getDescriptor } from './parsing/descriptors';
 import type { ParseAlias } from './parsing/invoice-parser.service';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+
 
 /** Canonical fields an operator may map a source column onto. */
 export const MAPPABLE_FIELDS = [
@@ -59,13 +65,18 @@ export class CourierSettlementMappingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activity: CourierSettlementActivityService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   async list(courier?: string) {
-    const aliases = await this.prisma.courierSettlementColumnAlias.findMany({
-      where: courier ? { courier } : {},
-      orderBy: [{ courier: 'asc' }, { sourceHeader: 'asc' }],
-    });
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    const aliases = drizzle
+      ? await drizzle.repository.listAliases(drizzle.tenantId, courier)
+      : await this.prisma.courierSettlementColumnAlias.findMany({
+          where: courier ? { courier } : {},
+          orderBy: [{ courier: 'asc' }, { sourceHeader: 'asc' }],
+        });
     const conflicts = this.findConflicts(aliases);
     return {
       data: aliases.map((a) => ({

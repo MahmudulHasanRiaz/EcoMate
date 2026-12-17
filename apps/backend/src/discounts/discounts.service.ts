@@ -1,9 +1,15 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DiscountsDrizzleRepository } from './discounts-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 
@@ -40,11 +46,37 @@ import {
  */
 @Injectable()
 export class DiscountsService {
+  private readonly drizzleReads?: DiscountsDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     @Optional()
     private readonly entitlements?: TenantEntitlementsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new DiscountsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet15-I): 'discounts.reads'
+   * only, default off. Scope: admin findAll/findOne/
+   * findApplications. findActiveRules/evaluateForCart (cart +
+   * order-tx money path) and writes stay on Prisma.
+   */
+  private drizzleRead() {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('discounts.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "discounts.reads" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   // Discount Campaigns micro add-on: without the flag campaigns never
   // apply (downgrade stops serving, like custom landing pages) — the
@@ -55,6 +87,20 @@ export class DiscountsService {
   }
 
   async findAll() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { discounts, categoryNames, productNames } =
+        await drizzle.repository.findAll(drizzle.tenantId);
+      return discounts.map((d) => ({
+        ...d,
+        scopeNames:
+          d.scope === 'CATEGORY'
+            ? (d.categoryIds ?? []).map((id) => categoryNames.get(id) ?? id)
+            : d.scope === 'PRODUCT'
+              ? (d.productIds ?? []).map((id) => productNames.get(id) ?? id)
+              : [],
+      }));
+    }
     const discounts = await this.prisma.discount.findMany({
       orderBy: { createdAt: 'desc' },
       include: { _count: { select: { applications: true } } },
@@ -90,16 +136,23 @@ export class DiscountsService {
   }
 
   async findOne(id: string) {
-    const discount = await this.prisma.discount.findFirst({
-      where: { id },
-      include: { _count: { select: { applications: true } } },
-    });
+    const drizzle = this.drizzleRead();
+    const discount = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.discount.findFirst({
+          where: { id },
+          include: { _count: { select: { applications: true } } },
+        });
     if (!discount) throw new NotFoundException('Discount not found');
     return discount;
   }
 
   async findApplications(id: string) {
     await this.findOne(id);
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findApplications(drizzle.tenantId, id);
+    }
     return this.prisma.discountApplication.findMany({
       where: { discountId: id },
       orderBy: { createdAt: 'desc' },

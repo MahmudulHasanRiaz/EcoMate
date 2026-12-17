@@ -1,10 +1,16 @@
 import { tenantCompound } from '../tenancy/tenant-context';
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { ExpensesDrizzleRepository } from './expenses-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { CreateExpenseDto } from './dto/create-expense.dto';
@@ -13,10 +19,38 @@ import { dhakaDateParts, dhakaDayRange } from '../common/utils/dhaka-time';
 
 @Injectable()
 export class ExpensesService {
+  private readonly drizzleReads?: ExpensesDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ExpensesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet15-I, coupons pattern):
+   * 'expenses.reads' closure flag only, default off =
+   * fail-to-Prisma. Scope: findAll/findOne/getSummary ONLY.
+   * create/update/remove journal money writes stay on Prisma
+   * (update/remove inherit the flipped findOne read). Enabled
+   * but unwired throws instead of silently serving Prisma.
+   */
+  private drizzleRead() {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('expenses.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "expenses.reads" is enabled but DatabaseService is not wired into ExpensesModule; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Business analytics freshness (P2 §6): expenses feed Operating Expenses
@@ -171,6 +205,18 @@ export class ExpensesService {
     page = Math.max(1, page);
     perPage = Math.min(100, Math.max(1, perPage));
 
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(
+        drizzle.tenantId,
+        page,
+        perPage,
+        categoryId,
+        where.expenseDate?.gte,
+        where.expenseDate?.lte,
+      );
+    }
+
     const [data, total] = await Promise.all([
       this.prisma.expense.findMany({
         where,
@@ -189,10 +235,13 @@ export class ExpensesService {
   }
 
   async findOne(id: string) {
-    const expense = await this.prisma.expense.findFirst({
-      where: { id },
-      include: this.expenseInclude,
-    });
+    const drizzle = this.drizzleRead();
+    const expense = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await this.prisma.expense.findFirst({
+          where: { id },
+          include: this.expenseInclude,
+        });
     if (!expense)
       throw new NotFoundException(`Expense with ID ${id} not found`);
     return expense;
@@ -361,6 +410,15 @@ export class ExpensesService {
       if (!d || isNaN(d.getTime()))
         throw new BadRequestException(`Invalid toDate: ${toDate}`);
       where.expenseDate = { ...where.expenseDate, lte: d };
+    }
+
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.getSummary(
+        drizzle.tenantId,
+        where.expenseDate?.gte,
+        where.expenseDate?.lte,
+      );
     }
 
     const grouped = await this.prisma.expense.groupBy({

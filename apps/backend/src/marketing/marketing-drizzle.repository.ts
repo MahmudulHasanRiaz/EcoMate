@@ -118,6 +118,24 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * tenant row (id/name/slug/status/createdAt only — no tenant
  * data, sales-channel/shipping global-table precedent).
  * Every Decimal pinned ::text -> Prisma.Decimal exact.
+ *
+ * Packet15 extension (same 'marketing.reads' key, flag OFF):
+ * +1 safe pure-read site — MarketingConsumptionService
+ * .totalConsumed aggregate (optional ledger->adAccount filter).
+ * Exhaustive remaining inventory (packet15): every other
+ * marketing/feed Prisma read is write-closure, secret-bearing,
+ * global-table, or pre-tenant token lookup and stays Prisma —
+ * consumption consume/consumedForDay (money delta feeding FIFO
+ * writes), allocation (mode/attributions feeding rebuild),
+ * attribution capture/matchCampaign/resolve/rebuild, analysis
+ * recalculateSummaries, snapshot rebuild, sync/OAuth/webhooks
+ * (tokens/secrets/provider writes), connections/funding/
+ * payment/entities write pre-reads, platforms list (global
+ * MarketingPlatform + ensureDefaults upsert write first),
+ * module bootstrap sync-interval setting (no tenant context),
+ * feed validateToken (pre-tenant secureToken lookup) and
+ * feed config write pre-reads. Feed pure reads were already
+ * fully converted in packet13e (9 sites).
  */
 
 const READ_OPTIONS = {
@@ -2209,6 +2227,47 @@ export class MarketingDrizzleRepository {
       return {
         orderIds,
         itemProductIds: itemRows.map((r) => r.productId as string),
+      };
+    });
+  }
+  // ── Packet15: MarketingConsumptionService.totalConsumed ─────
+
+  /** Aggregate shape identical to Prisma: _sum Decimal|null
+   * (NULL over zero rows, never Decimal(0)). Optional
+   * adAccount filter joins the funding ledger, tenant-scoped
+   * on both tables. Read-only; no money is written. */
+  async consumptionTotals(
+    tenantId: string,
+    adAccountId?: string,
+  ): Promise<{
+    _sum: {
+      consumedAmount: Prisma.Decimal | null;
+      calculatedCost: Prisma.Decimal | null;
+    };
+  }> {
+    return this.read(tenantId, async (tx) => {
+      const rows = adAccountId
+        ? await tx.query(
+            'SELECT SUM(c."consumedAmount")::text AS "consumedAmount", ' +
+              'SUM(c."calculatedCost")::text AS "calculatedCost" ' +
+              'FROM "MarketingConsumption" c ' +
+              'JOIN "MarketingFundingLedger" l ' +
+              'ON l.tenant_id = $1 AND l.id = c."ledgerId" ' +
+              'WHERE c.tenant_id = $1 AND l."adAccountId" = $2',
+            [tenantId, adAccountId],
+          )
+        : await tx.query(
+            'SELECT SUM(c."consumedAmount")::text AS "consumedAmount", ' +
+              'SUM(c."calculatedCost")::text AS "calculatedCost" ' +
+              'FROM "MarketingConsumption" c WHERE c.tenant_id = $1',
+            [tenantId],
+          );
+      const row = rows[0] ?? {};
+      return {
+        _sum: {
+          consumedAmount: toNullablePrismaDecimal(row.consumedAmount),
+          calculatedCost: toNullablePrismaDecimal(row.calculatedCost),
+        },
       };
     });
   }

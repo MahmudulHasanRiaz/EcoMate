@@ -217,30 +217,49 @@ export class DistributionService {
    */
   async ruleMatchedProductIds(storeId: string, limit: number): Promise<string[]> {
     if (limit <= 0) return [];
-    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
-    if (!store || (store as any).kind === 'NATIVE') return [];
-    const rules = await this.prisma.storeAvailabilityRule.findMany({ where: { storeId } });
-    if (rules.length === 0) return [];
+    // Packet15: the 4 input reads dual-path under 'stores.reads'
+    // (pure read helper; the consuming sweep stays Prisma).
+    const drizzle = this.drizzleRead();
+    let rules: any[];
+    let parentOf: Map<string, string | null>;
+    let candidates: any[];
+    if (drizzle) {
+      const inputs = await drizzle.repository.ruleMatchedInputs(
+        drizzle.tenantId, storeId, RULE_MATCH_CANDIDATE_TAKE,
+      );
+      if (!inputs.storeKind || inputs.storeKind === 'NATIVE') return [];
+      if (inputs.rules.length === 0) return [];
+      rules = inputs.rules;
+      parentOf = new Map(
+        inputs.categories.map((c) => [c.id as string, c.parentId as string | null]),
+      );
+      candidates = inputs.candidates;
+    } else {
+      const store = await this.prisma.store.findUnique({ where: { id: storeId } });
+      if (!store || (store as any).kind === 'NATIVE') return [];
+      rules = await this.prisma.storeAvailabilityRule.findMany({ where: { storeId } });
+      if (rules.length === 0) return [];
+      parentOf = await this.categoryParentMap();
+      candidates = await this.prisma.product.findMany({
+        where: {
+          status: 'active',
+          isActive: true,
+          storeAssignments: { none: { storeId } },
+        },
+        select: {
+          id: true,
+          categoryId: true,
+          productCategories: { select: { categoryId: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: RULE_MATCH_CANDIDATE_TAKE,
+      });
+    }
     const ruleRecords: RuleRecord[] = (rules as any[]).map((r) => ({
       categoryId: r.categoryId,
       available: r.available,
       inheritFromParent: r.inheritFromParent,
     }));
-    const parentOf = await this.categoryParentMap();
-    const candidates = await this.prisma.product.findMany({
-      where: {
-        status: 'active',
-        isActive: true,
-        storeAssignments: { none: { storeId } },
-      },
-      select: {
-        id: true,
-        categoryId: true,
-        productCategories: { select: { categoryId: true } },
-      },
-      orderBy: { createdAt: 'asc' },
-      take: RULE_MATCH_CANDIDATE_TAKE,
-    });
     const out: string[] = [];
     for (const p of candidates as any[]) {
       if (this.resolveRuleForCategories(this.directCategories(p), ruleRecords, parentOf) === true) {

@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   Logger,
+  Inject,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -21,6 +22,13 @@ import { join } from 'path';
 import { Readable, Transform, Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BackupDrizzleRepository,
+  selectBackupReads,
+} from '../backup/backup-drizzle.repository';
 import { StorageService } from '../storage/storage.service';
 import { mimeTypeForKey } from '../storage/storage-keys';
 import { requireTenant } from '../tenancy/tenant-context';
@@ -258,7 +266,18 @@ export class TenantBackupService {
     @InjectQueue(TENANT_BACKUP_QUEUE)
     private readonly queue: Queue<TenantBackupJobData>,
     @Optional() private readonly activity?: ActivityLogsService,
-  ) {}
+    // Dual-path Drizzle reads ('backup.reads', packet15-H).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BackupDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: BackupDrizzleRepository;
 
   /** BackupJob delegate; new fields are cast until the mirror schema lands. */
   private get jobs(): any {
@@ -302,11 +321,18 @@ export class TenantBackupService {
   }
 
   async list() {
-    const rows = await this.jobs.findMany({
-      where: this.tenantBackupWhere(),
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    });
+    const drizzle = selectBackupReads(
+      this.closureFlags,
+      this.drizzleReads,
+      'TenantBackupModule',
+    );
+    const rows = drizzle
+      ? await drizzle.repository.listTenantBackups(drizzle.tenantId)
+      : await this.jobs.findMany({
+          where: this.tenantBackupWhere(),
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        });
     return { items: rows.map((r: any) => this.serialize(r)) };
   }
 

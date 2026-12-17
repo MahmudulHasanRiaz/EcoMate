@@ -19,6 +19,11 @@ import {
   toDhakaDateString,
   validityWindowsOverlap,
 } from './commission-dates';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { commissionsDrizzleRead } from './commissions-drizzle.repository';
 import {
   loadProfileDisplay,
   loadProfileDisplays,
@@ -69,10 +74,21 @@ export interface RuleInput {
 export class CommissionRulesService {
   private readonly logger = new Logger(CommissionRulesService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {}
 
   /** Statuses an admin may build a rule against, read from OrderStatus. */
   async listCommissionablePurposes() {
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listCommissionablePurposes(
+        drizzle.tenantId,
+        [...COMMISSIONABLE_PURPOSES],
+      );
+    }
     const statuses = await this.prisma.orderStatus.findMany({
       where: { name: { in: [...COMMISSIONABLE_PURPOSES] } },
       select: { id: true, name: true, color: true },
@@ -100,31 +116,41 @@ export class CommissionRulesService {
   }
 
   async list(filter: { employeeId?: string; isActive?: boolean } = {}) {
-    const where: Prisma.CommissionRuleV2WhereInput = {};
-    if (filter.employeeId) where.employeeId = filter.employeeId;
-    if (filter.isActive !== undefined) where.isActive = filter.isActive;
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let rules: any[];
+    let displays: Map<string, { name: string }>;
+    if (drizzle) {
+      ({ rules, displays } = await drizzle.repository.listRulesV2(
+        drizzle.tenantId,
+        filter,
+      ));
+    } else {
+      const where: Prisma.CommissionRuleV2WhereInput = {};
+      if (filter.employeeId) where.employeeId = filter.employeeId;
+      if (filter.isActive !== undefined) where.isActive = filter.isActive;
 
-    const rules = await this.prisma.commissionRuleV2.findMany({
-      where,
-      include: {
-        employee: {
-          select: {
-            id: true,
-            employeeId: true,
-            betterAuthUserId: true,
-            profilePictureUrl: true,
-            department: { select: { name: true } },
+      rules = await this.prisma.commissionRuleV2.findMany({
+        where,
+        include: {
+          employee: {
+            select: {
+              id: true,
+              employeeId: true,
+              betterAuthUserId: true,
+              profilePictureUrl: true,
+              department: { select: { name: true } },
+            },
           },
         },
-      },
-      orderBy: [{ employeeId: 'asc' }, { purpose: 'asc' }, { createdAt: 'asc' }],
-    });
+        orderBy: [{ employeeId: 'asc' }, { purpose: 'asc' }, { createdAt: 'asc' }],
+      });
 
-    // Names live on UserProfile now (tenant BA row deleted).
-    const displays = await loadProfileDisplays(
-      this.prisma,
-      rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
-    );
+      // Names live on UserProfile now (tenant BA row deleted).
+      displays = await loadProfileDisplays(
+        this.prisma,
+        rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+      );
+    }
     return rules.map((r) =>
       this.toResponse(
         r,

@@ -438,6 +438,78 @@ export const CLOSURE_REGISTRY = {
       'order-sms module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the order-sms Prisma path at L3.',
   },
+  'hr-schedule.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'hr-schedule module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-schedule Prisma path at L3.',
+  },
+  'backup.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'backup module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the backup Prisma path at L3.',
+  },
+  'users.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'users module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the users Prisma path at L3.',
+  },
+  'feature-flags.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'feature-flags module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the feature-flags Prisma path at L3.',
+  },
+  'expenses.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'expenses module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the expenses Prisma path at L3.',
+  },
+  'discounts.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'discounts module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the discounts Prisma path at L3.',
+  },
+  'gateways.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'gateways module read closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the gateways Prisma path at L3.',
+  },
+  'inventory.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'inventory module read closures (packet15-G, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inventory Prisma read path at L3.',
+  },
+  'purchases.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'purchases module read closures (packet15-G, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the purchases Prisma read path at L3.',
+  },
+  'returns.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'returns module read closures (packet15-G, reads only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the returns Prisma read path at L3.',
+  },
+  'courier-settlement.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'courier-settlement module read closures (packet15-F, reads only; settlement writes/money posting excluded) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-settlement Prisma read path at L3.',
+  },
+  'commissions.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'commissions module read closures (packet15-F, reads only; engine crediting/reversals excluded) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the commissions Prisma read path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

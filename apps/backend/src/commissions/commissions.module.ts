@@ -6,9 +6,18 @@ import { CommissionRulesService } from './commission-rules.service';
 import { CommissionReportsService } from './commission-reports.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { ExpensesModule } from '../expenses/expenses.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
 @Module({
-  imports: [PrismaModule, ExpensesModule],
+  imports: [
+    PrismaModule,
+    ExpensesModule,
+    // Closure-flag-gated Drizzle read path ('commissions.reads',
+    // packet15-F). Safe while off: lazy pool, fail-to-Prisma.
+    DatabaseModule,
+    ClosureFlagsModule,
+  ],
   controllers: [CommissionsController],
   providers: [
     CommissionsService,

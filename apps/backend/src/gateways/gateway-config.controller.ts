@@ -12,8 +12,14 @@ import {
   BadRequestException,
   ForbiddenException,
   OnApplicationBootstrap,
+  Inject,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { GatewaysDrizzleRepository } from './gateways-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -51,6 +57,8 @@ const toPublicBankAccount = (a: any) => ({
 
 @Controller('gateways')
 export class GatewayConfigController implements OnApplicationBootstrap {
+  private readonly drizzleReads?: GatewaysDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     // Packaging entitlement (gateway_manual / gateway_cod unlocks +
@@ -58,7 +66,35 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     // unit constructions keep working — production always wires it,
     // and when present a missing feature fails closed below.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new GatewaysDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet15-I): 'gateways.reads'
+   * only, default off = fail-to-Prisma. Scope: admin config
+   * reads (options/admin/overrides/bank-accounts/:code) where
+   * credential VALUES are never selected (keys computed in
+   * SQL). Public findAll + payment-form stay on Prisma
+   * (checkout visibility + PipraPay configured check over
+   * credentials + public tenant-context proof owed); writes
+   * and provider credential reads stay on Prisma.
+   */
+  private drizzleRead() {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('gateways.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "gateways.reads" is enabled but DatabaseService is not wired into GatewayModule; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   private gatewayEntitled(gateway: { code: string; type?: string | null; paymentOptionType?: string | null }): boolean {
     if (!this.featureFlags) return true;
@@ -359,7 +395,10 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     // Self-heal tenants provisioned before all three options were
     // seeded per tenant; RLS scopes the list to this tenant only.
     await this.ensureAllPaymentOptions();
-    const options = await this.prisma.paymentOption.findMany({
+    const drizzle = this.drizzleRead();
+    const options: any[] = drizzle
+      ? await drizzle.repository.findAllOptions(drizzle.tenantId)
+      : await this.prisma.paymentOption.findMany({
       orderBy: { sortOrder: 'asc' },
       include: {
         gateways: {
@@ -369,7 +408,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
           },
         },
       },
-    });
+        });
     // SECURITY (2026-10-27): the nested gateways include used to return raw
     // credential VALUES — Prisma include without select returns every scalar
     // field, including the credentials JSON. F8 (2026-10-25) masked the
@@ -386,11 +425,13 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       .map((o) => ({
       ...o,
       gateways: o.gateways.filter((g: any) => this.gatewayEntitled(g)).map((g: any) => {
-        const { credentials, ...rest } = g;
+        const { credentials, credentialKeys: precomputedKeys, ...rest } = g;
         return {
           ...rest,
+          // Drizzle path: keys precomputed in SQL, values never selected.
           credentialKeys:
-            credentials && typeof credentials === 'object'
+            precomputedKeys ??
+            (credentials && typeof credentials === 'object'
               ? Object.entries(credentials as Record<string, unknown>)
                   .filter(
                     ([, v]) =>
@@ -398,7 +439,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
                       (typeof v !== 'string' && v !== null && v !== undefined),
                   )
                   .map(([k]) => k)
-              : [],
+              : []),
         };
       }),
       }));
@@ -447,7 +488,10 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const where = optionType
       ? { paymentOptionType: optionType as PaymentOptionType }
       : {};
-    const gateways = await this.prisma.paymentGateway.findMany({
+    const drizzle = this.drizzleRead();
+    const gateways: any[] = drizzle
+      ? await drizzle.repository.findAllAdmin(drizzle.tenantId, optionType)
+      : await this.prisma.paymentGateway.findMany({
       where,
       orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
       include: {
@@ -456,7 +500,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         // Admin manages all accounts, including inactive ones.
         bankAccounts: { orderBy: { sortOrder: 'asc' } },
       },
-    });
+        });
     return gateways.filter((g) => this.gatewayEntitled(g)).map((g) => ({
       id: g.id,
       code: g.code,
@@ -478,7 +522,8 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       // list endpoint — only which keys are set. Editing is blank=keep
       // (see upsertGateway merge below); no endpoint reveals values.
       credentialKeys:
-        g.credentials && typeof g.credentials === 'object'
+        g.credentialKeys ??
+        (g.credentials && typeof g.credentials === 'object'
           ? Object.entries(g.credentials as Record<string, unknown>)
               .filter(
                 ([, v]) =>
@@ -486,7 +531,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
                   (typeof v !== 'string' && v !== null && v !== undefined),
               )
               .map(([k]) => k)
-          : [],
+          : []),
       sortOrder: g.sortOrder,
       bankAccounts: ((g as any).bankAccounts ?? []).map(toPublicBankAccount),
       // D (owner-locked): tri-state overrides — null = use global default.
@@ -727,6 +772,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Get('product-overrides/:productId')
   async findProductOverrides(@Param('productId') productId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle)
+      return drizzle.repository.findProductOverrides(drizzle.tenantId, productId);
     return this.prisma.productPaymentOption.findMany({
       where: { productId },
       include: { paymentOption: true },
@@ -801,6 +849,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Get('combo-overrides/:comboId')
   async findComboOverrides(@Param('comboId') comboId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle)
+      return drizzle.repository.findComboOverrides(drizzle.tenantId, comboId);
     return this.prisma.productPaymentOption.findMany({
       where: { comboId },
       include: { paymentOption: true },
@@ -893,6 +944,20 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Get('bank-accounts')
   async findAllBankAccounts() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      // Entitlement assert mirrors requireBankGateway; existence
+      // check selects id only (never credentials).
+      this.assertGatewayEntitled({ code: 'bank', type: 'manual' });
+      const accounts = await drizzle.repository.findAllBankAccounts(
+        drizzle.tenantId,
+      );
+      if (!accounts)
+        throw new NotFoundException(
+          'Bank gateway is not configured yet (run the gateway seed)',
+        );
+      return accounts.map(toPublicBankAccount);
+    }
     const gateway = await this.requireBankGateway();
     const accounts = await this.prisma.bankAccount.findMany({
       where: { gatewayId: gateway.id },
@@ -992,20 +1057,24 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   @RequiresFeature('admin_payments')
   @Get(':code')
   async findOne(@Param('code') code: string) {
-    const gateway = await this.prisma.paymentGateway.findFirst({
-      where: { code },
-      include: { bankAccounts: { orderBy: { sortOrder: 'asc' } } },
-    });
+    const drizzle = this.drizzleRead();
+    const gateway: any = drizzle
+      ? await drizzle.repository.findOneByCode(drizzle.tenantId, code)
+      : await this.prisma.paymentGateway.findFirst({
+          where: { code },
+          include: { bankAccounts: { orderBy: { sortOrder: 'asc' } } },
+        });
     if (!gateway) throw new NotFoundException(`Gateway "${code}" not found`);
     this.assertGatewayEntitled(gateway);
     // SECURITY (2026-10-25): same masking as the list — no endpoint
     // returns credential values anymore (see findAllAdmin note).
-    const { credentials, bankAccounts, ...rest } = gateway as any;
+    const { credentials, bankAccounts, credentialKeys: precomputedKeys, ...rest } = gateway as any;
     return {
       ...rest,
       bankAccounts: (bankAccounts ?? []).map(toPublicBankAccount),
       credentialKeys:
-        credentials && typeof credentials === 'object'
+        precomputedKeys ??
+        (credentials && typeof credentials === 'object'
           ? Object.entries(credentials as Record<string, unknown>)
               .filter(
                 ([, v]) =>
@@ -1013,7 +1082,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
                   (typeof v !== 'string' && v !== null && v !== undefined),
               )
               .map(([k]) => k)
-          : [],
+          : []),
     };
   }
 }

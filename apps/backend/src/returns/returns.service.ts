@@ -22,6 +22,12 @@ import {
   validateReturnItemsShape,
 } from './return-guard';
 import { hasCustomization } from '../customization/customization.types';
+import { Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { ReturnsDrizzleRepository } from './returns-drizzle.repository';
 
 export interface ReturnItemInput {
   productId: string;
@@ -100,13 +106,36 @@ const signed = (n: number) => `${n > 0 ? '+' : ''}${money(n)}`;
 export class ReturnsService {
   private readonly logger = new Logger(ReturnsService.name);
 
+  private readonly drizzleReads?: ReturnsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cancelReturnStock: CancelReturnStockService,
     // Referral auto-issuance for mark-original-delivered (below).
     // @Optional for unit specs; production wires it via ReturnsModule.
     @Optional() private readonly referralsService?: ReferralsService,
-  ) {}
+    // packet15-G dual-path reads ('returns.reads', default OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ReturnsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead(): { repository: ReturnsDrizzleRepository; tenantId: string } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('returns.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "returns.reads" is enabled but DatabaseService is not wired; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
 
   // ------------------------------------------------------------------ create
 
@@ -492,6 +521,12 @@ export class ReturnsService {
   // -------------------------------------------------------------------- read
 
   async get(id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const ret = await drizzle.repository.get(drizzle.tenantId, id);
+      if (!ret) throw new NotFoundException(`Return not found: ${id}`);
+      return ret;
+    }
     const ret = await this.prisma.return.findFirst({
       where: { id },
       // Deep include (return detail page): the original order carries the
@@ -583,6 +618,13 @@ export class ReturnsService {
   }) {
     const page = Math.max(1, filters.page ?? 1);
     const limit = Math.min(100, Math.max(1, filters.limit ?? 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, total } = await drizzle.repository.list(drizzle.tenantId, {
+        ...filters, page, limit,
+      });
+      return { data, meta: { total, page, limit } };
+    }
     const where: Record<string, unknown> = {};
     if (filters.orderId) where.orderId = filters.orderId;
     if (filters.status) where.status = filters.status as any;

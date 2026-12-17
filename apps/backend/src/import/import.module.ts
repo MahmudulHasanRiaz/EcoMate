@@ -23,9 +23,9 @@ import { ClosureFlagsModule } from '../database/flags';
  * only happens when the closure is enabled. Job execution, stock,
  * money and every write stay on Prisma regardless of the flag.
  * The 'import.reads' registry entry + DRIZZLE_CLOSURE_IMPORT_READS
- * (+_TENANTS) companions in docker-compose.yml, .env.example,
- * apps/backend/.env.example and portainer/portainer-stack.json land
- * in the coordinator integration packet (change-completeness rule);
+ * (+_TENANTS) companions are present in docker-compose.yml,
+ * .env.example, apps/backend/.env.example and
+ * portainer/portainer-stack.json (change-completeness rule);
  * defaults are off (fail-to-Prisma).
  */
 @Module({

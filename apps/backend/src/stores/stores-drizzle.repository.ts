@@ -115,6 +115,26 @@ import {
  * basePrice/salePrice pinned ::text -> Prisma.Decimal exact.
  * Webhook-failure payload is the sanitized allowlist JSONB
  * (J-11) passed through exactly as Prisma returns it.
+ *
+ * Packet15 extension (same 'stores.reads' key, flag OFF):
+ * +16 safe pure-read sites — StoresService.withAggregates
+ * (5: orders-today groupBy, assignments, mappings, runs,
+ * open issues; the list/detail store rows themselves stay
+ * Prisma — full row incl. settings/identityFingerprint +
+ * lazy NATIVE ensure/probes), DistributionService.
+ * ruleMatchedProductIds (4: store kind, rules, category
+ * parents, candidates NOT EXISTS assignment; the sweep that
+ * consumes the ids stays Prisma), StoreProductImportService
+ * reasonCounts/imageStatus/importSummary/listSkips (7:
+ * batch metadata select, child-run ids, reason groupBy x2
+ * call sites, skip list; getBatchRun + every import write/
+ * catalog/processor read stays Prisma). External-stores
+ * module has zero Prisma sites (cache + platform binding
+ * HTTP; platform-api bindings are the platform packet).
+ * No secret/settings/credential column is ever selected;
+ * counts ::int; previously-unspecified orderings get an id
+ * tiebreaker (reason groupBy stabilised reason ASC NULLS
+ * FIRST — aggregation result identical, key order pinned).
  */
 
 type Row = Record<string, unknown>;
@@ -1499,6 +1519,257 @@ export class StoresDrizzleRepository {
             }
           : null,
       };
+    });
+  }
+
+  // ── Packet15: StoresService.withAggregates ──────────────────
+
+  /** List/detail aggregates in one read-only tx, exact Prisma
+   * shapes: orders groupBy ({storeId,_count}), assignment /
+   * mapping {storeId,productId} (take 10000 each), runs
+   * (startedAt desc, take ids*14), OPEN issues (lastSeenAt
+   * desc, take 500 — same window as GET /sync/issues). */
+  async storeListAggregates(
+    tenantId: string,
+    ids: string[],
+    start: Date,
+  ): Promise<{
+    orders: Row[];
+    assignments: Row[];
+    mappings: Row[];
+    runs: Row[];
+    issues: Row[];
+  }> {
+    return this.read(tenantId, async (tx) => {
+      const orders = await tx.query(
+        'SELECT o."storeId", count(*)::int AS "_count" FROM "Order" o ' +
+          'WHERE o.tenant_id = $1 AND o."storeId" = ANY($2::text[]) ' +
+          `AND o."createdAt" >= ($3::timestamptz AT TIME ZONE 'UTC') ` +
+          'GROUP BY o."storeId"',
+        [tenantId, ids, start.toISOString()],
+      );
+      const assignments = await tx.query(
+        'SELECT a."storeId", a."productId" ' +
+          'FROM "ProductStoreAssignment" a ' +
+          'WHERE a.tenant_id = $1 AND a."storeId" = ANY($2::text[]) ' +
+          'AND a.available = true ORDER BY a.id ASC LIMIT 10000',
+        [tenantId, ids],
+      );
+      const mappings = await tx.query(
+        'SELECT m."storeId", m."productId" ' +
+          'FROM "StoreProductMapping" m ' +
+          'WHERE m.tenant_id = $1 AND m."storeId" = ANY($2::text[]) ' +
+          'ORDER BY m.id ASC LIMIT 10000',
+        [tenantId, ids],
+      );
+      const runs = await tx.query(
+        'SELECT r."storeId", r.status::text AS status, ' +
+          `(r."startedAt" AT TIME ZONE 'UTC') AS "startedAt", ` +
+          `(r."finishedAt" AT TIME ZONE 'UTC') AS "finishedAt" ` +
+          'FROM "SyncRun" r ' +
+          'WHERE r.tenant_id = $1 AND r."storeId" = ANY($2::text[]) ' +
+          'ORDER BY r."startedAt" DESC, r.id DESC LIMIT $3',
+        [tenantId, ids, ids.length * 14],
+      );
+      const issues = await tx.query(
+        'SELECT x."storeId", x.code, x.message, x."productId", ' +
+          'x.field, x.status::text AS status FROM "StoreSyncIssue" x ' +
+          'WHERE x.tenant_id = $1 AND x."storeId" = ANY($2::text[]) ' +
+          `AND x.status = 'OPEN' ` +
+          'ORDER BY x."lastSeenAt" DESC, x.id DESC LIMIT 500',
+        [tenantId, ids],
+      );
+      return {
+        orders: orders.map((r) => ({
+          storeId: r.storeId,
+          _count: r._count as number,
+        })),
+        assignments: assignments.map((r) => ({
+          storeId: r.storeId,
+          productId: r.productId,
+        })),
+        mappings: mappings.map((r) => ({
+          storeId: r.storeId,
+          productId: r.productId,
+        })),
+        runs: runs.map((r) => ({
+          storeId: r.storeId,
+          status: r.status,
+          startedAt: toDate(r.startedAt),
+          finishedAt: r.finishedAt == null ? null : toDate(r.finishedAt),
+        })),
+        issues: issues.map((r) => ({
+          storeId: r.storeId,
+          code: r.code,
+          message: r.message,
+          productId: r.productId ?? null,
+          field: r.field ?? null,
+          status: r.status,
+        })),
+      };
+    });
+  }
+
+  // ── Packet15: DistributionService.ruleMatchedProductIds ─────
+
+  /** Fail-soft inputs, mirroring the Prisma early exits:
+   * storeKind null (missing) / 'NATIVE' / no rules all return
+   * empty downstream. Candidates = globally active products
+   * with NO assignment row for this store (Prisma
+   * storeAssignments.none), oldest first, bounded take;
+   * productCategories parent-first for the candidate ids. */
+  async ruleMatchedInputs(
+    tenantId: string,
+    storeId: string,
+    candidateTake: number,
+  ): Promise<{
+    storeKind: string | null;
+    rules: Row[];
+    categories: Row[];
+    candidates: Row[];
+  }> {
+    return this.read(tenantId, async (tx) => {
+      const stores = await tx.query(
+        'SELECT s.kind::text AS kind FROM "Store" s ' +
+          'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+        [tenantId, storeId],
+      );
+      if (!stores.length || stores[0].kind === 'NATIVE') {
+        return {
+          storeKind: stores.length ? (stores[0].kind as string) : null,
+          rules: [],
+          categories: [],
+          candidates: [],
+        };
+      }
+      const rules = await tx.query(
+        `SELECT ${colList('r', AVAILABILITY_RULE_COLS)} ` +
+          'FROM "StoreAvailabilityRule" r ' +
+          'WHERE r.tenant_id = $1 AND r."storeId" = $2',
+        [tenantId, storeId],
+      );
+      if (!rules.length) {
+        return {
+          storeKind: stores[0].kind as string,
+          rules: [],
+          categories: [],
+          candidates: [],
+        };
+      }
+      const categories = await tx.query(
+        'SELECT c.id, c."parentId" FROM "Category" c WHERE c.tenant_id = $1',
+        [tenantId],
+      );
+      const candidates = await tx.query(
+        'SELECT p.id, p."categoryId" FROM "Product" p ' +
+          'WHERE p.tenant_id = $1 AND p.status = $3 ' +
+          'AND p."isActive" = true AND NOT EXISTS (' +
+          'SELECT 1 FROM "ProductStoreAssignment" a ' +
+          'WHERE a.tenant_id = $1 AND a."storeId" = $2 ' +
+          'AND a."productId" = p.id) ' +
+          'ORDER BY p."createdAt" ASC, p.id ASC LIMIT $4',
+        [tenantId, storeId, 'active', candidateTake],
+      );
+      const productCategories = candidates.length
+        ? await tx.query(
+            'SELECT pc."productId", pc."categoryId" ' +
+              'FROM "ProductCategory" pc ' +
+              'WHERE pc.tenant_id = $1 ' +
+              'AND pc."productId" = ANY($2::text[])',
+            [tenantId, candidates.map((c) => c.id as string)],
+          )
+        : [];
+      const catsByProduct = new Map<string, Row[]>();
+      for (const pc of productCategories) {
+        const arr = catsByProduct.get(pc.productId as string) ?? [];
+        arr.push({ categoryId: pc.categoryId });
+        catsByProduct.set(pc.productId as string, arr);
+      }
+      return {
+        storeKind: stores[0].kind as string,
+        rules: rules.map((r) => mapRow(r, AVAILABILITY_RULE_COLS)),
+        categories: categories.map((r) => ({
+          id: r.id,
+          parentId: r.parentId ?? null,
+        })),
+        candidates: candidates.map((r) => ({
+          id: r.id,
+          categoryId: r.categoryId ?? null,
+          productCategories: catsByProduct.get(r.id as string) ?? [],
+        })),
+      };
+    });
+  }
+
+  // ── Packet15: StoreProductImportService read cluster ────────
+
+  /** imageStatus/importSummary batch select (metadata+storeId
+   * only); null when absent, exactly as Prisma findUnique. */
+  async importBatchMeta(
+    tenantId: string,
+    batchRunId: string,
+  ): Promise<Row | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT r.metadata, r."storeId" FROM "SyncRun" r ' +
+          'WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1',
+        [tenantId, batchRunId],
+      );
+      return rows.length
+        ? {
+            metadata: rows[0].metadata ?? null,
+            storeId: rows[0].storeId ?? null,
+          }
+        : null;
+    });
+  }
+
+  /** reasonCounts/imageStatus: child-run ids (parentRunId,
+   * startedAt asc) + exact count-by-reason over batch+children
+   * (NULL reason collapses to '', as SyncRunService maps it). */
+  async importReasonRows(
+    tenantId: string,
+    batchRunId: string,
+  ): Promise<Array<{ reason: string; count: number }>> {
+    return this.read(tenantId, async (tx) => {
+      const children = await tx.query(
+        'SELECT r.id FROM "SyncRun" r ' +
+          'WHERE r.tenant_id = $1 AND r."parentRunId" = $2 ' +
+          'ORDER BY r."startedAt" ASC, r.id ASC',
+        [tenantId, batchRunId],
+      );
+      const runIds = [batchRunId, ...children.map((c) => c.id as string)];
+      const rows = await tx.query(
+        'SELECT i.reason, count(*)::int AS count ' +
+          'FROM "SyncRunItem" i ' +
+          'WHERE i.tenant_id = $1 AND i."runId" = ANY($2::text[]) ' +
+          'GROUP BY i.reason ORDER BY i.reason ASC NULLS FIRST',
+        [tenantId, runIds],
+      );
+      return rows.map((r) => ({
+        reason: (r.reason as string | null) ?? '',
+        count: r.count as number,
+      }));
+    });
+  }
+
+  /** listSkips rows (skippedAt desc, take 200), select-only. */
+  async importSkips(tenantId: string, storeId: string): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT k."externalId", k.note, k."skippedBy", ' +
+          `(k."skippedAt" AT TIME ZONE 'UTC') AS "skippedAt" ` +
+          'FROM "StoreProductImportSkip" k ' +
+          'WHERE k.tenant_id = $1 AND k."storeId" = $2 ' +
+          'ORDER BY k."skippedAt" DESC, k.id DESC LIMIT 200',
+        [tenantId, storeId],
+      );
+      return rows.map((r) => ({
+        externalId: r.externalId,
+        note: r.note ?? null,
+        skippedBy: r.skippedBy ?? null,
+        skippedAt: toDate(r.skippedAt),
+      }));
     });
   }
 }

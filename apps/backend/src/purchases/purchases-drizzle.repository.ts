@@ -1,0 +1,558 @@
+import { Prisma } from '@prisma/client';
+import type { DatabaseService } from '../database/database.service';
+import {
+  mapProductRow,
+  mapVariantRow,
+} from '../products/products-drizzle.repository';
+import { mapSupplierRow } from '../suppliers/suppliers-drizzle.repository';
+
+/**
+ * Drizzle read path for purchases (packet15-G, dual-path flag-off,
+ * suppliers pattern). Covers the safe pure reads:
+ *   - findAll()  (Purchase list + supplier + items{product select,
+ *                 variant full + attributeValues} + grns{id} + count)
+ *   - findOne()  (Purchase + supplier + items{product/variant full}
+ *                 + costingLots + grns{items} + events take 100;
+ *                 buildSummary stays in the service, unchanged)
+ *   - getGrns()  (GRN list + items + costingLots + warehouse select)
+ *   - getGrn()   (GRN + items + costingLots + purchase{supplier,items})
+ * Exact Prisma include shape / key order on both paths.
+ *
+ * EXCLUDED (stay on Prisma, documented): ALL money/stock writes —
+ * create, update, remove, createGrn/createGrnTx (stock posting +
+ * FIFO costing lots + supplier balance), shortClose, cancel,
+ * recomputeStatus, findOneTx (read inside write tx closures; never
+ * split a write closure across pools), number generators,
+ * validateSupplier (create-path read).
+ *
+ * SQL-first parameterized pure SQL, tenant_id = $1 on every table,
+ * read-only withTenant tx. Decimals ::text -> Prisma.Decimal exact
+ * (never Number()/float in this layer; buildSummary's pre-existing
+ * Number() display math is identical on both paths because it
+ * receives identical Decimal instances). TIMESTAMP(3) AT TIME ZONE
+ * 'UTC'. ILIKE escapes % _ \. Nested collections: one bound-array
+ * query each, grouped in memory, id-ASC pin inside Prisma's
+ * unspecified nested order; explicit Prisma orderings kept with id
+ * tiebreaker. Product/Variant/Supplier full-row mappers are REUSED
+ * from products/suppliers repositories (single mapping truth); the
+ * column lists below mirror theirs for the joined aliases.
+ *
+ * Errors surface, no silent fallback. 'purchases.reads' default OFF
+ * (fail-to-Prisma); golden proof (DEC-22) owed before enabling.
+ */
+
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
+type Row = Record<string, unknown>;
+type Tx = { query: (sql: string, params?: unknown[]) => Promise<Row[]> };
+
+function toDate(v: unknown): Date {
+  return v instanceof Date ? v : new Date(v as string);
+}
+function dec(v: unknown): Prisma.Decimal {
+  if (v instanceof Prisma.Decimal) return v;
+  if (typeof v !== 'string')
+    throw new Error(`Expected DECIMAL wire string, got ${typeof v}`);
+  return new Prisma.Decimal(v);
+}
+export function escapeLike(v: string): string {
+  return v.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+const PURCHASE_COLS = (a: string) =>
+  [
+    `${a}.tenant_id AS "tenantId"`, `${a}.id`, `${a}."supplierId"`,
+    `${a}."referenceNo"`, `(${a}."orderDate" AT TIME ZONE 'UTC') AS "orderDate"`,
+    `(${a}."expectedDate" AT TIME ZONE 'UTC') AS "expectedDate"`,
+    `${a}.status::text AS status`, `${a}.subtotal::text AS subtotal`,
+    `${a}."taxAmount"::text AS "taxAmount"`, `${a}.discount::text AS discount`,
+    `${a}.total::text AS total`, `${a}."paidAmount"::text AS "paidAmount"`,
+    `${a}.notes`, `${a}."createdBy"`,
+    `(${a}."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+    `(${a}."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  ].join(', ');
+
+function mapPurchase(r: Row): Row {
+  return {
+    tenantId: r.tenantId, id: r.id, supplierId: r.supplierId,
+    referenceNo: r.referenceNo, orderDate: toDate(r.orderDate),
+    expectedDate: r.expectedDate == null ? null : toDate(r.expectedDate),
+    status: r.status, subtotal: dec(r.subtotal), taxAmount: dec(r.taxAmount),
+    discount: dec(r.discount), total: dec(r.total),
+    paidAmount: dec(r.paidAmount), notes: r.notes, createdBy: r.createdBy,
+    createdAt: toDate(r.createdAt), updatedAt: toDate(r.updatedAt),
+  };
+}
+
+/** Supplier full columns for alias s (mirrors suppliers repository). */
+const SUPPLIER_COLS = [
+  's.tenant_id AS "tenantId"', 's.id', 's.name', 's.slug',
+  's."contactPerson"', 's.email', 's.phone', 's.address', 's.city',
+  's.country', 's."taxId"', 's."paymentTerms"', 's.notes', 's."isActive"',
+  `(s."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(s."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  's."totalPurchases"::text AS "totalPurchases"',
+  's."totalPaid"::text AS "totalPaid"', 's.balance::text AS balance',
+].join(', ');
+
+/** Product full columns for alias p (mirrors products repository). */
+const PRODUCT_COLS = [
+  'p.tenant_id AS "tenantId"', 'p.id', 'p.name', 'p.slug', 'p.type',
+  'p.description', 'p."shortDesc"', 'p."basePrice"::text AS "basePrice"',
+  'p."salePrice"::text AS "salePrice"',
+  'p."effectivePrice"::text AS "effectivePrice"', 'p.sku',
+  'p.stock AS "managedStockQuantity"', 'p."lowStockQty"', 'p."weightGram"',
+  'p.customizations', 'p."availabilityMode"::text AS "availabilityMode"',
+  'p."standardCost"::text AS "standardCost"', 'p."categoryId"', 'p.tags',
+  'p.images', 'p."seoMeta"', 'p."isFeatured"', 'p."isActive"', 'p.status',
+  'p."manageStock"', 'p."syncManagedStock"',
+  `(p."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(p."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  'p."brandId"', 'p."reservedStock"', 'p."warehouseId"',
+  'p."defaultBinLocationId"', 'p."sizeChartId"', 'p."videoUrl"',
+  'p."detailRows"', 'p."descriptionSections"',
+].join(', ');
+
+/** Variant full columns for alias v (mirrors products repository). */
+const VARIANT_COLS = [
+  'v.tenant_id AS "tenantId"', 'v.id', 'v."productId"', 'v.sku',
+  'v."sortOrder"', 'v.price::text AS price',
+  'v."salePrice"::text AS "salePrice"',
+  'v.stock AS "managedStockQuantity"',
+  'v."standardCost"::text AS "standardCost"', 'v.image', 'v.images',
+  'v."isActive"', `(v."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(v."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+  'v."reservedStock"', 'v."warehouseId"', 'v."binLocationId"',
+].join(', ');
+
+const ITEM_COLS = (a: string) =>
+  [
+    `${a}.tenant_id AS "tenantId"`, `${a}.id`, `${a}."purchaseId"`,
+    `${a}."productId"`, `${a}."variantId"`, `${a}.description`,
+    `${a}.quantity`, `${a}."unitPrice"::text AS "unitPrice"`,
+    `${a}."totalPrice"::text AS "totalPrice"`,
+    `${a}."totalBill"::text AS "totalBill"`, `${a}."receivedQty"`,
+    `${a}."shortClosedQty"`, `${a}."shortCloseReason"`,
+  ].join(', ');
+
+function mapItem(r: Row): Row {
+  return {
+    tenantId: r.tenantId, id: r.id, purchaseId: r.purchaseId,
+    productId: r.productId, variantId: r.variantId,
+    description: r.description, quantity: r.quantity,
+    unitPrice: dec(r.unitPrice), totalPrice: dec(r.totalPrice),
+    totalBill: dec(r.totalBill), receivedQty: r.receivedQty,
+    shortClosedQty: r.shortClosedQty, shortCloseReason: r.shortCloseReason,
+  };
+}
+
+const GRN_COLS = (a: string) =>
+  [
+    `${a}.tenant_id AS "tenantId"`, `${a}.id`, `${a}."grnNumber"`,
+    `${a}."purchaseId"`, `${a}."warehouseId"`, `${a}."receivedBy"`,
+    `(${a}."receivedAt" AT TIME ZONE 'UTC') AS "receivedAt"`,
+    `${a}.status`, `${a}.notes`,
+    `(${a}."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+    `${a}."clientKey"`,
+  ].join(', ');
+
+function mapGrn(r: Row): Row {
+  return {
+    tenantId: r.tenantId, id: r.id, grnNumber: r.grnNumber,
+    purchaseId: r.purchaseId, warehouseId: r.warehouseId,
+    receivedBy: r.receivedBy, receivedAt: toDate(r.receivedAt),
+    status: r.status, notes: r.notes, createdAt: toDate(r.createdAt),
+    clientKey: r.clientKey,
+  };
+}
+
+const GRN_ITEM_COLS = (a: string) =>
+  [
+    `${a}.tenant_id AS "tenantId"`, `${a}.id`, `${a}."grnId"`,
+    `${a}."purchaseItemId"`, `${a}."productId"`, `${a}."variantId"`,
+    `${a}."expectedQty"`, `${a}."receivedQty"`, `${a}."acceptedQty"`,
+    `${a}."rejectedQty"`, `${a}."unitCost"::text AS "unitCost"`,
+    `${a}."totalCost"::text AS "totalCost"`, `${a}."damageResponsibility"`,
+    `${a}."freeOfCharge"`, `${a}."lineWarehouseId"`,
+  ].join(', ');
+
+function mapGrnItem(r: Row): Row {
+  return {
+    tenantId: r.tenantId, id: r.id, grnId: r.grnId,
+    purchaseItemId: r.purchaseItemId, productId: r.productId,
+    variantId: r.variantId, expectedQty: r.expectedQty,
+    receivedQty: r.receivedQty, acceptedQty: r.acceptedQty,
+    rejectedQty: r.rejectedQty, unitCost: dec(r.unitCost),
+    totalCost: dec(r.totalCost),
+    damageResponsibility: r.damageResponsibility,
+    freeOfCharge: r.freeOfCharge, lineWarehouseId: r.lineWarehouseId,
+  };
+}
+
+const LOT_COLS = (a: string) =>
+  [
+    `${a}.tenant_id AS "tenantId"`, `${a}.id`, `${a}."purchaseId"`,
+    `${a}."grnId"`, `${a}."productId"`, `${a}."variantId"`,
+    `${a}."warehouseId"`, `${a}."lotNumber"`,
+    `${a}."unitCost"::text AS "unitCost"`,
+    `${a}."totalCost"::text AS "totalCost"`, `${a}.quantity`,
+    `${a}."remainingQty"`,
+    `(${a}."receivedAt" AT TIME ZONE 'UTC') AS "receivedAt"`,
+    `(${a}."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+    `${a}."transferId"`, `${a}."sourceConsumptionId"`,
+  ].join(', ');
+
+function mapLot(r: Row): Row {
+  return {
+    tenantId: r.tenantId, id: r.id, purchaseId: r.purchaseId,
+    grnId: r.grnId, productId: r.productId, variantId: r.variantId,
+    warehouseId: r.warehouseId, lotNumber: r.lotNumber,
+    unitCost: dec(r.unitCost), totalCost: dec(r.totalCost),
+    quantity: r.quantity, remainingQty: r.remainingQty,
+    receivedAt: toDate(r.receivedAt), createdAt: toDate(r.createdAt),
+    transferId: r.transferId, sourceConsumptionId: r.sourceConsumptionId,
+  };
+}
+
+async function groupBy(
+  tx: Tx,
+  sql: string,
+  params: unknown[],
+  key: string,
+  map: (r: Row) => Row,
+): Promise<Map<string, Row[]>> {
+  const map2 = new Map<string, Row[]>();
+  const rows = await tx.query(sql, params);
+  for (const r of rows) {
+    const k = r[key] as string;
+    const list = map2.get(k);
+    if (list) list.push(map(r));
+    else map2.set(k, [map(r)]);
+  }
+  return map2;
+}
+
+export class PurchasesDrizzleRepository {
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  private async supplierFor(tx: Tx, tenantId: string, supplierId: string) {
+    const rows = await tx.query(
+      `SELECT ${SUPPLIER_COLS} FROM "Supplier" s WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+      [tenantId, supplierId],
+    );
+    return rows.length ? mapSupplierRow(rows[0]) : null;
+  }
+
+  /** Items with product-select + variant-full + attributeValues (findAll). */
+  private async itemsForList(tx: Tx, tenantId: string, purchaseIds: string[]) {
+    if (purchaseIds.length === 0) return new Map<string, Row[]>();
+    const rows = await tx.query(
+      `SELECT ${ITEM_COLS('i')}, p.id AS "prod__id", p.name AS "prod__name", ` +
+        `p.images AS "prod__images", p.sku AS "prod__sku" ` +
+        `FROM "PurchaseItem" i ` +
+        `LEFT JOIN "Product" p ON p.id = i."productId" AND p.tenant_id = $1 ` +
+        `WHERE i.tenant_id = $1 AND i."purchaseId" = ANY($2) ORDER BY i.id ASC`,
+      [tenantId, purchaseIds],
+    );
+    const variantIds = rows.map((r) => r.variantId).filter(Boolean) as string[];
+    const variants = new Map<string, Row>();
+    if (variantIds.length) {
+      const vRows = await tx.query(
+        `SELECT ${VARIANT_COLS} FROM "ProductVariant" v ` +
+          `WHERE v.tenant_id = $1 AND v.id = ANY($2)`,
+        [tenantId, [...new Set(variantIds)]],
+      );
+      const avByVariant = await groupBy(
+        tx,
+        `SELECT pv.tenant_id AS "tenantId", pv.id, pv."variantId", pv."attributeValueId", ` +
+          `av.tenant_id AS "av__tenantId", av.id AS "av__id", av.value AS "av__value", ` +
+          `av."hexCode" AS "av__hexCode", av.image AS "av__image", ` +
+          `av."attributeId" AS "av__attributeId", av."sortOrder" AS "av__sortOrder" ` +
+          `FROM "ProductVariantAttributeValue" pv ` +
+          `JOIN "AttributeValue" av ON av.id = pv."attributeValueId" AND av.tenant_id = $1 ` +
+          `WHERE pv.tenant_id = $1 AND pv."variantId" = ANY($2) ORDER BY pv.id ASC`,
+        [tenantId, [...new Set(variantIds)]],
+        'variantId',
+        (r) => ({
+          tenantId: r.tenantId, id: r.id, variantId: r.variantId,
+          attributeValueId: r.attributeValueId,
+          attributeValue: {
+            tenantId: r.av__tenantId, id: r.av__id, value: r.av__value,
+            hexCode: r.av__hexCode, image: r.av__image,
+            attributeId: r.av__attributeId, sortOrder: r.av__sortOrder,
+          },
+        }),
+      );
+      for (const v of vRows) {
+        variants.set(v.id as string, {
+          ...mapVariantRow(v),
+          attributeValues: avByVariant.get(v.id as string) ?? [],
+        });
+      }
+    }
+    const byPurchase = new Map<string, Row[]>();
+    for (const r of rows) {
+      const item: Row = {
+        ...mapItem(r),
+        product:
+          r.prod__id == null
+            ? null
+            : { id: r.prod__id, name: r.prod__name, images: r.prod__images ?? null, sku: r.prod__sku },
+        variant: r.variantId ? variants.get(r.variantId as string) ?? null : null,
+      };
+      const list = byPurchase.get(r.purchaseId as string);
+      if (list) list.push(item);
+      else byPurchase.set(r.purchaseId as string, [item]);
+    }
+    return byPurchase;
+  }
+
+  async findAll(
+    tenantId: string,
+    page: number,
+    perPage: number,
+    status?: string,
+    supplierId?: string,
+    search?: string,
+  ): Promise<{ data: Row[]; total: number }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const params: unknown[] = [tenantId];
+        const where = ['pu.tenant_id = $1'];
+        const bind = (v: unknown) => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        if (status) where.push(`pu.status::text = ${bind(status)}`);
+        if (supplierId) where.push(`pu."supplierId" = ${bind(supplierId)}`);
+        if (search?.trim()) {
+          const p = bind(`%${escapeLike(search)}%`);
+          where.push(
+            `(pu."referenceNo" ILIKE ${p} ESCAPE '\\' OR s.name ILIKE ${p} ESCAPE '\\')`,
+          );
+        }
+        const whereSql = where.join(' AND ');
+        const from =
+          `FROM "Purchase" pu LEFT JOIN "Supplier" s ` +
+          `ON s.id = pu."supplierId" AND s.tenant_id = $1`;
+        const rows = await tx.query(
+          `SELECT ${PURCHASE_COLS('pu')} ${from} WHERE ${whereSql} ` +
+            `ORDER BY pu."createdAt" DESC, pu.id DESC ` +
+            `LIMIT ${bind(perPage)} OFFSET ${bind((page - 1) * perPage)}`,
+          params,
+        );
+        const countRows = await tx.query(
+          `SELECT count(*)::text AS total ${from} WHERE ${whereSql}`,
+          params.slice(0, params.length - 2),
+        );
+        const ids = rows.map((r) => r.id as string);
+        const items = await this.itemsForList(tx, tenantId, ids);
+        const grnIds = ids.length
+          ? await groupBy(
+              tx,
+              `SELECT id, "purchaseId" FROM "GoodsReceiptNote" ` +
+                `WHERE tenant_id = $1 AND "purchaseId" = ANY($2) ORDER BY id ASC`,
+              [tenantId, ids],
+              'purchaseId',
+              (r) => ({ id: r.id }),
+            )
+          : new Map<string, Row[]>();
+        const data: Row[] = [];
+        for (const r of rows) {
+          data.push({
+            ...mapPurchase(r),
+            supplier: await this.supplierFor(tx, tenantId, r.supplierId as string),
+            items: items.get(r.id as string) ?? [],
+            grns: grnIds.get(r.id as string) ?? [],
+          });
+        }
+        return { data, total: Number(countRows[0]?.total ?? 0) };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  async findOne(tenantId: string, id: string): Promise<Row | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${PURCHASE_COLS('pu')} FROM "Purchase" pu ` +
+            `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+        const r = rows[0];
+
+        const itemRows = await tx.query(
+          `SELECT ${ITEM_COLS('i')} FROM "PurchaseItem" i ` +
+            `WHERE i.tenant_id = $1 AND i."purchaseId" = $2 ORDER BY i.id ASC`,
+          [tenantId, id],
+        );
+        const items: Row[] = [];
+        for (const ir of itemRows) {
+          let product: Row | null = null;
+          let variant: Row | null = null;
+          if (ir.productId) {
+            const p = await tx.query(
+              `SELECT ${PRODUCT_COLS} FROM "Product" p WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+              [tenantId, ir.productId],
+            );
+            product = p.length ? (mapProductRow(p[0]) as unknown as Row) : null;
+          }
+          if (ir.variantId) {
+            const v = await tx.query(
+              `SELECT ${VARIANT_COLS} FROM "ProductVariant" v WHERE v.tenant_id = $1 AND v.id = $2 LIMIT 1`,
+              [tenantId, ir.variantId],
+            );
+            variant = v.length ? (mapVariantRow(v[0]) as unknown as Row) : null;
+          }
+          items.push({ ...mapItem(ir), product, variant });
+        }
+
+        const lots = await tx.query(
+          `SELECT ${LOT_COLS('cl')} FROM "CostingLot" cl ` +
+            `WHERE cl.tenant_id = $1 AND cl."purchaseId" = $2 ORDER BY cl.id ASC`,
+          [tenantId, id],
+        );
+        const grnRows = await tx.query(
+          `SELECT ${GRN_COLS('g')} FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2 ` +
+            `ORDER BY g."createdAt" DESC, g.id DESC`,
+          [tenantId, id],
+        );
+        const grnItems = grnRows.length
+          ? await groupBy(
+              tx,
+              `SELECT ${GRN_ITEM_COLS('gi')} FROM "GoodsReceiptNoteItem" gi ` +
+                `WHERE gi.tenant_id = $1 AND gi."grnId" = ANY($2) ORDER BY gi.id ASC`,
+              [tenantId, grnRows.map((g) => g.id as string)],
+              'grnId',
+              mapGrnItem,
+            )
+          : new Map<string, Row[]>();
+        const eventRows = await tx.query(
+          `SELECT tenant_id AS "tenantId", id, "purchaseId", type, message, data, ` +
+            `"performedBy", ("createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+            `FROM "PurchaseEvent" WHERE tenant_id = $1 AND "purchaseId" = $2 ` +
+            `ORDER BY "createdAt" DESC, id DESC LIMIT 100`,
+          [tenantId, id],
+        );
+
+        return {
+          ...mapPurchase(r),
+          supplier: await this.supplierFor(tx, tenantId, r.supplierId as string),
+          items,
+          costingLots: lots.map(mapLot),
+          grns: grnRows.map((g) => ({
+            ...mapGrn(g),
+            items: grnItems.get(g.id as string) ?? [],
+          })),
+          events: eventRows.map((e) => ({
+            tenantId: e.tenantId, id: e.id, purchaseId: e.purchaseId,
+            type: e.type, message: e.message, data: e.data ?? null,
+            performedBy: e.performedBy, createdAt: toDate(e.createdAt),
+          })),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Null = purchase missing (service throws identical 404). */
+  async getGrns(tenantId: string, purchaseId: string): Promise<Row[] | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const exists = await tx.query(
+          `SELECT id FROM "Purchase" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, purchaseId],
+        );
+        if (exists.length === 0) return null;
+        const grnRows = await tx.query(
+          `SELECT ${GRN_COLS('g')}, w.id AS "wh__id", w.name AS "wh__name" ` +
+            `FROM "GoodsReceiptNote" g ` +
+            `LEFT JOIN "Warehouse" w ON w.id = g."warehouseId" AND w.tenant_id = $1 ` +
+            `WHERE g.tenant_id = $1 AND g."purchaseId" = $2 ` +
+            `ORDER BY g."createdAt" DESC, g.id DESC`,
+          [tenantId, purchaseId],
+        );
+        const ids = grnRows.map((g) => g.id as string);
+        const items = ids.length
+          ? await groupBy(tx,
+              `SELECT ${GRN_ITEM_COLS('gi')} FROM "GoodsReceiptNoteItem" gi ` +
+                `WHERE gi.tenant_id = $1 AND gi."grnId" = ANY($2) ORDER BY gi.id ASC`,
+              [tenantId, ids], 'grnId', mapGrnItem)
+          : new Map<string, Row[]>();
+        const lots = ids.length
+          ? await groupBy(tx,
+              `SELECT ${LOT_COLS('cl')} FROM "CostingLot" cl ` +
+                `WHERE cl.tenant_id = $1 AND cl."grnId" = ANY($2) ORDER BY cl.id ASC`,
+              [tenantId, ids], 'grnId', mapLot)
+          : new Map<string, Row[]>();
+        return grnRows.map((g) => ({
+          ...mapGrn(g),
+          items: items.get(g.id as string) ?? [],
+          costingLots: lots.get(g.id as string) ?? [],
+          warehouse: g.wh__id == null ? null : { id: g.wh__id, name: g.wh__name },
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  async getGrn(tenantId: string, grnId: string): Promise<Row | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${GRN_COLS('g')} FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g.id = $2 LIMIT 1`,
+          [tenantId, grnId],
+        );
+        if (rows.length === 0) return null;
+        const g = rows[0];
+        const itemRows = await tx.query(
+          `SELECT ${GRN_ITEM_COLS('gi')} FROM "GoodsReceiptNoteItem" gi ` +
+            `WHERE gi.tenant_id = $1 AND gi."grnId" = $2 ORDER BY gi.id ASC`,
+          [tenantId, grnId],
+        );
+        const lotRows = await tx.query(
+          `SELECT ${LOT_COLS('cl')} FROM "CostingLot" cl ` +
+            `WHERE cl.tenant_id = $1 AND cl."grnId" = $2 ORDER BY cl.id ASC`,
+          [tenantId, grnId],
+        );
+        const purchaseRows = await tx.query(
+          `SELECT ${PURCHASE_COLS('pu')} FROM "Purchase" pu ` +
+            `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+          [tenantId, g.purchaseId],
+        );
+        let purchase: Row | null = null;
+        if (purchaseRows.length) {
+          const pr = purchaseRows[0];
+          const pItems = await tx.query(
+            `SELECT ${ITEM_COLS('i')} FROM "PurchaseItem" i ` +
+              `WHERE i.tenant_id = $1 AND i."purchaseId" = $2 ORDER BY i.id ASC`,
+            [tenantId, pr.id],
+          );
+          purchase = {
+            ...mapPurchase(pr),
+            supplier: await this.supplierFor(tx, tenantId, pr.supplierId as string),
+            items: pItems.map(mapItem),
+          };
+        }
+        return {
+          ...mapGrn(g),
+          items: itemRows.map(mapGrnItem),
+          costingLots: lotRows.map(mapLot),
+          purchase,
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+}

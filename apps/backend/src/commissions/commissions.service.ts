@@ -8,6 +8,12 @@ import {
 import { Prisma } from '@prisma/client';
 import { CommissionAmountType, LedgerStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { commissionsDrizzleRead } from './commissions-drizzle.repository';
+
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
 import { CreateCommissionRuleDto } from './dto/create-commission-rule.dto';
 import { UpdateCommissionRuleDto } from './dto/update-commission-rule.dto';
@@ -21,6 +27,8 @@ export class CommissionsService {
   constructor(
     private prisma: PrismaService,
     private readonly compensation: CompensationExpenseService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   // Resolve the default 'Confirmed' OrderStatus id at runtime. The Commission
@@ -121,6 +129,10 @@ export class CommissionsService {
   }
 
   async listRules(filter: { employeeId?: string; isActive?: boolean } = {}) {
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listLegacyRules(drizzle.tenantId, filter);
+    }
     const where: Prisma.CommissionRuleWhereInput = {};
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.isActive !== undefined) where.isActive = filter.isActive;
@@ -145,43 +157,61 @@ export class CommissionsService {
   ) {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
-    const where: Prisma.CommissionEarningWhereInput = {};
-    if (filter.employeeId) where.employeeId = filter.employeeId;
-    if (filter.inPayroll === 'true') where.payslipId = { not: null };
-    if (filter.inPayroll === 'false') where.payslipId = null;
-    if (filter.reversed === 'true') where.reversals = { some: {} };
-    if (filter.reversed === 'false') where.reversals = { none: {} };
-    const [data, total, totals, reversalTotals] = await Promise.all([
-      this.prisma.commissionEarning.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          employee: { select: { id: true, employeeId: true } },
-          rule: true,
-          order: { select: { id: true, displayId: true, total: true } },
-          reversals: {
-            select: {
-              id: true,
-              amount: true,
-              reason: true,
-              reversedAt: true,
-              reversedById: true,
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let data: any[];
+    let total: number;
+    let totals: { _sum: { amount: unknown } };
+    let reversalTotals: { _sum: { amount: unknown } };
+    if (drizzle) {
+      const raw = await drizzle.repository.listEarningsRaw(
+        drizzle.tenantId,
+        filter,
+        page,
+        perPage,
+      );
+      data = raw.data;
+      total = raw.total;
+      totals = { _sum: { amount: raw.totalAmount } };
+      reversalTotals = { _sum: { amount: raw.reversalAmount } };
+    } else {
+      const where: Prisma.CommissionEarningWhereInput = {};
+      if (filter.employeeId) where.employeeId = filter.employeeId;
+      if (filter.inPayroll === 'true') where.payslipId = { not: null };
+      if (filter.inPayroll === 'false') where.payslipId = null;
+      if (filter.reversed === 'true') where.reversals = { some: {} };
+      if (filter.reversed === 'false') where.reversals = { none: {} };
+      [data, total, totals, reversalTotals] = await Promise.all([
+        this.prisma.commissionEarning.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            employee: { select: { id: true, employeeId: true } },
+            rule: true,
+            order: { select: { id: true, displayId: true, total: true } },
+            reversals: {
+              select: {
+                id: true,
+                amount: true,
+                reason: true,
+                reversedAt: true,
+                reversedById: true,
+              },
             },
           },
-        },
-      }),
-      this.prisma.commissionEarning.count({ where }),
-      this.prisma.commissionEarning.aggregate({
-        where,
-        _sum: { amount: true },
-      }),
-      this.prisma.commissionReversal.aggregate({
-        where: { commissionEarning: where },
-        _sum: { amount: true },
-      }),
-    ]);
+        }),
+        this.prisma.commissionEarning.count({ where }),
+        this.prisma.commissionEarning.aggregate({
+          where,
+          _sum: { amount: true },
+        }),
+        this.prisma.commissionReversal.aggregate({
+          where: { commissionEarning: where },
+          _sum: { amount: true },
+        }),
+      ]);
+    }
     const totalCommission = Math.round(Number(totals._sum.amount ?? 0) * 100) / 100;
     const totalReversed = Math.round(Number(reversalTotals._sum.amount ?? 0) * 100) / 100;
     return {

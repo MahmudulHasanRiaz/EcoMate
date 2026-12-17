@@ -23,6 +23,12 @@ import {
 import { randomUUID } from 'crypto';
 import { ValuationQueryDto, StockTransferDto } from './dto/valuation.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
+import { Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
 
 /**
  * Shape the product lookup needs: identity + the two stock figures it can fall
@@ -72,7 +78,30 @@ export class InventoryService {
     // specs constructing InventoryService manually keep working; every call
     // is guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
-  ) {}
+    // packet15-G dual-path reads ('inventory.reads', default OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new InventoryDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: InventoryDrizzleRepository;
+
+  private drizzleRead(): { repository: InventoryDrizzleRepository; tenantId: string } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('inventory.reads', tenantId)) return null;
+    if (!this.drizzleReads)
+      throw new Error(
+        'Closure "inventory.reads" is enabled but DatabaseService is not wired; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
@@ -258,7 +287,12 @@ export class InventoryService {
       where.productId = productId;
     }
 
-    const [data, total] = await Promise.all([
+    const drizzle = this.drizzleRead();
+    const [data, total] = drizzle
+      ? await drizzle.repository
+          .logs(drizzle.tenantId, page, perPage, type, warehouseId, productId, search)
+          .then((r) => [r.data, r.total] as const)
+      : await Promise.all([
       this.prisma.physicalInventoryLedger.findMany({
         where,
         include: {
@@ -284,7 +318,7 @@ export class InventoryService {
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.physicalInventoryLedger.count({ where }),
-    ]);
+        ]);
 
     const mapped = data.map((l) => {
       const prodImages = l.product?.images;
@@ -2350,6 +2384,16 @@ export class InventoryService {
    */
   async listTransferRequests(page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, total } = await drizzle.repository.listTransferRequests(
+        drizzle.tenantId, page, perPage, InventoryService.REQUEST_STATUSES,
+      );
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
+    }
     const where = { status: { in: InventoryService.REQUEST_STATUSES } };
     const [rows, total] = await Promise.all([
       this.prisma.stockTransfer.findMany({

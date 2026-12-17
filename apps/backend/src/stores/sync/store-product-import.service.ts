@@ -26,9 +26,18 @@ import { Prisma } from '@prisma/client';
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresDrizzleRepository,
+  storesDrizzleRead,
+} from '../stores-drizzle.repository';
 import { randomUUID } from 'crypto';
 import { ProviderError, ProviderErrorCategory } from '../../marketing/ad-provider.adapter';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -313,7 +322,25 @@ export class StoreProductImportService {
     private readonly ownership: FieldOwnershipService,
     private readonly limits: TenantLimitsService,
     private readonly stockSync: StockStatusSyncService,
-  ) {}
+    // Drizzle read path (packet15, 'stores.reads'). @Optional,
+    // appended last; pure-read cluster only (reasonCounts /
+    // imageStatus / importSummary / listSkips). getBatchRun
+    // (processor write gating) and every import write stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new StoresDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: StoresDrizzleRepository;
+
+  private drizzleRead() {
+    return storesDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   // -------------------------------------------------------------------------
   // Catalog (§7.2)
@@ -1577,8 +1604,13 @@ export class StoreProductImportService {
 
   /** Exact per-reason-prefix counts across a batch + its children (§10.4). */
   async reasonCounts(batchRunId: string): Promise<{ counts: Record<string, number>; total: number }> {
-    const children = await this.runs.childRuns(batchRunId);
-    const rows = await this.runs.countItemsByReason([batchRunId, ...children.map((c) => c.id)]);
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.importReasonRows(drizzle.tenantId, batchRunId)
+      : await (async () => {
+          const children = await this.runs.childRuns(batchRunId);
+          return this.runs.countItemsByReason([batchRunId, ...children.map((c) => c.id)]);
+        })();
     const counts: Record<string, number> = {};
     let total = 0;
     for (const row of rows) {
@@ -1591,10 +1623,13 @@ export class StoreProductImportService {
 
   /** Background image progress for a batch (§10.4, R5). */
   async imageStatus(batchRunId: string, storeId?: string): Promise<ImageStatus> {
-    const batch = await this.prisma.syncRun.findUnique({
-      where: { id: batchRunId },
-      select: { metadata: true, storeId: true },
-    });
+    const drizzle = this.drizzleRead();
+    const batch = drizzle
+      ? await drizzle.repository.importBatchMeta(drizzle.tenantId, batchRunId)
+      : await this.prisma.syncRun.findUnique({
+          where: { id: batchRunId },
+          select: { metadata: true, storeId: true },
+        });
     if (!batch) throw new BadRequestException(`No run ${batchRunId}.`);
     if (storeId && (batch as any).storeId !== storeId) {
       throw new BadRequestException(`Run ${batchRunId} does not belong to this store.`);
@@ -1604,8 +1639,12 @@ export class StoreProductImportService {
     // IMAGES_OK:n / IMAGES_PARTIAL:d/f / IMAGES_FAILED:f carry counts in
     // the detail suffix; groupBy is on the full reason, so parse the raw
     // rows here (reasonCounts groups by prefix and would lose the detail).
-    const children = await this.runs.childRuns(batchRunId);
-    const rows = await this.runs.countItemsByReason([batchRunId, ...children.map((c) => c.id)]);
+    const rows = drizzle
+      ? await drizzle.repository.importReasonRows(drizzle.tenantId, batchRunId)
+      : await (async () => {
+          const children = await this.runs.childRuns(batchRunId);
+          return this.runs.countItemsByReason([batchRunId, ...children.map((c) => c.id)]);
+        })();
     let completed = 0;
     let failed = 0;
     let downloaded = 0;
@@ -1700,10 +1739,13 @@ export class StoreProductImportService {
    * counts only when `importSummary` is present on the run detail.
    */
   async importSummary(batchRunId: string, storeId?: string): Promise<ImportSummary> {
-    const batch = await this.prisma.syncRun.findUnique({
-      where: { id: batchRunId },
-      select: { metadata: true, storeId: true },
-    });
+    const drizzle = this.drizzleRead();
+    const batch = drizzle
+      ? await drizzle.repository.importBatchMeta(drizzle.tenantId, batchRunId)
+      : await this.prisma.syncRun.findUnique({
+          where: { id: batchRunId },
+          select: { metadata: true, storeId: true },
+        });
     if (!batch) throw new BadRequestException(`No run ${batchRunId}.`);
     if (storeId && (batch as any).storeId !== storeId) {
       throw new BadRequestException(`Run ${batchRunId} does not belong to this store.`);
@@ -1749,11 +1791,14 @@ export class StoreProductImportService {
     storeId: string,
   ): Promise<Array<{ remoteId: string; note?: string; skippedAt?: Date; skippedBy?: string }>> {
     await this.stores.detail(storeId);
-    const rows = await this.prisma.storeProductImportSkip.findMany({
-      where: { storeId },
-      orderBy: { skippedAt: 'desc' },
-      take: 200,
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.importSkips(drizzle.tenantId, storeId)
+      : await this.prisma.storeProductImportSkip.findMany({
+          where: { storeId },
+          orderBy: { skippedAt: 'desc' },
+          take: 200,
+        });
     return rows.map((r) => ({
       remoteId: r.externalId,
       note: r.note ?? undefined,

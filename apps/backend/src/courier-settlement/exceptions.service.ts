@@ -6,6 +6,12 @@
 // is on. RED exceptions can never be acknowledged away.
 
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierSettlementDrizzleRead } from './courier-settlement-drizzle.repository';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierSettlementActivityService } from './activity.service';
 import {
@@ -29,6 +35,8 @@ export class CourierSettlementExceptionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activity: CourierSettlementActivityService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   /** Replace the open exceptions for a row/invoice with the current findings.
@@ -158,6 +166,12 @@ export class CourierSettlementExceptionsService {
    * `resolved` / `waived`).
    */
   async list(invoiceId?: string, status?: string, take = 500, severity?: string) {
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listExceptions(
+        drizzle.tenantId, invoiceId, status, take, severity,
+      );
+    }
     // Cross-invoice work queue (Q6): every finding carries enough context to
     // drill straight to the invoice/row it belongs to — never a bare count.
     return this.prisma.courierSettlementException.findMany({
@@ -191,6 +205,10 @@ export class CourierSettlementExceptionsService {
   }
 
   async openForInvoice(invoiceId: string) {
+    const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.openExceptionsForInvoice(drizzle.tenantId, invoiceId);
+    }
     return this.prisma.courierSettlementException.findMany({
       where: { invoiceId, status: 'open' },
     });
