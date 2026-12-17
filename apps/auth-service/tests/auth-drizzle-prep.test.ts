@@ -270,7 +270,7 @@ test('adapter seam: OFF selects Prisma, ON without db throws', () => {
   );
 });
 
-test('census pin: 62 src delegate sites, 0 service-owned (wired packet 33 D)', () => {
+test('census pin: 48 src delegate sites, 0 service-owned (33 D + 34 E direct-reads)', () => {
   const srcDir = join(process.cwd(), 'src');
   const delegateRe =
     /\b(?:prisma|tx)\.(user|member|organization|socialHandoff|account|impersonationHandoff|session|loginLockout|twoFactor|verification|organizationRole|invitation)\.(findFirst|findMany|findUnique|count|aggregate|groupBy|create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(/g;
@@ -290,10 +290,10 @@ test('census pin: 62 src delegate sites, 0 service-owned (wired packet 33 D)', (
       }
     }
   }
-  // AUTH-SPIKE-A census was 76/14; packet 33 batch D wired the 14
-  // service-owned sites into database/service-tables closures, so
-  // top-level src/ now holds 62 direct delegates, 0 service-owned.
-  assert.equal(total, 62);
+  // AUTH-SPIKE-A census was 76/14; packet 33 D wired 14 service-owned
+  // sites, packet 34 E wired 14 direct reads (auth.direct-reads), so
+  // top-level src/ now holds 48 direct delegates, 0 service-owned.
+  assert.equal(total, 48);
   assert.equal(serviceOwned, 0);
 });
 

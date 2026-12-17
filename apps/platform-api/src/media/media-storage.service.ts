@@ -4,6 +4,7 @@ import {
   InjectClosureFlags,
   InjectPlatformDatabase,
   PLATFORM_CLOSURE_REGISTRY,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
   mintOperatorContext,
   mintSystemContext,
@@ -252,14 +253,36 @@ export class MediaStorageService {
     },
     actor?: MediaActor,
   ): Promise<MediaStorageSettings & { audited?: boolean }> {
-    if (actor && this.writesEnabled()) {
+    // Packet34-D: actorless merge leg, registration-guarded. The
+    // jsonb merge itself is converted (unknown stored keys stay
+    // in the DB, never selected); the only residue was identity.
+    // It engages ONLY if the coordinator registers the exact
+    // 'media-storage' system job for media.write (attribution
+    // decision is theirs — packet33 adjudication); until then
+    // actorless stays Prisma, never a mint throw and never
+    // SYSTEM attribution by default.
+    const systemMerge =
+      !actor &&
+      this.writesEnabled() &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS[MEDIA_WRITE_PURPOSE] as
+          | readonly string[]
+          | undefined
+      )?.includes('media-storage');
+    if ((actor && this.writesEnabled()) || systemMerge) {
       const result = await this.platformDb!.withPlatform(
-        mintOperatorContext({
-          operatorId: actor.id,
-          role: actor.role as PlatformRole,
-          purpose: MEDIA_WRITE_PURPOSE,
-          operationClass: 'write',
-        }),
+        actor
+          ? mintOperatorContext({
+              operatorId: actor.id,
+              role: actor.role as PlatformRole,
+              purpose: MEDIA_WRITE_PURPOSE,
+              operationClass: 'write',
+            })
+          : mintSystemContext({
+              job: 'media-storage',
+              purpose: MEDIA_WRITE_PURPOSE,
+              operationClass: 'write',
+            }),
         (tx) =>
           upsertMediaSettings(tx, MEDIA_SETTING_KEY, {
             driver: input.driver,

@@ -107,7 +107,8 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *
  * PINNED PRISMA (remaining census sites):
  * - OffersService.recordRedemption remaining caller-tx sites
- *   (jobs/tenants Prisma txs; provisioning converted P11).
+ *   (tenants Prisma tx; provisioning converted P11, jobs
+ *   standalone renewal redemption converted Packet34-D).
  * - QuotesService.accept: CONVERTED P9-C (acceptQuoteRow
  *   below, same billing.money closure — pricing override legs
  *   run on this tx via pricing.writes forms, plan change via

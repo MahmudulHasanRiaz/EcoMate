@@ -1322,6 +1322,9 @@ export class SmsBalanceService {
         notes: "Non-refundable — unused SMS are not refunded.",
       },
       actorId,
+      undefined,
+      // Packet34-D: sms twin of the email top-up invoice leg.
+      { actor },
     );
 
     const topUp = await this.prisma.$transaction(async (tx) => {

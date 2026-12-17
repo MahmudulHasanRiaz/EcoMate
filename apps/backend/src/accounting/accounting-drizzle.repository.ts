@@ -42,9 +42,8 @@ import type { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
  *
  * Packet22-B money closure ('accounting.journal-posting',
  * flag-off, below): createEntry/deleteEntry + payment-journal
- * posting. EXCLUSIONS — stay on Prisma: AccountingEnabledGuard
- * setting read (gate, own closure), backfill scan reads,
- * standalone isEnabled() gate read. No 'accounting.writes'
+ * posting. Packet34-A converts the exclusions: 'accounting.gate'
+ * (guard + standalone isEnabled) and 'accounting.backfill-scan'. No 'accounting.writes'
  * coarse closure is created; the granular money key only.
  *
  * SQL-first parameterized pure SQL, withTenant RLS + explicit
@@ -1060,6 +1059,81 @@ export class AccountingDrizzleRepository {
       MONEY_OPTIONS,
     );
   }
+
+  /**
+   * Packet34-A 'accounting.gate' (flag OFF; registry + env
+   * companions coordinator-owned): standalone
+   * SystemSetting.accounting_enabled gate read shared by
+   * AccountingEnabledGuard + PaymentJournalService.isEnabled.
+   * Exact key only, value never logged; tenant_id = $1 explicit
+   * (Prisma relied on RLS alone). Context-less callers stay
+   * Prisma via the selector below.
+   */
+  async accountingEnabled(tenantId: string): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT value FROM "SystemSetting" ` +
+            `WHERE tenant_id = $1 AND key = $2 LIMIT 1`,
+          [tenantId, SETTING_ACCOUNTING_ENABLED],
+        );
+        return rows[0]?.value === 'true';
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Packet34-A 'accounting.backfill-scan' (flag OFF): the three
+   * backfill candidate scans in ONE read-only snapshot (Prisma
+   * issued three separate queries). Amounts pinned ::text ->
+   * exact bignumber money(); the service's Number(...) shaping
+   * at the report boundary is shared. Order pinned paidAt/
+   * recordedAt desc + id desc tiebreaker (Prisma unspecified
+   * within equal timestamps). Posters dual-path separately on
+   * 'accounting.journal-posting'; scan writes nothing.
+   */
+  async backfillScan(tenantId: string, perKind: number) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const payroll = await tx.query(
+          `SELECT id, amount::text AS amount FROM "PayrollPayment" ` +
+            `WHERE tenant_id = $1 AND "journalEntryId" IS NULL ` +
+            `AND "voidedAt" IS NULL AND "accountId" IS NOT NULL ` +
+            `ORDER BY "paidAt" DESC, id DESC LIMIT $2`,
+          [tenantId, perKind],
+        );
+        const supplier = await tx.query(
+          `SELECT id, amount::text AS amount FROM "SupplierPayment" ` +
+            `WHERE tenant_id = $1 AND "journalEntryId" IS NULL ` +
+            `AND "accountId" IS NOT NULL ` +
+            `ORDER BY "paidAt" DESC, id DESC LIMIT $2`,
+          [tenantId, perKind],
+        );
+        const receipts = await tx.query(
+          `SELECT id, amount::text AS amount FROM "Payment" ` +
+            `WHERE tenant_id = $1 AND "journalEntryId" IS NULL ` +
+            `AND status::text = 'PAID' AND "accountId" IS NOT NULL ` +
+            `AND amount > 0 ` +
+            `ORDER BY "recordedAt" DESC, id DESC LIMIT $2`,
+          [tenantId, perKind],
+        );
+        const map = (rows: Row[]) =>
+          rows.map((r) => ({
+            id: r.id as string,
+            amount: money(r.amount as string),
+          }));
+        return {
+          payroll: map(payroll),
+          supplier: map(supplier),
+          receipts: map(receipts),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
 }
 
 // ── Money closure (packet22-B, 'accounting.journal-posting') ──
@@ -1084,8 +1158,7 @@ export class AccountingDrizzleRepository {
 // Dynamic anchor table names come only from the fixed allowlist
 // below (closed union -> fixed identifier, never user input);
 // every statement carries tenant_id = $1, so a cross-tenant id
-// locks/matches nothing. Backfill scan reads and the standalone
-// isEnabled() gate read stay Prisma pinned (refused legs).
+// locks/matches nothing. Backfill scan + standalone gate converted packet34-A.
 
 const MONEY_OPTIONS = {
   accessMode: 'read-write',
@@ -1208,3 +1281,34 @@ function actorIdFrom(tag: string | null | undefined): string | null {
   if (!tag) return null;
   return tag.startsWith('staff:') ? tag.slice('staff:'.length) : tag;
 }
+
+// Packet34-A proposed keys (flag OFF until coordinator registers
+// them + env companions; ClosureKey casts go away then).
+// Context-less callers stay Prisma (packet32-E pattern).
+function selectAccountingPacket34(
+  key: string,
+  flags: ClosureFlagsService | undefined,
+  repository: AccountingDrizzleRepository | undefined,
+): { repository: AccountingDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) return null;
+  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      `Closure "${key}" is enabled but DatabaseService is not wired ` +
+        'into AccountingModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
+}
+
+export const selectAccountingGate = (
+  flags: ClosureFlagsService | undefined,
+  repository: AccountingDrizzleRepository | undefined,
+) => selectAccountingPacket34('accounting.gate', flags, repository);
+
+export const selectAccountingBackfillScan = (
+  flags: ClosureFlagsService | undefined,
+  repository: AccountingDrizzleRepository | undefined,
+) => selectAccountingPacket34('accounting.backfill-scan', flags, repository);

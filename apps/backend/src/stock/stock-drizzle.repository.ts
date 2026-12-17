@@ -30,10 +30,9 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * - getAvailableStock WITH a caller tx: reads on the caller's
  *   Prisma transaction connection exactly as today (stale-read /
  *   pool-starvation contract in the service comment).
- * - Reconciliation heal-decision reads (findOrdersWithActiveStock,
- *   getOrderStatusName, batchAffectedKeys, captureHealDelta):
- *   they decide/report heal writes, so they stay with the heal
- *   closure on Prisma even though they run outside its txs.
+ * - Reconciliation heal-decision reads converted packet34-A
+ *   'stock.reconcile-scan' (outside heal txs; heal writes stay
+ *   on their owning closures).
  * - The pre-reserve existence check in operatePhysical and every
  *   other guard read feeding a write.
  *
@@ -1208,4 +1207,246 @@ export class StockDrizzleRepository {
       READ_OPTIONS,
     );
   }
+  /**
+   * Packet34-A 'stock.reconcile-scan' (flag OFF; registry + env
+   * companions coordinator-owned): reconciliation finder /
+   * status / affected-keys / heal-delta reads in read-only
+   * snapshots. Heal writes stay on their owning closures
+   * (cancel-return-stock / Prisma deduct leg); these reads run
+   * outside heal txs today, so no atomicity splits. Shapes
+   * mirror the Prisma selects exactly; ordering pinned
+   * (orders createdAt,id; delta performedAt/createdAt desc,id
+   * desc) inside previously unspecified order. tenant_id = $1
+   * explicit on every table/join.
+   */
+  async reconcileScan(tenantId: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const orders = await tx.query(
+          `SELECT o.id, o."displayId", st.name AS "statusName", ` +
+            `COALESCE(jsonb_agg(jsonb_build_object(` +
+            `'managedStockReserved', i."managedStockReserved", ` +
+            `'managedStockDeducted', i."managedStockDeducted", ` +
+            `'comboComponents', COALESCE((SELECT jsonb_agg(` +
+            `jsonb_build_object('managedStockReserved', ` +
+            `c."managedStockReserved", 'managedStockDeducted', ` +
+            `c."managedStockDeducted") ORDER BY c.id) ` +
+            `FROM "OrderItemComboComponent" c ` +
+            `WHERE c.tenant_id = $1 AND c."orderItemId" = i.id), ` +
+            `'[]'::jsonb)) ORDER BY i.id) ` +
+            `FILTER (WHERE i.id IS NOT NULL), '[]'::jsonb) AS items ` +
+            `FROM "Order" o ` +
+            `JOIN "OrderStatus" st ON st.id = o."statusId" ` +
+            `AND st.tenant_id = $1 ` +
+            `LEFT JOIN "OrderItem" i ON i."orderId" = o.id ` +
+            `AND i.tenant_id = $1 ` +
+            `WHERE o.tenant_id = $1 AND o."trashedAt" IS NULL ` +
+            `AND st.name IN ('Delivered','Partial','Cancelled','Returned') ` +
+            `GROUP BY o.id, o."displayId", st.name, o."createdAt" ` +
+            `ORDER BY o."createdAt" ASC, o.id ASC`,
+          [tenantId],
+        );
+        const activePhysical = await tx.query(
+          `SELECT "orderId" FROM "PhysicalReservation" ` +
+            `WHERE tenant_id = $1 AND status = 'ACTIVE'`,
+          [tenantId],
+        );
+        const activeCombo = await tx.query(
+          `SELECT "orderId" FROM "ComboComponentPhysicalReservation" ` +
+            `WHERE tenant_id = $1 AND status = 'ACTIVE'`,
+          [tenantId],
+        );
+        type Unit = {
+          managedStockReserved: boolean;
+          managedStockDeducted: boolean;
+        };
+        return {
+          orders: orders.map((o) => ({
+            id: o.id as string,
+            displayId: o.displayId as string,
+            status: { name: o.statusName as string },
+            items: o.items as Array<Unit & { comboComponents: Unit[] }>,
+          })),
+          activePhysical: activePhysical.map((r) => ({
+            orderId: r.orderId as string,
+          })),
+          activeCombo: activeCombo.map((r) => ({
+            orderId: r.orderId as string,
+          })),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  async orderStatusName(
+    tenantId: string,
+    orderId: string,
+  ): Promise<string | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT st.name AS name FROM "Order" o ` +
+            `LEFT JOIN "OrderStatus" st ON st.id = o."statusId" ` +
+            `AND st.tenant_id = $1 ` +
+            `WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1`,
+          [tenantId, orderId],
+        );
+        return (rows[0]?.name as string | null) ?? null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  async batchAffectedKeys(tenantId: string, orderIds: string[]) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT i."productId" AS "productId", ` +
+            `i."variantId" AS "variantId", ` +
+            `COALESCE(jsonb_agg(jsonb_build_object(` +
+            `'productId', c."productId", 'variantId', c."variantId") ` +
+            `ORDER BY c.id) FILTER (WHERE c.id IS NOT NULL), ` +
+            `'[]'::jsonb) AS "comboComponents" ` +
+            `FROM "OrderItem" i LEFT JOIN "OrderItemComboComponent" c ` +
+            `ON c."orderItemId" = i.id AND c.tenant_id = $1 ` +
+            `WHERE i.tenant_id = $1 AND i."orderId" = ANY($2::text[]) ` +
+            `GROUP BY i.id, i."productId", i."variantId" ORDER BY i.id ASC`,
+          [tenantId, orderIds],
+        );
+        return rows.map((r) => ({
+          productId: r.productId as string | null,
+          variantId: r.variantId as string | null,
+          comboComponents: r.comboComponents as Array<{
+            productId: string;
+            variantId: string | null;
+          }>,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  async healDeltaRows(tenantId: string, windowStart: Date) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const managed = await tx.query(
+          `SELECT "productId", "variantId", type::text AS type, ` +
+            `direction::text AS direction, quantity ` +
+            `FROM "ManagedStockLedger" WHERE tenant_id = $1 ` +
+            `AND "performedById" = 'reconcile' ` +
+            `AND "performedAt" >= ($2::timestamptz AT TIME ZONE 'UTC') ` +
+            `ORDER BY "performedAt" DESC, id DESC`,
+          [tenantId, windowStart.toISOString()],
+        );
+        const physical = await tx.query(
+          `SELECT "productId", "variantId", "warehouseId", type, ` +
+            `direction::text AS direction, quantity ` +
+            `FROM "PhysicalInventoryLedger" WHERE tenant_id = $1 ` +
+            `AND "performedBy" = 'reconcile' ` +
+            `AND "createdAt" >= ($2::timestamptz AT TIME ZONE 'UTC') ` +
+            `ORDER BY "createdAt" DESC, id DESC`,
+          [tenantId, windowStart.toISOString()],
+        );
+        const mapDelta = (rows: Row[]) =>
+          rows.map((r) => ({
+            productId: r.productId as string | null,
+            variantId: r.variantId as string | null,
+            warehouseId: (r.warehouseId as string | undefined) ?? '',
+            type: r.type as string,
+            direction: r.direction as string,
+            quantity: r.quantity as number,
+          }));
+        return { managed: mapDelta(managed), physical: mapDelta(physical) };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Packet34-A 'stock.gate' (flag OFF): standalone
+   * inventory_enabled gate read (StockRouterService no-tx form
+   * + InventoryEnabledGuard). Caller-tx form stays Prisma (owning
+   * closure). Exact key only; context-less stays Prisma.
+   */
+  async inventoryEnabled(tenantId: string): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT value FROM "SystemSetting" ` +
+            `WHERE tenant_id = $1 AND key = 'inventory_enabled' LIMIT 1`,
+          [tenantId],
+        );
+        return rows[0]?.value === 'true';
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Packet34-A 'stock.costing-restorable' (flag OFF): no-tx
+   * getRestorableQuantity read. Caller-tx form stays Prisma
+   * (owning closure). Quantity arithmetic in SQL, exact ints.
+   */
+  async restorableQuantity(
+    tenantId: string,
+    consumptionId: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT c.quantity - COALESCE((SELECT SUM(r.quantity) ` +
+            `FROM "CostingLotRestoration" r WHERE r.tenant_id = $1 ` +
+            `AND r."consumptionId" = c.id), 0) AS restorable ` +
+            `FROM "CostingLotConsumption" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, consumptionId],
+        );
+        return rows[0] ? Number(rows[0].restorable) : 0;
+      },
+      READ_OPTIONS,
+    );
+  }
 }
+
+// Packet34-A proposed keys (flag OFF until coordinator registers
+// them + env companions; ClosureKey casts go away then).
+// Context-less callers stay Prisma (packet32-E pattern).
+function selectStockPacket34(
+  key: string,
+  flags: ClosureFlagsService | undefined,
+  repository: StockDrizzleRepository | undefined,
+): { repository: StockDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) return null;
+  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      `Closure "${key}" is enabled but DatabaseService is not wired ` +
+        'into StockModule; refusing to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId };
+}
+
+export const selectStockReconcileScan = (
+  flags: ClosureFlagsService | undefined,
+  repository: StockDrizzleRepository | undefined,
+) => selectStockPacket34('stock.reconcile-scan', flags, repository);
+
+export const selectStockGate = (
+  flags: ClosureFlagsService | undefined,
+  repository: StockDrizzleRepository | undefined,
+) => selectStockPacket34('stock.gate', flags, repository);
+
+export const selectStockCostingRestorable = (
+  flags: ClosureFlagsService | undefined,
+  repository: StockDrizzleRepository | undefined,
+) => selectStockPacket34('stock.costing-restorable', flags, repository);

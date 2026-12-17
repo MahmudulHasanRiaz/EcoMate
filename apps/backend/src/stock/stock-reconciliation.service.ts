@@ -13,13 +13,11 @@ import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   StockDrizzleRepository,
   selectStockReads,
+  selectStockReconcileScan,
 } from './stock-drizzle.repository';
 import {
   CancelReturnStockDrizzleRepository,
@@ -157,6 +155,11 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     return selectStockReads(this.flags, this.drizzleReads);
   }
 
+  /** Packet34-A 'stock.reconcile-scan' (flag OFF). */
+  private drizzleScan() {
+    return selectStockReconcileScan(this.flags, this.drizzleReads);
+  }
+
   /**
    * Boot-time auto-heal was REMOVED on 2026-10-30 (owner-commissioned
    * reconciliation directive): the heal logic is sound, but an AUTOMATIC,
@@ -176,7 +179,7 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         'STOCK_RECONCILE_ON_BOOT is set but auto-heal was removed (2026-10-30); ' +
           'the flag has no effect. Reconciliation is explicit-only: run ' +
           'reconcile-stock.ts --dry-run or use the admin Inventory → Reconciliation ' +
-          'page. Remove the flag from this stack\'s environment.',
+          "page. Remove the flag from this stack's environment.",
       );
     }
   }
@@ -246,9 +249,10 @@ export class StockReconciliationService implements OnApplicationBootstrap {
 
     // Affected inventory units: one batched query across every healed order
     // (standalone items + combo components) — replaces the old per-order N+1.
-    const affectedKeys = healedOrderIds.size > 0
-      ? await this.batchAffectedKeys([...healedOrderIds])
-      : [];
+    const affectedKeys =
+      healedOrderIds.size > 0
+        ? await this.batchAffectedKeys([...healedOrderIds])
+        : [];
 
     const [delta, verification] = await Promise.all([
       this.captureHealDelta(healedOrderIds.size, healWindow.start),
@@ -261,9 +265,12 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       remainingMismatches: verification.fail,
       unresolved: [
         ...verification.negativeAvailable,
-        ...verification.products.filter((u) => !u.pass).map((u) =>
-          `${u.key}: ${u.notes.join('; ') || `on-hand ${u.onHandActual} ≠ snap ${u.onHandExpected}`}`,
-        ),
+        ...verification.products
+          .filter((u) => !u.pass)
+          .map(
+            (u) =>
+              `${u.key}: ${u.notes.join('; ') || `on-hand ${u.onHandActual} ≠ snap ${u.onHandExpected}`}`,
+          ),
       ],
     };
 
@@ -283,7 +290,10 @@ export class StockReconciliationService implements OnApplicationBootstrap {
    * Heal a single order based on its current status.
    * Returns 'deducted' | 'restored' | 'released' | 'noop'.
    */
-  async healOrder(orderId: string, statusName?: string): Promise<'deducted' | 'restored' | 'released' | 'noop'> {
+  async healOrder(
+    orderId: string,
+    statusName?: string,
+  ): Promise<'deducted' | 'restored' | 'released' | 'noop'> {
     const status = statusName ?? (await this.getOrderStatusName(orderId));
     if (!status) return 'noop';
 
@@ -336,14 +346,13 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         // Packet28-A 'orders.cancel-return-stock' whole tx
         // (flag OFF): order lock + pending probe +
         // restoreForOrder leaf, one pool.
-        const moved =
-          await dwCancelReturn.repository.healCancelledReturned(
-            dwCancelReturn.tenantId,
-            {
-              orderId,
-              referencePrefix: status === 'Returned' ? 'return' : 'cancel',
-            },
-          );
+        const moved = await dwCancelReturn.repository.healCancelledReturned(
+          dwCancelReturn.tenantId,
+          {
+            orderId,
+            referencePrefix: status === 'Returned' ? 'return' : 'cancel',
+          },
+        );
         // Post-commit (Prisma invalidated inside the tx).
         await this.cache?.invalidateByPrefix('product:');
         return moved ? 'restored' : 'noop';
@@ -477,7 +486,8 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     for (const item of items) {
       // Manual lines (Workstream C) are explicitly SKIPPED by the finder:
       // product-less lines can never be a missed reserve/deduct case.
-      if ((item as any).isManual || (!item.productId && !item.comboId)) continue;
+      if ((item as any).isManual || (!item.productId && !item.comboId))
+        continue;
 
       if (item.comboId) {
         for (const snap of item.comboComponents) {
@@ -488,7 +498,14 @@ export class StockReconciliationService implements OnApplicationBootstrap {
             snap.product?.syncManagedStock ?? undefined,
           );
           if (decision.ms !== 'deduct' || snap.managedStockDeducted) continue;
-          if (!(await this.hasEnoughManaged(snap.productId, snap.variantId ?? undefined, snap.totalQuantity, tx))) {
+          if (
+            !(await this.hasEnoughManaged(
+              snap.productId,
+              snap.variantId ?? undefined,
+              snap.totalQuantity,
+              tx,
+            ))
+          ) {
             componentIds.push(snap.id);
           }
         }
@@ -502,7 +519,14 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         item.product?.syncManagedStock ?? undefined,
       );
       if (decision.ms !== 'deduct' || item.managedStockDeducted) continue;
-      if (!(await this.hasEnoughManaged(item.productId!, item.variantId ?? undefined, item.quantity, tx))) {
+      if (
+        !(await this.hasEnoughManaged(
+          item.productId!,
+          item.variantId ?? undefined,
+          item.quantity,
+          tx,
+        ))
+      ) {
         itemIds.push(item.id);
       }
     }
@@ -535,7 +559,11 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         where: { id: v.productId },
         select: { manageStock: true, type: true, managedStockQuantity: true },
       });
-      if (p?.manageStock && p.type === 'simple' && (p.managedStockQuantity ?? 0) < quantity) {
+      if (
+        p?.manageStock &&
+        p.type === 'simple' &&
+        (p.managedStockQuantity ?? 0) < quantity
+      ) {
         return false;
       }
       return true;
@@ -583,7 +611,13 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     for (const id of orphans.itemIds) {
       const item = await tx.orderItem.findFirst({
         where: { id },
-        select: { id: true, productId: true, variantId: true, quantity: true, managedStockReserved: true },
+        select: {
+          id: true,
+          productId: true,
+          variantId: true,
+          quantity: true,
+          managedStockReserved: true,
+        },
       });
       if (!item?.productId) continue;
       await releaseManaged({
@@ -592,14 +626,23 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         quantity: item.quantity,
         reserved: item.managedStockReserved,
         update: () =>
-          tx.orderItem.update({ where: { id: item.id }, data: { managedStockReserved: false } }),
+          tx.orderItem.update({
+            where: { id: item.id },
+            data: { managedStockReserved: false },
+          }),
       });
     }
 
     for (const id of orphans.componentIds) {
       const comp = await tx.orderItemComboComponent.findFirst({
         where: { id },
-        select: { id: true, productId: true, variantId: true, totalQuantity: true, managedStockReserved: true },
+        select: {
+          id: true,
+          productId: true,
+          variantId: true,
+          totalQuantity: true,
+          managedStockReserved: true,
+        },
       });
       if (!comp?.productId) continue;
       await releaseManaged({
@@ -640,45 +683,57 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     // 'Damaged' deliberately absent (owner Q7, 2026-10-23): heal never
     // touches damaged orders, so they are not drift candidates here.
     const statuses = ['Delivered', 'Partial', 'Cancelled', 'Returned'];
-    const [orders, activePhysical, activeCombo] = await Promise.all([
-      this.prisma.order.findMany({
-        where: {
-          trashedAt: null,
-          status: { name: { in: statuses } },
-        },
-        select: {
-          id: true,
-          displayId: true,
-          status: { select: { name: true } },
-          items: {
+    // Packet34-A 'stock.reconcile-scan' (flag OFF = Prisma below).
+    const scan = this.drizzleScan();
+    const scanned = scan
+      ? await scan.repository.reconcileScan(scan.tenantId)
+      : null;
+    const [orders, activePhysical, activeCombo] = scanned
+      ? [scanned.orders, scanned.activePhysical, scanned.activeCombo]
+      : await Promise.all([
+          this.prisma.order.findMany({
+            where: {
+              trashedAt: null,
+              status: { name: { in: statuses } },
+            },
             select: {
-              managedStockReserved: true,
-              managedStockDeducted: true,
-              comboComponents: {
+              id: true,
+              displayId: true,
+              status: { select: { name: true } },
+              items: {
                 select: {
                   managedStockReserved: true,
                   managedStockDeducted: true,
+                  comboComponents: {
+                    select: {
+                      managedStockReserved: true,
+                      managedStockDeducted: true,
+                    },
+                  },
                 },
               },
             },
-          },
-        },
-      }),
-      this.prisma.physicalReservation.findMany({
-        where: { status: 'ACTIVE' },
-        select: { orderId: true },
-      }),
-      this.prisma.comboComponentPhysicalReservation.findMany({
-        where: { status: 'ACTIVE' },
-        select: { orderId: true },
-      }),
-    ]);
+          }),
+          this.prisma.physicalReservation.findMany({
+            where: { status: 'ACTIVE' },
+            select: { orderId: true },
+          }),
+          this.prisma.comboComponentPhysicalReservation.findMany({
+            where: { status: 'ACTIVE' },
+            select: { orderId: true },
+          }),
+        ]);
 
     const physicalDirty = new Set<string>();
     for (const r of activePhysical) physicalDirty.add(r.orderId);
     for (const r of activeCombo) physicalDirty.add(r.orderId);
 
-    const drifted: { id: string; displayId: string; statusName: string; reasons: string[] }[] = [];
+    const drifted: {
+      id: string;
+      displayId: string;
+      statusName: string;
+      reasons: string[];
+    }[] = [];
     for (const o of orders) {
       const statusName = o.status?.name || '';
       const units: { reserved: boolean; deducted: boolean }[] = [];
@@ -724,6 +779,8 @@ export class StockReconciliationService implements OnApplicationBootstrap {
   }
 
   private async getOrderStatusName(orderId: string): Promise<string | null> {
+    const scan = this.drizzleScan();
+    if (scan) return scan.repository.orderStatusName(scan.tenantId, orderId);
     const o = await this.prisma.order.findFirst({
       where: { id: orderId },
       select: { status: { select: { name: true } } },
@@ -737,16 +794,19 @@ export class StockReconciliationService implements OnApplicationBootstrap {
    * verification to exactly the products whose stock the heal may have changed.
    */
   private async batchAffectedKeys(orderIds: string[]): Promise<string[]> {
-    const items = await this.prisma.orderItem.findMany({
-      where: { orderId: { in: orderIds } },
-      select: {
-        productId: true,
-        variantId: true,
-        comboComponents: {
-          select: { productId: true, variantId: true },
-        },
-      },
-    });
+    const scan = this.drizzleScan();
+    const items = scan
+      ? await scan.repository.batchAffectedKeys(scan.tenantId, orderIds)
+      : await this.prisma.orderItem.findMany({
+          where: { orderId: { in: orderIds } },
+          select: {
+            productId: true,
+            variantId: true,
+            comboComponents: {
+              select: { productId: true, variantId: true },
+            },
+          },
+        });
 
     const keys = new Set<string>();
     for (const i of items) {
@@ -763,18 +823,32 @@ export class StockReconciliationService implements OnApplicationBootstrap {
    * fetched for all products in one descending query; first row per unit wins
    * because performedAt is ordered globally descending.
    */
-  private async lastManagedLedgerMap(productIds: string[]): Promise<
+  private async lastManagedLedgerMap(
+    productIds: string[],
+  ): Promise<
     Map<string, { stockAfter: number | null; reservedAfter: number | null }>
   > {
     const rows = await this.prisma.managedStockLedger.findMany({
       where: { productId: { in: productIds } },
       orderBy: [{ performedAt: 'desc' }, { id: 'desc' }],
-      select: { productId: true, variantId: true, stockAfter: true, reservedAfter: true },
+      select: {
+        productId: true,
+        variantId: true,
+        stockAfter: true,
+        reservedAfter: true,
+      },
     });
-    const map = new Map<string, { stockAfter: number | null; reservedAfter: number | null }>();
+    const map = new Map<
+      string,
+      { stockAfter: number | null; reservedAfter: number | null }
+    >();
     for (const r of rows) {
       const key = `p:${r.productId}|${r.variantId ?? ''}`;
-      if (!map.has(key)) map.set(key, { stockAfter: r.stockAfter, reservedAfter: r.reservedAfter });
+      if (!map.has(key))
+        map.set(key, {
+          stockAfter: r.stockAfter,
+          reservedAfter: r.reservedAfter,
+        });
     }
     return map;
   }
@@ -783,7 +857,9 @@ export class StockReconciliationService implements OnApplicationBootstrap {
    * Last physical ledger snapshot per (product, variant, warehouse) unit,
    * fetched for all products in one descending query; first row per unit wins.
    */
-  private async lastPhysicalLedgerMap(productIds: string[]): Promise<
+  private async lastPhysicalLedgerMap(
+    productIds: string[],
+  ): Promise<
     Map<string, { stockAfter: number | null; reservedAfter: number | null }>
   > {
     const rows = await this.prisma.physicalInventoryLedger.findMany({
@@ -797,10 +873,17 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         reservedAfter: true,
       },
     });
-    const map = new Map<string, { stockAfter: number | null; reservedAfter: number | null }>();
+    const map = new Map<
+      string,
+      { stockAfter: number | null; reservedAfter: number | null }
+    >();
     for (const r of rows) {
       const key = `${r.productId}|${r.variantId ?? ''}|${r.warehouseId}`;
-      if (!map.has(key)) map.set(key, { stockAfter: r.stockAfter, reservedAfter: r.reservedAfter });
+      if (!map.has(key))
+        map.set(key, {
+          stockAfter: r.stockAfter,
+          reservedAfter: r.reservedAfter,
+        });
     }
     return map;
   }
@@ -814,10 +897,17 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       reservedAfter: number | null;
     }>,
   ): Map<string, { stockAfter: number | null; reservedAfter: number | null }> {
-    const map = new Map<string, { stockAfter: number | null; reservedAfter: number | null }>();
+    const map = new Map<
+      string,
+      { stockAfter: number | null; reservedAfter: number | null }
+    >();
     for (const r of rows) {
       const key = `p:${r.productId}|${r.variantId ?? ''}`;
-      if (!map.has(key)) map.set(key, { stockAfter: r.stockAfter, reservedAfter: r.reservedAfter });
+      if (!map.has(key))
+        map.set(key, {
+          stockAfter: r.stockAfter,
+          reservedAfter: r.reservedAfter,
+        });
     }
     return map;
   }
@@ -832,10 +922,17 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       reservedAfter: number | null;
     }>,
   ): Map<string, { stockAfter: number | null; reservedAfter: number | null }> {
-    const map = new Map<string, { stockAfter: number | null; reservedAfter: number | null }>();
+    const map = new Map<
+      string,
+      { stockAfter: number | null; reservedAfter: number | null }
+    >();
     for (const r of rows) {
       const key = `${r.productId}|${r.variantId ?? ''}|${r.warehouseId}`;
-      if (!map.has(key)) map.set(key, { stockAfter: r.stockAfter, reservedAfter: r.reservedAfter });
+      if (!map.has(key))
+        map.set(key, {
+          stockAfter: r.stockAfter,
+          reservedAfter: r.reservedAfter,
+        });
     }
     return map;
   }
@@ -887,11 +984,20 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       : await Promise.all([
           this.prisma.product.findMany({
             where: { id: { in: productIds } },
-            select: { id: true, managedStockQuantity: true, reservedStock: true },
+            select: {
+              id: true,
+              managedStockQuantity: true,
+              reservedStock: true,
+            },
           }),
           this.prisma.productVariant.findMany({
             where: { productId: { in: productIds } },
-            select: { id: true, productId: true, managedStockQuantity: true, reservedStock: true },
+            select: {
+              id: true,
+              productId: true,
+              managedStockQuantity: true,
+              reservedStock: true,
+            },
           }),
           this.prisma.physicalInventory.findMany({
             where: { productId: { in: productIds } },
@@ -924,12 +1030,17 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       ? this.physicalLedgerMapFromRows(verifyData.physicalLedgerRows)
       : await this.lastPhysicalLedgerMap(productIds);
 
-    const evaluate = (unit: ProductVerification, note: string, isNegative: boolean) => {
+    const evaluate = (
+      unit: ProductVerification,
+      note: string,
+      isNegative: boolean,
+    ) => {
       result.checked++;
       unit.notes.push(note);
-      const ok = !isNegative
-        && unit.onHandExpected === unit.onHandActual
-        && unit.reservedExpected === unit.reservedActual;
+      const ok =
+        !isNegative &&
+        unit.onHandExpected === unit.onHandActual &&
+        unit.reservedExpected === unit.reservedActual;
       unit.pass = ok;
       if (ok) result.pass++;
       else {
@@ -968,9 +1079,12 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       // Only managed-scoped units (no physical rows) OR units with a managed
       // snapshot/state actually get a managed row.
       if (scope === 'MANAGED' || hasManagedData) {
-        const onHandExpected = mSnap?.stockAfter != null ? Number(mSnap.stockAfter) : onHandActual;
+        const onHandExpected =
+          mSnap?.stockAfter != null ? Number(mSnap.stockAfter) : onHandActual;
         const reservedExpected =
-          mSnap?.reservedAfter != null ? Number(mSnap.reservedAfter) : reservedActual;
+          mSnap?.reservedAfter != null
+            ? Number(mSnap.reservedAfter)
+            : reservedActual;
 
         const unit: ProductVerification = {
           key,
@@ -1008,18 +1122,28 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       }
 
       for (const [warehouseId, whRows] of physByWarehouse) {
-        const pSnap = lastPhysical.get(`${productId}|${vid ?? ''}|${warehouseId}`);
+        const pSnap = lastPhysical.get(
+          `${productId}|${vid ?? ''}|${warehouseId}`,
+        );
         const sumQty = whRows.reduce((a, r) => a + Number(r.quantity), 0);
-        const sumRes = whRows.reduce((a, r) => a + Number(r.reservedQuantity ?? 0), 0);
+        const sumRes = whRows.reduce(
+          (a, r) => a + Number(r.reservedQuantity ?? 0),
+          0,
+        );
 
         const whUnit: ProductVerification = {
           key: `${key}|wh:${warehouseId}`,
           scope,
           onHandExpected: pSnap?.stockAfter ?? sumQty,
           onHandActual: sumQty,
-          reservedExpected: pSnap?.reservedAfter != null ? Number(pSnap.reservedAfter) : sumRes,
+          reservedExpected:
+            pSnap?.reservedAfter != null ? Number(pSnap.reservedAfter) : sumRes,
           reservedActual: sumRes,
-          availableExpected: (pSnap?.stockAfter ?? sumQty) - (pSnap?.reservedAfter != null ? Number(pSnap.reservedAfter) : sumRes),
+          availableExpected:
+            (pSnap?.stockAfter ?? sumQty) -
+            (pSnap?.reservedAfter != null
+              ? Number(pSnap.reservedAfter)
+              : sumRes),
           availableActual: sumQty - sumRes,
           pass: false,
           notes: [],
@@ -1071,7 +1195,10 @@ export class StockReconciliationService implements OnApplicationBootstrap {
    * `changed` must be >0 for the window to be meaningful (a heal that wrote no
    * ledger rows reports an empty, honest delta).
    */
-  private async captureHealDelta(changed: number, windowStart: Date): Promise<HealDelta> {
+  private async captureHealDelta(
+    changed: number,
+    windowStart: Date,
+  ): Promise<HealDelta> {
     if (changed === 0) {
       return {
         reservationsReleased: 0,
@@ -1082,37 +1209,43 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       };
     }
 
-    const [managed, physical] = await Promise.all([
-      this.prisma.managedStockLedger.findMany({
-        where: {
-          performedById: 'reconcile',
-          performedAt: { gte: windowStart },
-        },
-        orderBy: { performedAt: 'desc' },
-        select: {
-          productId: true,
-          variantId: true,
-          type: true,
-          direction: true,
-          quantity: true,
-        },
-      }),
-      this.prisma.physicalInventoryLedger.findMany({
-        where: {
-          performedBy: 'reconcile',
-          createdAt: { gte: windowStart },
-        },
-        orderBy: { createdAt: 'desc' },
-        select: {
-          productId: true,
-          variantId: true,
-          warehouseId: true,
-          type: true,
-          direction: true,
-          quantity: true,
-        },
-      }),
-    ]);
+    const scan = this.drizzleScan();
+    const deltaRows = scan
+      ? await scan.repository.healDeltaRows(scan.tenantId, windowStart)
+      : null;
+    const [managed, physical] = deltaRows
+      ? [deltaRows.managed, deltaRows.physical]
+      : await Promise.all([
+          this.prisma.managedStockLedger.findMany({
+            where: {
+              performedById: 'reconcile',
+              performedAt: { gte: windowStart },
+            },
+            orderBy: { performedAt: 'desc' },
+            select: {
+              productId: true,
+              variantId: true,
+              type: true,
+              direction: true,
+              quantity: true,
+            },
+          }),
+          this.prisma.physicalInventoryLedger.findMany({
+            where: {
+              performedBy: 'reconcile',
+              createdAt: { gte: windowStart },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              productId: true,
+              variantId: true,
+              warehouseId: true,
+              type: true,
+              direction: true,
+              quantity: true,
+            },
+          }),
+        ]);
 
     const perProduct = new Map<string, HealPerProduct>();
     let reservationsReleased = 0;
@@ -1121,7 +1254,12 @@ export class StockReconciliationService implements OnApplicationBootstrap {
 
     type DeltaField = 'released' | 'deducted' | 'restored';
     const bump = (key: string, field: DeltaField, qty: number) => {
-      const cur = perProduct.get(key) ?? { key, released: 0, deducted: 0, restored: 0 };
+      const cur = perProduct.get(key) ?? {
+        key,
+        released: 0,
+        deducted: 0,
+        restored: 0,
+      };
       cur[field] += qty;
       perProduct.set(key, cur);
     };

@@ -9,6 +9,7 @@ import {
 } from '../database/flags';
 import {
   StockDrizzleRepository,
+  selectStockCostingRestorable,
   selectStockReads,
 } from './stock-drizzle.repository';
 import {
@@ -414,6 +415,13 @@ export class CostingLotService {
     consumptionId: string,
     tx?: Prisma.TransactionClient,
   ): Promise<number> {
+    // Packet34-A 'stock.costing-restorable' no-tx form (flag OFF;
+    // caller-tx stays Prisma).
+    if (!tx) {
+      const read = selectStockCostingRestorable(this.flags, this.drizzleReads);
+      if (read)
+        return read.repository.restorableQuantity(read.tenantId, consumptionId);
+    }
     const client = tx ?? this.prisma;
     const consumption = await client.costingLotConsumption.findFirst({
       where: { id: consumptionId },

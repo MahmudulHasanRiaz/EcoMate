@@ -18,3 +18,7 @@ jobs:
           node-version: 24
       - name: Drift gate (pins, SQL-first bans, registry/env completeness)
         run: node scripts/drizzle-drift-check.mjs
+      - name: Drift Gate A/B prep (index-drift strict + planted tests; dispatch only)
+        run: |
+          node --test scripts/drizzle-drift-gate-ab.test.mjs
+          node scripts/drizzle-drift-gate-ab.mjs index-drift --strict

@@ -37,6 +37,19 @@ import {
   upsertLoginLockout,
   type ServiceTablesPrisma,
 } from '../src/database/service-tables.js';
+import {
+  findMember,
+  findMemberId,
+  findOrganizationById,
+  findOrganizationSlugById,
+  findOwnerMember,
+  findUserByEmail,
+  findUserByEmailInsensitive,
+  findUserById,
+  findUserIdByEmailInsensitive,
+  findUserIdByPhone,
+  type DirectReadsPrisma,
+} from '../src/database/direct-reads.js';
 
 const ENABLED = process.env.AUTH_DRIZZLE_GOLDEN === '1';
 let checks = 0;
@@ -64,7 +77,7 @@ test(
     const envOn = {
       AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
       AUTH_DRIZZLE_CLOSURES:
-        'auth.adapter,auth.social-handoff,auth.impersonation-handoff,auth.login-lockout',
+        'auth.adapter,auth.social-handoff,auth.impersonation-handoff,auth.login-lockout,auth.direct-reads',
     };
     let authDb: AuthDrizzleDb | null = null;
     try {
@@ -363,6 +376,82 @@ test(
       );
       eq(await deleteLoginLockout(deps, 'lock@example.test'), 1, 'lockout clear');
       eq(await findLoginLockout(deps, 'lock@example.test'), null, 'lockout gone');
+
+      // --- Direct reads closure (packet 34 E, Drizzle path) ----------
+      const readDeps = {
+        prisma: null as unknown as DirectReadsPrisma,
+        authDb,
+        env: envOn,
+      };
+      const uid = signUp.response.user.id;
+      await authDb.rawQuery(
+        'UPDATE "user" SET "phoneNumber" = $1 WHERE id = $2',
+        ['+8801700000000', uid],
+      );
+      const byId = await findUserById(readDeps, uid);
+      eq(byId?.email, email, 'direct-read user by id');
+      eq(byId?.name, 'সোনালি পরীক্ষা', 'direct-read Bangla name');
+      check(byId?.createdAt instanceof Date, 'direct-read createdAt Date');
+      eq((await findUserByEmail(readDeps, email))?.id, uid, 'direct-read user by email');
+      eq(
+        (await findUserByEmailInsensitive(readDeps, 'GOLDEN@EXAMPLE.TEST'))?.id,
+        uid,
+        'direct-read insensitive email',
+      );
+      eq(
+        await findUserByEmailInsensitive(readDeps, 'golden%@example.test'),
+        null,
+        'direct-read insensitive % is literal, not pattern',
+      );
+      eq(
+        await findUserIdByEmailInsensitive(readDeps, 'golden_example.test'),
+        null,
+        'direct-read insensitive _ is literal, not pattern',
+      );
+      eq(
+        (await findUserIdByEmailInsensitive(readDeps, 'Golden@Example.Test'))?.id,
+        uid,
+        'direct-read user id by insensitive email',
+      );
+      eq(
+        (await findUserIdByPhone(readDeps, '+8801700000000'))?.id,
+        uid,
+        'direct-read user id by phone',
+      );
+      eq(await findUserIdByPhone(readDeps, '+8801799999999'), null, 'direct-read phone miss null');
+      eq((await findOrganizationById(readDeps, org!.id))?.slug, 'golden-org', 'direct-read org by id');
+      eq(
+        (await findOrganizationSlugById(readDeps, org!.id))?.slug,
+        'golden-org',
+        'direct-read org slug',
+      );
+      eq(await findOrganizationById(readDeps, 'no-such-org'), null, 'direct-read org miss null');
+      const ownerMember = await findOwnerMember(readDeps, org!.id);
+      eq(ownerMember?.userId, uid, 'direct-read earliest owner');
+      eq(ownerMember?.role, 'owner', 'direct-read owner role');
+      eq(
+        (await findMember(readDeps, {
+          organizationId: org!.id,
+          userId: uid,
+          role: 'owner',
+        }))?.id,
+        ownerMember?.id,
+        'direct-read member triple',
+      );
+      eq(
+        await findMember(readDeps, {
+          organizationId: org!.id,
+          userId: uid,
+          role: 'admin',
+        }),
+        null,
+        'direct-read member role miss null',
+      );
+      eq(
+        (await findMemberId(readDeps, { userId: uid, organizationId: org!.id }))?.id,
+        ownerMember?.id,
+        'direct-read member id',
+      );
 
       // --- Cascade + pool stats ---------------------------------------
       await authDb.rawQuery('DELETE FROM "user" WHERE email = $1', [email]);

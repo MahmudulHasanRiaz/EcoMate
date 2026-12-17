@@ -1620,6 +1620,69 @@ export const CLOSURE_REGISTRY = {
       'observability ops-alerts SMTP secret closure (packet33, allowlisted smtp_* keys only, never logged, SMTP send outside tx) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the observability.secret Prisma path at L3.',
   },
+  'pos.transfer-request': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'pos.transfer-request pos transfer-request whole-tx REQUESTED header+items, no stock/money movement (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the pos.transfer-request Prisma path at L3.',
+  },
+  'accounting.gate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'accounting.gate accounting enabled gate exact-key read (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the accounting.gate Prisma path at L3.',
+  },
+  'accounting.backfill-scan': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'accounting.backfill-scan accounting backfill candidate scans exact bignumber (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the accounting.backfill-scan Prisma path at L3.',
+  },
+  'stock.reconcile-scan': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'stock.reconcile-scan stock reconcile drift scan reads, heal writes owning closures (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.reconcile-scan Prisma path at L3.',
+  },
+  'stock.gate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'stock.gate stock inventory_enabled standalone gate read (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.gate Prisma path at L3.',
+  },
+  'stock.costing-restorable': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'stock.costing-restorable stock costing restorable quantity standalone read (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stock.costing-restorable Prisma path at L3.',
+  },
+  'payments.settlement-account': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'payments.settlement-account payments gateway settlement account ensure, credentials never selected (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the payments.settlement-account Prisma path at L3.',
+  },
+  'inbox.webhook-ingest': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'inbox.webhook-ingest inbox webhook ingest/status/watermark/edit/auto-reply whole ops, D1-D8 legs untouched (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.webhook-ingest Prisma path at L3.',
+  },
+  'inbox.reaction-record': {
+    owner: 'drizzle-migration',
+    packetId: 'packet34',
+    description:
+      'inbox.reaction-record inbox reaction atomic upsert/delete (packet34, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.reaction-record Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

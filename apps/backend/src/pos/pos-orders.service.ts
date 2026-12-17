@@ -39,7 +39,11 @@ import { CentralAuthClient } from '../auth/central-auth.client';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { PosDrizzleRepository, selectPosReads } from './pos-drizzle.repository';
+import {
+  PosDrizzleRepository,
+  selectPosReads,
+  selectPosTransferRequest,
+} from './pos-drizzle.repository';
 import {
   PosSaleDrizzleRepository,
   selectPosSaleCreate,
@@ -2213,6 +2217,17 @@ export class PosOrdersService {
     cashierId: string,
     showroomId: string,
   ) {
+    // Packet34-A 'pos.transfer-request' whole-op closure (flag
+    // OFF = Prisma below, untouched; context-less stays Prisma).
+    const transfer = selectPosTransferRequest(this.flags, this.drizzleReads);
+    if (transfer) {
+      return transfer.repository.initiateTransfer(
+        transfer.tenantId,
+        dto,
+        cashierId,
+        showroomId,
+      );
+    }
     if (!dto.items?.length) {
       throw new BadRequestException(
         'Transfer request requires at least one item',

@@ -866,6 +866,10 @@ export class AddOnsService {
             notes: `Add-on ${addOn.name} attached mid-period`,
           },
           actorId,
+          undefined,
+          // Packet34-D: standalone invoice dual-path identity;
+          // actorless keeps Prisma (never SYSTEM on operator money).
+          { actor },
         );
       }
     } else if (price <= 0) {

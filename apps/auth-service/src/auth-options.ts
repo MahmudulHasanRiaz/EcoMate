@@ -36,6 +36,7 @@ import { createSocialHandoffPlugin } from './social-handoff.js';
 import { getFakeIdpEmail } from './test-fake-idp.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import type { ServiceTableDeps } from './database/service-tables.js';
+import { directReadDeps, findUserByEmail } from './database/direct-reads.js';
 
 // ---------------------------------------------------------------------------
 // Organization roles (D11=A dynamic access control; D4=A staff only members)
@@ -882,7 +883,10 @@ export function buildAuthOptions(deps: {
           // nonexistent account. `prisma` is null only in the
           // schema-generation context, where no request ever runs.
           if (prisma) {
-            const user = await prisma.user.findUnique({ where: { email } });
+            const user = await findUserByEmail(
+              directReadDeps(prisma, serviceTables),
+              email,
+            );
             if (!user) {
               throw APIError.from('BAD_REQUEST', {
                 code: 'USER_NOT_FOUND',

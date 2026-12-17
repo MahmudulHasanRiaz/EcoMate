@@ -70,6 +70,27 @@ describe('AuditService (Packet33-C dual-path guard)', () => {
     });
   });
 
+  it('Packet34-D: ip/userAgent records stay Prisma until the coordinator ip/UA registration lands', async () => {
+    const { service, create, withPlatform } = make(true);
+    await service.record({
+      actorId: OP,
+      action: 'auth.login',
+      entity: 'PlatformUser',
+      entityId: OP,
+      ip: '203.0.113.7',
+      userAgent: 'test-agent',
+    });
+    expect(withPlatform).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          ip: '203.0.113.7',
+          userAgent: 'test-agent',
+        }),
+      }),
+    );
+  });
+
   it('never throws and never logs bound values on failure', async () => {
     const { service, withPlatform } = make(true);
     const secret = 'SENTINEL-SECRET-VALUE';

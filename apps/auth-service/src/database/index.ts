@@ -15,3 +15,4 @@ export {
 } from './auth-db.js';
 export { selectAuthDatabaseAdapter } from './adapter-seam.js';
 export * from './service-tables.js';
+export * from './direct-reads.js';

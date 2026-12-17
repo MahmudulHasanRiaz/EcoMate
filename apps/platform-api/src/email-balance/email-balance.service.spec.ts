@@ -924,6 +924,9 @@ describe("EmailBalanceService — top-up", () => {
         ],
       }),
       "op-1",
+      undefined,
+      // Packet34-D standalone invoice identity (actorless here).
+      { actor: undefined },
     );
     expect(ctx.db.topUps).toHaveLength(1);
     expect(ctx.db.topUps[0]).toMatchObject({

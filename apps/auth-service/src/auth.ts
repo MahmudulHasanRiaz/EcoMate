@@ -75,11 +75,6 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     internalSecret: config.internalServiceSecret,
     allowedHosts: config.allowedHosts,
   });
-  // Phone-OTP SMS sender (SMS gateway phase): same registry + prisma
-  // the options builder already receives; the sender gates on tenant
-  // (Origin) + user + membership before spending an SMS (see
-  // src/sms-sender.ts header).
-  const smsSender = createSmsSender({ config, prisma, registry });
   // Platform OAuth provider settings (console OAuth settings UI):
   // resolve the stored settings over the env fallback (config.social)
   // WITH bounded retry/backoff — compose starts auth-service and
@@ -140,6 +135,9 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     authDb,
     env: drizzleEnv,
   };
+  // Phone-OTP SMS sender: created after the flag snapshot so its
+  // user/member gate reads ride closure auth.direct-reads (packet 34 E).
+  const smsSender = createSmsSender({ config, prisma, registry, serviceTables });
   logger.info('auth.database.adapter', {
     adapter: drizzleAdapterOn ? 'drizzle' : 'prisma',
     closures: drizzleFlags.closures,

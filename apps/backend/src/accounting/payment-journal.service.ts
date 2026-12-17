@@ -52,6 +52,8 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   AccountingDrizzleRepository,
+  selectAccountingBackfillScan,
+  selectAccountingGate,
   selectAccountingJournalPosting,
 } from './accounting-drizzle.repository';
 import {
@@ -172,11 +174,15 @@ export class PaymentJournalService {
 
   /**
    * Same gate the settlement uses: `SystemSetting.accounting_enabled`.
-   * Standalone gate read stays Prisma pinned; the Drizzle posters
-   * read the setting inside their own tx.
+   * Packet34-A: standalone gate dual-paths on 'accounting.gate';
+   * the Drizzle posters read the setting inside their own tx.
    */
   async isEnabled(): Promise<boolean> {
     try {
+      // Packet34-A 'accounting.gate' (flag OFF; context-less
+      // stays Prisma, failure still reads disabled).
+      const gate = selectAccountingGate(this.flags, this.drizzleJournalRepo);
+      if (gate) return gate.repository.accountingEnabled(gate.tenantId);
       const row = await this.prisma.systemSetting.findFirst({
         where: { key: SETTING_ACCOUNTING_ENABLED },
       });
@@ -531,8 +537,9 @@ export class PaymentJournalService {
    * then again with a bounded `limit`. COD receipts are scanned and reported,
    * never posted (the settlement owns that leg).
    *
-   * The scan reads below stay Prisma pinned (packet22-B refused
-   * leg); each poster dual-paths on 'accounting.journal-posting'.
+   * Packet34-A: scan reads dual-path on
+   * 'accounting.backfill-scan'; each poster dual-paths on
+   * 'accounting.journal-posting'.
    *
    * Scope: payroll payments, supplier payments and RECEIPT rows (positive
    * amounts). Negative rows are refunds, whose mirror needs the original
@@ -548,33 +555,49 @@ export class PaymentJournalService {
       BACKFILL_MAX_PER_KIND,
     );
 
-    const payroll = await this.prisma.payrollPayment.findMany({
-      where: {
-        journalEntryId: null,
-        voidedAt: null,
-        accountId: { not: null },
-      },
-      select: { id: true, amount: true },
-      orderBy: { paidAt: 'desc' },
-      take: perKind,
-    });
-    const supplier = await this.prisma.supplierPayment.findMany({
-      where: { journalEntryId: null, accountId: { not: null } },
-      select: { id: true, amount: true },
-      orderBy: { paidAt: 'desc' },
-      take: perKind,
-    });
-    const receipts = await this.prisma.payment.findMany({
-      where: {
-        journalEntryId: null,
-        status: PaymentStatus.PAID,
-        accountId: { not: null },
-        amount: { gt: 0 },
-      },
-      select: { id: true, amount: true },
-      orderBy: { recordedAt: 'desc' },
-      take: perKind,
-    });
+    // Packet34-A 'accounting.backfill-scan' (flag OFF): one
+    // read-only snapshot, exact bignumber amounts; Prisma
+    // sequence below untouched when off/context-less.
+    const scan = selectAccountingBackfillScan(
+      this.flags,
+      this.drizzleJournalRepo,
+    );
+    const scanned = scan
+      ? await scan.repository.backfillScan(scan.tenantId, perKind)
+      : null;
+    const payroll = scanned
+      ? scanned.payroll
+      : await this.prisma.payrollPayment.findMany({
+          where: {
+            journalEntryId: null,
+            voidedAt: null,
+            accountId: { not: null },
+          },
+          select: { id: true, amount: true },
+          orderBy: { paidAt: 'desc' },
+          take: perKind,
+        });
+    const supplier = scanned
+      ? scanned.supplier
+      : await this.prisma.supplierPayment.findMany({
+          where: { journalEntryId: null, accountId: { not: null } },
+          select: { id: true, amount: true },
+          orderBy: { paidAt: 'desc' },
+          take: perKind,
+        });
+    const receipts = scanned
+      ? scanned.receipts
+      : await this.prisma.payment.findMany({
+          where: {
+            journalEntryId: null,
+            status: PaymentStatus.PAID,
+            accountId: { not: null },
+            amount: { gt: 0 },
+          },
+          select: { id: true, amount: true },
+          orderBy: { recordedAt: 'desc' },
+          take: perKind,
+        });
 
     const items: PaymentJournalBackfillItem[] = [];
     const candidates: Array<{

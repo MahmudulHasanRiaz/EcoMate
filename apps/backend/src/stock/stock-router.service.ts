@@ -1,6 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  StockDrizzleRepository,
+  selectStockGate,
+} from './stock-drizzle.repository';
 
 export type StockAction = 'reserve' | 'release' | 'deduct' | 'add' | 'scrap' | 'fulfill' | 'allocate' | 'check' | 'skip';
 
@@ -19,7 +26,21 @@ export interface StockEngineDecision {
 
 @Injectable()
 export class StockRouterService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleGate?: StockDrizzleRepository;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    // Packet34-A 'stock.gate' dual-path (flag OFF; caller-tx
+    // form and context-less callers stay Prisma).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleGate = database
+      ? new StockDrizzleRepository(database)
+      : undefined;
+  }
 
   // Packet26-C: SQL InTx twin isInventoryManagementEnabledInTx
   // (stock-read-drizzle.ts, orders.create leg 23 leaf, no key,
@@ -29,6 +50,10 @@ export class StockRouterService {
   ): Promise<boolean> {
     // tx: order-transaction callers read the flag on their own
     // connection instead of taking a second pool connection mid-tx.
+    if (!tx) {
+      const gate = selectStockGate(this.flags, this.drizzleGate);
+      if (gate) return gate.repository.inventoryEnabled(gate.tenantId);
+    }
     const setting = await (tx ?? this.prisma).systemSetting.findFirst({
       where: { key: 'inventory_enabled' },
     });

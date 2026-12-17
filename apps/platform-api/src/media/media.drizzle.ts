@@ -18,9 +18,11 @@ import type { PlatformTx } from '../database';
  * SQL upsert is a jsonb merge preserving unknown stored keys
  * in the DB without selecting them (golden-proven); the
  * Prisma merge read that spreads the stored JSON is only the
- * flag-OFF fallback, not residue. Actorless updateSettings
- * stays Prisma: no known system caller exists, and minting
- * SYSTEM for an operator surface would falsify attribution.
+ * flag-OFF fallback, not residue. Actorless updateSettings:
+ * Packet34-D registration-guarded SYSTEM leg (exact job
+ * 'media-storage' for media.write); until the coordinator
+ * registers it, actorless stays Prisma — minting SYSTEM for
+ * an operator surface by default would falsify attribution.
  * Tenant-media proxy writes/audit stay pinned (external HTTP
  * first; fail-closed audit after it would be worse).
  *

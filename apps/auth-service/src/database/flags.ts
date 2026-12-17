@@ -18,6 +18,11 @@ export const AUTH_DRIZZLE_CLOSURES = [
   'auth.social-handoff',
   'auth.impersonation-handoff',
   'auth.login-lockout',
+  // Packet 34 batch E: 14 direct BA-table reads (user/member/
+  // organization) in handoff/sms/server/auth-options. Env companion
+  // AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS owed in compose/.env/
+  // portainer by coordinator (not edited in batch E).
+  'auth.direct-reads',
 ] as const;
 export type AuthDrizzleClosure = (typeof AUTH_DRIZZLE_CLOSURES)[number];
 
@@ -27,6 +32,7 @@ const CLOSURE_ENV_KEYS: Record<AuthDrizzleClosure, string> = {
   'auth.impersonation-handoff':
     'AUTH_DRIZZLE_CLOSURE_AUTH_IMPERSONATION_HANDOFF',
   'auth.login-lockout': 'AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT',
+  'auth.direct-reads': 'AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS',
 };
 
 export interface AuthDrizzleFlags {

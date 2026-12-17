@@ -45,6 +45,11 @@ import {
   InboxClaimOutboxDrizzleRepository,
   inboxClaimOutbox,
 } from './inbox-claim-outbox-drizzle.repository';
+import {
+  InboxWebhookDrizzleRepository,
+  inboxReactionRecord,
+  inboxWebhookIngest,
+} from './inbox-webhook-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -239,6 +244,7 @@ export class InboxChannelsService {
   private readonly logger = new Logger(InboxChannelsService.name);
   private readonly drizzleReads?: InboxDrizzleRepository;
   private readonly drizzleClaimRepo?: InboxClaimOutboxDrizzleRepository;
+  private readonly drizzleWebhookRepo?: InboxWebhookDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -278,6 +284,9 @@ export class InboxChannelsService {
       : undefined;
     this.drizzleClaimRepo = database
       ? new InboxClaimOutboxDrizzleRepository(database)
+      : undefined;
+    this.drizzleWebhookRepo = database
+      ? new InboxWebhookDrizzleRepository(database)
       : undefined;
   }
 
@@ -330,6 +339,24 @@ export class InboxChannelsService {
    */
   private drizzleClaim() {
     return inboxClaimOutbox(this.drizzleClaimRepo, this.flags);
+  }
+
+  /**
+   * Dual-path webhook selection (packet34-B, D-safe):
+   * 'inbox.webhook-ingest' whole-op legs (ingest tx, auto-
+   * reply, status rank, watermarks, edit, reaction target)
+   * and 'inbox.reaction-record' (shared staff/webhook
+   * reaction record). No D1-D8 decision-blocked leg: no
+   * sweep, no SENDING, no parts/lease change. Flag OFF is
+   * today's Prisma path exactly; secret/provider legs stay
+   * Prisma either way. See inbox-webhook-drizzle.repository.
+   */
+  private drizzleWebhook() {
+    return inboxWebhookIngest(this.drizzleWebhookRepo, this.flags);
+  }
+
+  private drizzleReaction() {
+    return inboxReactionRecord(this.drizzleWebhookRepo, this.flags);
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -2435,6 +2462,11 @@ window.fbAsyncInit=function(){
     emoji: string;
   }): Promise<void> {
     const tenantId = requireTenantId();
+    const reaction = this.drizzleReaction();
+    if (reaction) {
+      await reaction.repository.recordReaction(reaction.tenantId, input);
+      return;
+    }
     const reactions = (this.prisma as any).inboxMessageReaction;
     if (!reactions) return;
     if (!input.emoji) {
@@ -2845,8 +2877,30 @@ window.fbAsyncInit=function(){
     // pre-existing ledger row with no message (the old crash
     // window) is healed by storing the message now.
     let inbound: { id: string; conversationId: string; direction: string; senderUserId?: string | null } | null;
+    const preview =
+      richPreview({
+        body: input.body,
+        attachment: (metadata.attachment as InboxAttachment | undefined) ?? null,
+      }) || input.body.slice(0, 200);
+    const webhook = this.drizzleWebhook();
     try {
-      inbound = await this.prisma.$transaction(async (tx) => {
+      inbound = webhook
+        ? await webhook.repository.ingestInboundTx(webhook.tenantId, {
+            channel: input.channel,
+            connectionId: input.connectionId,
+            externalThreadId: input.externalThreadId,
+            externalMessageId: input.externalMessageId,
+            body: input.body,
+            customerName: input.customerName ?? null,
+            customerPhone: input.customerPhone ?? null,
+            providerEventId: input.providerEventId,
+            metadata,
+            replyToExternalMessageId: input.replyToExternalMessageId ?? null,
+            direction,
+            preview,
+            providerTimestamp: input.providerTimestamp ?? null,
+          })
+        : await this.prisma.$transaction(async (tx) => {
         const seen = await tx.inboxWebhookEvent.findFirst({
           where: { tenantId, provider: input.channel, eventId: input.providerEventId },
         });
@@ -2868,10 +2922,6 @@ window.fbAsyncInit=function(){
             },
           });
         }
-        const preview = richPreview({
-          body: input.body,
-          attachment: (metadata.attachment as InboxAttachment | undefined) ?? null,
-        }) || input.body.slice(0, 200);
         const conversation = await tx.inboxConversation.upsert({
           where: {
             tenantId_connectionId_externalThreadId: {
@@ -3035,6 +3085,20 @@ window.fbAsyncInit=function(){
     inboundMessageId: string;
   }): Promise<boolean> {
     const tenantId = requireTenantId();
+    const webhook = this.drizzleWebhook();
+    if (webhook) {
+      const result = await webhook.repository.autoReplyTx(webhook.tenantId, input);
+      if (!result) return false;
+      this.events.publishMessage({
+        tenantId,
+        channel: input.channel,
+        message: await this.named(tenantId, result.message as never),
+      });
+      if (result.status === 'QUEUED') {
+        await this.enqueueOutbound(tenantId, result.message.id);
+      }
+      return true;
+    }
     const rules = await (this.prisma as any).inboxAutoReplyRule?.findMany({
       where: {
         tenantId,
@@ -3136,9 +3200,15 @@ window.fbAsyncInit=function(){
   }): Promise<boolean> {
     const tenantId = requireTenantId();
     if (!input.targetExternalMessageId) return false;
-    const message = await this.prisma.inboxMessage.findFirst({
-      where: { tenantId, externalMessageId: input.targetExternalMessageId },
-    });
+    const webhook = this.drizzleWebhook();
+    const message = webhook
+      ? await webhook.repository.reactionTarget(
+          webhook.tenantId,
+          input.targetExternalMessageId,
+        )
+      : await this.prisma.inboxMessage.findFirst({
+          where: { tenantId, externalMessageId: input.targetExternalMessageId },
+        });
     if (!message) return false;
     await this.recordReaction({
       messageId: message.id,
@@ -3173,6 +3243,20 @@ window.fbAsyncInit=function(){
     seenExternalMessageId?: string | null;
   }): Promise<boolean> {
     const tenantId = requireTenantId();
+    const webhook = this.drizzleWebhook();
+    if (webhook) {
+      const result = await webhook.repository.readWatermark(webhook.tenantId, input);
+      if (!result) return false;
+      this.events.publish({
+        type: 'inbox.read',
+        tenantId,
+        conversationId: result.conversationId,
+        channel: input.channel,
+        actor: 'visitor',
+        readThrough: result.through.toISOString(),
+      });
+      return true;
+    }
     const conversation = await this.conversationByThread(
       input.connectionId,
       input.externalThreadId,
@@ -3223,6 +3307,18 @@ window.fbAsyncInit=function(){
     watermark: Date;
   }): Promise<boolean> {
     const tenantId = requireTenantId();
+    const webhook = this.drizzleWebhook();
+    if (webhook) {
+      const result = await webhook.repository.deliveryWatermark(webhook.tenantId, input);
+      if (!result) return false;
+      this.events.publish({
+        type: 'inbox.updated',
+        tenantId,
+        conversationId: result.conversationId,
+        channel: input.channel,
+      });
+      return true;
+    }
     const conversation = await this.conversationByThread(
       input.connectionId,
       input.externalThreadId,
@@ -3256,6 +3352,21 @@ window.fbAsyncInit=function(){
   }): Promise<boolean> {
     const tenantId = requireTenantId();
     if (!input.externalMessageId) return false;
+    const webhook = this.drizzleWebhook();
+    if (webhook) {
+      const updated = await webhook.repository.messageEdit(
+        webhook.tenantId,
+        input.externalMessageId,
+        input,
+      );
+      if (!updated) return false;
+      this.events.publishMessage({
+        tenantId,
+        channel: input.channel,
+        message: await this.named(tenantId, updated as never),
+      });
+      return true;
+    }
     const message = await this.prisma.inboxMessage.findFirst({
       where: { tenantId, externalMessageId: input.externalMessageId },
     });
@@ -3339,6 +3450,22 @@ window.fbAsyncInit=function(){
     const allowedFrom = Object.keys(rank).filter(
       (s) => rank[s] <= rank[mapped] || s === 'FAILED',
     );
+    const webhook = this.drizzleWebhook();
+    if (webhook) {
+      const updated = await webhook.repository.applyStatusRank(
+        webhook.tenantId,
+        externalMessageId,
+        mapped,
+        allowedFrom,
+        error,
+      );
+      if (!updated) return; // unknown id or stale status
+      this.events.publishMessage({
+        tenantId,
+        message: await this.named(tenantId, updated as never),
+      });
+      return;
+    }
     const { count } = await this.prisma.inboxMessage.updateMany({
       where: { tenantId, externalMessageId, status: { in: allowedFrom } },
       data: { status: mapped, ...(error ? { lastError: error } : {}) },

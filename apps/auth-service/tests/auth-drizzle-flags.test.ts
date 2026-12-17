@@ -11,6 +11,7 @@ const ALL_OFF = {
   'auth.social-handoff': false,
   'auth.impersonation-handoff': false,
   'auth.login-lockout': false,
+  'auth.direct-reads': false,
 };
 
 test('defaults fail to Prisma (flag OFF prep)', () => {
@@ -68,6 +69,7 @@ test('service-table closures flip independently', () => {
     'auth.social-handoff': true,
     'auth.impersonation-handoff': false,
     'auth.login-lockout': true,
+    'auth.direct-reads': false,
   });
   assert.equal(
     useDrizzleAuthClosure('auth.impersonation-handoff', {

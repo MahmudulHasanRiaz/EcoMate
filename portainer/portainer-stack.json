@@ -3793,7 +3793,6 @@
       "label": "Auth Drizzle flag AUTH_DRIZZLE_DATABASE_ENABLED (packet27 prep, empty = off/fail-to-Prisma)",
       "name": "AUTH_DRIZZLE_DATABASE_ENABLED"
     },
-
     {
       "default": "",
       "label": "Auth Drizzle pool max AUTH_DRIZZLE_POOL_MAX (packet32 wired, empty = default 4)",
@@ -3823,6 +3822,101 @@
       "default": "",
       "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT (packet27 prep, empty = off/fail-to-Prisma)",
       "name": "AUTH_DRIZZLE_CLOSURE_AUTH_LOGIN_LOCKOUT"
+    },
+    {
+      "default": "",
+      "label": "Closure flag pos.transfer-request (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_POS_TRANSFER_REQUEST"
+    },
+    {
+      "default": "",
+      "label": "Closure flag pos.transfer-request_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_POS_TRANSFER_REQUEST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag accounting.gate (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_GATE"
+    },
+    {
+      "default": "",
+      "label": "Closure flag accounting.gate_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_GATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag accounting.backfill-scan (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_BACKFILL_SCAN"
+    },
+    {
+      "default": "",
+      "label": "Closure flag accounting.backfill-scan_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_BACKFILL_SCAN_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.reconcile-scan (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_RECONCILE_SCAN"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.reconcile-scan_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_RECONCILE_SCAN_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.gate (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_GATE"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.gate_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_GATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.costing-restorable (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_COSTING_RESTORABLE"
+    },
+    {
+      "default": "",
+      "label": "Closure flag stock.costing-restorable_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STOCK_COSTING_RESTORABLE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag payments.settlement-account (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYMENTS_SETTLEMENT_ACCOUNT"
+    },
+    {
+      "default": "",
+      "label": "Closure flag payments.settlement-account_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYMENTS_SETTLEMENT_ACCOUNT_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.webhook-ingest (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_WEBHOOK_INGEST"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.webhook-ingest_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_WEBHOOK_INGEST_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.reaction-record (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_REACTION_RECORD"
+    },
+    {
+      "default": "",
+      "label": "Closure flag inbox.reaction-record_tenants (packet34, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_INBOX_REACTION_RECORD_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Auth Drizzle flag AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS (packet34, empty = off/fail-to-Prisma)",
+      "name": "AUTH_DRIZZLE_CLOSURE_AUTH_DIRECT_READS"
     }
   ]
 }

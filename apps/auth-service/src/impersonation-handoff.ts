@@ -29,6 +29,11 @@ import {
   sweepImpersonationHandoffs,
   type ServiceTableDeps,
 } from './database/service-tables.js';
+import {
+  directReadDeps,
+  findMember,
+  findOrganizationById,
+} from './database/direct-reads.js';
 
 /** Roles whose holders may never be impersonated (design §1.4/§4.3). */
 export const ADMIN_ROLES = ['operator'] as const;
@@ -199,12 +204,10 @@ export function createImpersonationHandoffPlugin(
       }
 
       // 4. Target is still an `owner` member of the org.
-      const ownerMember = await prisma.member.findFirst({
-        where: {
-          organizationId: row.organizationId,
-          userId: row.targetUserId,
-          role: 'owner',
-        },
+      const ownerMember = await findMember(directReadDeps(prisma, serviceTables), {
+        organizationId: row.organizationId,
+        userId: row.targetUserId,
+        role: 'owner',
       });
       if (!ownerMember) throw fail('target_unavailable', logBase);
 
@@ -261,9 +264,10 @@ export function createImpersonationHandoffPlugin(
       const suffix = primaryBase ? `.${primaryBase}` : '';
       if (suffix && bareHost.endsWith(suffix)) {
         const slug = bareHost.slice(0, -suffix.length);
-        const org = await prisma.organization.findUnique({
-          where: { id: row.organizationId },
-        });
+        const org = await findOrganizationById(
+          directReadDeps(prisma, serviceTables),
+          row.organizationId,
+        );
         if (!org || org.slug !== slug) {
           throw fail('wrong_host', { ...logBase, host: bareHost });
         }

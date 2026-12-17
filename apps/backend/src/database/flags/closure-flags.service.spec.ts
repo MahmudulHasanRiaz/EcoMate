@@ -288,6 +288,15 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'tenant-backup.jobs',
         'courier.secret',
         'observability.secret',
+        'pos.transfer-request',
+        'accounting.gate',
+        'accounting.backfill-scan',
+        'stock.reconcile-scan',
+        'stock.gate',
+        'stock.costing-restorable',
+        'payments.settlement-account',
+        'inbox.webhook-ingest',
+        'inbox.reaction-record',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -450,7 +459,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(249);
+    expect(audit).toHaveLength(258);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -710,6 +719,15 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'tenant-backup.jobs',
         'courier.secret',
         'observability.secret',
+        'pos.transfer-request',
+        'accounting.gate',
+        'accounting.backfill-scan',
+        'stock.reconcile-scan',
+        'stock.gate',
+        'stock.costing-restorable',
+        'payments.settlement-account',
+        'inbox.webhook-ingest',
+        'inbox.reaction-record',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

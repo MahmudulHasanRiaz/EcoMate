@@ -1,6 +1,10 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import type { DatabaseService } from '../database/database.service';
+import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import { getTenantContext } from '../tenancy/tenant-context';
 import {
   COD_ALIASES,
+  gatewaySettlementAccountSpec,
   ELIGIBLE_ACCOUNT_RULE,
   SURFACE_FLAG,
   SURFACE_LABEL,
@@ -29,9 +33,10 @@ import {
  * assertEligibleAssetAccount, resolvePaymentAccountId,
  * normalizeAccountId, resolveConfiguredGatewayCode,
  * resolveGatewayAccountId, assertGatewayUsableOnSurface.
- * ensureGatewaySettlementAccount is a WRITE helper (account
- * create + gateway mapping) and deliberately NOT here; it
- * stays Prisma until its owning write closure converts.
+ * ensureGatewaySettlementAccount converted packet34-A as
+ * standalone 'payments.settlement-account' below (its callers
+ * run it as a separate post-create/bootstrap step, never in a
+ * caller tx; credentials never selected).
  *
  * Parity: same inputs, same return shapes (ConfiguredGateway /
  * EligibleAccount select order), same exception types and
@@ -292,4 +297,121 @@ export async function assertGatewayUsableOnSurfaceInTx(
       `Payment gateway "${gateway.name}" is not available on ${SURFACE_LABEL[surface]}.`,
     );
   }
+}
+
+/**
+ * Packet34-A 'payments.settlement-account' (flag OFF; registry
+ * + env companions coordinator-owned): standalone SQL twin of
+ * ensureGatewaySettlementAccount in ONE withTenant tx.
+ * Semantics identical: existing account untouched; mapping
+ * written ONLY on the creating pass when eligible and gateway
+ * unmapped; ineligible existing account skipped silently.
+ * Race: INSERT ... ON CONFLICT (tenant_id, code) DO NOTHING —
+ * a concurrent creator wins, this pass re-reads and does NOT
+ * map (Prisma P2002 path parity: created=false). Pinned
+ * hardening: tenant_id = $1 on account + gateway update
+ * (Prisma matched code/id under RLS alone); gateway
+ * credentials column never selected or returned. Context-less
+ * callers (boot seed) stay Prisma via the selector.
+ */
+export function selectPaymentsSettlementAccount(
+  flags: ClosureFlagsService | undefined,
+  database: Pick<DatabaseService, 'withTenant'> | undefined,
+): {
+  database: Pick<DatabaseService, 'withTenant'>;
+  tenantId: string;
+} | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) return null;
+  if (
+    !flags.isClosureEnabled(
+      'payments.settlement-account' as ClosureKey,
+      tenantId,
+    )
+  )
+    return null;
+  if (!database) {
+    throw new Error(
+      'Closure "payments.settlement-account" is enabled but ' +
+        'DatabaseService is not wired into GatewayModule; refusing ' +
+        'to silently fall back to Prisma',
+    );
+  }
+  return { database, tenantId };
+}
+
+export async function ensureGatewaySettlementAccountSql(
+  database: Pick<DatabaseService, 'withTenant'>,
+  tenantId: string,
+  gateway: { id: string; code: string; name: string; accountId?: string | null },
+): Promise<{ accountId: string | null; created: boolean; mapped: boolean }> {
+  const current = gateway.accountId ?? null;
+  const spec = gatewaySettlementAccountSpec(gateway);
+  return database.withTenant(
+    tenantId,
+    async (tx) => {
+      const cols =
+        'id, code, name, type::text AS type, "isActive", "isGroup", "isSystem"';
+      let rows = await tx.query(
+        `SELECT ${cols} FROM "Account" ` +
+          `WHERE tenant_id = $1 AND code = $2 LIMIT 1`,
+        [tenantId, spec.code],
+      );
+      let created = false;
+      if (!rows[0]) {
+        rows = await tx.query(
+          `INSERT INTO "Account" AS a (tenant_id, id, code, name, type, ` +
+            `"isGroup", "isActive", "isSystem", description) ` +
+            `VALUES ($1, gen_random_uuid()::text, $2, $3, ` +
+            `'asset'::"AccountType", false, true, true, $4) ` +
+            `ON CONFLICT (tenant_id, code) DO NOTHING ` +
+            `RETURNING a.id, a.code, a.name, a.type::text AS type, ` +
+            `a."isActive", a."isGroup", a."isSystem"`,
+          [
+            tenantId,
+            spec.code,
+            spec.name,
+            `Auto-created settlement account for the ${gateway.name} gateway.`,
+          ],
+        );
+        if (rows[0]) {
+          created = true;
+        } else {
+          // Unique-code race: re-read, created stays false.
+          rows = await tx.query(
+            `SELECT ${cols} FROM "Account" ` +
+              `WHERE tenant_id = $1 AND code = $2 LIMIT 1`,
+            [tenantId, spec.code],
+          );
+          if (!rows[0]) {
+            throw new Error(
+              `Settlement account ${spec.code} vanished after conflict`,
+            );
+          }
+        }
+      }
+      const account = rows[0];
+      const eligible =
+        account.type === 'asset' &&
+        account.isGroup === false &&
+        account.isActive === true;
+      let mapped = false;
+      if (created && eligible && !current) {
+        const updated = await tx.query(
+          `UPDATE "PaymentGateway" SET "accountId" = $3, ` +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+            `WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+          [tenantId, gateway.id, account.id],
+        );
+        mapped = updated.length > 0;
+      }
+      return {
+        accountId: mapped ? (account.id as string) : current,
+        created,
+        mapped,
+      };
+    },
+    { accessMode: 'read-write', operationClass: 'write' } as const,
+  );
 }

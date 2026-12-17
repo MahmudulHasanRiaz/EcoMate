@@ -52,6 +52,12 @@ import {
   sweepSocialHandoffs,
   type ServiceTableDeps,
 } from './database/service-tables.js';
+import {
+  directReadDeps,
+  findMemberId,
+  findOrganizationSlugById,
+  findUserById,
+} from './database/direct-reads.js';
 
 // Social providers configured in auth-options.ts. A provider NOT in
 // this list can never be started from a tenant login (the branding
@@ -202,6 +208,7 @@ export async function isHostOfOrganization(
   registry: TenantRegistry | null,
   tenantPrimaryDomain: string,
   consoleHosts: readonly string[] = [],
+  serviceTables?: ServiceTableDeps,
 ): Promise<boolean> {
   const normalized = host.toLowerCase();
   // Console handoff (sentinel org): the console host is not a tenant
@@ -219,10 +226,10 @@ export async function isHostOfOrganization(
   const suffix = primaryBase ? `.${primaryBase}` : '';
   if (suffix && normalized.endsWith(suffix)) {
     const slug = normalized.slice(0, -suffix.length);
-    const org = await prisma.organization.findUnique({
-      where: { id: organizationId },
-      select: { slug: true },
-    });
+    const org = await findOrganizationSlugById(
+      directReadDeps(prisma, serviceTables),
+      organizationId,
+    );
     return !!org && org.slug === slug;
   }
   // Proof B — registry host list (custom domains).
@@ -434,14 +441,14 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         throw ctx.redirect(failTarget);
       }
       const host = (ctx.headers?.get('host') ?? '').split(':')[0].toLowerCase();
-      if (!host || !(await isHostOfOrganization(host, row.organizationId, prisma, registry, config.tenantPrimaryDomain, config.consoleHosts))) {
+      if (!host || !(await isHostOfOrganization(host, row.organizationId, prisma, registry, config.tenantPrimaryDomain, config.consoleHosts, serviceTables))) {
         // Cross-tenant isolation (§7 S4): a code for tenant A never
         // yields a session on tenant B. The code is already consumed
         // (marked used) — it cannot be retried on the right host
         // either, which is the fail-closed choice.
         throw ctx.redirect(failTarget);
       }
-      const user = await prisma.user.findUnique({ where: { id: row.userId } });
+      const user = await findUserById(directReadDeps(prisma, serviceTables), row.userId);
       if (!user || user.banned) {
         throw ctx.redirect(failTarget);
       }
@@ -450,9 +457,9 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
       // nothing on staff routes (the backend guard re-checks
       // membership live per request), while customer social sign-up
       // keeps working through the CustomerProfile path.
-      const member = await prisma.member.findFirst({
-        where: { userId: row.userId, organizationId: row.organizationId },
-        select: { id: true },
+      const member = await findMemberId(directReadDeps(prisma, serviceTables), {
+        userId: row.userId,
+        organizationId: row.organizationId,
       });
       const overrides = member ? { activeOrganizationId: row.organizationId } : {};
       const session = await ctx.context.internalAdapter.createSession(
@@ -538,7 +545,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         // the claim above, fail closed.
         throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
       }
-      const user = await prisma.user.findUnique({ where: { id: row.userId } });
+      const user = await findUserById(directReadDeps(prisma, serviceTables), row.userId);
       if (!user || user.banned) {
         throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
       }

@@ -57,6 +57,11 @@ import {
 import type { TenantRegistry } from './tenant-registry.js';
 import { resolveClientIp, trustedProxyRanges } from './client-ip.js';
 import type { ServiceTableDeps } from './database/service-tables.js';
+import {
+  directReadDeps,
+  findUserByEmailInsensitive,
+  findUserIdByEmailInsensitive,
+} from './database/direct-reads.js';
 
 export type AuthInstance = ReturnType<typeof betterAuth>;
 
@@ -753,11 +758,10 @@ export function createServer(deps: ServerDeps): http.Server {
         config.socialTotpStrict &&
         typeof jsonBody?.loginHint === 'string'
       ) {
-        const hintUser = await prisma.user.findFirst({
-          where: {
-            email: { equals: jsonBody.loginHint, mode: 'insensitive' },
-          },
-        });
+        const hintUser = await findUserByEmailInsensitive(
+          directReadDeps(prisma, serviceTables),
+          jsonBody.loginHint,
+        );
         if (hintUser?.twoFactorEnabled) {
           logger.audit('auth.social_totp.strict_rejected', {
             requestId,
@@ -810,10 +814,10 @@ export function createServer(deps: ServerDeps): http.Server {
       // user. In-process auth.api.* calls are unaffected (they never
       // pass through server.ts).
       if (method === 'POST' && OTP_SEND_PATHS.has(endpoint) && email) {
-        const otpUser = await prisma.user.findFirst({
-          where: { email: { equals: email, mode: 'insensitive' } },
-          select: { id: true },
-        });
+        const otpUser = await findUserIdByEmailInsensitive(
+          directReadDeps(prisma, serviceTables),
+          email,
+        );
         if (!otpUser) {
           logger.audit('auth.otp.unknown_email', { requestId, email });
           sendJson(400, {

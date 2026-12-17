@@ -23,7 +23,7 @@ const failures = [];
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
 // 1. Pins
-for (const pkgPath of ['apps/backend/package.json', 'apps/platform-api/package.json']) {
+for (const pkgPath of ['apps/backend/package.json', 'apps/platform-api/package.json', 'apps/auth-service/package.json']) {
   const pkg = JSON.parse(read(pkgPath));
   for (const [name, ver] of Object.entries({
     ...pkg.dependencies,
@@ -52,7 +52,8 @@ function walk(dir) {
       // per-tenant manager; platform Prisma service adapter pool).
       const legacyPool =
         p.endsWith('tenancy/tenant-prisma.manager.ts') ||
-        p.endsWith('platform-api/src/prisma/prisma.service.ts');
+        p.endsWith('platform-api/src/prisma/prisma.service.ts') ||
+        p.endsWith('auth-service/src/prisma.ts');
       if (/new Pool\(/.test(src) && !p.includes('src/database/') && !legacyPool)
         failures.push(`pool: ${p} creates a Pool outside database module`);
     }
@@ -60,6 +61,7 @@ function walk(dir) {
 }
 walk('apps/backend/src');
 walk('apps/platform-api/src');
+walk('apps/auth-service/src');
 
 // 3. Registry <-> env companions
 const registry = read(

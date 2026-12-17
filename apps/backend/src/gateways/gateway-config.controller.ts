@@ -37,6 +37,10 @@ import {
   normalizeAccountId,
 } from '../payments/payment-account';
 import {
+  ensureGatewaySettlementAccountSql,
+  selectPaymentsSettlementAccount,
+} from '../payments/payment-account-drizzle';
+import {
   gatewayFeatureFor,
   paymentOptionFeatureFor,
   isPipraPayConfigured,
@@ -66,6 +70,7 @@ const toPublicBankAccount = (a: any) => ({
 @Controller('gateways')
 export class GatewayConfigController implements OnApplicationBootstrap {
   private readonly drizzleReads?: GatewaysDrizzleRepository;
+  private readonly drizzleDatabase?: DatabaseService;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -82,6 +87,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     this.drizzleReads = database
       ? new GatewaysDrizzleRepository(database)
       : undefined;
+    this.drizzleDatabase = database;
   }
 
   /**
@@ -131,6 +137,30 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         'Closure "gateways.writes" is enabled but DatabaseService is not wired into GatewayModule; refusing to silently fall back to Prisma',
       );
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet34-A 'payments.settlement-account' (flag OFF;
+   * context-less boot seed stays Prisma).
+   */
+  private async ensureSettlementAccount(gateway: {
+    id: string;
+    code: string;
+    name: string;
+    accountId?: string | null;
+  }) {
+    const selected = selectPaymentsSettlementAccount(
+      this.flags,
+      this.drizzleDatabase,
+    );
+    if (selected) {
+      return ensureGatewaySettlementAccountSql(
+        selected.database,
+        selected.tenantId,
+        gateway,
+      );
+    }
+    return ensureGatewaySettlementAccount(this.prisma, gateway);
   }
 
   private gatewayEntitled(gateway: {
@@ -379,7 +409,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
           where: { code: g.code },
           select: { id: true, code: true, name: true, accountId: true },
         });
-        if (row) await ensureGatewaySettlementAccount(this.prisma, row);
+        if (row) await this.ensureSettlementAccount(row);
       } catch (err) {
         console.error(
           `Failed to ensure settlement account for gateway ${g.code}:`,
@@ -718,10 +748,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       };
     };
     if (!created.accountId) {
-      const ensured = await ensureGatewaySettlementAccount(
-        this.prisma,
-        created,
-      );
+      const ensured = await this.ensureSettlementAccount(created);
       if (ensured.mapped)
         return maskCreated({ ...created, accountId: ensured.accountId });
     }
@@ -854,7 +881,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       };
     };
     if (!existing && !saved.accountId) {
-      const ensured = await ensureGatewaySettlementAccount(this.prisma, saved);
+      const ensured = await this.ensureSettlementAccount(saved);
       if (ensured.mapped)
         return maskSaved({ ...saved, accountId: ensured.accountId });
     }

@@ -415,6 +415,9 @@ export class PurchasesService {
         notes: `One-time purchase ${label} (${feeKey})`,
       },
       actorId,
+      undefined,
+      // Packet34-D: standalone invoice dual-path identity.
+      { actor },
     );
 
     // Link + (when open credit already settled the invoice PAID at

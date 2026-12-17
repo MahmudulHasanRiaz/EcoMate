@@ -46,6 +46,12 @@ import {
   type ServiceTableDeps,
 } from './database/service-tables.js';
 import {
+  directReadDeps,
+  findOrganizationById,
+  findOwnerMember,
+  findUserById,
+} from './database/direct-reads.js';
+import {
   encryptAdminSessionToken,
   generateHandoffToken,
   hashHandoffToken,
@@ -225,16 +231,17 @@ export async function handleImpersonationIssue(
   }
 
   // 4. Resolve the target: earliest-created owner member of the org.
-  const org = await prisma.organization.findUnique({
-    where: { id: organizationId },
-  });
+  const org = await findOrganizationById(
+    directReadDeps(prisma, deps.serviceTables),
+    organizationId,
+  );
   if (!org) {
     return { status: 404, json: { error: 'tenant_not_found' } };
   }
-  const ownerMember = await prisma.member.findFirst({
-    where: { organizationId, role: 'owner' },
-    orderBy: { createdAt: 'asc' },
-  });
+  const ownerMember = await findOwnerMember(
+    directReadDeps(prisma, deps.serviceTables),
+    organizationId,
+  );
   if (!ownerMember) {
     return { status: 409, json: { error: 'tenant_has_no_owner' } };
   }
@@ -261,9 +268,10 @@ export async function handleImpersonationIssue(
   }
 
   // 6. Target checks (local predicate mirroring routes.mjs:601-609).
-  const targetUser = await prisma.user.findUnique({
-    where: { id: targetUserId },
-  });
+  const targetUser = await findUserById(
+    directReadDeps(prisma, deps.serviceTables),
+    targetUserId,
+  );
   if (
     !targetUser ||
     !isImpersonatableTarget({

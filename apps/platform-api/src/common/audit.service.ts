@@ -56,11 +56,15 @@ export interface AuditRecordInput {
  * (fail-to-Prisma, never a mint/override throw). A non-UUID
  * actorId (e.g. a job name) also stays Prisma: today it
  * FK-fails fail-open, and the facade override rightly rejects
- * it. Records carrying ip/userAgent stay Prisma too:
- * MintSystemContextInput has no ip/userAgent yet (propose
- * adding both, then relax this guard) — dropping them would
- * lose audit data. actorId absent records SYSTEM + NULL on
- * the SQL path (Prisma: PLATFORM + NULL — stated divergence).
+ * it. Records carrying ip/userAgent: Packet34-D guarded leg —
+ * the descriptor carries ip/userAgent and the path engages
+ * only when the coordinator exports
+ * PLATFORM_AUDIT_DESCRIPTOR_IP_UA_PURPOSES containing
+ * 'audit.write' AND the facade binds descriptor ip/userAgent
+ * into the AuditLog insert (shared files; until then Prisma,
+ * dropping them would lose audit data). actorId absent
+ * records SYSTEM + NULL on the SQL path (Prisma: PLATFORM +
+ * NULL — stated divergence).
  *
  * Secrets: before/after are bound as jsonb params only, never
  * logged; the failure log carries action/entity + error
@@ -90,7 +94,14 @@ export class AuditService {
     if (input.actorId != null && !ACTOR_UUID_RE.test(input.actorId)) {
       return false;
     }
-    if (input.ip != null || input.userAgent != null) return false;
+    if (input.ip != null || input.userAgent != null) {
+      const ipUaPurposes = (
+        database as unknown as {
+          PLATFORM_AUDIT_DESCRIPTOR_IP_UA_PURPOSES?: ReadonlySet<string>;
+        }
+      ).PLATFORM_AUDIT_DESCRIPTOR_IP_UA_PURPOSES;
+      if (!ipUaPurposes?.has(AUDIT_WRITE_PURPOSE)) return false;
+    }
     const overridePurposes = (
       database as unknown as {
         PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES?: ReadonlySet<string>;
@@ -135,7 +146,11 @@ export class AuditService {
               // (Prisma Json null), not jsonb 'null'.
               before: input.before ?? undefined,
               after: input.after ?? undefined,
-            },
+              // Packet34-D: bound by the facade only once the
+              // coordinator registration above lands (guarded).
+              ip: input.ip ?? null,
+              userAgent: input.userAgent ?? null,
+            } as never,
           },
         );
         return;

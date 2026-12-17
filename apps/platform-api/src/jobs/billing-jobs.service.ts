@@ -14,8 +14,17 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
 } from '../database';
+import {
+  NoDepositApplyError,
+  applyPaidDepositRow,
+  billingMoneyEnabled,
+  recordRedemptionRow,
+  runBillingMoney,
+  type MissingGrantApply,
+} from '../billing/billing.money.drizzle';
 import {
   ceilingSubscriptions,
   cancelDueSubscriptions,
@@ -204,6 +213,122 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
 
   private sweepsEnabled(): boolean {
     return jobsSweepsEnabled(this.jobsDeps());
+  }
+
+  /**
+   * Packet34-D: standalone billing caller-tx legs that still ran
+   * Prisma with every flag ON (renewal coupon redemption +
+   * metered-roll paid-deposit apply). Both compose the packet32-D
+   * PlatformTx leaves under billing.money with an already-
+   * registered exact system job; registration-guarded so an
+   * unregistered job keeps Prisma, never a mint throw. D1 audit
+   * in-tx fail-closed (redemption: same action/fields as the
+   * Prisma post-commit record, actor SYSTEM+NULL vs PLATFORM+NULL;
+   * deposit: +1 audit row only when money actually applies —
+   * a no-op rolls back via NoDepositApplyError, no audit).
+   */
+  private billingMoneyJobEnabled(job: string): boolean {
+    return !!(
+      billingMoneyEnabled(this.jobsDeps()) &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS['billing.money'] as readonly string[]
+      ).includes(job)
+    );
+  }
+
+  private async recordRenewalRedemption(input: {
+    couponId: string;
+    couponCode: string;
+    tenantId: string;
+    invoiceId: string;
+    discount: number;
+    invoiceStatus?: string;
+  }): Promise<void> {
+    if (this.billingMoneyJobEnabled('billing-renewal-invoices')) {
+      await runBillingMoney(
+        this.jobsDeps(),
+        { systemJob: 'billing-renewal-invoices' },
+        {
+          tenantId: input.tenantId,
+          action: 'billing.offer.redeemed',
+          entity: 'Coupon',
+          entityId: input.couponId,
+          after: {
+            code: input.couponCode,
+            invoiceId: input.invoiceId,
+            discount: input.discount,
+            invoiceStatus: input.invoiceStatus,
+          },
+        },
+        (tx) =>
+          recordRedemptionRow(tx, {
+            couponId: input.couponId,
+            tenantId: input.tenantId,
+            invoiceId: input.invoiceId,
+            now: new Date(),
+          }),
+      );
+      return;
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await this.offers!.recordRedemption(
+        tx,
+        input.couponId,
+        input.tenantId,
+        input.invoiceId,
+      );
+    });
+    await this.audit.record({
+      tenantId: input.tenantId,
+      action: 'billing.offer.redeemed',
+      entity: 'Coupon',
+      entityId: input.couponId,
+      after: {
+        code: input.couponCode,
+        invoiceId: input.invoiceId,
+        discount: input.discount,
+        invoiceStatus: input.invoiceStatus,
+      },
+    });
+  }
+
+  private async applyPaidDepositStandalone(
+    invoiceId: string,
+    tenantId: string,
+  ): Promise<void> {
+    if (this.billingMoneyJobEnabled('billing.trusted-deposit-sweep')) {
+      const missing: MissingGrantApply[] = [];
+      try {
+        await runBillingMoney(
+          this.jobsDeps(),
+          { systemJob: 'billing.trusted-deposit-sweep' },
+          (r: { applied: number }) => ({
+            tenantId,
+            action: 'billing.trusted_postpaid.deposit_applied',
+            entity: 'Invoice',
+            entityId: invoiceId,
+            after: { applied: r.applied },
+          }),
+          async (tx) => {
+            const applied = await applyPaidDepositRow(tx, invoiceId, missing);
+            if (applied <= 0) throw new NoDepositApplyError();
+            return { applied };
+          },
+        );
+      } catch (err) {
+        if (!(err instanceof NoDepositApplyError)) throw err;
+        return;
+      }
+      for (const item of missing) {
+        this.logger.error(
+          `Trusted deposit ${Number(item.amountText)} on invoice ${item.invoiceId} has no '*' grant for tenant ${item.tenantId} — flagged applied without a held increment`,
+        );
+      }
+      return;
+    }
+    await this.prisma.$transaction((tx: any) =>
+      this.billingMode!.applyPaidDeposit(tx, invoiceId),
+    );
   }
 
   /** InvoiceReminder dedupe existence (jobs.reads / Prisma). */
@@ -958,25 +1083,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             dueAt: graceEndsAt,
           });
           if (couponToRedeem && this.offers) {
-            await this.prisma.$transaction(async (tx) => {
-              await this.offers!.recordRedemption(
-                tx,
-                couponToRedeem!.id,
-                subscription.tenantId,
-                created.id,
-              );
-            });
-            await this.audit.record({
+            await this.recordRenewalRedemption({
+              couponId: couponToRedeem.id,
+              couponCode: couponToRedeem.code,
               tenantId: subscription.tenantId,
-              action: 'billing.offer.redeemed',
-              entity: 'Coupon',
-              entityId: couponToRedeem.id,
-              after: {
-                code: couponToRedeem.code,
-                invoiceId: created.id,
-                discount: couponDiscount,
-                invoiceStatus: (created as { status?: string }).status,
-              },
+              invoiceId: created.id,
+              discount: couponDiscount,
+              invoiceStatus: (created as { status?: string }).status,
             });
           }
           counts.invoicesCreated += 1;
@@ -1526,8 +1639,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             // Deposit top-up on an already-paid final invoice: apply
             // it if the payment path somehow missed it (idempotent).
             if (this.billingMode) {
-              await this.prisma.$transaction((tx: any) =>
-                this.billingMode!.applyPaidDeposit(tx, existingMetered.id),
+              await this.applyPaidDepositStandalone(
+                existingMetered.id,
+                subscription.tenantId,
               );
             }
             paidRenewal = true;
@@ -1616,8 +1730,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
               // Settled at creation (open credit): held deposit rises
               // now, idempotently.
               if (this.billingMode && depositTopUp > 0) {
-                await this.prisma.$transaction((tx: any) =>
-                  this.billingMode!.applyPaidDeposit(tx, createdMetered.id),
+                await this.applyPaidDepositStandalone(
+                  createdMetered.id,
+                  subscription.tenantId,
                 );
               }
               paidRenewal = true;

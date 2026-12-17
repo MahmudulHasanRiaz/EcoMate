@@ -1100,6 +1100,12 @@ export class EmailBalanceService {
         notes: "Non-refundable — unused emails are not refunded.",
       },
       actorId,
+      undefined,
+      // Packet34-D: when email money is OFF but billing.money is
+      // ON, the standalone invoice leg still dual-paths under the
+      // operator; actorless internal top-up keeps Prisma until a
+      // billing.money system job is registered for it.
+      { actor },
     );
 
     const topUp = await this.prisma.$transaction(async (tx) => {
