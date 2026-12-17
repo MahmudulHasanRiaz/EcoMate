@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 import { ChannelEntitiesController } from './channel-entities.controller';
 import { ChannelEntitiesService } from './channel-entities.service';
 import { ChannelAppsClient } from '../inbox/channel-apps.client';
 import { ChannelProfilePictureService } from '../inbox/channel-profile-picture.service';
 import { EncryptionService } from '../common/utils/encryption';
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule],
   controllers: [ChannelEntitiesController],
   providers: [
     ChannelEntitiesService,

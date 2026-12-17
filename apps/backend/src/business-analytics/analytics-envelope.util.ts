@@ -13,12 +13,7 @@ import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
 export const FORMULA_VERSION = 'analytics-p2/1.0';
 
 export type KpiState =
-  | 'ok'
-  | 'zero'
-  | 'no_data'
-  | 'not_applicable'
-  | 'unavailable'
-  | 'estimated';
+  'ok' | 'zero' | 'no_data' | 'not_applicable' | 'unavailable' | 'estimated';
 
 export interface KpiValue<T = number> {
   value: T | null;
@@ -114,7 +109,9 @@ export function buildMeta(
 export const LIVE_TTL_MS = 60_000;
 export const CLOSED_TTL_MS = 15 * 60_000;
 
-export function analyticsCacheTtlMs(range: Pick<AnalyticsRange, 'end'>): number {
+export function analyticsCacheTtlMs(
+  range: Pick<AnalyticsRange, 'end'>,
+): number {
   const live = range.end.getTime() >= Date.now() - 5 * 60_000;
   return live ? LIVE_TTL_MS : CLOSED_TTL_MS;
 }

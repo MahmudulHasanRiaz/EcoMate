@@ -1,6 +1,12 @@
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { DispatchPreview, OrderPreview, ResolveOutcome, ScanItemPreview } from './scanner.types';
+import {
+  DispatchPreview,
+  OrderPreview,
+  ResolveOutcome,
+  ScanItemPreview,
+} from './scanner.types';
+import type { ScannerReadsHandle } from './scanner-drizzle.repository';
 
 /**
  * Identifier resolution — the single backend path for EVERY scan input
@@ -144,14 +150,25 @@ function orderItemPreviews(items: any): ScanItemPreview[] {
  * scan (no N+1 at 1000+ staged rows). Name priority mirrors the admin
  * order-display helper: snapshot first+last → guest name → Guest.
  */
-function orderRowFacts(o: any): { customerName: string; customerPhone: string; itemCount: number; orderTotal: number } {
-  const full = `${o?.customerFirstName ?? ''} ${o?.customerLastName ?? ''}`.trim();
+function orderRowFacts(o: any): {
+  customerName: string;
+  customerPhone: string;
+  itemCount: number;
+  orderTotal: number;
+} {
+  const full =
+    `${o?.customerFirstName ?? ''} ${o?.customerLastName ?? ''}`.trim();
   const customerName = full || o?.guestName || 'Guest';
   const customerPhone = o?.customerPhone || o?.guestPhone || '';
   const itemCount = Array.isArray(o?.items)
     ? o.items.reduce((n: number, it: any) => n + (Number(it?.quantity) || 0), 0)
     : 0;
-  return { customerName, customerPhone, itemCount, orderTotal: Number(o?.total ?? 0) || 0 };
+  return {
+    customerName,
+    customerPhone,
+    itemCount,
+    orderTotal: Number(o?.total ?? 0) || 0,
+  };
 }
 
 export function toDispatchPreview(d: any): DispatchPreview {
@@ -172,7 +189,10 @@ export function toDispatchPreview(d: any): DispatchPreview {
   };
 }
 
-export function toOrderPreview(o: any, statusMap: Map<string, string>): OrderPreview {
+export function toOrderPreview(
+  o: any,
+  statusMap: Map<string, string>,
+): OrderPreview {
   const next: string[] = Array.isArray(o.status?.nextStatuses)
     ? o.status.nextStatuses
     : [];
@@ -194,6 +214,9 @@ export function toOrderPreview(o: any, statusMap: Map<string, string>): OrderPre
 export async function resolveScanIdentifier(
   prisma: PrismaService,
   raw: string,
+  // Packet12-C 'scanner.reads': passed ONLY by resolve() entry
+  // points; execute() paths omit it and stay on Prisma.
+  drizzle?: ScannerReadsHandle | null,
 ): Promise<ResolveOutcome> {
   const identifier = normalizeScanIdentifier(raw);
   const base: ResolveOutcome = {
@@ -206,11 +229,15 @@ export async function resolveScanIdentifier(
     return { ...base, message: 'Nothing to scan — the input was empty.' };
   }
 
-  const statusMap = new Map<string, string>(
-    (await prisma.orderStatus.findMany({ select: { id: true, name: true } })).map(
-      (s: { id: string; name: string }) => [s.id, s.name],
-    ),
-  );
+  const statusMap = drizzle
+    ? await drizzle.repository.statusMap(drizzle.tenantId)
+    : new Map<string, string>(
+        (
+          await prisma.orderStatus.findMany({
+            select: { id: true, name: true },
+          })
+        ).map((s: { id: string; name: string }) => [s.id, s.name]),
+      );
 
   // ---- A. Order number (ORD-… / RTN-… / Ex-…) ------------------------------
   // Items fetch both row facts AND line previews in the same query.
@@ -230,7 +257,11 @@ export async function resolveScanIdentifier(
         attributeValues: {
           select: {
             attributeValue: {
-              select: { value: true, hexCode: true, attribute: { select: { name: true } } },
+              select: {
+                value: true,
+                hexCode: true,
+                attribute: { select: { name: true } },
+              },
             },
           },
         },
@@ -239,15 +270,17 @@ export async function resolveScanIdentifier(
   } satisfies Prisma.OrderItemSelect;
 
   if (ORDER_NUMBER.test(identifier)) {
-    const order = await prisma.order.findFirst({
-      where: { displayId: { equals: identifier, mode: 'insensitive' } },
-      include: {
-        status: true,
-        // Row facts + line previews for the staged list ride on this single fetch.
-        items: { select: ORDER_ITEM_SELECT },
-        dispatches: { orderBy: { createdAt: 'desc' } },
-      },
-    });
+    const order: any = drizzle
+      ? await drizzle.repository.orderByDisplayId(drizzle.tenantId, identifier)
+      : await prisma.order.findFirst({
+          where: { displayId: { equals: identifier, mode: 'insensitive' } },
+          include: {
+            status: true,
+            // Row facts + line previews for the staged list ride on this single fetch.
+            items: { select: ORDER_ITEM_SELECT },
+            dispatches: { orderBy: { createdAt: 'desc' } },
+          },
+        });
     if (!order) {
       return { ...base, message: `No order found for "${identifier}".` };
     }
@@ -257,7 +290,8 @@ export async function resolveScanIdentifier(
       return {
         ...base,
         status: 'selection_required',
-        message: 'Multiple dispatches are linked to this order. Select the dispatch to continue.',
+        message:
+          'Multiple dispatches are linked to this order. Select the dispatch to continue.',
         dispatches,
         order: preview,
       };
@@ -270,31 +304,60 @@ export async function resolveScanIdentifier(
   // so `SF 12345` and `SF12345` resolve identically. Never fuzzy: a core
   // shorter than 6 chars is rejected to avoid accidental collisions.
   const core = alnumCore(identifier);
-  const candidates = await prisma.dispatch.findMany({
-    where: {
-      OR: [
-        { consignmentId: { equals: identifier, mode: 'insensitive' as const } },
-        { trackingCode: { equals: identifier, mode: 'insensitive' as const } },
-        ...(core.length >= 6
-          ? [
-              { consignmentId: { contains: core, mode: 'insensitive' as const } },
-              { trackingCode: { contains: core, mode: 'insensitive' as const } },
-            ]
-          : []),
-      ],
-    },
-    include: { order: { include: { status: true, items: { select: ORDER_ITEM_SELECT } } } },
-    orderBy: { createdAt: 'asc' },
-    take: 20,
-  });
+  const candidates: any[] = drizzle
+    ? await drizzle.repository.dispatchCandidates(
+        drizzle.tenantId,
+        identifier,
+        core,
+      )
+    : await prisma.dispatch.findMany({
+        where: {
+          OR: [
+            {
+              consignmentId: {
+                equals: identifier,
+                mode: 'insensitive' as const,
+              },
+            },
+            {
+              trackingCode: {
+                equals: identifier,
+                mode: 'insensitive' as const,
+              },
+            },
+            ...(core.length >= 6
+              ? [
+                  {
+                    consignmentId: {
+                      contains: core,
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                  {
+                    trackingCode: {
+                      contains: core,
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+        include: {
+          order: {
+            include: { status: true, items: { select: ORDER_ITEM_SELECT } },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 20,
+      });
 
   // Keep only true normalized matches (defence against contains over-match).
   const matched = candidates.filter((d) => {
     const ids = [d.consignmentId, d.trackingCode].filter(Boolean) as string[];
     return ids.some(
       (id) =>
-        normalizeScanIdentifier(id) === identifier ||
-        alnumCore(id) === core,
+        normalizeScanIdentifier(id) === identifier || alnumCore(id) === core,
     );
   });
 
@@ -306,7 +369,9 @@ export async function resolveScanIdentifier(
   }
 
   const dispatches = matched.map(toDispatchPreview);
-  const order = matched[0]?.order ? toOrderPreview(matched[0].order, statusMap) : null;
+  const order = matched[0]?.order
+    ? toOrderPreview(matched[0].order, statusMap)
+    : null;
   if (matched.length > 1) {
     return {
       ...base,

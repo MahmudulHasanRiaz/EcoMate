@@ -1,9 +1,18 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CombosDrizzleRepository,
+  selectCombosReads,
+} from './combos-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateComboDto, UpdateComboDto } from './dto/combos.dto';
 import { MediaService } from '../media/media.service';
@@ -15,7 +24,18 @@ export class CombosService {
     private readonly prisma: PrismaService,
     private readonly media: MediaService,
     private readonly stockRouter: StockRouterService,
-  ) {}
+    // Drizzle read path (packet12-B, 'combos.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CombosDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: CombosDrizzleRepository;
+  private drizzleRead() {
+    return selectCombosReads(this.flags, this.drizzleReads);
+  }
 
   private buildWhere(query: {
     search?: string;
@@ -108,22 +128,41 @@ export class CombosService {
     cursor?: string;
   }) {
     const page = query.page || 1;
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 12) || 12));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 12) || 12),
+    );
     const where = this.buildWhere(query);
     const sortField =
       query.sort && this.allowedSortFields.includes(query.sort)
         ? query.sort
         : 'createdAt';
-    const [data, total] = await Promise.all([
-      this.prisma.combo.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { [sortField]: query.order || 'desc' },
-        include: this.comboInclude,
-      }),
-      this.prisma.combo.count({ where }),
-    ]);
+    const d = this.drizzleRead();
+    const [data, total]: [any[], number] = d
+      ? await d.repository
+          .listCombos(
+            d.tenantId,
+            {
+              search: query.search,
+              categoryId: query.categoryId,
+              isActive: query.isActive,
+            },
+            sortField,
+            query.order || 'desc',
+            (page - 1) * perPage,
+            perPage,
+          )
+          .then((r) => [r.data, r.total] as [any[], number])
+      : await Promise.all([
+          this.prisma.combo.findMany({
+            where,
+            skip: (page - 1) * perPage,
+            take: perPage,
+            orderBy: { [sortField]: query.order || 'desc' },
+            include: this.comboInclude,
+          }),
+          this.prisma.combo.count({ where }),
+        ]);
 
     return {
       data,
@@ -145,7 +184,10 @@ export class CombosService {
     categoryId?: string;
     isActive?: boolean;
   }) {
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 12) || 12));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 12) || 12),
+    );
     const where: any = { ...this.buildWhere(query) };
     if (query.cursor) {
       const decoded = this.decodeCursor(query.cursor);
@@ -163,17 +205,31 @@ export class CombosService {
         where.AND = andClauses;
       }
     }
-    const [data, total] = await Promise.all([
-      this.prisma.combo.findMany({
-        where,
-        take: perPage,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        include: this.comboInclude,
-      }),
-      this.prisma.combo.count({
-        where: this.buildWhere(query),
-      }),
-    ]);
+    const d = this.drizzleRead();
+    const [data, total]: [any[], number] = d
+      ? await d.repository
+          .listCombosCursor(
+            d.tenantId,
+            {
+              search: query.search,
+              categoryId: query.categoryId,
+              isActive: query.isActive,
+            },
+            query.cursor ? this.decodeCursor(query.cursor) : null,
+            perPage,
+          )
+          .then((r) => [r.data, r.total] as [any[], number])
+      : await Promise.all([
+          this.prisma.combo.findMany({
+            where,
+            take: perPage,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            include: this.comboInclude,
+          }),
+          this.prisma.combo.count({
+            where: this.buildWhere(query),
+          }),
+        ]);
     const hasMore = data.length === perPage;
     const last = data[data.length - 1];
     const nextCursor =
@@ -190,6 +246,12 @@ export class CombosService {
   }
 
   async findOne(id: string) {
+    const d = this.drizzleRead();
+    if (d) {
+      const combo = await d.repository.comboDetail(d.tenantId, id);
+      if (!combo) throw new NotFoundException('Combo not found');
+      return combo;
+    }
     const combo = await this.prisma.combo.findFirst({
       where: { id },
       include: {
@@ -272,8 +334,7 @@ export class CombosService {
     // read the parent managed counter for every mode and every variant.
     // INVENTORY_CONTROLLED components read physical availability summed
     // across all warehouses (a combo is fulfilled from wherever stock sits).
-    const imEnabled =
-      await this.stockRouter.isInventoryManagementEnabled();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
     const icProductIds = products
       .filter((p) => p.availabilityMode === 'INVENTORY_CONTROLLED')
       .map((p) => p.id);

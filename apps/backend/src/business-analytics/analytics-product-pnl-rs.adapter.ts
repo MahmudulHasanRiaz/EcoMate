@@ -53,7 +53,7 @@ export function productPnlInputToNativeJson(input: ProductPnlInput): string {
             ? Number.isNaN(e.timestamp.getTime())
               ? null
               : e.timestamp.toISOString()
-            : e.timestamp ?? null,
+            : (e.timestamp ?? null),
       })),
       dispatchDeliveredAt: o.dispatchDeliveredAt?.toISOString() ?? null,
       shippingCost:
@@ -340,11 +340,7 @@ export function compareProductPnlParity(
   }
   for (const jl of js.uncostedLines) {
     const rl = rustUncosted.get(jl.orderItemId);
-    if (
-      !rl ||
-      rl.productId !== jl.productId ||
-      rl.variantId !== jl.variantId
-    ) {
+    if (!rl || rl.productId !== jl.productId || rl.variantId !== jl.variantId) {
       structuralMismatch = true;
       mismatched.add('uncostedLines.missing');
       continue;
@@ -438,8 +434,7 @@ export function createProductPnlEngine(
       // eslint-disable-next-line no-console
       console.info(line);
     });
-  let last: 'rust-native' | 'js-fallback' | 'js-shadow-parity' =
-    'js-fallback';
+  let last: 'rust-native' | 'js-fallback' | 'js-shadow-parity' = 'js-fallback';
   return {
     async computeProductPnl(input) {
       // Shadow parity first: compute both, log the summary, serve JS.
@@ -459,10 +454,7 @@ export function createProductPnlEngine(
           );
           log(
             formatProductPnlParitySummary(
-              compareProductPnlParity(
-                js,
-                productPnlResultFromNativeJson(out),
-              ),
+              compareProductPnlParity(js, productPnlResultFromNativeJson(out)),
             ),
           );
         } catch {
@@ -481,9 +473,7 @@ export function createProductPnlEngine(
             last = 'rust-native';
             return productPnlResultFromNativeJson(out);
           } catch {
-            log(
-              '[analytics-product-pnl] native failed, falling back to JS',
-            );
+            log('[analytics-product-pnl] native failed, falling back to JS');
             /* fall through to JS — never fail the request on native */
           }
         }

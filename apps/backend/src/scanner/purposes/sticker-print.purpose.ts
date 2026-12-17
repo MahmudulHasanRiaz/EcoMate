@@ -1,4 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  ScannerDrizzleRepository,
+  selectScannerReads,
+} from '../scanner-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveScanIdentifier } from '../scanner-resolver';
 import {
@@ -22,10 +29,27 @@ export class StickerPrintPurpose implements ScanPurposeHandler {
   readonly description =
     'Resolve an order and open its sticker label for printing. Uses the existing print page — no separate print pipeline.';
 
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: ScannerDrizzleRepository;
+  constructor(
+    private readonly prisma: PrismaService,
+    // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ScannerDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectScannerReads(this.flags, this.drizzleReads);
+  }
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
-    const outcome = await resolveScanIdentifier(this.prisma, identifier);
+    const outcome = await resolveScanIdentifier(
+      this.prisma,
+      identifier,
+      this.drizzleRead(),
+    );
     if (outcome.status === 'not_found') return outcome;
     if (!outcome.order) {
       return {

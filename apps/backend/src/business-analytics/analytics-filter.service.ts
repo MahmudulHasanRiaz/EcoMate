@@ -8,16 +8,25 @@
  * timeline JSONB, so no static where can express it — this is backend
  * filtering, never client-side).
  */
-import { Injectable, BadRequestException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { saleOrderOnlyWhere } from '../orders/order-scope';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { LEGACY_CHANNEL_TO_V2 } from '../sales-channel/legacy-channel-map';
-import {
-  ORDER_STATUSES,
-  recognitionGroup,
-} from './metric-contract';
+import { ORDER_STATUSES, recognitionGroup } from './metric-contract';
 import {
   resolveAnalyticsRange,
   type AnalyticsRange,
@@ -65,8 +74,7 @@ export function resolveMarketingSource(
   } | null,
   session: { utmSource?: string | null } | null,
 ): string {
-  const slug =
-    attribution?.campaign?.adAccount?.connection?.platform?.slug;
+  const slug = attribution?.campaign?.adAccount?.connection?.platform?.slug;
   if (slug) return slug;
   if (session?.utmSource) return session.utmSource;
   return MARKETING_UNATTRIBUTED;
@@ -96,9 +104,7 @@ export function customerKeyOf(order: {
   guestPhone?: string | null;
 }): string {
   if (order.customerId) return `customer:${order.customerId}`;
-  const phone = normalizePhone(
-    order.customerPhone ?? order.guestPhone ?? '',
-  );
+  const phone = normalizePhone(order.customerPhone ?? order.guestPhone ?? '');
   if (phone) return `phone:${phone}`;
   return 'unattributed';
 }
@@ -258,7 +264,9 @@ export function recognisedCohortWhere(
     clauses.push({ createdAt: { gte: strip.start, lte: strip.end } });
     clauses.push({
       revenueDate: null,
-      status: { name: { notIn: ['Cancelled', 'Delivered', 'Returned', 'Damaged'] } },
+      status: {
+        name: { notIn: ['Cancelled', 'Delivered', 'Returned', 'Damaged'] },
+      },
     });
   }
   const and: Prisma.OrderWhereInput[] = [];
@@ -293,7 +301,20 @@ export function undatedConsumptionRows(
 
 @Injectable()
 export class AnalyticsFilterService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   resolveContext(query: AnalyticsFilterDto): ResolvedAnalyticsContext {
     const preset = query.preset ?? 'last_30_days';
@@ -336,7 +357,10 @@ export class AnalyticsFilterService {
     // Only real sales count as revenue. Return (RTN) and other non-sale kinds
     // must never pollute revenue, cohort, product, customer or fulfillment
     // analytics — see order-scope.ts for the full rationale.
-    const where: Prisma.OrderWhereInput = { trashedAt: null, ...saleOrderOnlyWhere() };
+    const where: Prisma.OrderWhereInput = {
+      trashedAt: null,
+      ...saleOrderOnlyWhere(),
+    };
 
     if (filters.source) where.source = filters.source as any;
     if (filters.salesChannel) where.salesChannel = filters.salesChannel as any;
@@ -362,12 +386,16 @@ export class AnalyticsFilterService {
     }
     if (filters.channelEntity) where.channelEntity = filters.channelEntity;
     if (filters.sourceSlug) where.sourceSlug = filters.sourceSlug;
-    if (filters.acquisitionType) where.acquisitionType = filters.acquisitionType as any;
+    if (filters.acquisitionType)
+      where.acquisitionType = filters.acquisitionType as any;
     // P8 §9.3 dual-read: canonical predicates apply ONLY with the new-channel
     // model flag on. Flag off ⇒ new filters are ignored ⇒ the where clause
     // is identical to pre-P8 (asserted by the analytics-parity suite).
     if (newSalesChannelModelEnabled()) {
-      if (filters.salesChannelType === 'ONLINE' || filters.salesChannelType === 'OFFLINE') {
+      if (
+        filters.salesChannelType === 'ONLINE' ||
+        filters.salesChannelType === 'OFFLINE'
+      ) {
         where.salesChannelType = filters.salesChannelType as any;
       }
       if (filters.storeId) where.storeId = filters.storeId;
@@ -407,7 +435,9 @@ export class AnalyticsFilterService {
         ],
       };
       itemOr.push({ product: categoryMatch } as any);
-      itemOr.push({ comboComponents: { some: { product: categoryMatch } } } as any);
+      itemOr.push({
+        comboComponents: { some: { product: categoryMatch } },
+      } as any);
     }
     if (filters.warehouseId) {
       // Warehouse narrows the same item cohort (AND with the OR above).
@@ -450,7 +480,9 @@ export class AnalyticsFilterService {
     }
 
     if (filters.deliveryOutcome) {
-      where.status = { name: { in: deliveryOutcomeStatuses(filters.deliveryOutcome) } };
+      where.status = {
+        name: { in: deliveryOutcomeStatuses(filters.deliveryOutcome) },
+      };
     }
 
     if (filters.collectionStatus === 'online-collected') {
@@ -492,37 +524,56 @@ export class AnalyticsFilterService {
    * 'unattributed' literal matches orders with no attribution row.
    */
   async resolveMarketingOrderIds(source: string): Promise<string[]> {
+    const d = this.drizzleRead();
     if (source === MARKETING_UNATTRIBUTED) {
-      const rows = await this.prisma.order.findMany({
-        where: { trashedAt: null, kind: 'SALE', orderAttribution: null as any },
-        select: { id: true },
-      });
+      const rows = (await (d
+        ? d.repository.unattributedOrderIds(d.tenantId)
+        : this.prisma.order.findMany({
+            where: {
+              trashedAt: null,
+              kind: 'SALE',
+              orderAttribution: null as any,
+            },
+            select: { id: true },
+          }))) as any;
       return rows.map((r) => r.id);
     }
     // The attribution-chain and session lookups are independent reads —
     // issue them together (the session-token → order lookup below still
     // depends on the session rows, so it stays sequential).
-    const [attributed, sessions] = await Promise.all([
-      this.prisma.orderAttribution.findMany({
-        where: {
-          campaign: {
-            adAccount: { connection: { platform: { slug: source as any } } },
-          },
-        } as any,
-        select: { orderId: true },
-      }),
-      this.prisma.marketingSession.findMany({
-        where: { utmSource: source },
-        select: { sessionToken: true },
-      }),
-    ]);
+    const [attributed, sessions]: any[] = d
+      ? await d.repository
+          .marketingSourceLookup(d.tenantId, source)
+          .then((r) => [r.attributed, r.sessions])
+      : await Promise.all([
+          this.prisma.orderAttribution.findMany({
+            where: {
+              campaign: {
+                adAccount: {
+                  connection: { platform: { slug: source as any } },
+                },
+              },
+            } as any,
+            select: { orderId: true },
+          }),
+          this.prisma.marketingSession.findMany({
+            where: { utmSource: source },
+            select: { sessionToken: true },
+          }),
+        ]);
     const tokens = sessions.map((s) => s.sessionToken).filter(Boolean);
     const viaSessions =
       tokens.length > 0
-        ? await this.prisma.order.findMany({
-            where: { trashedAt: null, kind: 'SALE', trackingSessionId: { in: tokens } },
-            select: { id: true },
-          })
+        ? ((await (d
+            ? d.repository.orderIdsBySessionTokens(d.tenantId, tokens)
+            : this.prisma.order.findMany({
+                where: {
+                  trashedAt: null,
+                  kind: 'SALE',
+                  trackingSessionId: { in: tokens },
+                },
+                select: { id: true },
+              }))) as any)
         : [];
     return Array.from(
       new Set([

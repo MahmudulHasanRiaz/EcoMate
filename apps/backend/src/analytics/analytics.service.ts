@@ -1,6 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  AnalyticsDrizzleRepository,
+  selectAnalyticsReads,
+} from './analytics-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { SALE_ORDER_KIND, SALE_ORDER_SQL_FILTER, saleOrderOnlyWhere } from '../orders/order-scope';
+import {
+  SALE_ORDER_KIND,
+  SALE_ORDER_SQL_FILTER,
+  saleOrderOnlyWhere,
+} from '../orders/order-scope';
 import { CacheService } from '../cache/cache.service';
 import { dhakaDayRange } from '../common/utils/dhaka-time';
 
@@ -8,10 +19,21 @@ import { dhakaDayRange } from '../common/utils/dhaka-time';
 export class AnalyticsService {
   private readonly logger = new Logger(AnalyticsService.name);
 
+  private readonly drizzleReads?: AnalyticsDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-D, 'analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new AnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   async getSalesKpi(startDate?: string, endDate?: string) {
     const cacheKey = `analytics:sales-kpi:${startDate || ''}:${endDate || ''}`;
@@ -21,23 +43,38 @@ export class AnalyticsService {
     const dateFilter = this.dateFilter(startDate, endDate);
     const refundFilter = this.dateFilter(startDate, endDate, 'createdAt');
 
-    const [orderAgg, revenueAgg, refundAgg] = await Promise.all([
-      this.prisma.order.aggregate({
-        _count: true,
-        _sum: { total: true },
-        where: { ...dateFilter, trashedAt: null, ...saleOrderOnlyWhere() },
-      }),
-      this.prisma.payment.aggregate({
-        _sum: { amount: true },
-        // Nested under the order so a non-sale order's payment can never be
-        // counted as revenue alongside the sale it was derived from.
-        where: { ...dateFilter, status: 'PAID', order: { kind: SALE_ORDER_KIND } },
-      }),
-      this.prisma.refund.aggregate({
-        _sum: { amount: true },
-        where: { ...refundFilter, status: 'completed' },
-      }),
-    ]);
+    const d = this.drizzleRead();
+    const range = this.getDateRange(startDate, endDate);
+    const { orderAgg, revenueAgg, refundAgg } = d
+      ? await d.repository.salesAggregates(d.tenantId, range.start, range.end)
+      : await (async () => {
+          const [orderAgg, revenueAgg, refundAgg] = await Promise.all([
+            this.prisma.order.aggregate({
+              _count: true,
+              _sum: { total: true },
+              where: {
+                ...dateFilter,
+                trashedAt: null,
+                ...saleOrderOnlyWhere(),
+              },
+            }),
+            this.prisma.payment.aggregate({
+              _sum: { amount: true },
+              // Nested under the order so a non-sale order's payment can never be
+              // counted as revenue alongside the sale it was derived from.
+              where: {
+                ...dateFilter,
+                status: 'PAID',
+                order: { kind: SALE_ORDER_KIND },
+              },
+            }),
+            this.prisma.refund.aggregate({
+              _sum: { amount: true },
+              where: { ...refundFilter, status: 'completed' },
+            }),
+          ]);
+          return { orderAgg, revenueAgg, refundAgg };
+        })();
 
     const totalRevenue = Number(revenueAgg._sum.amount || 0);
     const totalOrders = orderAgg._count;
@@ -68,8 +105,11 @@ export class AnalyticsService {
     // day: a bare `createdAt AT TIME ZONE 'Asia/Dhaka'` treats the UTC
     // wall time AS Dhaka wall time and shifts the bucket by -6h. Range
     // comparisons pin the same way instead of relying on session TimeZone.
-    const rows = await this.prisma.$queryRawUnsafe<Row[]>(
-      `SELECT ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.revenueTrend(d.tenantId, start, end)
+      : await this.prisma.$queryRawUnsafe<Row[]>(
+          `SELECT ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date::text AS date,
               SUM(p.amount)::text AS revenue
        FROM "Payment" p
        JOIN "Order" o ON o.id = p."orderId"
@@ -79,9 +119,9 @@ export class AnalyticsService {
          AND ($2::timestamptz IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') <= $2)
        GROUP BY ((p."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Dhaka')::date
        ORDER BY date ASC`,
-      start,
-      end,
-    );
+          start,
+          end,
+        );
 
     const result = {
       data: rows.map((r) => ({ date: r.date, revenue: Number(r.revenue) })),
@@ -123,8 +163,11 @@ export class AnalyticsService {
     // parallel seq scan -> index-only scan). Tenant scoping is unchanged:
     // no tenant predicate in SQL, RLS via app.tenant_id is the boundary,
     // exactly as before.
-    const rows = await this.prisma.$queryRawUnsafe<KpiRow[]>(
-      `SELECT COALESCE(SUM(cnt), 0)::text AS "pageViews",
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.marketingKpi(d.tenantId, start, end)
+      : await this.prisma.$queryRawUnsafe<KpiRow[]>(
+          `SELECT COALESCE(SUM(cnt), 0)::text AS "pageViews",
               COUNT(*) FILTER (WHERE "sessionId" IS NOT NULL)::text
                 AS "uniqueVisitors",
               COUNT(*) FILTER (WHERE "sessionId" IS NOT NULL)::text
@@ -141,9 +184,9 @@ export class AnalyticsService {
                 OR "timestamp" <= ($2::timestamptz AT TIME ZONE 'UTC'))
          GROUP BY "sessionId"
        ) per_session`,
-      start,
-      end,
-    );
+          start,
+          end,
+        );
 
     const pv = Number(rows[0]?.pageViews || 0);
     const uv = Number(rows[0]?.uniqueVisitors || 0);
@@ -171,16 +214,19 @@ export class AnalyticsService {
 
     const { start, end } = this.getDateRange(startDate, endDate);
     type Row = { source: string; visits: string };
-    const rows = await this.prisma.$queryRawUnsafe<Row[]>(
-      `SELECT COALESCE("source", 'direct') AS source, COUNT(*)::text AS visits
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.trafficSources(d.tenantId, start, end)
+      : await this.prisma.$queryRawUnsafe<Row[]>(
+          `SELECT COALESCE("source", 'direct') AS source, COUNT(*)::text AS visits
        FROM "PageView"
        WHERE ($1::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') >= $1)
          AND ($2::timestamptz IS NULL OR ("timestamp" AT TIME ZONE 'UTC') <= $2)
        GROUP BY "source"
        ORDER BY visits DESC`,
-      start,
-      end,
-    );
+          start,
+          end,
+        );
 
     const total = rows.reduce((s, r) => s + Number(r.visits), 0);
     const sources = rows.map((r) => ({
@@ -203,7 +249,10 @@ export class AnalyticsService {
     if (!startDate && !endDate) return {};
     const filter: Record<string, any> = {};
     if (startDate)
-      filter[field] = { ...filter[field], gte: dhakaDayRange(startDate).start ?? undefined };
+      filter[field] = {
+        ...filter[field],
+        gte: dhakaDayRange(startDate).start ?? undefined,
+      };
     if (endDate) {
       filter[field] = {
         ...filter[field],

@@ -363,13 +363,14 @@ export function allocateDiscount(
   lineGrosses: number[],
   discount: number,
 ): AllocatedLine[] {
-  const grosses = lineGrosses.map((g) =>
-    Number.isFinite(g) && g > 0 ? g : 0,
-  );
+  const grosses = lineGrosses.map((g) => (Number.isFinite(g) && g > 0 ? g : 0));
   const grossCents = grosses.map((g) => Math.round(g * 100));
   const grossSumCents = grossCents.reduce((s, c) => s + c, 0);
   if (!(grossSumCents > 0) || !(discount > 0)) {
-    return grosses.map((g) => ({ allocated: 0, net: Math.round(g * 100) / 100 }));
+    return grosses.map((g) => ({
+      allocated: 0,
+      net: Math.round(g * 100) / 100,
+    }));
   }
   // +Infinity discount (finite guard): every line allocates in full.
   const discountCents = Number.isFinite(discount)
@@ -409,10 +410,7 @@ export function allocateDiscount(
 // ---------------------------------------------------------------------------
 
 export type CostState =
-  | 'actual'
-  | 'estimated'
-  | 'unavailable'
-  | 'not_applicable';
+  'actual' | 'estimated' | 'unavailable' | 'not_applicable';
 
 export const COGS_COST_TYPES = ['actual', 'estimated'] as const;
 export type CogsCostType = (typeof COGS_COST_TYPES)[number];
@@ -422,8 +420,7 @@ export const FULFILLMENT_COST_SOURCES = [
   'courier_default',
   'courier_invoice',
 ] as const;
-export type FulfillmentCostSource =
-  (typeof FULFILLMENT_COST_SOURCES)[number];
+export type FulfillmentCostSource = (typeof FULFILLMENT_COST_SOURCES)[number];
 
 export function cogsLineState(input: {
   costSnapshot: number | null | undefined;
@@ -532,7 +529,8 @@ export function marketingPeriodCost(
     state: undated ? 'unavailable' : 'actual',
     estimatedReference: undated
       ? {
-          label: 'spend-date fix-list reference only — not a financial period date',
+          label:
+            'spend-date fix-list reference only — not a financial period date',
           excludedFromTotal: true,
         }
       : null,
@@ -610,12 +608,21 @@ export function classifyMovement(input: {
 }): MovementClass {
   if (input.unitsSold === 0 && input.closingStock > 0) return 'Dead';
   const doi =
-    input.doi ?? computeDOI({ unitsSold: input.unitsSold, closingStock: input.closingStock, periodDays: input.periodDays });
+    input.doi ??
+    computeDOI({
+      unitsSold: input.unitsSold,
+      closingStock: input.closingStock,
+      periodDays: input.periodDays,
+    });
   if (!Number.isFinite(doi) && doi !== Number.POSITIVE_INFINITY) {
-    throw new Error(`classifyMovement: doi must be a finite number or +Infinity (received ${doi})`);
+    throw new Error(
+      `classifyMovement: doi must be a finite number or +Infinity (received ${doi})`,
+    );
   }
   if (doi < 0) {
-    throw new Error(`classifyMovement: doi must be non-negative (received ${doi})`);
+    throw new Error(
+      `classifyMovement: doi must be non-negative (received ${doi})`,
+    );
   }
   if (doi <= MOVEMENT_FAST_DOI_MAX) return 'Fast';
   if (doi > MOVEMENT_SLOW_DOI_MIN) return 'Slow';
@@ -653,12 +660,20 @@ export function inferDeliveryChargeRetained(input: {
     };
   }
   if (input.refundAmount <= 0) {
-    return { state: 'actual', retained: input.shippingCharge, inference: 'none' };
+    return {
+      state: 'actual',
+      retained: input.shippingCharge,
+      inference: 'none',
+    };
   }
   if (input.refundAmount >= input.shippingCharge) {
     return { state: 'actual', retained: 0, inference: 'covered' };
   }
-  return { state: 'actual', retained: input.shippingCharge, inference: 'below' };
+  return {
+    state: 'actual',
+    retained: input.shippingCharge,
+    inference: 'below',
+  };
 }
 
 // ---------------------------------------------------------------------------

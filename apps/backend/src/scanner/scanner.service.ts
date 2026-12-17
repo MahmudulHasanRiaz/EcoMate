@@ -1,4 +1,11 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  ScannerDrizzleRepository,
+  selectScannerReads,
+} from './scanner-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveScanIdentifier } from './scanner-resolver';
 import {
@@ -22,10 +29,17 @@ export class ScannerService {
   private readonly logger = new Logger(ScannerService.name);
   private readonly handlers = new Map<ScanPurposeId, ScanPurposeHandler>();
 
+  private readonly drizzleReads?: ScannerDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     @Inject(SCAN_PURPOSE_HANDLERS) handlers: ScanPurposeHandler[],
+    // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.drizzleReads = database
+      ? new ScannerDrizzleRepository(database)
+      : undefined;
     for (const handler of handlers) {
       this.handlers.set(handler.purpose, handler);
     }
@@ -53,7 +67,11 @@ export class ScannerService {
   ): Promise<ReturnType<typeof resolveScanIdentifier>> {
     const handler = purpose ? this.handlers.get(purpose) : undefined;
     if (handler) return handler.resolve(identifier);
-    return resolveScanIdentifier(this.prisma, identifier);
+    return resolveScanIdentifier(
+      this.prisma,
+      identifier,
+      selectScannerReads(this.flags, this.drizzleReads),
+    );
   }
 
   async execute(

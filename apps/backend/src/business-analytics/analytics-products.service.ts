@@ -21,9 +21,16 @@
  * variant return rate is order-level incidence, labelled (F2 — never
  * fractional).
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   resolveRevenueEvent,
@@ -46,10 +53,7 @@ import {
   ProductsQueryDto,
   hasProductLineScope,
 } from './analytics-products.dto';
-import {
-  bucketEdges,
-  fittingGranularity,
-} from './analytics-overview.service';
+import { bucketEdges, fittingGranularity } from './analytics-overview.service';
 import {
   kpiOk,
   kpiZero,
@@ -231,10 +235,7 @@ function matchesScope(
  */
 export function expandLine(line: ProductLineInput): Attribution[] {
   if (line.comboComponents.length > 0) {
-    const total = line.comboComponents.reduce(
-      (s, c) => s + c.totalQuantity,
-      0,
-    );
+    const total = line.comboComponents.reduce((s, c) => s + c.totalQuantity, 0);
     if (!(total > 0)) return [];
     return line.comboComponents.map((c) => ({
       productId: c.productId,
@@ -256,7 +257,10 @@ export function expandLine(line: ProductLineInput): Attribution[] {
   ];
 }
 
-function newAcc(productId: string, variantId: string | null): ProductVariantAcc {
+function newAcc(
+  productId: string,
+  variantId: string | null,
+): ProductVariantAcc {
   return {
     productId,
     variantId,
@@ -369,10 +373,7 @@ export function computeProductPnl(input: ProductPnlInput): ProductPnlResult {
           acc.gross += grossShare;
           acc.discount += grossShare - netShare;
           acc.units += attr.units;
-          if (
-            line.costSnapshot !== null &&
-            line.costSnapshot !== undefined
-          ) {
+          if (line.costSnapshot !== null && line.costSnapshot !== undefined) {
             // Direct — costSnapshot only, never a standardCost fallback.
             acc.cogs += line.costSnapshot * line.quantity * attr.share;
           } else {
@@ -407,12 +408,8 @@ export function computeProductPnl(input: ProductPnlInput): ProductPnlResult {
           const netShare = lineNets[idx] * attr.share;
           acc.returns += netShare;
           acc.returnedUnits += attr.units;
-          if (
-            line.costSnapshot !== null &&
-            line.costSnapshot !== undefined
-          ) {
-            acc.returnedCogs +=
-              line.costSnapshot * line.quantity * attr.share;
+          if (line.costSnapshot !== null && line.costSnapshot !== undefined) {
+            acc.returnedCogs += line.costSnapshot * line.quantity * attr.share;
           }
           // The frozen add-on cost reverses with the line (Q15).
           acc.returnedCogs += (line.addonCostAmount ?? 0) * attr.share;
@@ -578,12 +575,28 @@ export class AnalyticsProductsService {
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   private money(
     amount: number,
     state: 'actual' | 'unavailable' | 'estimated',
-    opts: { dateBasis: string; basis: KpiValue['basis']; empty: boolean; reason?: string },
+    opts: {
+      dateBasis: string;
+      basis: KpiValue['basis'];
+      empty: boolean;
+      reason?: string;
+    },
   ): KpiValue {
     if (opts.empty) return kpiNoData('no recognised orders in range');
     if (state === 'unavailable') {
@@ -605,7 +618,13 @@ export class AnalyticsProductsService {
       };
     }
     if (amount === 0) {
-      return { value: 0, state: 'zero', reason: opts.reason ?? 'measured zero', basis: opts.basis, dateBasis: opts.dateBasis };
+      return {
+        value: 0,
+        state: 'zero',
+        reason: opts.reason ?? 'measured zero',
+        basis: opts.basis,
+        dateBasis: opts.dateBasis,
+      };
     }
     return kpiOk(amount, { basis: opts.basis, dateBasis: opts.dateBasis });
   }
@@ -616,71 +635,110 @@ export class AnalyticsProductsService {
   ) {
     const { range, filters } = ctx;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
-    const orders = await this.prisma.order.findMany({
-      // Shared recognised cohort (Piece B): revenueDate in range plus
-      // the return-event fallback for earlier deliveries (computeProductPnl
-      // reverses a delivered-then-returned order in the return period).
-      // Precise recognition stays in JS (resolveRevenueEvent /
-      // resolveReturn); SQL only bounds which rows are shipped.
-      where: recognisedCohortWhere(where, range),
-      select: {
-        id: true,
-        subtotal: true,
-        shippingCharge: true,
-        discount: true,
-        discountType: true,
-        status: { select: { name: true } },
-        timeline: true,
-        createdAt: true,
-        paymentOptionType: true,
-        customerId: true,
-        customerPhone: true,
-        guestPhone: true,
-        shippingCost: true,
-        shippingCostSource: true,
-        items: {
+    const d = this.drizzleRead();
+    const orders = (await (d
+      ? d.repository.orders(d.tenantId, recognisedCohortWhere(where, range), {
+          scalars: [
+            'id',
+            'subtotal',
+            'shippingCharge',
+            'discount',
+            'discountType',
+            'timeline',
+            'createdAt',
+            'paymentOptionType',
+            'customerId',
+            'customerPhone',
+            'guestPhone',
+            'shippingCost',
+            'shippingCostSource',
+          ],
+          statusName: true,
+          items: {
+            fields: [
+              'id',
+              'productId',
+              'variantId',
+              'price',
+              'quantity',
+              'costSnapshot',
+              'costType',
+              'addonAmount',
+              'addonCostAmount',
+              'sourceWarehouseId',
+            ],
+            productCategories: 'ids',
+            comboComponents: true,
+            marketingCosts: true,
+          },
+          payments: ['amount', 'status', 'feeAmount'],
+          dispatches: true,
+        })
+      : this.prisma.order.findMany({
+          // Shared recognised cohort (Piece B): revenueDate in range plus
+          // the return-event fallback for earlier deliveries (computeProductPnl
+          // reverses a delivered-then-returned order in the return period).
+          // Precise recognition stays in JS (resolveRevenueEvent /
+          // resolveReturn); SQL only bounds which rows are shipped.
+          where: recognisedCohortWhere(where, range),
           select: {
             id: true,
-            productId: true,
-            variantId: true,
-            price: true,
-            quantity: true,
-            costSnapshot: true,
-            costType: true,
-            addonAmount: true,
-            addonCostAmount: true,
-            sourceWarehouseId: true,
-            product: {
+            subtotal: true,
+            shippingCharge: true,
+            discount: true,
+            discountType: true,
+            status: { select: { name: true } },
+            timeline: true,
+            createdAt: true,
+            paymentOptionType: true,
+            customerId: true,
+            customerPhone: true,
+            guestPhone: true,
+            shippingCost: true,
+            shippingCostSource: true,
+            items: {
               select: {
-                categoryId: true,
-                productCategories: { select: { categoryId: true } },
-              },
-            },
-            comboComponents: {
-              select: {
+                id: true,
                 productId: true,
                 variantId: true,
-                totalQuantity: true,
+                price: true,
+                quantity: true,
+                costSnapshot: true,
+                costType: true,
+                addonAmount: true,
+                addonCostAmount: true,
+                sourceWarehouseId: true,
                 product: {
                   select: {
                     categoryId: true,
                     productCategories: { select: { categoryId: true } },
                   },
                 },
+                comboComponents: {
+                  select: {
+                    productId: true,
+                    variantId: true,
+                    totalQuantity: true,
+                    product: {
+                      select: {
+                        categoryId: true,
+                        productCategories: { select: { categoryId: true } },
+                      },
+                    },
+                  },
+                },
+                marketingCosts: { select: { marketingCost: true } },
               },
             },
-            marketingCosts: { select: { marketingCost: true } },
+            payments: {
+              select: { amount: true, status: true, feeAmount: true },
+            },
+            dispatches: {
+              select: { deliveredAt: true },
+              orderBy: { deliveredAt: 'desc' },
+            },
           },
-        },
-        payments: {
-          select: { amount: true, status: true, feeAmount: true },
-        },
-        dispatches: {
-          select: { deliveredAt: true },
-          orderBy: { deliveredAt: 'desc' },
-        },
-      },
-    });
+        }))) as any;
     return { orders, where };
   }
 
@@ -782,30 +840,45 @@ export class AnalyticsProductsService {
     query: ProductsQueryDto,
   ): Promise<string[] | undefined> {
     if (!query.search?.trim()) return undefined;
-    const rows = await this.prisma.product.findMany({
-      where: { name: { contains: query.search.trim(), mode: 'insensitive' } },
-      select: { id: true },
-    });
+    const d = this.drizzleRead();
+    const rows = (await (d
+      ? d.repository.productSearchIds(d.tenantId, query.search.trim())
+      : this.prisma.product.findMany({
+              where: {
+                name: { contains: query.search.trim(), mode: 'insensitive' },
+              },
+              select: { id: true },
+            }))) as any;
     return rows.map((r) => r.id);
   }
 
   private async productInfo(
     ids: string[],
   ): Promise<
-    Map<string, { name: string; stock: number; variants: { id: string; label: string; stock: number }[] }>
+    Map<
+      string,
+      {
+        name: string;
+        stock: number;
+        variants: { id: string; label: string; stock: number }[];
+      }
+    >
   > {
     if (ids.length === 0) return new Map();
-    const rows = await this.prisma.product.findMany({
-      where: { id: { in: ids } },
-      select: {
-        id: true,
-        name: true,
-        managedStockQuantity: true,
-        variants: {
-          select: { id: true, sku: true, managedStockQuantity: true },
-        },
-      },
-    });
+    const d = this.drizzleRead();
+    const rows = (await (d
+      ? d.repository.productInfo(d.tenantId, ids)
+      : this.prisma.product.findMany({
+          where: { id: { in: ids } },
+          select: {
+            id: true,
+            name: true,
+            managedStockQuantity: true,
+            variants: {
+              select: { id: true, sku: true, managedStockQuantity: true },
+            },
+          },
+        }))) as any;
     return new Map(
       rows.map((p: any) => [
         p.id,
@@ -826,7 +899,12 @@ export class AnalyticsProductsService {
     productId: string,
     name: string,
     children: ProductVariantAcc[],
-    info: { stock: number; variants: { id: string; label: string; stock: number }[] } | undefined,
+    info:
+      | {
+          stock: number;
+          variants: { id: string; label: string; stock: number }[];
+        }
+      | undefined,
     periodDays: number,
     empty: boolean,
   ): ProductPnlRow {
@@ -850,11 +928,15 @@ export class AnalyticsProductsService {
     });
     const doi =
       parent.units > 0
-        ? computeDOI({ unitsSold: parent.units, closingStock: stock, periodDays })
+        ? computeDOI({
+            unitsSold: parent.units,
+            closingStock: stock,
+            periodDays,
+          })
         : null;
     const margin = parent.contributionMargin;
     const cogsState =
-      parent.uncostedUnits > 0 ? 'unavailable' as const : 'actual' as const;
+      parent.uncostedUnits > 0 ? ('unavailable' as const) : ('actual' as const);
     const base = { dateBasis: DATE_BASIS_REVENUE as string, empty };
     return {
       productId,
@@ -863,13 +945,29 @@ export class AnalyticsProductsService {
       movementClass,
       doi,
       lowMargin: margin !== null && margin < LOW_CONTRIBUTION_MARGIN,
-      gross: this.money(parent.gross, 'actual', { ...base, basis: 'direct', reason: 'own lines (combos expanded)' }),
-      discounts: this.money(parent.discount, 'actual', { ...base, basis: 'direct' }),
-      returns: parent.returnOrders.length > 0
-        ? this.money(parent.returns, 'actual', { ...base, basis: 'direct', dateBasis: 'return transition' })
-        : kpiZero('no return events in range'),
+      gross: this.money(parent.gross, 'actual', {
+        ...base,
+        basis: 'direct',
+        reason: 'own lines (combos expanded)',
+      }),
+      discounts: this.money(parent.discount, 'actual', {
+        ...base,
+        basis: 'direct',
+      }),
+      returns:
+        parent.returnOrders.length > 0
+          ? this.money(parent.returns, 'actual', {
+              ...base,
+              basis: 'direct',
+              dateBasis: 'return transition',
+            })
+          : kpiZero('no return events in range'),
       netSales: this.money(parent.net, 'actual', { ...base, basis: 'direct' }),
-      units: this.money(parent.units, 'actual', { ...base, basis: 'direct', reason: 'recognised units (combos via totalQuantity)' }),
+      units: this.money(parent.units, 'actual', {
+        ...base,
+        basis: 'direct',
+        reason: 'recognised units (combos via totalQuantity)',
+      }),
       cogs: this.money(parent.cogs - parent.returnedCogs, cogsState, {
         ...base,
         basis: 'direct',
@@ -882,50 +980,88 @@ export class AnalyticsProductsService {
         ...base,
         basis: 'attributed',
         dateBasis: DATE_BASIS_ATTRIBUTION,
-        reason: 'ProductMarketingCost per orderItemId — company total stays spend-date (§2.4)',
+        reason:
+          'ProductMarketingCost per orderItemId — company total stays spend-date (§2.4)',
       }),
-      fulfillment: this.money(parent.fulfillment, parent.missingShippingCost ? 'unavailable' : 'actual', {
-        ...base,
-        basis: 'allocated',
-        dateBasis: DATE_BASIS_COHORT,
-        reason: parent.missingShippingCost
-          ? 'order shippingCost × lineNet ÷ orderNet — some orders lack shippingCost'
-          : 'order shippingCost × lineNet ÷ orderNet',
-      }),
-      fees: this.money(parent.fees, parent.missingFee ? 'unavailable' : 'actual', {
-        ...base,
-        basis: 'allocated',
-        dateBasis: DATE_BASIS_COHORT,
-        reason: parent.missingFee
-          ? 'order PAID fees × lineNet ÷ orderNet — some payments lack feeAmount'
-          : 'order PAID fees × lineNet ÷ orderNet',
-      }),
-      contribution: this.money(parent.contribution, cogsState === 'unavailable' || parent.missingShippingCost || parent.missingFee ? 'unavailable' : 'actual', {
-        ...base,
-        basis: undefined,
-        reason: 'Contribution is the product bottom line — OPEX never allocated',
-      }),
+      fulfillment: this.money(
+        parent.fulfillment,
+        parent.missingShippingCost ? 'unavailable' : 'actual',
+        {
+          ...base,
+          basis: 'allocated',
+          dateBasis: DATE_BASIS_COHORT,
+          reason: parent.missingShippingCost
+            ? 'order shippingCost × lineNet ÷ orderNet — some orders lack shippingCost'
+            : 'order shippingCost × lineNet ÷ orderNet',
+        },
+      ),
+      fees: this.money(
+        parent.fees,
+        parent.missingFee ? 'unavailable' : 'actual',
+        {
+          ...base,
+          basis: 'allocated',
+          dateBasis: DATE_BASIS_COHORT,
+          reason: parent.missingFee
+            ? 'order PAID fees × lineNet ÷ orderNet — some payments lack feeAmount'
+            : 'order PAID fees × lineNet ÷ orderNet',
+        },
+      ),
+      contribution: this.money(
+        parent.contribution,
+        cogsState === 'unavailable' ||
+          parent.missingShippingCost ||
+          parent.missingFee
+          ? 'unavailable'
+          : 'actual',
+        {
+          ...base,
+          basis: undefined,
+          reason:
+            'Contribution is the product bottom line — OPEX never allocated',
+        },
+      ),
       contributionMargin: margin,
       recognisedOrders: parent.recognisedOrders.length,
       returnOrders: parent.returnOrders.length,
       returnRate:
         parent.returnRate === null
-          ? { value: null, state: 'no_data', reason: 'no recognised orders containing this product', dateBasis: 'return transition' }
+          ? {
+              value: null,
+              state: 'no_data',
+              reason: 'no recognised orders containing this product',
+              dateBasis: 'return transition',
+            }
           : parent.returnRate === 0
-            ? { value: 0, state: 'zero', reason: RETURN_INCIDENCE_LABEL, dateBasis: 'return transition' }
-            : { value: parent.returnRate, state: 'ok', reason: RETURN_INCIDENCE_LABEL, dateBasis: 'return transition' },
+            ? {
+                value: 0,
+                state: 'zero',
+                reason: RETURN_INCIDENCE_LABEL,
+                dateBasis: 'return transition',
+              }
+            : {
+                value: parent.returnRate,
+                state: 'ok',
+                reason: RETURN_INCIDENCE_LABEL,
+                dateBasis: 'return transition',
+              },
       uncostedUnits: parent.uncostedUnits,
       uncostedLines: parent.uncostedLines,
     };
   }
 
-  private async buildRows(
-    query: ProductsQueryDto,
-  ): Promise<{
+  private async buildRows(query: ProductsQueryDto): Promise<{
     rows: ProductPnlRow[];
     result: ProductPnlResult;
     ctx: ResolvedAnalyticsContext;
-    info: Map<string, { name: string; stock: number; variants: { id: string; label: string; stock: number }[] }>;
+    info: Map<
+      string,
+      {
+        name: string;
+        stock: number;
+        variants: { id: string; label: string; stock: number }[];
+      }
+    >;
   }> {
     const ctx = this.filters.resolveContext(query);
     const { filters } = ctx;
@@ -956,7 +1092,14 @@ export class AnalyticsProductsService {
     rows: ProductPnlRow[];
     result: ProductPnlResult;
     ctx: ResolvedAnalyticsContext;
-    info: Map<string, { name: string; stock: number; variants: { id: string; label: string; stock: number }[] }>;
+    info: Map<
+      string,
+      {
+        name: string;
+        stock: number;
+        variants: { id: string; label: string; stock: number }[];
+      }
+    >;
   }> {
     const { filters } = ctx;
     const scope: ProductScope = {
@@ -1037,8 +1180,7 @@ export class AnalyticsProductsService {
           uncostedUnits: result.totals.uncostedUnits,
           uncostedLines: result.totals.uncostedLines,
         },
-        ladderState:
-          result.totals.uncostedUnits > 0 ? 'unavailable' : 'actual',
+        ladderState: result.totals.uncostedUnits > 0 ? 'unavailable' : 'actual',
         thresholds: {
           lowContributionMargin: LOW_CONTRIBUTION_MARGIN,
           lowMarginRationale: LOW_MARGIN_RATIONALE,
@@ -1052,7 +1194,11 @@ export class AnalyticsProductsService {
     };
   }
 
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
+  private async cacheSet(
+    key: string,
+    value: unknown,
+    ttlMs: number,
+  ): Promise<void> {
     try {
       await this.cache.set(key, value, ttlMs);
     } catch {
@@ -1100,7 +1246,12 @@ export class AnalyticsProductsService {
       this.resolveSearchIds(scoped),
     ]);
     const candidates = await this.fetchScopedCandidates(ctx, marketingOrderIds);
-    const { result, info } = await this.rowsFromCandidates(scoped, ctx, candidates, searchIds);
+    const { result, info } = await this.rowsFromCandidates(
+      scoped,
+      ctx,
+      candidates,
+      searchIds,
+    );
     const children = result.variants.filter((v) => v.productId === productId);
     const meta = info.get(productId);
     const parent = this.envelopRow(
@@ -1121,7 +1272,8 @@ export class AnalyticsProductsService {
         false,
       );
       const label = c.variantId
-        ? (meta?.variants.find((v) => v.id === c.variantId)?.label ?? c.variantId)
+        ? (meta?.variants.find((v) => v.id === c.variantId)?.label ??
+          c.variantId)
         : 'Simple product';
       const stock = c.variantId
         ? (meta?.variants.find((v) => v.id === c.variantId)?.stock ?? 0)
@@ -1137,7 +1289,11 @@ export class AnalyticsProductsService {
       ctx.range.end,
       granularity,
     );
-    const edges = bucketEdges(ctx.range.start, ctx.range.end, effectiveGranularity);
+    const edges = bucketEdges(
+      ctx.range.start,
+      ctx.range.end,
+      effectiveGranularity,
+    );
     const points = await Promise.all(
       edges.map(async (edge) => {
         const r = await this.productPnlEngine.computeProductPnl({
@@ -1200,7 +1356,8 @@ export class AnalyticsProductsService {
       ...l,
       productName: info.get(l.productId)?.name ?? l.productId,
       variantLabel: l.variantId
-        ? (info.get(l.productId)?.variants.find((v) => v.id === l.variantId)?.label ?? l.variantId)
+        ? (info.get(l.productId)?.variants.find((v) => v.id === l.variantId)
+            ?.label ?? l.variantId)
         : 'Simple product',
     }));
     const response = this.respond(

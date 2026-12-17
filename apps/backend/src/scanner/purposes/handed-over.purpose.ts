@@ -1,4 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  ScannerDrizzleRepository,
+  selectScannerReads,
+} from '../scanner-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DispatchService } from '../../dispatch/dispatch.service';
 import { resolveScanIdentifier } from '../scanner-resolver';
@@ -27,16 +34,32 @@ export class HandedOverPurpose implements ScanPurposeHandler {
   constructor(
     private readonly prisma: PrismaService,
     private readonly dispatchService: DispatchService,
-  ) {}
+    // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ScannerDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: ScannerDrizzleRepository;
+  private drizzleRead() {
+    return selectScannerReads(this.flags, this.drizzleReads);
+  }
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
-    const outcome = await resolveScanIdentifier(this.prisma, identifier);
+    const outcome = await resolveScanIdentifier(
+      this.prisma,
+      identifier,
+      this.drizzleRead(),
+    );
     if (outcome.status === 'not_found') return outcome;
     if (outcome.dispatches.length > 1) {
       return {
         ...outcome,
         status: 'selection_required',
-        message: 'Multiple dispatches are linked to this order. Select the dispatch to continue.',
+        message:
+          'Multiple dispatches are linked to this order. Select the dispatch to continue.',
       };
     }
     return outcome;
@@ -52,12 +75,16 @@ export class HandedOverPurpose implements ScanPurposeHandler {
       let succeeded = 0;
       let failed = 0;
       for (const dispatchId of params.dispatchIds) {
-        const res = await this.execute({ identifier: params.identifier, dispatchId }, actor);
+        const res = await this.execute(
+          { identifier: params.identifier, dispatchId },
+          actor,
+        );
         results.push({ dispatchId, ...res });
         if (res.status === 'success' || res.status === 'duplicate') succeeded++;
         else failed++;
       }
-      const status = failed === 0 ? 'success' : succeeded === 0 ? 'error' : 'warning';
+      const status =
+        failed === 0 ? 'success' : succeeded === 0 ? 'error' : 'warning';
       return {
         status,
         identifier: params.identifier,
@@ -71,7 +98,9 @@ export class HandedOverPurpose implements ScanPurposeHandler {
     }
 
     const dispatch = params.dispatchId
-      ? await this.prisma.dispatch.findFirst({ where: { id: params.dispatchId } })
+      ? await this.prisma.dispatch.findFirst({
+          where: { id: params.dispatchId },
+        })
       : null;
     if (!dispatch) {
       return {
@@ -126,7 +155,8 @@ export class HandedOverPurpose implements ScanPurposeHandler {
         status: 'success',
         identifier: params.identifier,
         title: `${dispatch.consignmentId} — Handed Over`,
-        message: 'Dispatch handed over to the courier. Stock deducted (idempotent).',
+        message:
+          'Dispatch handed over to the courier. Stock deducted (idempotent).',
         courier: dispatch.courier,
         oldState: 'DISPATCHED',
         newState: 'HANDED_OVER',

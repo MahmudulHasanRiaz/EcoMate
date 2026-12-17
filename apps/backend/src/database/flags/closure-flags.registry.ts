@@ -318,6 +318,66 @@ export const CLOSURE_REGISTRY = {
       'Payroll module closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the payroll Prisma path at L3.',
   },
+  'business-analytics.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'business-analytics module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the business-analytics Prisma path at L3.',
+  },
+  'dashboard.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'dashboard module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the dashboard Prisma path at L3.',
+  },
+  'channel-entities.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'channel-entities module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the channel-entities Prisma path at L3.',
+  },
+  'referrals.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'referrals module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the referrals Prisma path at L3.',
+  },
+  'combos.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'combos module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the combos Prisma path at L3.',
+  },
+  'packing.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'packing module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the packing Prisma path at L3.',
+  },
+  'scanner.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'scanner module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the scanner Prisma path at L3.',
+  },
+  'search.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'search module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the search Prisma path at L3.',
+  },
+  'analytics.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'analytics module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the analytics Prisma path at L3.',
+  },
+  'security-dashboard.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'security-dashboard module closures served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the security-dashboard Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

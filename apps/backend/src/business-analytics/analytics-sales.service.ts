@@ -20,9 +20,16 @@
  * (D11 COD honesty preserved: no code path reads Order.total/paymentStatus
  * for collection).
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   resolveRevenueEvent,
@@ -1044,7 +1051,18 @@ export class AnalyticsSalesService {
     private readonly filters: AnalyticsFilterService,
     private readonly fulfillment: AnalyticsFulfillmentService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   private async fetchContext(query: AnalyticsFilterDto): Promise<{
     ctx: ResolvedAnalyticsContext;
@@ -1074,8 +1092,17 @@ export class AnalyticsSalesService {
     // fulfillment (getSummary/getSettlement) instead of fulfillment
     // re-fetching the same history. Dating of the recognised lens
     // happens in JS, as in P2/P3.
+    const d = this.drizzleRead();
     const [orders, cash] = await Promise.all([
-      this.prisma.order.findMany({
+      (d ? d.repository.orders(d.tenantId, where, {
+          scalars: ['id', 'displayId', 'total', 'subtotal', 'shippingCharge', 'discount', 'discountType', 'source', 'salesChannel', 'salesChannelType', 'marketingChannel', 'channel', 'timeline', 'createdAt', 'paymentOptionType', 'customerId', 'customerPhone', 'guestPhone', 'shippingCost', 'shippingCostSource'],
+          statusName: true,
+          items: { fields: ['productId', 'variantId', 'price', 'quantity', 'costSnapshot', 'costType', 'addonAmount', 'addonCostAmount'] },
+          payments: ['amount', 'status', 'gatewayCode', 'createdAt'],
+          refunds: ['amount', 'status', 'processedAt', 'createdAt'],
+          returns: RECEIVED_RETURN_STATUSES,
+          dispatches: true,
+        }) : this.prisma.order.findMany({
         where,
         select: {
           id: true,
@@ -1134,8 +1161,8 @@ export class AnalyticsSalesService {
             orderBy: { deliveredAt: 'desc' },
           },
         },
-      }),
-      this.prisma.payment.findMany({
+      })) as any,
+      (d ? d.repository.paymentsCash(d.tenantId, { ...revenueWhere(range), ...(filters.paymentMethod ? { gatewayCode: filters.paymentMethod } : {}), order: orderPart }) : this.prisma.payment.findMany({
         // Shared revenue predicate (revenueWhere): PAID + live SALE order,
         // plus this endpoint's column filters via orderPart.
         where: {
@@ -1144,7 +1171,7 @@ export class AnalyticsSalesService {
           order: orderPart,
         },
         select: { amount: true, status: true, gatewayCode: true, createdAt: true },
-      }),
+      })) as any,
     ]);
 
     let candidates = orders.map((o: any): SalesOrderInput => {

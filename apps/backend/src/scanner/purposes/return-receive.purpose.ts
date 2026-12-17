@@ -1,7 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  ScannerDrizzleRepository,
+  selectScannerReads,
+} from '../scanner-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ReturnsService } from '../../returns/returns.service';
-import { normalizeScanIdentifier, resolveScanIdentifier } from '../scanner-resolver';
+import {
+  normalizeScanIdentifier,
+  resolveScanIdentifier,
+} from '../scanner-resolver';
 import { loadReturnCandidatesForScannedOrder } from './linked-return-candidates';
 import {
   ResolveOutcome,
@@ -37,10 +47,25 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
   constructor(
     private readonly prisma: PrismaService,
     private readonly returns: ReturnsService,
-  ) {}
+    // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ScannerDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: ScannerDrizzleRepository;
+  private drizzleRead() {
+    return selectScannerReads(this.flags, this.drizzleReads);
+  }
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
-    const outcome = await resolveScanIdentifier(this.prisma, identifier);
+    const outcome = await resolveScanIdentifier(
+      this.prisma,
+      identifier,
+      this.drizzleRead(),
+    );
     if (outcome.status === 'not_found') return outcome;
     const orderId = outcome.order?.id ?? outcome.dispatches[0]?.orderId ?? null;
     if (!orderId) {
@@ -94,7 +119,12 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     actor: ScanActor,
   ): Promise<ScanResult> {
     if (params.returnId) {
-      return this.receiveReturn(params.identifier, params.returnId, actor, params.items);
+      return this.receiveReturn(
+        params.identifier,
+        params.returnId,
+        actor,
+        params.items,
+      );
     }
     if (params.exchangeId) {
       return this.describeExchange(params.identifier, params.exchangeId);
@@ -107,12 +137,17 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     };
   }
 
-  private async linkedCandidates(orderId: string): Promise<ScanLinkedCandidate[]> {
+  private async linkedCandidates(
+    orderId: string,
+  ): Promise<ScanLinkedCandidate[]> {
     // Same scan-alias normalization as Process return (2026-11-04): an
     // Ex-/RTN-order scan resolves to the return(s) it belongs to, and an
     // exchange order with a return leg never appears as a second candidate
     // next to its own leg (the shared loader suppresses that face).
-    const scope = await loadReturnCandidatesForScannedOrder(this.prisma, orderId);
+    const scope = await loadReturnCandidatesForScannedOrder(
+      this.prisma,
+      orderId,
+    );
     return scope.candidates;
   }
 
@@ -143,7 +178,8 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     const ownDisplayId = normalizeScanIdentifier((ret as any).displayId ?? '');
     if (identifier && normalizeScanIdentifier(identifier) !== ownDisplayId) {
       const outcome = await resolveScanIdentifier(this.prisma, identifier);
-      const orderId = outcome.order?.id ?? outcome.dispatches[0]?.orderId ?? null;
+      const orderId =
+        outcome.order?.id ?? outcome.dispatches[0]?.orderId ?? null;
       if (orderId && (ret as any).orderId !== orderId) {
         // The scan may name a CHILD of the return's order — above all its
         // exchange order (staff scanned the Ex-… barcode/parcel). That
@@ -190,7 +226,8 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
         status: 'duplicate',
         identifier,
         title: `${(ret as any).displayId ?? returnId} — Already Received`,
-        message: 'This return was already received. No stock was restored again.',
+        message:
+          'This return was already received. No stock was restored again.',
       };
     }
     try {
@@ -234,7 +271,10 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     }
   }
 
-  private async describeExchange(identifier: string, exchangeId: string): Promise<ScanResult> {
+  private async describeExchange(
+    identifier: string,
+    exchangeId: string,
+  ): Promise<ScanResult> {
     const exchange = await this.prisma.order.findFirst({
       where: { id: exchangeId },
       include: { status: true },

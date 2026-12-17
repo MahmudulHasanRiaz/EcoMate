@@ -4,9 +4,17 @@ import {
   ConflictException,
   BadRequestException,
   Inject,
+  Optional,
   forwardRef,
   Logger,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  PackingDrizzleRepository,
+  selectPackingReads,
+} from './packing-drizzle.repository';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
@@ -122,11 +130,22 @@ export class PackingService {
   private readonly logger = new Logger(PackingService.name);
   private readonly LOCK_DURATION_MS = 30 * 60 * 1000;
 
+  private readonly drizzleReads?: PackingDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => OrdersService))
     private readonly ordersService: OrdersService,
-  ) {}
+    // Drizzle read path (packet12-C, 'packing.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new PackingDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectPackingReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Deletes locks whose lease has elapsed. Only `openOrder` ever overwrote a
@@ -146,6 +165,16 @@ export class PackingService {
 
   async getQueue(search?: string) {
     await this.pruneExpiredLocks();
+    const dQueue = this.drizzleRead();
+    if (dQueue) {
+      const result = await dQueue.repository.queue(
+        dQueue.tenantId,
+        search,
+        PACKING_QUEUE_PAGE_SIZE,
+      );
+      if (!result) throw new NotFoundException('Required statuses not found');
+      return this.buildQueueResult(result.orders, result.total);
+    }
     const confirmedStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Confirmed' },
     });
@@ -183,6 +212,10 @@ export class PackingService {
       this.prisma.order.count({ where }),
     ]);
 
+    return this.buildQueueResult(orders, total);
+  }
+
+  private buildQueueResult(orders: any[], total: number) {
     // Canonical photo catalog: compact per-product variant/attribute data used
     // by the shared admin image resolver (lib/product-image.ts) to apply the
     // variant -> color-sibling -> product hierarchy client-side. Deduplicated
@@ -327,6 +360,25 @@ export class PackingService {
    * empty item list.
    */
   async getOrderDetail(orderId: string) {
+    const dDetail = this.drizzleRead();
+    if (dDetail) {
+      const { statusesFound, order } = await dDetail.repository.orderDetail(
+        dDetail.tenantId,
+        orderId,
+      );
+      if (!statusesFound)
+        throw new NotFoundException('Required statuses not found');
+      if (!order) return null;
+      const photoCatalog: Record<string, any> = {};
+      for (const i of order.items) {
+        this.buildCatalogEntry(
+          photoCatalog,
+          i.product ?? i.variant?.product ?? null,
+          i.variant ?? null,
+        );
+      }
+      return { orders: [this.mapQueueOrder(order)], photoCatalog };
+    }
     const [confirmedStatus, holdStatus] = await Promise.all([
       this.prisma.orderStatus.findFirst({ where: { name: 'Confirmed' } }),
       this.prisma.orderStatus.findFirst({ where: { name: 'Packing Hold' } }),
@@ -442,10 +494,12 @@ export class PackingService {
     const items = order?.items ?? [];
     const allVerified =
       items.length > 0 &&
-      items.every(
-        (i) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity,
-      );
-    return { hasEvents: (events ?? []).length > 0, allVerified, verifiedByItem };
+      items.every((i) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity);
+    return {
+      hasEvents: (events ?? []).length > 0,
+      allVerified,
+      verifiedByItem,
+    };
   }
 
   /**
@@ -778,13 +832,16 @@ export class PackingService {
   }
 
   async getActiveLocks() {
-    const locks = await this.prisma.packingLock.findMany({
-      include: {
-        order: { select: { id: true, displayId: true } },
-        packer: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
-    return locks.map((l) => ({
+    const dLocks = this.drizzleRead();
+    const locks = dLocks
+      ? await dLocks.repository.activeLocks(dLocks.tenantId)
+      : await this.prisma.packingLock.findMany({
+          include: {
+            order: { select: { id: true, displayId: true } },
+            packer: { select: { id: true, firstName: true, lastName: true } },
+          },
+        });
+    return locks.map((l: any) => ({
       id: l.id,
       orderId: l.orderId,
       displayId: l.order.displayId,
@@ -796,6 +853,17 @@ export class PackingService {
   }
 
   async getStats(packerId?: string) {
+    const dStats = this.drizzleRead();
+    if (dStats) {
+      const counts = await dStats.repository.stats(
+        dStats.tenantId,
+        packerId,
+        startOfDhakaDay(),
+      );
+      if (!counts)
+        throw new NotFoundException('Required order status not found');
+      return counts;
+    }
     const packedStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Packed' },
     });
@@ -854,6 +922,16 @@ export class PackingService {
    * unchanged — all 50, unfiltered.
    */
   async getHistory(packerId?: string) {
+    const dHistory = this.drizzleRead();
+    if (dHistory) {
+      const result = await dHistory.repository.history(
+        dHistory.tenantId,
+        packerId,
+      );
+      if (!result)
+        throw new NotFoundException('Required order status not found');
+      return this.mapHistory(result.orders, result.events, packerId);
+    }
     const packedStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Packed' },
     });
@@ -877,11 +955,8 @@ export class PackingService {
       take: 50,
     });
 
-    let visible = orders;
-    if (packerId) {
-      // One query for every order's HELD/PACKED events, newest first —
-      // the first event per order is its latest.
-      const events = orders.length
+    const events =
+      packerId && orders.length
         ? await this.prisma.packingEvent.findMany({
             where: {
               orderId: { in: orders.map((o) => o.id) },
@@ -890,6 +965,12 @@ export class PackingService {
             orderBy: { createdAt: 'desc' },
           })
         : [];
+    return this.mapHistory(orders, events, packerId);
+  }
+
+  private mapHistory(orders: any[], events: any[], packerId?: string) {
+    let visible = orders;
+    if (packerId) {
       const latestByOrder = new Map<string, any>();
       for (const e of events ?? []) {
         if (!latestByOrder.has(e.orderId)) latestByOrder.set(e.orderId, e);
@@ -900,7 +981,6 @@ export class PackingService {
           latestByOrder.get(o.id)?.packerId === packerId,
       );
     }
-
     return visible.map((o) => ({
       id: o.id,
       displayId: o.displayId,
@@ -914,18 +994,21 @@ export class PackingService {
   }
 
   async checkOrderStatus(code: string) {
-    const order = await this.prisma.order.findFirst({
-      where: {
-        trashedAt: null,
-        OR: [
-          { id: code },
-          { displayId: { equals: code, mode: 'insensitive' } },
-        ],
-      },
-      include: {
-        status: { select: { name: true } },
-      },
-    });
+    const dCheck = this.drizzleRead();
+    const order = dCheck
+      ? await dCheck.repository.checkOrderStatus(dCheck.tenantId, code)
+      : await this.prisma.order.findFirst({
+          where: {
+            trashedAt: null,
+            OR: [
+              { id: code },
+              { displayId: { equals: code, mode: 'insensitive' } },
+            ],
+          },
+          include: {
+            status: { select: { name: true } },
+          },
+        });
 
     if (!order) {
       return { exists: false };

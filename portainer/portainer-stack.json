@@ -1302,6 +1302,106 @@
       "default": "",
       "label": "Tenant-cohort allowlist for payroll.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_PAYROLL_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for business-analytics.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for business-analytics.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for dashboard.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_DASHBOARD_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for dashboard.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DASHBOARD_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for channel-entities.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CHANNEL_ENTITIES_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for channel-entities.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CHANNEL_ENTITIES_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for referrals.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFERRALS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for referrals.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFERRALS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for combos.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COMBOS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COMBOS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for packing.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PACKING_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for packing.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PACKING_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for scanner.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SCANNER_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for scanner.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SCANNER_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for search.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SEARCH_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for search.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SEARCH_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for analytics.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ANALYTICS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for analytics.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ANALYTICS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for security-dashboard.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SECURITY_DASHBOARD_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for security-dashboard.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SECURITY_DASHBOARD_READS_TENANTS"
     }
   ]
 }
