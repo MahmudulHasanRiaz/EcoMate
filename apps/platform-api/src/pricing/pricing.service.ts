@@ -20,6 +20,19 @@ import {
   tenantPricingOverrides,
 } from './pricing.drizzle';
 import { PricingReads, type PricingActor } from './pricing-reads';
+import {
+  PRICING_WRITES_CLOSURE,
+  PRICING_WRITE_PURPOSE,
+  blockingOverrideByTenant,
+  deleteBlockingOverride as deleteBlockingOverrideRow,
+  deletePricingOverride as deletePricingOverrideRow,
+  pricingOverrideByKey,
+  pricingWritesEnabled,
+  runPricingWrite,
+  tenantSlugById,
+  upsertBlockingOverride,
+  upsertPricingOverride,
+} from './pricing.writes.drizzle';
 import { isLimitKey } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
@@ -86,12 +99,23 @@ export class PricingService {
     // and write guard reads stay Prisma-pinned.
     @Optional()
     @InjectPlatformDatabase()
-    platformDb?: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     @Optional()
     @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    private readonly closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private writesEnabled(): boolean {
+    return pricingWritesEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_WRITES_CLOSURE,
+    );
+  }
+
+  private writeDeps() {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
   }
 
   private readonly reads: PricingReads;
@@ -478,7 +502,52 @@ export class PricingService {
     tenantId: string,
     dto: SetPricingOverrideDto,
     actorId?: string,
+    actor?: PricingActor,
   ) {
+    // pricing.writes: tenant/before guard reads + upsert + audit
+    // in one tx (D1); refresh push after commit, as before.
+    if (this.writesEnabled()) {
+      const { override, slug } = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_WRITE_PURPOSE,
+        actor,
+        ({ override, before }) => ({
+          action: 'tenant.pricing.override.set',
+          entity: 'TenantPricingOverride',
+          entityId: override.id,
+          tenantId,
+          before: before
+            ? { key: dto.key, value: String(before.value) }
+            : null,
+          after: { key: dto.key, value: String(dto.value) },
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          if (!isOverrideKey(dto.key)) {
+            throw new BadRequestException(
+              `Unknown override key "${dto.key}"`,
+            );
+          }
+          const before = await pricingOverrideByKey(tx, tenantId, dto.key);
+          const override = await upsertPricingOverride(tx, {
+            tenantId,
+            key: dto.key,
+            value: dto.value,
+            note: dto.note ?? null,
+            actorId: actorId ?? null,
+          });
+          return { override, before, slug: tenant.slug };
+        },
+      );
+      const pushed = await this.refresh.pushRefresh(slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
+        );
+      }
+      return override;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, slug: true },
@@ -523,7 +592,49 @@ export class PricingService {
     return override;
   }
 
-  async deleteOverride(tenantId: string, key: string, actorId?: string) {
+  async deleteOverride(
+    tenantId: string,
+    key: string,
+    actorId?: string,
+    actor?: PricingActor,
+  ) {
+    if (this.writesEnabled()) {
+      const { slug } = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_WRITE_PURPOSE,
+        actor,
+        ({ before }) => ({
+          action: 'tenant.pricing.override.delete',
+          entity: 'TenantPricingOverride',
+          entityId: before.id,
+          tenantId,
+          before: { key, value: String(before.value) },
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          if (!isOverrideKey(key)) {
+            throw new BadRequestException(`Unknown override key "${key}"`);
+          }
+          const before = await pricingOverrideByKey(tx, tenantId, key);
+          if (!before) {
+            throw new NotFoundException('Pricing override not found');
+          }
+          const deleted = await deletePricingOverrideRow(tx, tenantId, key);
+          if (!deleted) {
+            throw new NotFoundException('Pricing override not found');
+          }
+          return { before, slug: tenant.slug };
+        },
+      );
+      const pushed = await this.refresh.pushRefresh(slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
+        );
+      }
+      return { tenantId, key, deleted: true };
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, slug: true },
@@ -602,29 +713,72 @@ export class PricingService {
     tenantId: string,
     dto: SetBlockingOverrideDto,
     actorId?: string,
+    actor?: PricingActor,
   ) {
+    const validate = () => {
+      if (!isBlockingMode(dto.mode)) {
+        throw new BadRequestException(`Unknown blocking mode "${dto.mode}"`);
+      }
+      const areas = [...new Set(dto.blockedAreas)];
+      for (const area of areas) {
+        if (!isBlockingArea(area)) {
+          throw new BadRequestException(`Unknown blocking area "${area}"`);
+        }
+        // R-4: orders / storefront_checkout can never be selected as
+        // blocked areas — the console enforces this in the UI and the
+        // server enforces it here, at write time.
+        if (isForbiddenBlockingArea(area)) {
+          throw new BadRequestException(
+            `"${area}" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)`,
+          );
+        }
+      }
+      return areas;
+    };
+    if (this.writesEnabled()) {
+      const { override, slug, areas } = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_WRITE_PURPOSE,
+        actor,
+        ({ before, areas }) => ({
+          action: 'tenant.blocking.override.set',
+          entity: 'TenantBlockingOverride',
+          entityId: tenantId,
+          tenantId,
+          before: before
+            ? { mode: before.mode, blockedAreas: before.blockedAreas }
+            : null,
+          after: { mode: dto.mode, blockedAreas: areas },
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const areas = validate();
+          const before = await blockingOverrideByTenant(tx, tenantId);
+          const override = await upsertBlockingOverride(tx, {
+            tenantId,
+            mode: dto.mode,
+            blockedAreas: areas,
+            note: dto.note ?? null,
+            actorId: actorId ?? null,
+          });
+          return { override, before, slug: tenant.slug, areas };
+        },
+      );
+      const pushed = await this.refresh.pushRefresh(slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
+        );
+      }
+      return override;
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, slug: true },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
-    if (!isBlockingMode(dto.mode)) {
-      throw new BadRequestException(`Unknown blocking mode "${dto.mode}"`);
-    }
-    const areas = [...new Set(dto.blockedAreas)];
-    for (const area of areas) {
-      if (!isBlockingArea(area)) {
-        throw new BadRequestException(`Unknown blocking area "${area}"`);
-      }
-      // R-4: orders / storefront_checkout can never be selected as
-      // blocked areas — the console enforces this in the UI and the
-      // server enforces it here, at write time.
-      if (isForbiddenBlockingArea(area)) {
-        throw new BadRequestException(
-          `"${area}" can never be a blocked area (R-4 — order intake and storefront serving are never blocked)`,
-        );
-      }
-    }
+    const areas = validate();
     const before = await this.prisma.tenantBlockingOverride.findUnique({
       where: { tenantId },
     });
@@ -664,7 +818,45 @@ export class PricingService {
     return override;
   }
 
-  async deleteBlockingOverride(tenantId: string, actorId?: string) {
+  async deleteBlockingOverride(
+    tenantId: string,
+    actorId?: string,
+    actor?: PricingActor,
+  ) {
+    if (this.writesEnabled()) {
+      const { slug } = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_WRITE_PURPOSE,
+        actor,
+        ({ before }) => ({
+          action: 'tenant.blocking.override.delete',
+          entity: 'TenantBlockingOverride',
+          entityId: tenantId,
+          tenantId,
+          before: { mode: before.mode, blockedAreas: before.blockedAreas },
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const before = await blockingOverrideByTenant(tx, tenantId);
+          if (!before) {
+            throw new NotFoundException('Blocking override not found');
+          }
+          const deleted = await deleteBlockingOverrideRow(tx, tenantId);
+          if (!deleted) {
+            throw new NotFoundException('Blocking override not found');
+          }
+          return { before, slug: tenant.slug };
+        },
+      );
+      const pushed = await this.refresh.pushRefresh(slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
+        );
+      }
+      return { tenantId, deleted: true };
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, slug: true },

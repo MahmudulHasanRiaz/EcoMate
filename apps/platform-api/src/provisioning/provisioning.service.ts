@@ -60,6 +60,22 @@ function apiBase(): string {
  * The job is idempotent per signup (unique signupId) and every step is
  * resumable: a failed run leaves the tenant in PROVISIONING and the job FAILED
  * with the error, ready for a retry.
+ *
+ * Platform P5-B census: NO provisioning.writes closure — every write
+ * here stays PINNED on Prisma. startForSignup/run/retry/fail are
+ * exactly-once claim/state transitions interleaved with external
+ * calls (central auth, tenant bootstrap fetch with
+ * INTERNAL_SERVICE_SECRET + passwordHash, registry refresh, ready
+ * probe, welcome mail, balance grants); ensureTenant/createTenantRow
+ * create tenant+domain+subscription (trial or PAYMENT_PENDING);
+ * attachPurchaseModules/attachTrialAddOns write subscription
+ * add-ons (entitlements); ensurePurchaseInvoice is money (invoice +
+ * coupon redemption + zero-total activation in one Prisma tx);
+ * finalTenantStatus drives TRIAL/ACTIVE/PAYMENT_PENDING;
+ * repairOwner is external/secret. sweepStaleJobs is a 60s sweep —
+ * D1 in-tx audit per tick (normal case 0 stale) would spam AuditLog
+ * (external-stores expirePendingBindings precedent); converting it
+ * needs a coordinator/Boss audit-policy call first.
  */
 @Injectable()
 export class ProvisioningService implements OnModuleInit, OnModuleDestroy {

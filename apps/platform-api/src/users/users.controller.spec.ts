@@ -45,7 +45,10 @@ describe('UsersController', () => {
     );
 
     await controller.update('u1', { name: 'X' } as any, ACTOR);
-    expect(users.update).toHaveBeenCalledWith('u1', { name: 'X' }, 'admin-1');
+    expect(users.update).toHaveBeenCalledWith('u1', { name: 'X' }, 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     await controller.remove('u1', ACTOR);
     expect(users.remove).toHaveBeenCalledWith('u1', 'admin-1');
@@ -77,7 +80,10 @@ describe('UsersController', () => {
     });
 
     await controller.revokeInvite('i1', ACTOR);
-    expect(users.revokeInvite).toHaveBeenCalledWith('i1', 'admin-1');
+    expect(users.revokeInvite).toHaveBeenCalledWith('i1', 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     const accepted = await controller.accept({
       token: 't',

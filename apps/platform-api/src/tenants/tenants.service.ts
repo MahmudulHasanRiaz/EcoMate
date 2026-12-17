@@ -42,8 +42,11 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
   mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
   type PlatformRole,
   type PlatformTx,
 } from "../database";
@@ -56,6 +59,7 @@ import {
   tenantById,
   tenantBySlug,
 } from "./tenants.drizzle";
+import { updateTenantMediaRetention } from "./tenants.writes.drizzle";
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface TenantActor {
@@ -137,6 +141,47 @@ export class TenantsService {
     fn: (tx: PlatformTx) => Promise<T>,
   ): Promise<T> {
     return this.platformDb!.withPlatform(this.operatorCtx(actor), fn);
+  }
+
+  /**
+   * Platform P5-B dual-path writes (flag OFF = Prisma byte-identical
+   * below). SAFE SUBSET ONLY: updateMediaRetention — see
+   * tenants.writes.drizzle.ts header for the full census/pinned
+   * list (create, lifecycle/status incl. PAYMENT_PENDING,
+   * extendTrial, cancel, changePlan money, external/secret ops,
+   * export/purge all stay Prisma).
+   * COORDINATOR INTEGRATION (shared files, not edited here):
+   * register closure 'tenants.writes' + env pass-throughs OFF
+   * (PLATFORM_DRIZZLE_CLOSURE_TENANTS_WRITES), purpose
+   * 'tenants.write' (roles SUPERADMIN/BILLING — the sole converted
+   * endpoint's controller roles; widen only with a reviewed
+   * conversion of a SUPPORT endpoint; default operationClass
+   * 'write'; context.ts allowlist ['write']). The registry guard
+   * keeps writes on Prisma until registration lands; the casts
+   * below compile pre-registration and are removable once
+   * registered.
+   */
+  private tenantsWritesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      "tenants.writes" in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled("tenants.writes" as PlatformClosureKey)
+    );
+  }
+
+  private writeCtx(actor: TenantActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this write",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: "tenants.write" as PlatformPurpose,
+      operationClass: "write",
+    });
   }
 
   async list(
@@ -606,6 +651,27 @@ export class TenantsService {
     actorId?: string,
     actor?: TenantActor,
   ) {
+    if (this.tenantsWritesEnabled()) {
+      const { tenant } = await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) =>
+          updateTenantMediaRetention(tx, id, dto.mediaRetentionDays ?? null),
+        {
+          // D1: facade inserts this in-tx; no audit.record here.
+          audit: (result) => ({
+            action: "tenant.media-retention.update",
+            entity: "Tenant",
+            entityId: id,
+            tenantId: id,
+            before: result.before,
+            after: {
+              mediaRetentionDays: result.tenant.mediaRetentionDays ?? null,
+            },
+          }),
+        },
+      );
+      return tenant;
+    }
     const tenant: any = this.useSql(actor)
       ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
       : await this.prisma.tenant.findUnique({ where: { id } });

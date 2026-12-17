@@ -66,9 +66,9 @@ export class CommercialConfigController {
   @Roles('SUPERADMIN')
   propose(
     @Body() dto: ProposeCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.propose(dto, user.id);
+    return this.configs.propose(dto, user.id, user);
   }
 
   @Post(':id/approve')
@@ -106,9 +106,9 @@ export class CommercialConfigController {
   cancel(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.cancel(id, user.id, dto.reason);
+    return this.configs.cancel(id, user.id, dto.reason, user);
   }
 
   @Post(':id/reject')
@@ -116,8 +116,8 @@ export class CommercialConfigController {
   reject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RejectCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.reject(id, user.id, dto.reason);
+    return this.configs.reject(id, user.id, dto.reason, user);
   }
 }

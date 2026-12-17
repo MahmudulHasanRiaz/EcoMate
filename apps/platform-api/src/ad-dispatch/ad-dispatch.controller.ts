@@ -43,9 +43,9 @@ export class AdDispatchController {
   @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
   retry(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.dispatches.retry(id, user?.id);
+    return this.dispatches.retry(id, user?.id, user);
   }
 
   /** Run the processor once now (ops + verification). Audited. */

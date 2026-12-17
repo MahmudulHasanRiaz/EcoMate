@@ -15,9 +15,12 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
   type PlatformRole,
 } from '../database';
 import { listDispatchesForLead } from './ad-dispatch.drizzle';
+import { retryDispatch } from './ad-dispatch.writes.drizzle';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { AD_PLATFORMS } from './ad-platforms';
@@ -142,6 +145,25 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
     return !!(
       this.platformDb &&
       this.closureFlags?.isEnabled('ad-dispatch.reads' as never)
+    );
+  }
+
+  /**
+   * Platform P5-E dual-path retry write (flag OFF = Prisma
+   * byte-identical below). COORDINATOR INTEGRATION (shared files,
+   * not edited here): register closure 'ad-dispatch.writes' + env
+   * pass-throughs OFF, purpose 'ad-dispatch.write' (roles
+   * SUPERADMIN/BILLING/SUPPORT — the controller retry roles;
+   * default operationClass 'write'; context.ts allowlist).
+   * Enqueue/processDue/attempt stay pinned Prisma (sends /
+   * exactly-once / secret tokens).
+   */
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled(
+        'ad-dispatch.writes' as PlatformClosureKey,
+      )
     );
   }
 
@@ -291,8 +313,42 @@ export class AdDispatchService implements OnModuleInit, OnModuleDestroy {
    * fresh ladder. Only `failed` rows are retryable (a pending row is
    * already queued; a sent row is done). Audited.
    */
-  async retry(id: string, actorId?: string) {
-    // PINNED Prisma (ad-dispatch.reads): pre-read guards the write.
+  async retry(
+    id: string,
+    actorId?: string,
+    actor?: { id: string; role: string },
+  ) {
+    if (this.writesEnabled()) {
+      if (!actor?.id || !actor?.role) {
+        throw new BadRequestException(
+          'Operator identity is required for this write',
+        );
+      }
+      const result = await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: 'ad-dispatch.write' as PlatformPurpose,
+          operationClass: 'write',
+        }),
+        (tx) => retryDispatch(tx, id),
+        {
+          // D1: facade inserts this in-tx; no audit.record here.
+          audit: (r) => ({
+            action: 'ad-dispatch.retry',
+            entity: 'AdDispatch',
+            entityId: id,
+            after: {
+              leadId: r.leadId,
+              platform: r.platform,
+              eventName: r.eventName,
+            },
+          }),
+        },
+      );
+      return result.dispatch;
+    }
+    // PINNED Prisma when flag OFF: pre-read guards the write.
     const row = await this.prisma.adDispatch.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Dispatch not found');
     if (row.status !== 'failed') {

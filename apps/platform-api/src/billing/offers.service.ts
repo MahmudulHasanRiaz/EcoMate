@@ -21,6 +21,11 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  createCouponRow,
+  runBillingWrite,
+} from './billing.writes.drizzle';
 import { BillingService } from './billing.service';
 import { InvoiceService } from './invoice.service';
 
@@ -97,7 +102,7 @@ export class OffersService {
     });
   }
 
-  async createOffer(input: CreateOfferInput, actorId?: string) {
+  async createOffer(input: CreateOfferInput, actorId?: string, actor?: BillingActor) {
     const code = input.code.trim().toUpperCase();
     if (!code) throw new BadRequestException('Offer code is required');
     if (input.kind === 'free_months') {
@@ -133,6 +138,43 @@ export class OffersService {
     if (expiresAt && expiresAt <= new Date()) {
       throw new BadRequestException('expiresAt must be in the future');
     }
+    const duration =
+      input.kind === 'free_months'
+        ? 'MONTHS'
+        : input.durationMonths
+          ? 'MONTHS'
+          : 'ONCE';
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (coupon) => ({
+          action: 'billing.offer.create',
+          entity: 'Coupon',
+          entityId: coupon.id,
+          after: { code, kind: input.kind, type: input.type, value: input.value },
+        }),
+        (tx) =>
+          createCouponRow(
+            tx,
+            {
+              code,
+              type: input.type,
+              value: input.value,
+              duration,
+              durationMonths: input.durationMonths ?? null,
+              planIds: input.planIds ?? [],
+              maxRedemptions: input.maxRedemptions ?? null,
+              expiresAt,
+              isActive: true,
+            },
+            {
+              preCheckExisting: true,
+              conflictMessage: 'An offer with this code already exists',
+            },
+          ),
+      );
+    }
     const existing = await this.prisma.coupon.findUnique({
       where: { code },
       select: { id: true },
@@ -140,12 +182,6 @@ export class OffersService {
     if (existing) {
       throw new ConflictException('An offer with this code already exists');
     }
-    const duration =
-      input.kind === 'free_months'
-        ? 'MONTHS'
-        : input.durationMonths
-          ? 'MONTHS'
-          : 'ONCE';
     const coupon = await this.prisma.coupon.create({
       data: {
         code,

@@ -292,6 +292,16 @@ function assertOperationClass(
     'config.write': ['write'],
     'plans.write': ['write'],
     'plan-change-requests.write': ['write'],
+    'billing.write': ['write'],
+    'tenants.write': ['write'],
+    'pricing.write': ['write'],
+    'pricing-config.write': ['write'],
+    'usage.write': ['write'],
+    'users.write': ['write'],
+    'auth.write': ['write'],
+    'jobs.write': ['write'],
+    'internal.write': ['write'],
+    'ad-dispatch.write': ['write'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

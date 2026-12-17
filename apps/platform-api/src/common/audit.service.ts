@@ -13,6 +13,18 @@ export interface AuditRecordInput {
   userAgent?: string | null;
 }
 
+/**
+ * Standalone fail-open audit writer — PINNED on Prisma (P5-E
+ * census). This is the Prisma-path companion: callers record AFTER
+ * their mutation commits, actorId is optional and no role is known
+ * here, so it cannot mint an operator context without falsifying
+ * identity, and a system context would rewrite actorType PLATFORM
+ * -> SYSTEM and drop actorId (the facade derives both from the
+ * context, never the descriptor). Converted write closures do NOT
+ * use this service: they pass an audit descriptor to withPlatform
+ * and the facade inserts the row in-tx, fail-closed (D1) — never
+ * both. This writer retires with the last Prisma mutation path.
+ */
 @Injectable()
 export class AuditService {
   private readonly logger = new Logger(AuditService.name);

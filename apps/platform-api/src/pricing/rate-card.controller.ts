@@ -58,18 +58,18 @@ export class RateCardController {
   @Roles('SUPERADMIN')
   create(
     @Body() dto: CreateRateCardDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.cards.createVersion(dto, user.id);
+    return this.cards.createVersion(dto, user.id, user);
   }
 
   @Post(':id/publish')
   @Roles('SUPERADMIN')
   publish(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.cards.publish(id, user.id);
+    return this.cards.publish(id, user.id, user);
   }
 
   @Post('activate-due')

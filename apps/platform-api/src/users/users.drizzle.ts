@@ -78,13 +78,13 @@ export interface RefreshTokenRow {
   createdAt: Date;
 }
 
-const USER_COLUMNS =
+export const USER_COLUMNS =
   'id, email, name, role::text AS role, status::text AS status, ' +
   '"avatarKey", ("lastLoginAt" AT TIME ZONE \'UTC\') AS "lastLoginAt", ' +
   '("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
   '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
 
-function toDate(value: unknown): Date {
+export function toPlatformDate(value: unknown): Date {
   if (value instanceof Date) return value;
   const text = String(value);
   // Naive UTC text (no offset) must be read as UTC, not host-local;
@@ -95,8 +95,8 @@ function toDate(value: unknown): Date {
   return new Date(naive ? `${text.replace(' ', 'T')}Z` : text);
 }
 
-function toDateOrNull(value: unknown): Date | null {
-  return value === null || value === undefined ? null : toDate(value);
+export function toPlatformDateOrNull(value: unknown): Date | null {
+  return value === null || value === undefined ? null : toPlatformDate(value);
 }
 
 /** Escape LIKE/ILIKE wildcards so a search term matches literally. */
@@ -109,7 +109,7 @@ function wallTime(date: Date): string {
   return date.toISOString().replace(/Z$/, '');
 }
 
-function mapUser(row: Record<string, unknown>): PlatformUserRow {
+export function mapPlatformUserRow(row: Record<string, unknown>): PlatformUserRow {
   return {
     id: row.id as string,
     email: row.email as string,
@@ -117,9 +117,9 @@ function mapUser(row: Record<string, unknown>): PlatformUserRow {
     role: row.role as string,
     status: row.status as string,
     avatarKey: row.avatarKey as string | null,
-    lastLoginAt: toDateOrNull(row.lastLoginAt),
-    createdAt: toDate(row.createdAt),
-    updatedAt: toDate(row.updatedAt),
+    lastLoginAt: toPlatformDateOrNull(row.lastLoginAt),
+    createdAt: toPlatformDate(row.createdAt),
+    updatedAt: toPlatformDate(row.updatedAt),
   };
 }
 
@@ -160,7 +160,7 @@ export async function listPlatformUsers(
     countParams,
   );
   return {
-    data: rows.map(mapUser),
+    data: rows.map(mapPlatformUserRow),
     total: Number(countRows[0]?.total ?? 0),
   };
 }
@@ -173,7 +173,7 @@ export async function platformUserById(
     `SELECT ${USER_COLUMNS} FROM "PlatformUser" WHERE id = $1`,
     [id],
   );
-  return rows.length ? mapUser(rows[0]) : null;
+  return rows.length ? mapPlatformUserRow(rows[0]) : null;
 }
 
 /** Existence only (listSessions 404 gate) — id alone, never secrets. */
@@ -206,8 +206,8 @@ export async function listPendingInvites(
     email: row.email as string,
     name: row.name as string,
     role: row.role as string,
-    expiresAt: toDate(row.expiresAt),
-    createdAt: toDate(row.createdAt),
+    expiresAt: toPlatformDate(row.expiresAt),
+    createdAt: toPlatformDate(row.createdAt),
   }));
 }
 
@@ -229,9 +229,9 @@ export async function listRefreshTokenRows(
     familyId: row.familyId as string,
     userAgent: row.userAgent as string | null,
     ipAddress: row.ipAddress as string | null,
-    lastUsedAt: toDateOrNull(row.lastUsedAt),
-    expiresAt: toDate(row.expiresAt),
-    revokedAt: toDateOrNull(row.revokedAt),
-    createdAt: toDate(row.createdAt),
+    lastUsedAt: toPlatformDateOrNull(row.lastUsedAt),
+    expiresAt: toPlatformDate(row.expiresAt),
+    revokedAt: toPlatformDateOrNull(row.revokedAt),
+    createdAt: toPlatformDate(row.createdAt),
   }));
 }

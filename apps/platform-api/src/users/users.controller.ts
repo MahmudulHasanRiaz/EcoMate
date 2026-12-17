@@ -87,7 +87,10 @@ export class UsersController {
     @Body() dto: UpdateUserDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.update(id, dto, user.id);
+    return this.users.update(id, dto, user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Delete(':id')
@@ -161,7 +164,10 @@ export class UsersController {
     @Param('id') id: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.revokeInvite(id, user.id);
+    return this.users.revokeInvite(id, user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Post('invite/accept')

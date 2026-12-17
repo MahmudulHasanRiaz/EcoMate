@@ -60,6 +60,16 @@ export interface SmsBalanceActor {
 // Prisma (flag OFF = byte-identical). Display reads only — every
 // money/balance mutation pre-read and decision read (incl.
 // getAvailability) stays Prisma (see sms-balance.drizzle.ts).
+// Platform P5-C census: NO safe write subset in SMS-balance —
+// every mutation is credit/debit/posting or exactly-once and
+// stays Prisma-pinned (grantFreeAllowance, consume + relay,
+// createTopUp invoice posting, creditTopUp, adjustBalance,
+// expireLots, reconcile ledger adjustment, UsageDaily meter
+// upsert inside relay, lazy ensure-account upsert inside read
+// endpoints — a write-in-read whose D1 audit row would spam
+// every balance view). No sms-balance.writes closure is
+// registered by this batch; conversion waits for the money/
+// exactly-once packet with idempotency + recipient-side proof.
 const SMS_BALANCE_READS_CLOSURE = "sms-balance.reads" as PlatformClosureKey;
 const SMS_BALANCE_READ_PURPOSE = "sms-balance.read" as PlatformPurpose;
 

@@ -269,6 +269,72 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'Plan-change-requests safe writes (create insert + reject claim; approval/money pinned, audit in-tx) served by Drizzle instead of Prisma (platform P4; flag OFF, money/secrets pinned).',
     expiry: 'Remove with the plan-change-requests Prisma write path at L3.',
   },
+  'billing.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'billing.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the billing.writes Prisma write path at L3.',
+  },
+  'tenants.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'tenants.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the tenants.writes Prisma write path at L3.',
+  },
+  'pricing.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'pricing.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the pricing.writes Prisma write path at L3.',
+  },
+  'pricing-config.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'pricing-config.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the pricing-config.writes Prisma write path at L3.',
+  },
+  'usage.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'usage.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the usage.writes Prisma write path at L3.',
+  },
+  'users.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'users.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the users.writes Prisma write path at L3.',
+  },
+  'auth.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'auth.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the auth.writes Prisma write path at L3.',
+  },
+  'jobs.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'jobs.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the jobs.writes Prisma write path at L3.',
+  },
+  'internal.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'internal.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the internal.writes Prisma write path at L3.',
+  },
+  'ad-dispatch.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'ad-dispatch.writes harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the ad-dispatch.writes Prisma write path at L3.',
+  },
+  'leads.public-capture': {
+    owner: 'drizzle-migration',
+    description:
+      'leads.public-capture harder-write safe subset dual-path, audit in-tx (platform P5; flag OFF, money-posting/secrets/exactly-once pinned).',
+    expiry: 'Remove with the leads.public-capture Prisma write path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

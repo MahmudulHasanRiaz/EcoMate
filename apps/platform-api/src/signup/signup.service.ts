@@ -78,6 +78,21 @@ export interface SignupRequestMeta {
   userAgent?: string;
 }
 
+/**
+ * Platform P5-B census: NO signup.writes closure — every write here
+ * stays PINNED on Prisma. create writes passwordHash +
+ * verificationTokenHash (secrets) then central-auth + verification
+ * mail + provisioning trigger (external/exactly-once), with a
+ * compensating delete on mail failure; verify flips
+ * PENDING_EMAIL -> VERIFIED/EXPIRED and triggers provisioning;
+ * resend rotates the verification token hash (secret) around the
+ * mail send with a compensating restore; expireStale is a bulk
+ * status sweep called per create/resend — D1 in-tx audit per call
+ * (normal case 0 expired) would spam AuditLog (external-stores
+ * sweep precedent) and needs a coordinator/Boss audit-policy call
+ * first. No non-secret, non-external, operator-audited write exists
+ * in this module to convert.
+ */
 @Injectable()
 export class SignupService {
   private readonly logger = new Logger(SignupService.name);

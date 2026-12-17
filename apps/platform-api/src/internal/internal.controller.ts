@@ -45,6 +45,8 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
@@ -58,6 +60,10 @@ import {
   tenantBySlugForResolve,
   tenantEntitlements,
 } from './internal.drizzle';
+import {
+  claimInboxBinding as claimInboxBindingSql,
+  releaseInboxBinding as releaseInboxBindingSql,
+} from './internal.writes.drizzle';
 import { RetentionService } from '../retention/retention.service';
 import { SettingsService } from '../settings/settings.service';
 import { resolveBlockedAreas, resolveBlockingConfig } from '../pricing/blocking';
@@ -238,6 +244,29 @@ export class InternalController {
       this.platformDb &&
       this.closureFlags?.isEnabled('internal.reads' as never)
     );
+  }
+
+  // Coordinator integration (P5-D): register 'internal.writes' +
+  // PLATFORM_DRIZZLE_CLOSURE_INTERNAL_WRITES env pass-throughs OFF
+  // and purpose 'internal.write' (NO operator roles — system-only;
+  // default operationClass 'write'; context.ts allowlist
+  // ['write']). Casts drop once registered; pre-registration the
+  // flag fails to Prisma in production and the purpose mint throws.
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled(
+        'internal.writes' as PlatformClosureKey,
+      )
+    );
+  }
+
+  private systemWriteCtx() {
+    return mintSystemContext({
+      job: 'internal-service',
+      purpose: 'internal.write' as PlatformPurpose,
+      operationClass: 'write',
+    });
   }
 
   /** Internal-service surface: no operator — system identity (D2). */
@@ -771,9 +800,33 @@ export class InternalController {
   async claimInboxBinding(@Body() dto: ClaimInboxBindingDto) {
     const channel = dto.channel.trim().toLowerCase();
     const externalAccountId = dto.externalAccountId.trim();
+    // internal.writes dual-path (flag OFF = Prisma byte-identical
+    // below; SQL path gains a D1 audit row — see
+    // internal.writes.drizzle.ts header).
+    if (this.writesEnabled()) {
+      const result = await this.platformDb!.withPlatform(
+        this.systemWriteCtx(),
+        (tx) =>
+          claimInboxBindingSql(tx, {
+            channel,
+            externalAccountId,
+            tenantId: dto.tenantId,
+            connectionId: dto.connectionId,
+          }),
+        {
+          audit: (r) => ({
+            action: 'internal.inbox-binding.claim',
+            entity: 'InboxAccountBinding',
+            entityId: r.id,
+            // No descriptor tenantId: AuditLog.tenantId is an FK and
+            // claim never verifies the tenant row exists.
+            after: { ...r.binding, created: r.created },
+          }),
+        },
+      );
+      return result.binding;
+    }
     const where = { channel_externalAccountId: { channel, externalAccountId } };
-    // PINNED Prisma (internal.reads): claim existence/race reads guard
-    // the claim write and its 409 ownership rule.
     const existing = await this.prisma.inboxAccountBinding.findUnique({
       where,
     });
@@ -867,6 +920,26 @@ export class InternalController {
   async releaseInboxBinding(@Body() dto: ReleaseInboxBindingDto) {
     const channel = dto.channel.trim().toLowerCase();
     const externalAccountId = dto.externalAccountId.trim();
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.systemWriteCtx(),
+        (tx) =>
+          releaseInboxBindingSql(tx, {
+            channel,
+            externalAccountId,
+            tenantId: dto.tenantId,
+          }),
+        {
+          audit: (r) => ({
+            action: 'internal.inbox-binding.release',
+            entity: 'InboxAccountBinding',
+            entityId: r.id,
+            before: { channel, externalAccountId, tenantId: dto.tenantId },
+          }),
+        },
+      );
+      return { released: true, channel, externalAccountId };
+    }
     const { count } = await this.prisma.inboxAccountBinding.deleteMany({
       where: { channel, externalAccountId, tenantId: dto.tenantId },
     });

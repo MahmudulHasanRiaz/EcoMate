@@ -135,13 +135,13 @@ export function withBillingRead<T>(
 // ---------------------------------------------------------------------------
 
 type ColKind = 'value' | 'date' | 'decimal';
-type ColSpec = readonly [name: string, kind?: ColKind];
+export type ColSpec = readonly [name: string, kind?: ColKind];
 
 const d = (name: string): ColSpec => [name, 'date'];
 const m = (name: string): ColSpec => [name, 'decimal'];
 const v = (name: string): ColSpec => [name];
 
-function selectCols(
+export function selectCols(
   prefix: string,
   specs: readonly ColSpec[],
   aliasPrefix = '',
@@ -166,7 +166,7 @@ function toDate(value: unknown): Date {
   return new Date(naive ? `${text.replace(' ', 'T')}Z` : text);
 }
 
-function mapRow(
+export function mapRow(
   specs: readonly ColSpec[],
   row: Record<string, unknown>,
   aliasPrefix = '',
@@ -196,7 +196,7 @@ const TENANT_WITH_EMAIL_SELECT: readonly ColSpec[] = [
   v('ownerEmail'),
 ];
 
-const PAYMENT_PROOF_COLS: readonly ColSpec[] = [
+export const PAYMENT_PROOF_COLS: readonly ColSpec[] = [
   v('id'), v('invoiceId'), v('tenantId'), v('methodId'), m('amount'),
   v('transactionId'), v('senderNumber'), v('screenshotUrl'), v('note'),
   v('status'), v('reviewedBy'), d('reviewedAt'), v('rejectionReason'),
@@ -215,7 +215,7 @@ const INVOICE_LINE_COLS: readonly ColSpec[] = [
   m('unitPrice'), m('amount'),
 ];
 
-const PAYMENT_METHOD_COLS: readonly ColSpec[] = [
+export const PAYMENT_METHOD_COLS: readonly ColSpec[] = [
   v('id'), v('type'), v('name'), v('accountName'), v('accountNumber'),
   v('instructions'), v('qrMediaUrl'), v('isActive'), v('visibility'),
   v('sortOrder'), d('createdAt'), d('updatedAt'),
@@ -232,7 +232,7 @@ const CREDIT_NOTE_COLS: readonly ColSpec[] = [
   v('appliedInvoiceId'), d('createdAt'),
 ];
 
-const COUPON_COLS: readonly ColSpec[] = [
+export const COUPON_COLS: readonly ColSpec[] = [
   v('id'), v('code'), v('type'), m('value'), v('duration'),
   v('durationMonths'), v('planIds'), v('maxRedemptions'),
   v('redeemedCount'), d('expiresAt'), v('isActive'), d('createdAt'),
@@ -267,26 +267,26 @@ const SUBSCRIPTION_ADD_ON_COLS: readonly ColSpec[] = [
   d('endedAt'), v('trialGranted'), v('quantity'), d('confirmedAt'),
 ];
 
-const POSTPAID_GRANT_COLS: readonly ColSpec[] = [
+export const POSTPAID_GRANT_COLS: readonly ColSpec[] = [
   v('id'), v('tenantId'), v('metric'), v('grantedById'), v('reason'),
   d('revokedAt'), v('revokedById'), m('depositHeldAmount'),
   m('peakMonthlyAmount'), d('createdAt'), d('updatedAt'),
 ];
 
-const QUOTE_COLS: readonly ColSpec[] = [
+export const QUOTE_COLS: readonly ColSpec[] = [
   v('id'), v('tenantId'), v('planId'), v('planVersionId'), v('pricing'),
   v('status'), d('validUntil'), v('note'), v('createdById'), d('sentAt'),
   d('decidedAt'), v('declineReason'), d('createdAt'), d('updatedAt'),
 ];
 
-const REFUND_REQUEST_COLS: readonly ColSpec[] = [
+export const REFUND_REQUEST_COLS: readonly ColSpec[] = [
   v('id'), v('tenantId'), v('subscriptionId'), v('invoiceId'),
   m('amount'), v('currency'), v('reason'), v('status'),
   v('reviewedById'), v('rejectionReason'), d('decidedAt'),
   d('createdAt'), d('updatedAt'),
 ];
 
-const PREPAID_DEPOSIT_COLS: readonly ColSpec[] = [
+export const PREPAID_DEPOSIT_COLS: readonly ColSpec[] = [
   v('id'), v('tenantId'), m('amount'), v('currency'), v('methodId'),
   v('transactionId'), v('status'), v('reviewedById'),
   v('rejectionReason'), d('decidedAt'), v('creditNoteId'),

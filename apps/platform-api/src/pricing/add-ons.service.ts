@@ -21,6 +21,15 @@ import {
   tenantExists,
 } from './add-ons.drizzle';
 import { PricingReads, type PricingActor } from './pricing-reads';
+import {
+  PRICING_WRITES_CLOSURE,
+  PRICING_WRITE_PURPOSE,
+  addOnBySlug,
+  insertAddOn,
+  pricingWritesEnabled,
+  runPricingWrite,
+  updateAddOn,
+} from './pricing.writes.drizzle';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { wholeDaysBetween } from '../billing/billing-dates';
@@ -68,12 +77,19 @@ export class AddOnsService {
     // (leads stance). Money writes + guard reads stay Prisma-pinned.
     @Optional()
     @InjectPlatformDatabase()
-    platformDb?: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     @Optional()
     @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    private readonly closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private writesEnabled(): boolean {
+    return pricingWritesEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_WRITES_CLOSURE,
+    );
   }
 
   private readonly reads: PricingReads;
@@ -103,25 +119,63 @@ export class AddOnsService {
     }));
   }
 
-  async create(dto: CreateAddOnDto, actorId?: string) {
-    const existing = await this.prisma.addOn.findUnique({
-      where: { slug: dto.slug },
-    });
-    if (existing) throw new ConflictException('Add-on slug already exists');
+  async create(dto: CreateAddOnDto, actorId?: string, actor?: PricingActor) {
+    if (!this.writesEnabled()) {
+      const existing = await this.prisma.addOn.findUnique({
+        where: { slug: dto.slug },
+      });
+      if (existing) throw new ConflictException('Add-on slug already exists');
+    }
 
     // Gap 11 (same as plans): add-on features must be catalogue keys
-    // (or the '*' wildcard), never arbitrary strings.
-    assertKnownFeatureKeys(dto.features);
-    // Limit grants must be known keys, non-negative (unknown/negative
-    // values were silently ignored/coerced to unlimited at read time).
-    // Dependency closure is NOT required inside the add-on definition —
-    // a micro add-on's parent normally lives in the plan — it is
-    // enforced at attach time against the tenant's held features.
-    assertValidLimits(dto.limits);
-
-    const metering = dto.metering
-      ? parsePricingDocument({ metering: dto.metering }).metering
-      : undefined;
+    // (or the '*' wildcard), never arbitrary strings. Limit grants
+    // must be known keys, non-negative. Dependency closure is NOT
+    // required inside the add-on definition — enforced at attach.
+    const validate = () => {
+      assertKnownFeatureKeys(dto.features);
+      assertValidLimits(dto.limits);
+      return dto.metering
+        ? parsePricingDocument({ metering: dto.metering }).metering
+        : undefined;
+    };
+    // pricing.writes: slug guard + insert + audit in one tx (D1).
+    if (this.writesEnabled()) {
+      const addOn = await runPricingWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_WRITE_PURPOSE,
+        actor,
+        (created) => ({
+          action: 'addon.create',
+          entity: 'AddOn',
+          entityId: created.id,
+          after: { slug: created.slug, name: created.name, price: dto.price },
+        }),
+        async (tx) => {
+          const existing = await addOnBySlug(tx, dto.slug);
+          if (existing) {
+            throw new ConflictException('Add-on slug already exists');
+          }
+          const metering = validate();
+          return insertAddOn(tx, {
+            slug: dto.slug,
+            name: dto.name,
+            description: dto.description ?? null,
+            price: dto.price,
+            currency: dto.currency ?? 'BDT',
+            interval: dto.interval ?? 'MONTHLY',
+            intervalDays:
+              dto.interval === 'CUSTOM' ? (dto.intervalDays ?? 30) : null,
+            features: dto.features ?? [],
+            limits: dto.limits ?? {},
+            isPublic: dto.isPublic ?? true,
+            sortOrder: dto.sortOrder ?? 0,
+            metering: metering ?? null,
+          });
+        },
+      );
+      return { ...addOn, price: Number(addOn.price) };
+    }
+    const metering = validate();
     const addOn = await this.prisma.addOn.create({
       data: {
         slug: dto.slug,
@@ -148,11 +202,7 @@ export class AddOnsService {
     return { ...addOn, price: Number(addOn.price) };
   }
 
-  async update(id: string, dto: UpdateAddOnDto, actorId?: string) {
-    const before = await this.prisma.addOn.findUnique({ where: { id } });
-    if (!before) throw new NotFoundException('Add-on not found');
-    assertKnownFeatureKeys(dto.features);
-    assertValidLimits(dto.limits);
+  async update(id: string, dto: UpdateAddOnDto, actorId?: string, actor?: PricingActor) {
     const data: Record<string, unknown> = {};
     if (dto.name !== undefined) data.name = dto.name;
     if (dto.description !== undefined) data.description = dto.description;
@@ -170,6 +220,35 @@ export class AddOnsService {
         ? parsePricingDocument({ metering: dto.metering }).metering
         : null;
     }
+    // pricing.writes: before-read + whitelist UPDATE + audit, one tx.
+    if (this.writesEnabled()) {
+      const updated = await runPricingWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_WRITE_PURPOSE,
+        actor,
+        ({ before }) => ({
+          action: 'addon.update',
+          entity: 'AddOn',
+          entityId: id,
+          before: { price: String(before.price), isActive: before.isActive },
+          after: data,
+        }),
+        async (tx) => {
+          const before = await addOnById(tx, id);
+          if (!before) throw new NotFoundException('Add-on not found');
+          assertKnownFeatureKeys(dto.features);
+          assertValidLimits(dto.limits);
+          const row = await updateAddOn(tx, id, data as any);
+          if (!row) throw new NotFoundException('Add-on not found');
+          return { before, row };
+        },
+      ).then(({ row }) => row);
+      return { ...updated, price: Number(updated.price) };
+    }
+    const before = await this.prisma.addOn.findUnique({ where: { id } });
+    if (!before) throw new NotFoundException('Add-on not found');
+    assertKnownFeatureKeys(dto.features);
+    assertValidLimits(dto.limits);
     const updated = await this.prisma.addOn.update({
       where: { id },
       data: data as any,
@@ -185,7 +264,28 @@ export class AddOnsService {
     return { ...updated, price: Number(updated.price) };
   }
 
-  async archive(id: string, actorId?: string) {
+  async archive(id: string, actorId?: string, actor?: PricingActor) {
+    if (this.writesEnabled()) {
+      return runPricingWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_WRITE_PURPOSE,
+        actor,
+        ({ before }) => ({
+          action: 'addon.archive',
+          entity: 'AddOn',
+          entityId: id,
+          before: { isActive: before.isActive },
+          after: { isActive: false },
+        }),
+        async (tx) => {
+          const before = await addOnById(tx, id);
+          if (!before) throw new NotFoundException('Add-on not found');
+          const row = await updateAddOn(tx, id, { isActive: false });
+          if (!row) throw new NotFoundException('Add-on not found');
+          return { before, row };
+        },
+      ).then(({ row }) => row);
+    }
     const before = await this.prisma.addOn.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('Add-on not found');
     const updated = await this.prisma.addOn.update({

@@ -1,0 +1,263 @@
+import type { PlatformTx } from '../database';
+import {
+  billingWritesEnabled,
+  createCouponRow,
+  grantPostpaidRow,
+  moneyText,
+  rejectDepositRow,
+  rejectProofRow,
+  requestRefundRow,
+  runBillingWrite,
+  submitProofRow,
+  updateCouponRow,
+} from './billing.writes.drizzle';
+
+/**
+ * Fake-tx spec for the billing.writes closure (P5-A): pins exact
+ * bignumber money binds, conditional-claim SQL, validation
+ * order/messages, P2002-shaped errors and fail-closed identity.
+ * Real-DB shape + audit rollback proof is the golden harness's job
+ * (billing.writes.golden.ts, coordinator moves to test/golden).
+ */
+
+interface CapturedCall {
+  text: string;
+  params: unknown[];
+}
+type Response =
+  | Array<Record<string, unknown>>
+  | ((call: CapturedCall) => Array<Record<string, unknown>>);
+
+function fakeTx(responses: Response[]) {
+  const calls: CapturedCall[] = [];
+  const queue = [...responses];
+  const tx = {
+    query: async (text: string, params: readonly unknown[] = []) => {
+      const call = { text, params: [...params] };
+      calls.push(call);
+      const next = queue.shift() ?? [];
+      return typeof next === 'function' ? next(call) : next;
+    },
+  };
+  return { tx: tx as unknown as PlatformTx, calls };
+}
+
+const NOW = '2026-12-01 00:00:00.000';
+const COUPON_ROW = {
+  id: 'coupon-1',
+  code: 'SAVE10',
+  type: 'PERCENT',
+  value: '10.00',
+  duration: 'ONCE',
+  durationMonths: null,
+  planIds: [],
+  maxRedemptions: null,
+  redeemedCount: 0,
+  expiresAt: null,
+  isActive: true,
+  createdAt: NOW,
+  updatedAt: NOW,
+};
+
+describe('moneyText (DEC-13 bignumber, rounding once)', () => {
+  it('exact 2dp text, HALF_UP once', () => {
+    expect(moneyText(10)).toBe('10.00');
+    expect(moneyText(123.4)).toBe('123.40');
+    expect(moneyText(1.005)).toBe('1.01');
+    expect(moneyText(2.675)).toBe('2.68');
+    expect(moneyText(0.1 + 0.2)).toBe('0.30');
+  });
+  it('rejects non-finite', () => {
+    expect(() => moneyText(Number.NaN)).toThrow('finite');
+    expect(() => moneyText(Number.POSITIVE_INFINITY)).toThrow('finite');
+  });
+});
+
+describe('billingWritesEnabled / identity', () => {
+  it('fail-to-Prisma when deps absent or closure unregistered', () => {
+    expect(billingWritesEnabled({})).toBe(false);
+    expect(
+      billingWritesEnabled({
+        platformDb: {} as never,
+        closureFlags: {
+          snapshot: () => [{ key: 'billing.reads' }],
+          isEnabled: () => true,
+        } as never,
+      }),
+    ).toBe(false);
+  });
+  it('operator write without role fails closed before checkout', () => {
+    const deps = {
+      platformDb: { withPlatform: jest.fn() } as never,
+      closureFlags: {} as never,
+    };
+    expect(() =>
+      runBillingWrite(
+        deps,
+        { actor: { id: 'x' } as never },
+        { action: 'a', entity: 'E', entityId: null },
+        async () => 1,
+      ),
+    ).toThrow('Operator identity with role is required');
+    expect(
+      (deps.platformDb as { withPlatform: jest.Mock }).withPlatform,
+    ).not.toHaveBeenCalled();
+  });
+});
+
+describe('createCouponRow', () => {
+  it('binds value as exact numeric text, planIds text[], enums cast', async () => {
+    const { tx, calls } = fakeTx([[COUPON_ROW]]);
+    const row = await createCouponRow(tx, {
+      code: 'SAVE10',
+      type: 'PERCENT',
+      value: 10.005,
+      duration: 'ONCE',
+      durationMonths: null,
+      planIds: ['p1'],
+      maxRedemptions: null,
+      expiresAt: null,
+      isActive: true,
+    });
+    expect(calls[0].text).toContain('$4::numeric');
+    expect(calls[0].text).toContain('$7::text[]');
+    expect(calls[0].params[3]).toBe('10.01');
+    expect(String(row.value)).toBe('10');
+    expect(row.createdAt).toBeInstanceOf(Date);
+  });
+  it('23505 surfaces P2002-shaped', async () => {
+    const tx = {
+      query: async () => {
+        throw Object.assign(new Error('dup'), {
+          code: '23505',
+          constraint: 'Coupon_code_key',
+        });
+      },
+    } as unknown as PlatformTx;
+    await expect(
+      createCouponRow(tx, {
+        code: 'SAVE10',
+        type: 'PERCENT',
+        value: 10,
+        duration: 'ONCE',
+        durationMonths: null,
+        planIds: [],
+        maxRedemptions: null,
+        expiresAt: null,
+        isActive: true,
+      }),
+    ).rejects.toMatchObject({ code: 'P2002', meta: { target: 'Coupon_code_key' } });
+  });
+});
+
+describe('updateCouponRow', () => {
+  it('maxRedemptions below redeemedCount is 400 before UPDATE', async () => {
+    const { tx, calls } = fakeTx([[{ ...COUPON_ROW, redeemedCount: 5 }]]);
+    await expect(
+      updateCouponRow(tx, 'coupon-1', { maxRedemptions: 3 }),
+    ).rejects.toThrow('maxRedemptions cannot be below the redeemed count');
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('rejectProofRow conditional claim', () => {
+  it('0-row claim is the already-reviewed 409', async () => {
+    const { tx, calls } = fakeTx([
+      [
+        {
+          tenantId: 't1',
+          tenantName: 'T',
+          ownerEmail: 'o@example.com',
+          invoiceNumber: 'INV-1',
+        },
+      ],
+      [],
+    ]);
+    await expect(
+      rejectProofRow(tx, 'proof-1', 'bad slip', 'op-1'),
+    ).rejects.toThrow('This payment proof was already reviewed');
+    expect(calls[1].text).toContain('status = $7::"PaymentProofStatus"');
+    expect(calls[1].params).toContain('PENDING');
+  });
+});
+
+describe('submitProofRow validation order', () => {
+  it('foreign invoice is 400 before method checks', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 'inv-1', tenantId: 'other', status: 'OPEN', number: 'INV-1' }],
+    ]);
+    await expect(
+      submitProofRow(tx, 't1', {
+        invoiceId: 'inv-1',
+        methodId: 'm1',
+        amount: 100,
+        transactionId: 'TXN1',
+      }),
+    ).rejects.toThrow('The invoice does not belong to this tenant');
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('rejectDepositRow', () => {
+  it('decided deposit 409s before reason check (Prisma order)', async () => {
+    const decided = {
+      id: 'dep-1',
+      tenantId: 't1',
+      amount: '500.00',
+      currency: 'BDT',
+      methodId: null,
+      transactionId: null,
+      status: 'APPROVED',
+      reviewedById: null,
+      rejectionReason: null,
+      decidedAt: NOW,
+      creditNoteId: 'cn-1',
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const { tx } = fakeTx([[decided]]);
+    await expect(rejectDepositRow(tx, 'dep-1', 'op-1', '')).rejects.toThrow(
+      'This deposit has already been decided',
+    );
+  });
+});
+
+describe('requestRefundRow exact amount compare', () => {
+  it('amount above invoice total (exact text) is 400, no insert', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 't1' }],
+      [{ tenantId: 't1', total: '100.00' }],
+    ]);
+    await expect(
+      requestRefundRow(tx, 't1', {
+        invoiceId: 'inv-1',
+        amount: 100.01,
+        reason: 'changed mind',
+      }),
+    ).rejects.toThrow('Refund amount cannot exceed the invoice total');
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe('grantPostpaidRow', () => {
+  it('active grant is 409, no write', async () => {
+    const active = {
+      id: 'g1',
+      tenantId: 't1',
+      metric: '*',
+      grantedById: null,
+      reason: null,
+      revokedAt: null,
+      revokedById: null,
+      depositHeldAmount: '0.00',
+      peakMonthlyAmount: '0.00',
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const { tx, calls } = fakeTx([[{ id: 't1' }], [active]]);
+    await expect(grantPostpaidRow(tx, 't1', '*', 'op-1', undefined)).rejects.toThrow(
+      'already has an active postpaid grant',
+    );
+    expect(calls).toHaveLength(2);
+  });
+});

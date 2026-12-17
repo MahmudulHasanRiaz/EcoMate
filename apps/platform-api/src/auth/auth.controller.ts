@@ -90,10 +90,13 @@ export class AuthController {
   @Patch('me')
   @UseGuards(ConsoleAuthModeGuard)
   updateMe(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: UpdateMeDto,
   ) {
-    return this.auth.updateMe(user.id, dto);
+    return this.auth.updateMe(user.id, dto, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   /**

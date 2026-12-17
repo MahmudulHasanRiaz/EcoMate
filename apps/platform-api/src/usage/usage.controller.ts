@@ -69,9 +69,9 @@ export class UsageController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('key') key: string,
     @Body() dto: SetLimitOverrideDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.usage.setOverride(id, key, dto, user?.id);
+    return this.usage.setOverride(id, key, dto, user?.id, user);
   }
 
   @Delete('tenants/:id/overrides/:key')
@@ -79,8 +79,8 @@ export class UsageController {
   clearOverride(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('key') key: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.usage.clearOverride(id, key, user?.id);
+    return this.usage.clearOverride(id, key, user?.id, user);
   }
 }

@@ -7,6 +7,20 @@ import {
   parseHetznerPricing,
   parseVultrPlans,
 } from './provider-basket.parsers';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import type { PricingActor } from './pricing-reads';
+import {
+  PRICING_CONFIG_WRITES_CLOSURE,
+  PRICING_CONFIG_WRITE_PURPOSE,
+  insertProviderPrice,
+  pricingWritesEnabled,
+  runPricingWrite,
+} from './pricing.writes.drizzle';
 
 /**
  * Provider basket + drift monitoring (design add.2 §4.3 / V2-T3, task A1/A2).
@@ -190,7 +204,21 @@ export class ProviderBasketService {
      * reports it instead of pretending the reminder went out.
      */
     @Optional() private readonly mail?: PlatformMailService,
+    // pricing-config.writes dual-path (flag OFF = Prisma).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private writesEnabled(): boolean {
+    return pricingWritesEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_CONFIG_WRITES_CLOSURE,
+    );
+  }
 
   /**
    * Basket overview for the console (B2): latest prices, the median
@@ -264,7 +292,7 @@ export class ProviderBasketService {
   }
 
   /** Store one basket price. Renewal only — a promo price is rejected. */
-  async recordPrice(input: RecordPriceInput, actorId?: string | null) {
+  async recordPrice(input: RecordPriceInput, actorId?: string | null, actor?: PricingActor) {
     if (!input.provider?.trim() || !input.specKey?.trim()) {
       throw new BadRequestException('provider and specKey are required');
     }
@@ -277,6 +305,36 @@ export class ProviderBasketService {
     if (input.isRenewalPrice === false) {
       throw new BadRequestException(
         'The basket stores RENEWAL prices only — never promo prices',
+      );
+    }
+    // pricing-config.writes: append-only insert + audit, one tx.
+    if (this.writesEnabled()) {
+      return runPricingWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        (row) => ({
+          action: 'pricing.provider_price_recorded',
+          entity: 'ProviderPrice',
+          entityId: row.id,
+          after: {
+            provider: row.provider,
+            specKey: row.specKey,
+            amountBdt: toNumber(row.amountBdt),
+            currency: row.currency,
+            source: row.source,
+          },
+        }),
+        (tx) =>
+          insertProviderPrice(tx, {
+            provider: input.provider.trim(),
+            specKey: input.specKey.trim(),
+            amountBdt: input.amountBdt,
+            currency: input.currency ?? 'BDT',
+            source: input.source,
+            notes: input.notes ?? null,
+            createdById: actorId ?? null,
+          }),
       );
     }
     const row = await this.prisma.providerPrice.create({
@@ -359,6 +417,7 @@ export class ProviderBasketService {
     plan: BasketFetchPlan,
     actorId?: string | null,
     fetchFn: FetchFn = globalThis.fetch as unknown as FetchFn,
+    actor?: PricingActor,
   ): Promise<{ results: BasketFetchResult[] }> {
     const results: BasketFetchResult[] = [];
 
@@ -383,6 +442,7 @@ export class ProviderBasketService {
           fxRateBdtPerEur,
           'EUR',
           actorId,
+          actor,
         ),
       );
     }
@@ -408,6 +468,7 @@ export class ProviderBasketService {
           fxRateBdtPerUsd,
           'USD',
           actorId,
+          actor,
         ),
       );
     }
@@ -432,6 +493,7 @@ export class ProviderBasketService {
           fxRateBdtPerUsd,
           'USD',
           actorId,
+          actor,
         ),
       );
     }
@@ -446,6 +508,7 @@ export class ProviderBasketService {
     fxRate: number,
     currency: string,
     actorId?: string | null,
+    actor?: PricingActor,
   ): Promise<BasketFetchResult> {
     try {
       if (!Number.isFinite(fxRate) || fxRate <= 0) {
@@ -462,7 +525,7 @@ export class ProviderBasketService {
         currency: 'BDT',
         source: 'API',
         notes: `fetched ${new Date().toISOString()}, FX ${currency}→BDT ${fxRate}`,
-      }, actorId);
+      }, actorId, actor);
       return { provider, ok: true, amountBdt };
     } catch (err) {
       return {

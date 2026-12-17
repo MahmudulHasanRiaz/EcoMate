@@ -47,6 +47,7 @@ describe('UsageController', () => {
       'products',
       dto,
       'admin-1',
+      { id: 'admin-1' },
     );
   });
 
@@ -59,6 +60,7 @@ describe('UsageController', () => {
       TENANT_ID,
       'products',
       'admin-1',
+      { id: 'admin-1' },
     );
   });
 });

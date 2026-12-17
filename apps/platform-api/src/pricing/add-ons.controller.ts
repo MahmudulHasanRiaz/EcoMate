@@ -42,9 +42,9 @@ export class AddOnsController {
   @Roles('SUPERADMIN', 'BILLING')
   create(
     @Body() dto: CreateAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.create(dto, user?.id);
+    return this.addOns.create(dto, user?.id, user);
   }
 
   @Post('add-ons/from-feature')
@@ -61,18 +61,18 @@ export class AddOnsController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.update(id, dto, user?.id);
+    return this.addOns.update(id, dto, user?.id, user);
   }
 
   @Post('add-ons/:id/archive')
   @Roles('SUPERADMIN', 'BILLING')
   archive(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.archive(id, user?.id);
+    return this.addOns.archive(id, user?.id, user);
   }
 
   @Get('add-ons/:id/attached-tenants')

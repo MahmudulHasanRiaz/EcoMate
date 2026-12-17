@@ -17,6 +17,8 @@ import { PublicLeadsController } from './public-leads.controller';
   imports: [
     SignupModule,
     AdDispatchModule,
+    // leads.reads + leads.public-capture dual-path (flag OFF =
+    // Prisma; construction never connects — lazy pool).
     PlatformDatabaseModule,
     ClosureFlagsModule,
   ],

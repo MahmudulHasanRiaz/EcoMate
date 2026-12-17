@@ -46,6 +46,17 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  createCouponRow,
+  createPaymentMethod,
+  deletePaymentMethod,
+  rejectProofRow,
+  runBillingWrite,
+  submitProofRow,
+  updateCouponRow,
+  updatePaymentMethod,
+} from './billing.writes.drizzle';
 import { BillingModeService } from './billing-mode.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { InvoiceService } from './invoice.service';
@@ -774,10 +785,37 @@ export class BillingService {
     return { id: purchase.id, type: purchase.type };
   }
 
-  async rejectProof(id: string, reason: string, actorId?: string) {
+  async rejectProof(id: string, reason: string, actorId?: string, actor?: BillingActor) {
     const cleanReason = String(reason || '').trim();
     if (cleanReason.length < 3) {
       throw new BadRequestException('A rejection reason is required');
+    }
+    if (billingWritesEnabled(this.readDeps())) {
+      const rejected = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (rejected) => ({
+          tenantId: rejected.tenantId,
+          action: 'billing.proof.reject',
+          entity: 'PaymentProof',
+          entityId: id,
+          after: { reason: cleanReason },
+        }),
+        (tx) => rejectProofRow(tx, id, cleanReason, actorId),
+      );
+      try {
+        await this.mail.sendPaymentRejected({
+          to: rejected.ownerEmail,
+          tenantName: rejected.tenantName,
+          invoiceNumber: rejected.invoiceNumber,
+          reason: cleanReason,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Payment-rejected email failed for ${rejected.invoiceNumber}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return { proofId: rejected.proofId, status: 'REJECTED' };
     }
     const proof = await this.prisma.paymentProof.findUnique({
       where: { id },
@@ -1137,6 +1175,26 @@ export class BillingService {
    * this method (the partial unique index enforces the same rule).
    */
   async submitProof(tenantId: string, dto: SubmitProofDto) {
+    if (billingWritesEnabled(this.readDeps())) {
+      const { proof } = await runBillingWrite(
+        this.readDeps(),
+        { systemJob: 'billing.proof-submit' },
+        (result) => ({
+          tenantId,
+          action: 'billing.proof.submit',
+          entity: 'PaymentProof',
+          entityId: result.proof.id,
+          after: {
+            invoiceId: dto.invoiceId,
+            invoiceNumber: result.invoiceNumber,
+            amount: String(dto.amount),
+            transactionId: dto.transactionId.trim(),
+          },
+        }),
+        (tx) => submitProofRow(tx, tenantId, dto),
+      );
+      return proof;
+    }
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: dto.invoiceId },
       select: { id: true, tenantId: true, status: true, number: true },
@@ -1279,7 +1337,31 @@ export class BillingService {
     });
   }
 
-  async createMethod(dto: CreatePaymentMethodDto, actorId?: string) {
+  async createMethod(dto: CreatePaymentMethodDto, actorId?: string, actor?: BillingActor) {
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (method) => ({
+          action: 'billing.method.create',
+          entity: 'PaymentMethod',
+          entityId: method.id,
+          after: method as any,
+        }),
+        (tx) =>
+          createPaymentMethod(tx, {
+            type: dto.type,
+            name: dto.name.trim(),
+            accountName: dto.accountName?.trim() || null,
+            accountNumber: dto.accountNumber?.trim() || null,
+            instructions: dto.instructions?.trim() || null,
+            qrMediaUrl: dto.qrMediaUrl?.trim() || null,
+            isActive: dto.isActive ?? true,
+            visibility: dto.visibility ?? 'PUBLIC',
+            sortOrder: dto.sortOrder ?? 0,
+          }),
+      );
+    }
     const method = await this.prisma.paymentMethod.create({
       data: {
         type: dto.type as any,
@@ -1307,7 +1389,37 @@ export class BillingService {
     id: string,
     dto: UpdatePaymentMethodDto,
     actorId?: string,
+    actor?: BillingActor,
   ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      const data: any = {};
+      if (dto.type !== undefined) data.type = dto.type;
+      if (dto.name !== undefined) data.name = dto.name.trim();
+      if (dto.accountName !== undefined)
+        data.accountName = dto.accountName.trim() || null;
+      if (dto.accountNumber !== undefined)
+        data.accountNumber = dto.accountNumber.trim() || null;
+      if (dto.instructions !== undefined)
+        data.instructions = dto.instructions.trim() || null;
+      if (dto.qrMediaUrl !== undefined)
+        data.qrMediaUrl = dto.qrMediaUrl.trim() || null;
+      if (dto.isActive !== undefined) data.isActive = dto.isActive;
+      if (dto.visibility !== undefined) data.visibility = dto.visibility;
+      if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
+      const { row } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.method.update',
+          entity: 'PaymentMethod',
+          entityId: result.row.id,
+          before: result.before as any,
+          after: result.row as any,
+        }),
+        (tx) => updatePaymentMethod(tx, id, data),
+      );
+      return row;
+    }
     const before = await this.prisma.paymentMethod.findUnique({
       where: { id },
     });
@@ -1341,7 +1453,21 @@ export class BillingService {
     return method;
   }
 
-  async deleteMethod(id: string, actorId?: string) {
+  async deleteMethod(id: string, actorId?: string, actor?: BillingActor) {
+    if (billingWritesEnabled(this.readDeps())) {
+      await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.method.delete',
+          entity: 'PaymentMethod',
+          entityId: id,
+          before: result.before as any,
+        }),
+        (tx) => deletePaymentMethod(tx, id),
+      );
+      return { id, deleted: true };
+    }
     const before = await this.prisma.paymentMethod.findUnique({
       where: { id },
     });
@@ -1667,7 +1793,7 @@ export class BillingService {
     };
   }
 
-  async createCoupon(dto: CreateCouponDto, actorId?: string) {
+  async createCoupon(dto: CreateCouponDto, actorId?: string, actor?: BillingActor) {
     if (dto.type === 'PERCENT' && dto.value > 100) {
       throw new BadRequestException('Percent coupons cannot exceed 100');
     }
@@ -1678,6 +1804,38 @@ export class BillingService {
     }
 
     const code = dto.code.trim().toUpperCase();
+    if (billingWritesEnabled(this.readDeps())) {
+      try {
+        return await runBillingWrite(
+          this.readDeps(),
+          { actor },
+          (coupon) => ({
+            action: 'billing.coupon.create',
+            entity: 'Coupon',
+            entityId: coupon.id,
+            after: { code, type: dto.type, value: dto.value },
+          }),
+          (tx) =>
+            createCouponRow(tx, {
+              code,
+              type: dto.type,
+              value: dto.value,
+              duration: dto.duration,
+              durationMonths:
+                dto.duration === 'MONTHS' ? (dto.durationMonths ?? null) : null,
+              planIds: dto.planIds ?? [],
+              maxRedemptions: dto.maxRedemptions ?? null,
+              expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+              isActive: dto.isActive ?? true,
+            }),
+        );
+      } catch (err: any) {
+        if (err?.code === 'P2002') {
+          throw new ConflictException('A coupon with this code already exists');
+        }
+        throw err;
+      }
+    }
     try {
       const coupon = await this.prisma.coupon.create({
         data: {
@@ -1709,7 +1867,37 @@ export class BillingService {
     }
   }
 
-  async updateCoupon(id: string, dto: UpdateCouponDto, actorId?: string) {
+  async updateCoupon(
+    id: string,
+    dto: UpdateCouponDto,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      const data: any = {};
+      if (dto.isActive !== undefined) data.isActive = dto.isActive;
+      if (dto.maxRedemptions !== undefined) {
+        data.maxRedemptions = dto.maxRedemptions;
+      }
+      if (dto.expiresAt !== undefined) data.expiresAt = new Date(dto.expiresAt);
+      const { row } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          action: 'billing.coupon.update',
+          entity: 'Coupon',
+          entityId: id,
+          before: {
+            isActive: result.before.isActive,
+            maxRedemptions: result.before.maxRedemptions,
+            expiresAt: result.before.expiresAt,
+          },
+          after: data,
+        }),
+        (tx) => updateCouponRow(tx, id, data),
+      );
+      return row;
+    }
     const coupon = await this.prisma.coupon.findUnique({ where: { id } });
     if (!coupon) throw new NotFoundException('Coupon not found');
     if (

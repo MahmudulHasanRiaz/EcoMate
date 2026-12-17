@@ -22,6 +22,12 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  rejectRefundRow,
+  requestRefundRow,
+  runBillingWrite,
+} from './billing.writes.drizzle';
 
 /**
  * Refund requests (G7/G8): early termination of a multi-year prepaid
@@ -77,6 +83,20 @@ export class RefundService {
       input.amount <= 0
     ) {
       throw new BadRequestException('Refund amount must be a positive number');
+    }
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { systemJob: 'billing.refund-request' },
+        (request) => ({
+          tenantId,
+          action: 'billing.refund.requested',
+          entity: 'RefundRequest',
+          entityId: request.id,
+          after: { amount: input.amount, reason: input.reason.trim() },
+        }),
+        (tx) => requestRefundRow(tx, tenantId, input),
+      );
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
@@ -168,7 +188,25 @@ export class RefundService {
     decision: 'APPROVED' | 'REJECTED',
     reviewerId?: string,
     rejectionReason?: string,
+    actor?: BillingActor,
   ) {
+    // APPROVED mints open credit (money posting) — pinned Prisma.
+    // REJECTED is a conditional claim only — dual-path.
+    if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
+      const decided = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (row) => ({
+          tenantId: row.tenantId,
+          action: 'billing.refund.rejected',
+          entity: 'RefundRequest',
+          entityId: id,
+          after: { rejectionReason: rejectionReason!.trim() },
+        }),
+        (tx) => rejectRefundRow(tx, id, reviewerId, rejectionReason),
+      );
+      return { request: decided, creditNote: null };
+    }
     const request = await this.prisma.refundRequest.findUnique({
       where: { id },
     });

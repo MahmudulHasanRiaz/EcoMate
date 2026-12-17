@@ -34,6 +34,10 @@ import {
   platformUserById,
   platformUserExists,
 } from './users.drizzle';
+import {
+  revokePlatformUserInvite,
+  updatePlatformUser,
+} from './users.writes.drizzle';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
 import { CreateUserDto } from './dto/create-user.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
@@ -71,6 +75,14 @@ export interface UsersActor {
 // Casts drop once registered; until then the flag cannot enable.
 const USERS_READS = 'users.reads' as PlatformClosureKey;
 const USERS_READ_PURPOSE = 'users.read' as PlatformPurpose;
+// Coordinator integration (P5-D): register 'users.writes' +
+// PLATFORM_DRIZZLE_CLOSURE_USERS_WRITES env pass-throughs OFF and
+// purpose 'users.write' (roles SUPERADMIN only; default
+// operationClass 'write'; context.ts allowlist ['write']). Casts
+// drop once registered; pre-registration the flag fails to Prisma
+// in production and the purpose mint throws.
+const USERS_WRITES = 'users.writes' as PlatformClosureKey;
+const USERS_WRITE_PURPOSE = 'users.write' as PlatformPurpose;
 
 const USER_ROLES = ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'];
 const USER_STATUSES = ['ACTIVE', 'DISABLED'];
@@ -105,6 +117,26 @@ export class UsersService {
     return !!(
       this.platformDb && this.closureFlags?.isEnabled(USERS_READS)
     );
+  }
+
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(USERS_WRITES)
+    );
+  }
+
+  private writeCtx(actor: UsersActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this write',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: USERS_WRITE_PURPOSE,
+      operationClass: 'write',
+    });
   }
 
   private operatorCtx(actor: UsersActor | undefined) {
@@ -299,53 +331,108 @@ export class UsersService {
     return user;
   }
 
-  async update(id: string, dto: UpdateUserDto, actorId: string) {
-    const current = await this.prisma.platformUser.findUnique({
-      where: { id },
-    });
-    if (!current) throw new NotFoundException('Platform user not found');
-
-    const demotes =
-      dto.role !== undefined && dto.role !== current.role;
-    const disables =
-      dto.status !== undefined && dto.status !== current.status;
-    if (id === actorId && (demotes || disables)) {
-      throw new BadRequestException(
-        'You cannot change your own role or status',
-      );
-    }
+  async update(
+    id: string,
+    dto: UpdateUserDto,
+    actorId: string,
+    actor?: UsersActor,
+  ) {
+    // users.writes dual-path (flag OFF = Prisma byte-identical
+    // below). Invalid enum values stay on Prisma so its validation
+    // error is preserved exactly. The central role-sync / session
+    // revoke after this block is shared by both paths, post-commit.
+    let user: {
+      id: string;
+      email: string;
+      name: string;
+      role: string;
+      status: string;
+      avatarKey: string | null;
+      lastLoginAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+    };
+    let demotes: boolean;
+    let disables: boolean;
     if (
-      current.role === 'SUPERADMIN' &&
-      current.status === 'ACTIVE' &&
-      ((demotes && dto.role !== 'SUPERADMIN') ||
-        (disables && dto.status !== 'ACTIVE'))
+      this.writesEnabled() &&
+      (dto.role === undefined || USER_ROLES.includes(dto.role)) &&
+      (dto.status === undefined || USER_STATUSES.includes(dto.status))
     ) {
-      await this.assertNotLastSuperadmin(id);
+      const result = await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) =>
+          updatePlatformUser(tx, {
+            id,
+            actorId,
+            name: dto.name?.trim(),
+            role: dto.role,
+            status: dto.status,
+          }),
+        {
+          audit: (r) => ({
+            action: 'users.update',
+            entity: 'PlatformUser',
+            entityId: r.user.id,
+            before: r.before,
+            after: {
+              name: r.user.name,
+              role: r.user.role,
+              status: r.user.status,
+            },
+          }),
+        },
+      );
+      user = result.user;
+      demotes = result.roleChanged;
+      disables = result.statusChanged;
+    } else {
+      const current = await this.prisma.platformUser.findUnique({
+        where: { id },
+      });
+      if (!current) throw new NotFoundException('Platform user not found');
+
+      demotes = dto.role !== undefined && dto.role !== current.role;
+      disables =
+        dto.status !== undefined && dto.status !== current.status;
+      if (id === actorId && (demotes || disables)) {
+        throw new BadRequestException(
+          'You cannot change your own role or status',
+        );
+      }
+      if (
+        current.role === 'SUPERADMIN' &&
+        current.status === 'ACTIVE' &&
+        ((demotes && dto.role !== 'SUPERADMIN') ||
+          (disables && dto.status !== 'ACTIVE'))
+      ) {
+        await this.assertNotLastSuperadmin(id);
+      }
+
+      const data: any = {};
+      if (dto.name !== undefined) data.name = dto.name.trim();
+      if (dto.role !== undefined) data.role = dto.role;
+      if (dto.status !== undefined) data.status = dto.status;
+
+      user = await this.prisma.platformUser.update({
+        where: { id },
+        data,
+        select: userSelect,
+      });
+
+      await this.audit.record({
+        actorId,
+        action: 'users.update',
+        entity: 'PlatformUser',
+        entityId: user.id,
+        before: {
+          name: current.name,
+          role: current.role,
+          status: current.status,
+        },
+        after: { name: user.name, role: user.role, status: user.status },
+      });
     }
-
-    const data: any = {};
-    if (dto.name !== undefined) data.name = dto.name.trim();
-    if (dto.role !== undefined) data.role = dto.role;
-    if (dto.status !== undefined) data.status = dto.status;
-
-    const user = await this.prisma.platformUser.update({
-      where: { id },
-      data,
-      select: userSelect,
-    });
-
-    await this.audit.record({
-      actorId,
-      action: 'users.update',
-      entity: 'PlatformUser',
-      entityId: user.id,
-      before: {
-        name: current.name,
-        role: current.role,
-        status: current.status,
-      },
-      after: { name: user.name, role: user.role, status: user.status },
-    });
 
     // Central-ba mode: a role change must reach the central user the
     // same call (the BA `role` — operator vs user — gates impersonation,
@@ -816,7 +903,22 @@ export class UsersService {
     return { data: invites };
   }
 
-  async revokeInvite(id: string, actorId: string) {
+  async revokeInvite(id: string, actorId: string, actor?: UsersActor) {
+    if (this.writesEnabled()) {
+      await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) => revokePlatformUserInvite(tx, id),
+        {
+          audit: (r) => ({
+            action: 'users.invite.revoke',
+            entity: 'PlatformUserInvite',
+            entityId: id,
+            before: r.before,
+          }),
+        },
+      );
+      return { success: true };
+    }
     const invite = await this.prisma.platformUserInvite.findUnique({
       where: { id },
     });

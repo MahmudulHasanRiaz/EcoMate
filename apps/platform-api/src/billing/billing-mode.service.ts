@@ -24,6 +24,13 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  disableTrustedRow,
+  grantPostpaidRow,
+  revokePostpaidRow,
+  runBillingWrite,
+} from './billing.writes.drizzle';
 import { InvoiceService } from './invoice.service';
 import { computeTrustedMonthEnd, round2 } from './trusted-postpaid';
 
@@ -128,10 +135,25 @@ export class BillingModeService {
     metric: string,
     grantedById?: string,
     reason?: string,
+    actor?: BillingActor,
   ) {
     if (metric !== '*' && !isMeterKey(metric)) {
       throw new BadRequestException(
         `Unknown meter "${metric}" — grant a known meter key or "*"`,
+      );
+    }
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (grant) => ({
+          tenantId,
+          action: 'billing.postpaid.granted',
+          entity: 'PostpaidGrant',
+          entityId: grant.id,
+          after: { metric, reason: reason ?? null },
+        }),
+        (tx) => grantPostpaidRow(tx, tenantId, metric, grantedById, reason),
       );
     }
     const tenant = await this.prisma.tenant.findUnique({
@@ -177,7 +199,26 @@ export class BillingModeService {
   }
 
   /** Revoke a postpaid grant — the meter returns to prepaid at once. */
-  async revoke(tenantId: string, metric: string, revokedById?: string) {
+  async revoke(
+    tenantId: string,
+    metric: string,
+    revokedById?: string,
+    actor?: BillingActor,
+  ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (grant) => ({
+          tenantId,
+          action: 'billing.postpaid.revoked',
+          entity: 'PostpaidGrant',
+          entityId: grant.id,
+          after: { metric },
+        }),
+        (tx) => revokePostpaidRow(tx, tenantId, metric, revokedById),
+      );
+    }
     const existing = await this.prisma.postpaidGrant.findUnique({
       where: { tenantId_metric: { tenantId, metric } },
     });
@@ -433,7 +474,29 @@ export class BillingModeService {
    * recorded on the row — disabling never silently releases held
    * money; refund/settlement is a separate operator action.
    */
-  async disableTrusted(tenantId: string, actorId?: string) {
+  async disableTrusted(
+    tenantId: string,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (grant) => ({
+          tenantId,
+          action: 'billing.trusted_postpaid.disabled',
+          entity: 'PostpaidGrant',
+          entityId: grant.id,
+          after: {
+            depositHeld: round2(Number(grant.depositHeldAmount ?? 0)),
+            peakMonthly: round2(Number(grant.peakMonthlyAmount ?? 0)),
+          },
+        }),
+        (tx) => disableTrustedRow(tx, tenantId, actorId),
+      );
+      return this.getTrustedStatus(tenantId);
+    }
     const existing = await this.trustedGrant(tenantId);
     if (!existing || existing.revokedAt) {
       throw new NotFoundException(

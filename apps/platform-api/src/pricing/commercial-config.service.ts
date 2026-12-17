@@ -21,6 +21,15 @@ import {
   latestActivationRun,
 } from './commercial-config.drizzle';
 import { PricingReads, type PricingActor } from './pricing-reads';
+import {
+  PRICING_CONFIG_WRITES_CLOSURE,
+  PRICING_CONFIG_WRITE_PURPOSE,
+  commercialConfigById,
+  insertCommercialConfig,
+  pricingWritesEnabled,
+  runPricingWrite,
+  transitionCommercialConfig,
+} from './pricing.writes.drizzle';
 import { AuditService } from '../common/audit.service';
 import { validateConfigParams } from './floor-engine';
 import { parsePricingDocument } from './pricing-document';
@@ -134,12 +143,23 @@ export class CommercialConfigService {
     // (leads stance). Cascade/write guard reads stay pinned.
     @Optional()
     @InjectPlatformDatabase()
-    platformDb?: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     @Optional()
     @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    private readonly closureFlags?: ClosureFlagsService,
   ) {
     this.reads = new PricingReads(platformDb, closureFlags);
+  }
+
+  private writesEnabled(): boolean {
+    return pricingWritesEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_CONFIG_WRITES_CLOSURE,
+    );
+  }
+
+  private writeDeps() {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
   }
 
   private readonly reads: PricingReads;
@@ -211,6 +231,7 @@ export class CommercialConfigService {
   async propose(
     input: ProposeConfigInput,
     proposerId: string,
+    actor?: PricingActor,
   ): Promise<CommercialConfigView> {
     const now = new Date();
     const immediate = input.immediate === true;
@@ -256,6 +277,52 @@ export class CommercialConfigService {
       );
     }
 
+    // pricing-config.writes: DRAFT insert (version under advisory
+    // lock) + audit in one tx (D1). Approve/activate stay pinned.
+    if (this.writesEnabled()) {
+      const row = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        (created) => ({
+          action: 'pricing.commercial_config_created',
+          entity: 'CommercialConfig',
+          entityId: created.id,
+          after: {
+            version: created.version,
+            immediate,
+            effectiveFrom: effectiveFrom.toISOString(),
+          },
+        }),
+        (tx) =>
+          insertCommercialConfig(tx, {
+            effectiveFrom,
+            effectiveTo: input.effectiveTo
+              ? new Date(input.effectiveTo)
+              : null,
+            changeReason: input.changeReason,
+            immediate,
+            emergencyReason: immediate ? input.emergencyReason! : null,
+            createdById: proposerId,
+            minimumMarginPct: input.minimumMarginPct,
+            safetyBufferPct: input.safetyBufferPct,
+            tierMarginPct: input.tierMarginPct,
+            absoluteMarginFloorPct: input.absoluteMarginFloorPct,
+            defaultOverageMode: input.defaultOverageMode,
+            defaultSoftCeilingMultiple: input.defaultSoftCeilingMultiple,
+            defaultHardCeilingMultiple: input.defaultHardCeilingMultiple,
+            consistencyDivergencePct: input.consistencyDivergencePct,
+            overrideDefaultExpiryDays: input.overrideDefaultExpiryDays,
+            paygIdleRatioAssumptionPct: input.paygIdleRatioAssumptionPct,
+            paygDormancyDays: input.paygDormancyDays,
+            configChangeGraceDays: input.configChangeGraceDays,
+            vatMode: input.vatMode,
+            vatRatePct: input.vatRatePct ?? null,
+            overheadBudgetBdt: input.overheadBudgetBdt ?? null,
+          }),
+      );
+      return toView(row);
+    }
     const maxVersion = await this.prisma.commercialConfig.aggregate({
       _max: { version: true },
     });
@@ -502,7 +569,45 @@ export class CommercialConfigService {
     id: string,
     actorId: string,
     reason: string,
+    actor?: PricingActor,
   ): Promise<CommercialConfigView> {
+    if (this.writesEnabled()) {
+      const updated = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        ({ row }) => ({
+          action: 'pricing.commercial_config_cancelled',
+          entity: 'CommercialConfig',
+          entityId: id,
+          after: { version: row.version, reason },
+        }),
+        async (tx) => {
+          const row = await commercialConfigById(tx, id);
+          if (!row) {
+            throw new NotFoundException(`Commercial config ${id} not found`);
+          }
+          if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED') {
+            throw new ConflictException(
+              `Only a DRAFT or SCHEDULED config can be cancelled (current: ${row.status})`,
+            );
+          }
+          const updated = await transitionCommercialConfig(
+            tx,
+            id,
+            ['DRAFT', 'SCHEDULED'],
+            'CANCELLED',
+          );
+          if (!updated) {
+            throw new ConflictException(
+              `Only a DRAFT or SCHEDULED config can be cancelled (current: ${row.status})`,
+            );
+          }
+          return { row, updated };
+        },
+      ).then(({ updated }) => updated);
+      return toView(updated);
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'DRAFT' && row.status !== 'SCHEDULED') {
       throw new ConflictException(
@@ -527,7 +632,45 @@ export class CommercialConfigService {
     id: string,
     actorId: string,
     reason: string,
+    actor?: PricingActor,
   ): Promise<CommercialConfigView> {
+    if (this.writesEnabled()) {
+      const updated = await runPricingWrite(
+        this.writeDeps(),
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        ({ row }) => ({
+          action: 'pricing.commercial_config_rejected',
+          entity: 'CommercialConfig',
+          entityId: id,
+          after: { version: row.version, reason },
+        }),
+        async (tx) => {
+          const row = await commercialConfigById(tx, id);
+          if (!row) {
+            throw new NotFoundException(`Commercial config ${id} not found`);
+          }
+          if (row.status !== 'DRAFT') {
+            throw new ConflictException(
+              `Only a DRAFT config can be rejected (current: ${row.status})`,
+            );
+          }
+          const updated = await transitionCommercialConfig(
+            tx,
+            id,
+            ['DRAFT'],
+            'REJECTED',
+          );
+          if (!updated) {
+            throw new ConflictException(
+              `Only a DRAFT config can be rejected (current: ${row.status})`,
+            );
+          }
+          return { row, updated };
+        },
+      ).then(({ updated }) => updated);
+      return toView(updated);
+    }
     const row = await this.findOrThrow(id);
     if (row.status !== 'DRAFT') {
       throw new ConflictException(

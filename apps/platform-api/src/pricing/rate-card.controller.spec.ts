@@ -34,13 +34,13 @@ describe('RateCardController', () => {
       entries: [{ meterKey: 'orders_per_month', unitCost: 0.5 }],
     };
     await controller.create(dto, USER);
-    expect(cards.createVersion).toHaveBeenCalledWith(dto, USER.id);
+    expect(cards.createVersion).toHaveBeenCalledWith(dto, USER.id, USER);
   });
 
   it('publishes as the acting operator — the service refuses the maker (two-person rule)', async () => {
     const { controller, cards } = makeController();
     await controller.publish(CARD_ID, USER);
-    expect(cards.publish).toHaveBeenCalledWith(CARD_ID, USER.id);
+    expect(cards.publish).toHaveBeenCalledWith(CARD_ID, USER.id, USER);
   });
 
   it('activates due scheduled cards as the acting operator', async () => {

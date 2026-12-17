@@ -108,7 +108,8 @@ function columns(
   return parts.join(", ");
 }
 
-const TENANT_COLUMNS = columns(
+/** Exported for tenants.writes.drizzle.ts RETURNING (alias t). */
+export const TENANT_COLUMNS = columns(
   "t.",
   [
     "id",
@@ -133,7 +134,8 @@ const TENANT_COLUMNS = columns(
   ],
 );
 
-function mapTenant(row: Record<string, unknown>): TenantRow {
+/** Exported for tenants.writes.drizzle.ts RETURNING rows. */
+export function mapTenant(row: Record<string, unknown>): TenantRow {
   return {
     id: row.id as string,
     slug: row.slug as string,

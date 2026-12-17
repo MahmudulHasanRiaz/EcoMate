@@ -67,9 +67,9 @@ export class PricingController {
   setOverride(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetPricingOverrideDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.pricing.setOverride(id, dto, user?.id);
+    return this.pricing.setOverride(id, dto, user?.id, user);
   }
 
   @Delete('tenants/:id/pricing-overrides/:key')
@@ -77,9 +77,9 @@ export class PricingController {
   deleteOverride(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('key') key: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.pricing.deleteOverride(id, key, user?.id);
+    return this.pricing.deleteOverride(id, key, user?.id, user);
   }
 
   @Get('tenants/:id/purchases')
@@ -126,17 +126,17 @@ export class PricingController {
   setBlockingOverride(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetBlockingOverrideDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.pricing.setBlockingOverride(id, dto, user?.id);
+    return this.pricing.setBlockingOverride(id, dto, user?.id, user);
   }
 
   @Delete('tenants/:id/blocking-override')
   @Roles('SUPERADMIN', 'BILLING')
   deleteBlockingOverride(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.pricing.deleteBlockingOverride(id, user?.id);
+    return this.pricing.deleteBlockingOverride(id, user?.id, user);
   }
 }

@@ -30,18 +30,18 @@ export class BasketController {
   @Roles('SUPERADMIN')
   record(
     @Body() dto: RecordBasketPriceDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.basket.recordPrice(dto, user.id);
+    return this.basket.recordPrice(dto, user.id, user);
   }
 
   @Post('fetch')
   @Roles('SUPERADMIN')
   fetch(
     @Body() dto: BasketFetchDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.basket.fetchFromApis(dto, user.id);
+    return this.basket.fetchFromApis(dto, user.id, undefined, user);
   }
 
   @Post('remind')

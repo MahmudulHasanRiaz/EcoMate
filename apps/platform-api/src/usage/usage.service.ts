@@ -35,6 +35,14 @@ import {
   usageOverviewTenants,
   usageTenantById,
 } from './usage.drizzle';
+import {
+  deleteLimitOverride,
+  limitOverrideByKey,
+  runUsageWrite,
+  upsertLimitOverride,
+  usageTenantSlugById,
+  usageWritesEnabled,
+} from './usage.writes.drizzle';
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface UsageActor {
@@ -230,6 +238,13 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       USAGE_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
       this.closureFlags.isEnabled(USAGE_READS_CLOSURE)
     );
+  }
+
+  private writesEnabled(): boolean {
+    return usageWritesEnabled({
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    });
   }
 
   private operatorCtx(actor: UsageActor) {
@@ -809,6 +824,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     key: string,
     dto: { value: number; note?: string | null },
     actorId?: string,
+    actor?: UsageActor,
   ) {
     if (!isLimitKey(key)) {
       throw new BadRequestException(`Unknown limit key: ${key}`);
@@ -818,6 +834,42 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(
         'A limit override must be a finite non-negative whole number',
       );
+    }
+
+    // usage.writes: tenant/before guard reads + upsert + audit
+    // in one tx (D1); refresh push after commit, as before.
+    if (this.writesEnabled()) {
+      const { saved, slug } = await runUsageWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        actor,
+        ({ saved, existing }) => ({
+          action: 'tenant.limit_override.set',
+          entity: 'TenantLimitOverride',
+          entityId: saved.id,
+          tenantId,
+          before: existing
+            ? { value: existing.value, note: existing.note }
+            : null,
+          after: { key, value, note: dto.note ?? null },
+        }),
+        async (tx) => {
+          const tenant = await usageTenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const existing = await limitOverrideByKey(tx, tenantId, key);
+          const saved = await upsertLimitOverride(tx, {
+            tenantId,
+            key,
+            value,
+            note: dto.note ?? null,
+            actorId: actorId ?? null,
+          });
+          return { saved, existing, slug: tenant.slug };
+        },
+      );
+      return {
+        override: saved,
+        refresh: await this.pushRefresh(slug),
+      };
     }
 
     const tenant = await this.loadTenant(tenantId);
@@ -860,9 +912,46 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async clearOverride(tenantId: string, key: string, actorId?: string) {
+  async clearOverride(
+    tenantId: string,
+    key: string,
+    actorId?: string,
+    actor?: UsageActor,
+  ) {
     if (!isLimitKey(key)) {
       throw new BadRequestException(`Unknown limit key: ${key}`);
+    }
+
+    if (this.writesEnabled()) {
+      const { slug } = await runUsageWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        actor,
+        ({ existing }) => ({
+          action: 'tenant.limit_override.clear',
+          entity: 'TenantLimitOverride',
+          entityId: existing.id,
+          tenantId,
+          before: { key, value: existing.value, note: existing.note },
+          after: null,
+        }),
+        async (tx) => {
+          const tenant = await usageTenantSlugById(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const existing = await limitOverrideByKey(tx, tenantId, key);
+          if (!existing) {
+            throw new NotFoundException(`No override is set for ${key}`);
+          }
+          const deleted = await deleteLimitOverride(tx, existing.id);
+          if (!deleted) {
+            throw new NotFoundException(`No override is set for ${key}`);
+          }
+          return { existing, slug: tenant.slug };
+        },
+      );
+      return {
+        cleared: true,
+        refresh: await this.pushRefresh(slug),
+      };
     }
 
     const tenant = await this.loadTenant(tenantId);

@@ -46,9 +46,9 @@ export class BillingController {
   @Roles('SUPERADMIN', 'BILLING')
   createMethod(
     @Body() dto: CreatePaymentMethodDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createMethod(dto, user?.id);
+    return this.billing.createMethod(dto, user?.id, user);
   }
 
   @Patch('methods/:id')
@@ -56,18 +56,18 @@ export class BillingController {
   updateMethod(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePaymentMethodDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.updateMethod(id, dto, user?.id);
+    return this.billing.updateMethod(id, dto, user?.id, user);
   }
 
   @Delete('methods/:id')
   @Roles('SUPERADMIN', 'BILLING')
   deleteMethod(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.deleteMethod(id, user?.id);
+    return this.billing.deleteMethod(id, user?.id, user);
   }
 
   @Get('proofs')
@@ -105,9 +105,9 @@ export class BillingController {
   reject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RejectProofDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.rejectProof(id, dto.reason, user?.id);
+    return this.billing.rejectProof(id, dto.reason, user?.id, user);
   }
 
   @Get('invoices')
@@ -225,9 +225,9 @@ export class BillingController {
   @Roles('SUPERADMIN', 'BILLING')
   createCoupon(
     @Body() dto: CreateCouponDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.createCoupon(dto, user?.id);
+    return this.billing.createCoupon(dto, user?.id, user);
   }
 
   @Patch('coupons/:id')
@@ -235,8 +235,8 @@ export class BillingController {
   updateCoupon(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCouponDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billing.updateCoupon(id, dto, user?.id);
+    return this.billing.updateCoupon(id, dto, user?.id, user);
   }
 }

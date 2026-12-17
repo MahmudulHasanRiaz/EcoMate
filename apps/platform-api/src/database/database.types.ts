@@ -67,6 +67,16 @@ export const PLATFORM_PURPOSES = [
   'config.write',
   'plans.write',
   'plan-change-requests.write',
+  'billing.write',
+  'tenants.write',
+  'pricing.write',
+  'pricing-config.write',
+  'usage.write',
+  'users.write',
+  'auth.write',
+  'jobs.write',
+  'internal.write',
+  'ad-dispatch.write',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -139,6 +149,16 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'config.write': ['SUPERADMIN'],
   'plans.write': ['SUPERADMIN', 'BILLING'],
   'plan-change-requests.write': ['SUPERADMIN', 'BILLING'],
+  'billing.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  'tenants.write': ['SUPERADMIN', 'BILLING'],
+  'pricing.write': ['SUPERADMIN', 'BILLING'],
+  'pricing-config.write': ['SUPERADMIN'],
+  'usage.write': ['SUPERADMIN', 'BILLING'],
+  'users.write': ['SUPERADMIN'],
+  'auth.write': ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'],
+  'jobs.write': [],
+  'internal.write': [],
+  'ad-dispatch.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -191,6 +211,16 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'config.write': 'write',
   'plans.write': 'write',
   'plan-change-requests.write': 'write',
+  'billing.write': 'write',
+  'tenants.write': 'write',
+  'pricing.write': 'write',
+  'pricing-config.write': 'write',
+  'usage.write': 'write',
+  'users.write': 'write',
+  'auth.write': 'write',
+  'jobs.write': 'write',
+  'internal.write': 'write',
+  'ad-dispatch.write': 'write',
 };
 
 export type PlatformIdentity =

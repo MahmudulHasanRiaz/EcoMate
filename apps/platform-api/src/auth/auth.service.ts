@@ -4,13 +4,25 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomUUID } from 'crypto';
 import * as bcrypt from 'bcryptjs';
 import { AuditService } from '../common/audit.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { updatePlatformUserAvatar } from './auth.writes.drizzle';
 import { CentralAuthClient } from './central-auth.client';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
@@ -28,6 +40,22 @@ export interface LoginMeta {
   ip?: string | null;
   userAgent?: string | null;
 }
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface AuthActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P5-D): register 'auth.writes' +
+// PLATFORM_DRIZZLE_CLOSURE_AUTH_WRITES env pass-throughs OFF and
+// purpose 'auth.write' (roles SUPERADMIN/BILLING/SUPPORT/READONLY —
+// PATCH /auth/me is own-profile for every role; default
+// operationClass 'write'; context.ts allowlist ['write']). Casts
+// drop once registered; pre-registration the flag fails to Prisma
+// in production and the purpose mint throws.
+const AUTH_WRITES = 'auth.writes' as PlatformClosureKey;
+const AUTH_WRITE_PURPOSE = 'auth.write' as PlatformPurpose;
 
 export interface SessionTokens {
   accessToken: string;
@@ -79,7 +107,36 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly audit: AuditService,
     private readonly centralAuth?: CentralAuthClient,
+    // Platform P5-D dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // AuthModule's PlatformDatabaseModule + ClosureFlagsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(AUTH_WRITES)
+    );
+  }
+
+  private writeCtx(actor: AuthActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this write',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: AUTH_WRITE_PURPOSE,
+      operationClass: 'write',
+    });
+  }
 
   /**
    * The central client is optional in the constructor so unit specs can
@@ -600,7 +657,31 @@ export class AuthService {
   async updateMe(
     userId: string,
     dto: { avatarAssetId?: string | null },
+    actor?: AuthActor,
   ) {
+    // auth.writes dual-path (flag OFF = Prisma byte-identical
+    // below). The omitted-avatarAssetId no-op stays on the Prisma
+    // me() read: no write, so no D1 audit descriptor.
+    if (this.writesEnabled() && dto.avatarAssetId !== undefined) {
+      const result = await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) =>
+          updatePlatformUserAvatar(tx, {
+            userId,
+            avatarAssetId: dto.avatarAssetId ?? null,
+          }),
+        {
+          audit: (r) => ({
+            action: 'auth.avatar.update',
+            entity: 'PlatformUser',
+            entityId: userId,
+            before: { avatarSet: r.beforeAvatarSet },
+            after: { avatarSet: r.afterAvatarSet },
+          }),
+        },
+      );
+      return result.me;
+    }
     const current = await this.prisma.platformUser.findUnique({
       where: { id: userId },
       select: { id: true, avatarKey: true },

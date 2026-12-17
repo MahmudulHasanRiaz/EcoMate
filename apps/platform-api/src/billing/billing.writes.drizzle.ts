@@ -1,0 +1,1107 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+import BigNumber from 'bignumber.js';
+import {
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformAuditDescriptor,
+  type PlatformPurpose,
+  type PlatformRole,
+  type PlatformTx,
+} from '../database';
+import { validatePricingDocument } from '../pricing/pricing-document';
+import {
+  COUPON_COLS,
+  PAYMENT_METHOD_COLS,
+  PAYMENT_PROOF_COLS,
+  POSTPAID_GRANT_COLS,
+  PREPAID_DEPOSIT_COLS,
+  QUOTE_COLS,
+  REFUND_REQUEST_COLS,
+  mapRow,
+  selectCols,
+  type BillingActor,
+  type BillingReadDeps,
+  type BillingRow,
+} from './billing.drizzle';
+import type { CreateQuoteInput } from './quotes.service';
+
+/**
+ * Drizzle/SQL-first SAFE write path for platform billing (closure
+ * `billing.writes`, purpose `billing.write`, platform P5-A; follows
+ * the blog.writes P4 pattern). Pure functions on a PlatformTx minted
+ * via withPlatform; parameterized pure SQL only ($1 placeholders,
+ * Rust/SQLx-shareable), whole logical operation per tx (pre-reads,
+ * conditional claim, mutation, response re-read on the same handle),
+ * D1 audit descriptor inserted by the facade in the same tx
+ * fail-closed. The Prisma path keeps its post-commit
+ * AuditService.record() byte-identical; the SQL path never calls it.
+ *
+ * COORDINATOR INTEGRATION (shared files, not edited here): register
+ * closure 'billing.writes' + env pass-throughs OFF
+ * (PLATFORM_DRIZZLE_CLOSURE_BILLING_WRITES + key in
+ * PLATFORM_DRIZZLE_CLOSURES in compose/.env.example/platform
+ * .env.example/portainer), purpose 'billing.write' (operator roles
+ * SUPERADMIN/BILLING/SUPPORT — union of the billing console write
+ * guards; rejectProof is the SUPPORT one, the rest are
+ * SUPERADMIN/BILLING; default + allowlisted operationClass 'write'
+ * ONLY, money stays pinned), and add exact `bignumber.js@11.1.5` to
+ * apps/platform-api/package.json dependencies (DEC-13; present in
+ * the workspace root tree today, not yet a platform-api dep). The
+ * casts below compile pre-registration; pre-registration the flag
+ * check fails to Prisma (snapshot guard) and the purpose mint throws.
+ *
+ * CONVERTED (no money posting, no exactly-once entitlement effect):
+ * payment-method create/update/delete, coupon + offer create,
+ * coupon update, proof reject (conditional PENDING claim) + tenant
+ * proof submit (PENDING insert, partial-unique backstop), deposit /
+ * refund REQUEST inserts + review REJECT branches, quote
+ * create/send/decline/expire, postpaid grant/revoke, trusted
+ * disable. State transitions are conditional updates with
+ * affected-count assertion (stronger than the Prisma read-then-
+ * unconditional-update where that was the old shape; same errors).
+ *
+ * PINNED PRISMA (money-posting / exactly-once / payment-state, not
+ * provably safe in this batch): approveProof + applyPaidInvoice
+ * Effects + applyOneTimePurchaseEffect (payment posting, settle,
+ * subscription extension/reactivation, top-up credit, purchase
+ * claim), BillingService.createInvoice + InvoiceService.create
+ * Invoice/settleInvoice/applyOpenCredit/applyDiscount/nextInvoice
+ * Number (numbering, credit split/spend, PAID transition),
+ * createCreditNote (open-credit mint + settle/effects), offers
+ * applyToInvoice/recordRedemption (discount + redemption + settle
+ * + effects), deposit/refund review APPROVED branches (credit-note
+ * mint), billing-mode enableTrusted/applyPaidDeposit/apply
+ * UnappliedPaidDeposits/monthEndTopUp (held-deposit money, peak
+ * persist, multi-tx invoice creation), quotes accept (pricing
+ * overrides + plan change + mark, multi-service non-atomic).
+ *
+ * Money: DTO amounts arrive as JS numbers (controller-validated
+ * maxDecimalPlaces 2). They enter exact arithmetic via their
+ * shortest round-trip decimal text into bignumber.js and are
+ * rounded ONCE, HALF_UP 2dp, at the persist boundary, then bound
+ * as text ::numeric — never float arithmetic, never Number() on a
+ * DB decimal (DB text is compared with bignumber, returned via
+ * Prisma.Decimal exactly like billing.reads). Non-finite input
+ * throws BadRequest (Prisma path would fail at the DB/DTO layer;
+ * invalid-input-only divergence).
+ *
+ * Identity: operator writes require {id, role} threaded from the
+ * guard-authenticated user; a bare actorId string fails closed
+ * when the flag is on (domains.writes precedent) — callers outside
+ * this module (plan-change-requests quotes controller) must thread
+ * the user object before flip. Tenant/job surfaces (proof submit,
+ * deposit/refund request, quote expire) mint a system context
+ * naming the surface, never a fake operator (D2); their audit rows
+ * therefore carry actorType SYSTEM where the Prisma path wrote
+ * PLATFORM with actorId NULL (D1 divergence, noted for flip).
+ *
+ * Parity: same validation order/messages/exceptions as the Prisma
+ * path; SQLSTATE 23505/23503 rethrown P2002/P2003-shaped; ids are
+ * randomUUID() inside the closure (Prisma @default(uuid()) is
+ * client-side; whole-tx retry must not reuse a rolled-back id);
+ * createdAt/updatedAt bound as one JS `now` wall-time text into
+ * timestamp(3) (blog.writes convention); RETURNING lists reuse the
+ * billing.reads column specs so row shapes are identical.
+ */
+
+export const BILLING_WRITES_CLOSURE = 'billing.writes' as const;
+export const BILLING_WRITE_PURPOSE = 'billing.write' as const;
+
+export type BillingWriteDeps = BillingReadDeps;
+
+/** Flag check, fail-to-Prisma (billing.reads snapshot-guard shape). */
+export function billingWritesEnabled(deps: BillingWriteDeps): boolean {
+  if (!deps.platformDb || !deps.closureFlags) return false;
+  const known = deps.closureFlags
+    .snapshot()
+    .some((state) => state.key === (BILLING_WRITES_CLOSURE as string));
+  return (
+    known &&
+    deps.closureFlags.isEnabled(BILLING_WRITES_CLOSURE as never)
+  );
+}
+
+export type BillingWriteIdentity =
+  | { actor: BillingActor | undefined }
+  | { systemJob: string };
+
+/**
+ * Run one billing write closure with its D1 audit descriptor.
+ * Only call when billingWritesEnabled(deps).
+ */
+export function runBillingWrite<T>(
+  deps: BillingWriteDeps,
+  identity: BillingWriteIdentity,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  audit: PlatformAuditDescriptor | ((result: any) => PlatformAuditDescriptor),
+  fn: (tx: PlatformTx) => Promise<T>,
+): Promise<T> {
+  const ctx =
+    'systemJob' in identity
+      ? mintSystemContext({
+          job: identity.systemJob,
+          purpose: BILLING_WRITE_PURPOSE as PlatformPurpose,
+          operationClass: 'write',
+        })
+      : mintOperatorWriteContext(identity.actor);
+  return deps.platformDb!.withPlatform(ctx, fn, { audit });
+}
+
+function mintOperatorWriteContext(actor: BillingActor | undefined) {
+  if (!actor?.id || !actor?.role) {
+    throw new BadRequestException(
+      'Operator identity with role is required for this write',
+    );
+  }
+  return mintOperatorContext({
+    operatorId: actor.id,
+    role: actor.role as PlatformRole,
+    purpose: BILLING_WRITE_PURPOSE as PlatformPurpose,
+    operationClass: 'write',
+  });
+}
+
+/**
+ * Exact money text for a numeric(12,2) bind: bignumber from the
+ * number's decimal text, rounded once HALF_UP 2dp (DEC-13).
+ */
+export function moneyText(value: number): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new BadRequestException('Amount must be a finite number');
+  }
+  return new BigNumber(String(value))
+    .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+    .toFixed(2);
+}
+
+/** Wall-time text for timestamp(3) binds (blog.writes convention). */
+function wallTime(value: Date): string {
+  return value.toISOString().replace('Z', '');
+}
+
+function mapPgError(err: unknown): unknown {
+  if (!err || typeof err !== 'object') return err;
+  const code = (err as { code?: unknown }).code;
+  if (code !== '23505' && code !== '23503') return err;
+  const constraint = (err as { constraint?: unknown }).constraint;
+  const shaped = new Error(
+    code === '23505'
+      ? 'Unique constraint failed'
+      : 'Foreign key constraint failed',
+  ) as Error & { code: string; meta: { target?: string } };
+  shaped.code = code === '23505' ? 'P2002' : 'P2003';
+  shaped.meta = typeof constraint === 'string' ? { target: constraint } : {};
+  return shaped;
+}
+
+async function query<T extends Record<string, unknown>>(
+  tx: PlatformTx,
+  text: string,
+  params: readonly unknown[] = [],
+): Promise<T[]> {
+  try {
+    return await tx.query<T>(text, params);
+  } catch (err) {
+    throw mapPgError(err);
+  }
+}
+
+function returning(
+  specs: Parameters<typeof selectCols>[1],
+): string {
+  return selectCols('', specs);
+}
+
+async function rowById(
+  tx: PlatformTx,
+  table: string,
+  specs: Parameters<typeof selectCols>[1],
+  id: string,
+): Promise<BillingRow | null> {
+  const rows = await query(
+    tx,
+    `SELECT ${returning(specs)} FROM "${table}" WHERE id = $1 LIMIT 1`,
+    [id],
+  );
+  return rows.length === 0 ? null : mapRow(specs, rows[0]);
+}
+
+async function assertTenantExists(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<void> {
+  const rows = await query(tx, 'SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1', [
+    tenantId,
+  ]);
+  if (rows.length === 0) throw new NotFoundException('Tenant not found');
+}
+
+// ── payment methods ─────────────────────────────────────────────────
+
+export interface PaymentMethodWriteData {
+  type: string;
+  name: string;
+  accountName: string | null;
+  accountNumber: string | null;
+  instructions: string | null;
+  qrMediaUrl: string | null;
+  isActive: boolean;
+  visibility: string;
+  sortOrder: number;
+}
+
+export async function createPaymentMethod(
+  tx: PlatformTx,
+  data: PaymentMethodWriteData,
+): Promise<BillingRow> {
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'INSERT INTO "PaymentMethod" ("id", "type", "name", "accountName", ' +
+      '"accountNumber", "instructions", "qrMediaUrl", "isActive", ' +
+      '"visibility", "sortOrder", "createdAt", "updatedAt") VALUES ' +
+      '($1, $2::"PaymentMethodType", $3, $4, $5, $6, $7, $8, ' +
+      `$9::"PaymentMethodVisibility", $10, $11::timestamp, $12::timestamp) ` +
+      `RETURNING ${returning(PAYMENT_METHOD_COLS)}`,
+    [
+      randomUUID(),
+      data.type,
+      data.name,
+      data.accountName,
+      data.accountNumber,
+      data.instructions,
+      data.qrMediaUrl,
+      data.isActive,
+      data.visibility,
+      data.sortOrder,
+      now,
+      now,
+    ],
+  );
+  return mapRow(PAYMENT_METHOD_COLS, rows[0]);
+}
+
+const METHOD_UPDATE_COLUMNS: ReadonlySet<string> = new Set([
+  'type',
+  'name',
+  'accountName',
+  'accountNumber',
+  'instructions',
+  'qrMediaUrl',
+  'isActive',
+  'visibility',
+  'sortOrder',
+]);
+
+export async function updatePaymentMethod(
+  tx: PlatformTx,
+  id: string,
+  data: Record<string, unknown>,
+): Promise<{ row: BillingRow; before: BillingRow }> {
+  const before = await rowById(tx, 'PaymentMethod', PAYMENT_METHOD_COLS, id);
+  if (!before) throw new NotFoundException('Payment method not found');
+  const params: unknown[] = [];
+  const sets: string[] = [];
+  for (const [column, value] of Object.entries(data)) {
+    if (!METHOD_UPDATE_COLUMNS.has(column)) {
+      throw new Error(`Unknown PaymentMethod write column: ${column}`);
+    }
+    params.push(value);
+    const cast =
+      column === 'type'
+        ? '::"PaymentMethodType"'
+        : column === 'visibility'
+          ? '::"PaymentMethodVisibility"'
+          : '';
+    sets.push(`"${column}" = $${params.length}${cast}`);
+  }
+  params.push(wallTime(new Date()));
+  sets.push(`"updatedAt" = $${params.length}::timestamp`);
+  params.push(id);
+  const rows = await query(
+    tx,
+    `UPDATE "PaymentMethod" SET ${sets.join(', ')} WHERE id = $${params.length} ` +
+      `RETURNING ${returning(PAYMENT_METHOD_COLS)}`,
+    params,
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException('Payment method not found');
+  }
+  return { row: mapRow(PAYMENT_METHOD_COLS, rows[0]), before };
+}
+
+export async function deletePaymentMethod(
+  tx: PlatformTx,
+  id: string,
+): Promise<{ before: BillingRow }> {
+  const before = await rowById(tx, 'PaymentMethod', PAYMENT_METHOD_COLS, id);
+  if (!before) throw new NotFoundException('Payment method not found');
+  const counts = await query<{ proofs: string; payments: string }>(
+    tx,
+    'SELECT (SELECT count(*)::text FROM "PaymentProof" WHERE "methodId" = $1) AS proofs, ' +
+      '(SELECT count(*)::text FROM "Payment" WHERE "methodId" = $1) AS payments',
+    [id],
+  );
+  if (Number(counts[0].proofs) > 0 || Number(counts[0].payments) > 0) {
+    throw new ConflictException(
+      'Payment method is referenced by payment proofs or payments; deactivate it instead of deleting',
+    );
+  }
+  const rows = await query(
+    tx,
+    'DELETE FROM "PaymentMethod" WHERE id = $1 RETURNING id',
+    [id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException('Payment method not found');
+  }
+  return { before };
+}
+
+// ── coupons / offers ────────────────────────────────────────────────
+
+export interface CouponWriteData {
+  code: string;
+  type: string;
+  value: number;
+  duration: string;
+  durationMonths: number | null;
+  planIds: string[];
+  maxRedemptions: number | null;
+  expiresAt: Date | null;
+  isActive: boolean;
+}
+
+/**
+ * Coupon insert shared by BillingService.createCoupon (P2002 race
+ * mapped by the caller to its 409 message) and OffersService.
+ * createOffer (pre-check + its own 409 message, inside this tx).
+ */
+export async function createCouponRow(
+  tx: PlatformTx,
+  data: CouponWriteData,
+  opts: { preCheckExisting?: boolean; conflictMessage?: string } = {},
+): Promise<BillingRow> {
+  if (opts.preCheckExisting) {
+    const existing = await query(
+      tx,
+      'SELECT id FROM "Coupon" WHERE code = $1 LIMIT 1',
+      [data.code],
+    );
+    if (existing.length > 0) {
+      throw new ConflictException(
+        opts.conflictMessage ?? 'A coupon with this code already exists',
+      );
+    }
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'INSERT INTO "Coupon" ("id", "code", "type", "value", "duration", ' +
+      '"durationMonths", "planIds", "maxRedemptions", "redeemedCount", ' +
+      '"expiresAt", "isActive", "createdAt", "updatedAt") VALUES ' +
+      '($1, $2, $3::"CouponType", $4::numeric, $5::"CouponDuration", $6, ' +
+      '$7::text[], $8, 0, $9::timestamp, $10, $11::timestamp, ' +
+      `$12::timestamp) RETURNING ${returning(COUPON_COLS)}`,
+    [
+      randomUUID(),
+      data.code,
+      data.type,
+      moneyText(data.value),
+      data.duration,
+      data.durationMonths,
+      data.planIds,
+      data.maxRedemptions,
+      data.expiresAt ? wallTime(data.expiresAt) : null,
+      data.isActive,
+      now,
+      now,
+    ],
+  );
+  return mapRow(COUPON_COLS, rows[0]);
+}
+
+export async function updateCouponRow(
+  tx: PlatformTx,
+  id: string,
+  data: {
+    isActive?: boolean;
+    maxRedemptions?: number;
+    expiresAt?: Date;
+  },
+): Promise<{ row: BillingRow; before: BillingRow }> {
+  const before = await rowById(tx, 'Coupon', COUPON_COLS, id);
+  if (!before) throw new NotFoundException('Coupon not found');
+  if (
+    data.maxRedemptions !== undefined &&
+    data.maxRedemptions < before.redeemedCount
+  ) {
+    throw new BadRequestException(
+      'maxRedemptions cannot be below the redeemed count',
+    );
+  }
+  const params: unknown[] = [];
+  const sets: string[] = [];
+  if (data.isActive !== undefined) {
+    params.push(data.isActive);
+    sets.push(`"isActive" = $${params.length}`);
+  }
+  if (data.maxRedemptions !== undefined) {
+    params.push(data.maxRedemptions);
+    sets.push(`"maxRedemptions" = $${params.length}`);
+  }
+  if (data.expiresAt !== undefined) {
+    params.push(wallTime(data.expiresAt));
+    sets.push(`"expiresAt" = $${params.length}::timestamp`);
+  }
+  params.push(wallTime(new Date()));
+  sets.push(`"updatedAt" = $${params.length}::timestamp`);
+  params.push(id);
+  const rows = await query(
+    tx,
+    `UPDATE "Coupon" SET ${sets.join(', ')} WHERE id = $${params.length} ` +
+      `RETURNING ${returning(COUPON_COLS)}`,
+    params,
+  );
+  if (rows.length === 0) throw new NotFoundException('Coupon not found');
+  return { row: mapRow(COUPON_COLS, rows[0]), before };
+}
+
+// ── payment proofs: reject + tenant submit ──────────────────────────
+
+export interface RejectProofResult {
+  proofId: string;
+  tenantId: string;
+  tenantName: string;
+  ownerEmail: string;
+  invoiceNumber: string;
+}
+
+export async function rejectProofRow(
+  tx: PlatformTx,
+  id: string,
+  cleanReason: string,
+  actorId: string | undefined,
+): Promise<RejectProofResult> {
+  const rows = await query<{
+    tenantId: string;
+    tenantName: string;
+    ownerEmail: string;
+    invoiceNumber: string;
+  }>(
+    tx,
+    'SELECT p."tenantId" AS "tenantId", t.name AS "tenantName", ' +
+      't."ownerEmail" AS "ownerEmail", i.number AS "invoiceNumber" ' +
+      'FROM "PaymentProof" p JOIN "Tenant" t ON t.id = p."tenantId" ' +
+      'JOIN "Invoice" i ON i.id = p."invoiceId" WHERE p.id = $1 LIMIT 1',
+    [id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException('Payment proof not found');
+  }
+  const now = wallTime(new Date());
+  const claimed = await query(
+    tx,
+    'UPDATE "PaymentProof" SET status = $1::"PaymentProofStatus", ' +
+      '"reviewedBy" = $2, "reviewedAt" = $3::timestamp, ' +
+      '"rejectionReason" = $4, "updatedAt" = $5::timestamp ' +
+      'WHERE id = $6 AND status = $7::"PaymentProofStatus" RETURNING id',
+    ['REJECTED', actorId ?? null, now, cleanReason, now, id, 'PENDING'],
+  );
+  if (claimed.length === 0) {
+    throw new ConflictException('This payment proof was already reviewed');
+  }
+  return { proofId: id, ...rows[0] };
+}
+
+export interface SubmitProofWriteData {
+  invoiceId: string;
+  methodId: string;
+  amount: number;
+  transactionId: string;
+  senderNumber?: string | null;
+  note?: string | null;
+}
+
+export async function submitProofRow(
+  tx: PlatformTx,
+  tenantId: string,
+  dto: SubmitProofWriteData,
+): Promise<{ proof: BillingRow; invoiceNumber: string }> {
+  const invoices = await query<{
+    id: string;
+    tenantId: string;
+    status: string;
+    number: string;
+  }>(
+    tx,
+    'SELECT id, "tenantId", status::text AS status, number FROM "Invoice" ' +
+      'WHERE id = $1 LIMIT 1',
+    [dto.invoiceId],
+  );
+  const invoice = invoices[0];
+  if (!invoice) throw new NotFoundException('Invoice not found');
+  if (invoice.tenantId !== tenantId) {
+    throw new BadRequestException('The invoice does not belong to this tenant');
+  }
+  if (invoice.status !== 'OPEN') {
+    throw new ConflictException(
+      `This invoice is ${invoice.status} and cannot take a payment proof`,
+    );
+  }
+  const methods = await query<{
+    id: string;
+    isActive: boolean;
+    visibility: string;
+  }>(
+    tx,
+    'SELECT id, "isActive", visibility::text AS visibility ' +
+      'FROM "PaymentMethod" WHERE id = $1 LIMIT 1',
+    [dto.methodId],
+  );
+  const method = methods[0];
+  if (!method) throw new NotFoundException('Payment method not found');
+  if (!method.isActive) {
+    throw new BadRequestException('This payment method is not active');
+  }
+  if (method.visibility === 'ADMIN_ONLY') {
+    throw new BadRequestException('This payment method is not available');
+  }
+  const transactionId = dto.transactionId.trim();
+  const existing = await query(
+    tx,
+    'SELECT id FROM "PaymentProof" WHERE "methodId" = $1 ' +
+      'AND "transactionId" = $2 AND status IN ' +
+      '($3::"PaymentProofStatus", $4::"PaymentProofStatus") LIMIT 1',
+    [dto.methodId, transactionId, 'PENDING', 'APPROVED'],
+  );
+  if (existing.length > 0) {
+    throw new ConflictException(
+      'This transaction id was already submitted for this payment method',
+    );
+  }
+  const now = wallTime(new Date());
+  // Partial unique index (methodId, transactionId) WHERE status IN
+  // (PENDING, APPROVED) is the race backstop; a 23505 here surfaces
+  // P2002-shaped exactly like the Prisma create race.
+  const rows = await query(
+    tx,
+    'INSERT INTO "PaymentProof" ("id", "invoiceId", "tenantId", "methodId", ' +
+      '"amount", "transactionId", "senderNumber", "screenshotUrl", "note", ' +
+      '"status", "reviewedBy", "reviewedAt", "rejectionReason", ' +
+      '"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5::numeric, $6, ' +
+      '$7, NULL, $8, $9::"PaymentProofStatus", NULL, NULL, NULL, ' +
+      `$10::timestamp, $11::timestamp) RETURNING ${returning(PAYMENT_PROOF_COLS)}`,
+    [
+      randomUUID(),
+      invoice.id,
+      tenantId,
+      dto.methodId,
+      moneyText(dto.amount),
+      transactionId,
+      dto.senderNumber ?? null,
+      dto.note ?? null,
+      'PENDING',
+      now,
+      now,
+    ],
+  );
+  const proof = mapRow(PAYMENT_PROOF_COLS, rows[0]);
+  const methodRows = await query(
+    tx,
+    'SELECT id, name, type::text AS type FROM "PaymentMethod" WHERE id = $1 LIMIT 1',
+    [dto.methodId],
+  );
+  proof.method = methodRows[0] ?? null;
+  return { proof, invoiceNumber: invoice.number };
+}
+
+// ── deposits / refunds: request + reject branch ─────────────────────
+
+export async function requestDepositRow(
+  tx: PlatformTx,
+  tenantId: string,
+  input: { amount: number; methodId?: string; transactionId?: string },
+): Promise<BillingRow> {
+  await assertTenantExists(tx, tenantId);
+  if (input.methodId) {
+    const methods = await query<{ isActive: boolean; visibility: string }>(
+      tx,
+      'SELECT "isActive", visibility::text AS visibility ' +
+        'FROM "PaymentMethod" WHERE id = $1 LIMIT 1',
+      [input.methodId],
+    );
+    const method = methods[0];
+    if (!method || !method.isActive || method.visibility === 'ADMIN_ONLY') {
+      throw new BadRequestException('Payment method not found or inactive');
+    }
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'INSERT INTO "PrepaidDeposit" ("id", "tenantId", "amount", "currency", ' +
+      '"methodId", "transactionId", "status", "reviewedById", ' +
+      '"rejectionReason", "decidedAt", "creditNoteId", "createdAt", ' +
+      '"updatedAt") VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, NULL, ' +
+      `NULL, NULL, NULL, $8::timestamp, $9::timestamp) ` +
+      `RETURNING ${returning(PREPAID_DEPOSIT_COLS)}`,
+    [
+      randomUUID(),
+      tenantId,
+      moneyText(input.amount),
+      'BDT',
+      input.methodId ?? null,
+      input.transactionId ?? null,
+      'PENDING',
+      now,
+      now,
+    ],
+  );
+  return mapRow(PREPAID_DEPOSIT_COLS, rows[0]);
+}
+
+export async function rejectDepositRow(
+  tx: PlatformTx,
+  id: string,
+  reviewerId: string | undefined,
+  rejectionReason: string | undefined,
+): Promise<BillingRow> {
+  const existing = await rowById(
+    tx,
+    'PrepaidDeposit',
+    PREPAID_DEPOSIT_COLS,
+    id,
+  );
+  if (!existing) throw new NotFoundException('Deposit not found');
+  if (existing.status !== 'PENDING') {
+    throw new ConflictException('This deposit has already been decided');
+  }
+  if (!rejectionReason?.trim()) {
+    throw new BadRequestException('A rejection reason is required');
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'UPDATE "PrepaidDeposit" SET status = $1, "reviewedById" = $2, ' +
+      '"decidedAt" = $3::timestamp, "rejectionReason" = $4, ' +
+      `"updatedAt" = $5::timestamp WHERE id = $6 AND status = $7 ` +
+      `RETURNING ${returning(PREPAID_DEPOSIT_COLS)}`,
+    ['REJECTED', reviewerId ?? null, now, rejectionReason.trim(), now, id, 'PENDING'],
+  );
+  if (rows.length === 0) {
+    throw new ConflictException('This deposit has already been decided');
+  }
+  return mapRow(PREPAID_DEPOSIT_COLS, rows[0]);
+}
+
+export async function requestRefundRow(
+  tx: PlatformTx,
+  tenantId: string,
+  input: {
+    subscriptionId?: string;
+    invoiceId?: string;
+    amount: number;
+    reason: string;
+  },
+): Promise<BillingRow> {
+  await assertTenantExists(tx, tenantId);
+  if (input.subscriptionId) {
+    const pending = await query(
+      tx,
+      'SELECT id FROM "RefundRequest" WHERE "subscriptionId" = $1 ' +
+        'AND status = $2 LIMIT 1',
+      [input.subscriptionId, 'PENDING'],
+    );
+    if (pending.length > 0) {
+      throw new ConflictException(
+        'This subscription already has a pending refund request',
+      );
+    }
+  }
+  if (input.invoiceId) {
+    const invoices = await query<{
+      tenantId: string;
+      total: string;
+    }>(
+      tx,
+      'SELECT "tenantId", total::text AS total FROM "Invoice" ' +
+        'WHERE id = $1 LIMIT 1',
+      [input.invoiceId],
+    );
+    const invoice = invoices[0];
+    if (!invoice || invoice.tenantId !== tenantId) {
+      throw new BadRequestException('Invoice not found for this tenant');
+    }
+    // Exact decimal compare (bignumber), never Number(total).
+    if (new BigNumber(moneyText(input.amount)).isGreaterThan(invoice.total)) {
+      throw new BadRequestException(
+        'Refund amount cannot exceed the invoice total',
+      );
+    }
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'INSERT INTO "RefundRequest" ("id", "tenantId", "subscriptionId", ' +
+      '"invoiceId", "amount", "currency", "reason", "status", ' +
+      '"reviewedById", "rejectionReason", "decidedAt", "createdAt", ' +
+      '"updatedAt") VALUES ($1, $2, $3, $4, $5::numeric, $6, $7, $8, ' +
+      `NULL, NULL, NULL, $9::timestamp, $10::timestamp) ` +
+      `RETURNING ${returning(REFUND_REQUEST_COLS)}`,
+    [
+      randomUUID(),
+      tenantId,
+      input.subscriptionId ?? null,
+      input.invoiceId ?? null,
+      moneyText(input.amount),
+      'BDT',
+      input.reason.trim(),
+      'PENDING',
+      now,
+      now,
+    ],
+  );
+  return mapRow(REFUND_REQUEST_COLS, rows[0]);
+}
+
+export async function rejectRefundRow(
+  tx: PlatformTx,
+  id: string,
+  reviewerId: string | undefined,
+  rejectionReason: string | undefined,
+): Promise<BillingRow> {
+  const existing = await rowById(tx, 'RefundRequest', REFUND_REQUEST_COLS, id);
+  if (!existing) throw new NotFoundException('Refund request not found');
+  if (existing.status !== 'PENDING') {
+    throw new ConflictException('This refund request has already been decided');
+  }
+  if (!rejectionReason?.trim()) {
+    throw new BadRequestException('A rejection reason is required');
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'UPDATE "RefundRequest" SET status = $1, "reviewedById" = $2, ' +
+      '"decidedAt" = $3::timestamp, "rejectionReason" = $4, ' +
+      `"updatedAt" = $5::timestamp WHERE id = $6 AND status = $7 ` +
+      `RETURNING ${returning(REFUND_REQUEST_COLS)}`,
+    ['REJECTED', reviewerId ?? null, now, rejectionReason.trim(), now, id, 'PENDING'],
+  );
+  if (rows.length === 0) {
+    throw new ConflictException('This refund request has already been decided');
+  }
+  return mapRow(REFUND_REQUEST_COLS, rows[0]);
+}
+
+// ── quotes: create / send / decline / expire (accept pinned) ────────
+
+export async function createQuoteRow(
+  tx: PlatformTx,
+  tenantId: string,
+  input: CreateQuoteInput,
+  createdById: string | undefined,
+): Promise<BillingRow> {
+  await assertTenantExists(tx, tenantId);
+  const plans = await query<{ id: string; isActive: boolean }>(
+    tx,
+    'SELECT id, "isActive" FROM "Plan" WHERE id = $1 LIMIT 1',
+    [input.planId],
+  );
+  const plan = plans[0];
+  if (!plan || !plan.isActive) {
+    throw new BadRequestException('Plan not found or inactive');
+  }
+  let versionId = input.planVersionId ?? null;
+  if (versionId) {
+    const versions = await query<{
+      id: string;
+      planId: string;
+      archivedAt: unknown;
+    }>(
+      tx,
+      'SELECT id, "planId", ("archivedAt" AT TIME ZONE \'UTC\') AS "archivedAt" ' +
+        'FROM "PlanVersion" WHERE id = $1 LIMIT 1',
+      [versionId],
+    );
+    const version = versions[0];
+    if (!version || version.planId !== plan.id || version.archivedAt) {
+      throw new BadRequestException('Plan version not found or archived');
+    }
+  } else {
+    const versions = await query<{ id: string }>(
+      tx,
+      'SELECT id FROM "PlanVersion" WHERE "planId" = $1 ' +
+        'AND "archivedAt" IS NULL ORDER BY version DESC, id DESC LIMIT 1',
+      [plan.id],
+    );
+    if (versions.length === 0) {
+      throw new BadRequestException('This plan has no active version');
+    }
+    versionId = versions[0].id;
+  }
+  const pricing = (input.pricing ?? {}) as {
+    pricing?: unknown;
+    overrides?: unknown;
+  };
+  if (pricing.pricing !== undefined) {
+    const errors = validatePricingDocument(pricing.pricing);
+    if (errors.length > 0) {
+      throw new BadRequestException(
+        `Quoted pricing is invalid: ${errors.join('; ')}`,
+      );
+    }
+  }
+  if (pricing.overrides !== undefined && !Array.isArray(pricing.overrides)) {
+    throw new BadRequestException('Quoted overrides must be an array');
+  }
+  const validDays = input.validDays ?? 30;
+  if (!Number.isInteger(validDays) || validDays < 1 || validDays > 365) {
+    throw new BadRequestException(
+      'validDays must be an integer between 1 and 365',
+    );
+  }
+  const now = new Date();
+  const rows = await query(
+    tx,
+    'INSERT INTO "Quote" ("id", "tenantId", "planId", "planVersionId", ' +
+      '"pricing", "status", "validUntil", "note", "createdById", "sentAt", ' +
+      '"decidedAt", "declineReason", "createdAt", "updatedAt") VALUES ' +
+      '($1, $2, $3, $4, $5::jsonb, $6, $7::timestamp, $8, $9, NULL, NULL, ' +
+      `NULL, $10::timestamp, $11::timestamp) RETURNING ${returning(QUOTE_COLS)}`,
+    [
+      randomUUID(),
+      tenantId,
+      plan.id,
+      versionId,
+      JSON.stringify(pricing),
+      'DRAFT',
+      wallTime(new Date(now.getTime() + validDays * 86_400_000)),
+      input.note ?? null,
+      createdById ?? null,
+      wallTime(now),
+      wallTime(now),
+    ],
+  );
+  return mapRow(QUOTE_COLS, rows[0]);
+}
+
+async function quoteById(tx: PlatformTx, id: string): Promise<BillingRow> {
+  const quote = await rowById(tx, 'Quote', QUOTE_COLS, id);
+  if (!quote) throw new NotFoundException('Quote not found');
+  return quote;
+}
+
+export async function sendQuoteRow(
+  tx: PlatformTx,
+  id: string,
+): Promise<BillingRow> {
+  const quote = await quoteById(tx, id);
+  if (quote.status !== 'DRAFT') {
+    throw new ConflictException('Only a draft quote can be sent');
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'UPDATE "Quote" SET status = $1, "sentAt" = $2::timestamp, ' +
+      `"updatedAt" = $3::timestamp WHERE id = $4 AND status = $5 ` +
+      `RETURNING ${returning(QUOTE_COLS)}`,
+    ['SENT', now, now, id, 'DRAFT'],
+  );
+  if (rows.length === 0) {
+    throw new ConflictException('Only a draft quote can be sent');
+  }
+  return mapRow(QUOTE_COLS, rows[0]);
+}
+
+export async function declineQuoteRow(
+  tx: PlatformTx,
+  id: string,
+  reason: string,
+): Promise<BillingRow> {
+  const quote = await quoteById(tx, id);
+  if (quote.status !== 'SENT' && quote.status !== 'DRAFT') {
+    throw new ConflictException('This quote has already been decided');
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'UPDATE "Quote" SET status = $1, "declineReason" = $2, ' +
+      '"decidedAt" = $3::timestamp, "updatedAt" = $4::timestamp ' +
+      `WHERE id = $5 AND status IN ($6, $7) RETURNING ${returning(QUOTE_COLS)}`,
+    ['DECLINED', reason.trim(), now, now, id, 'SENT', 'DRAFT'],
+  );
+  if (rows.length === 0) {
+    throw new ConflictException('This quote has already been decided');
+  }
+  return mapRow(QUOTE_COLS, rows[0]);
+}
+
+/** Sentinel: quote stopped being expirable between list and claim. */
+export class QuoteNotExpirableError extends Error {
+  constructor() {
+    super('Quote is no longer expirable');
+    this.name = 'QuoteNotExpirableError';
+  }
+}
+
+export async function listDueQuoteIds(
+  tx: PlatformTx,
+  now: Date,
+): Promise<Array<{ id: string; tenantId: string }>> {
+  return query<{ id: string; tenantId: string }>(
+    tx,
+    'SELECT id, "tenantId" FROM "Quote" WHERE status = $1 ' +
+      'AND "validUntil" <= $2::timestamp ORDER BY "validUntil" ASC, id ASC',
+    ['SENT', wallTime(now)],
+  );
+}
+
+export async function expireQuoteRow(
+  tx: PlatformTx,
+  id: string,
+  now: Date,
+): Promise<BillingRow> {
+  const rows = await query(
+    tx,
+    'UPDATE "Quote" SET status = $1, "updatedAt" = $2::timestamp ' +
+      'WHERE id = $3 AND status = $4 AND "validUntil" <= $5::timestamp ' +
+      `RETURNING ${returning(QUOTE_COLS)}`,
+    ['EXPIRED', wallTime(now), id, 'SENT', wallTime(now)],
+  );
+  if (rows.length === 0) throw new QuoteNotExpirableError();
+  return mapRow(QUOTE_COLS, rows[0]);
+}
+
+// ── postpaid grants: grant / revoke / trusted disable ───────────────
+
+async function grantByPair(
+  tx: PlatformTx,
+  tenantId: string,
+  metric: string,
+): Promise<BillingRow | null> {
+  const rows = await query(
+    tx,
+    `SELECT ${returning(POSTPAID_GRANT_COLS)} FROM "PostpaidGrant" ` +
+      'WHERE "tenantId" = $1 AND metric = $2 LIMIT 1',
+    [tenantId, metric],
+  );
+  return rows.length === 0 ? null : mapRow(POSTPAID_GRANT_COLS, rows[0]);
+}
+
+export async function grantPostpaidRow(
+  tx: PlatformTx,
+  tenantId: string,
+  metric: string,
+  grantedById: string | undefined,
+  reason: string | undefined,
+): Promise<BillingRow> {
+  await assertTenantExists(tx, tenantId);
+  const existing = await grantByPair(tx, tenantId, metric);
+  if (existing && !existing.revokedAt) {
+    throw new ConflictException(
+      `Tenant already has an active postpaid grant for "${metric}"`,
+    );
+  }
+  const now = wallTime(new Date());
+  if (existing) {
+    const rows = await query(
+      tx,
+      'UPDATE "PostpaidGrant" SET "revokedAt" = NULL, "revokedById" = NULL, ' +
+        '"grantedById" = $1, reason = $2, "updatedAt" = $3::timestamp ' +
+        'WHERE id = $4 AND "revokedAt" IS NOT NULL ' +
+        `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
+      [
+        grantedById ?? existing.grantedById,
+        reason ?? existing.reason,
+        now,
+        existing.id,
+      ],
+    );
+    if (rows.length === 0) {
+      throw new ConflictException(
+        `Tenant already has an active postpaid grant for "${metric}"`,
+      );
+    }
+    return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+  }
+  const rows = await query(
+    tx,
+    'INSERT INTO "PostpaidGrant" ("id", "tenantId", "metric", "grantedById", ' +
+      '"reason", "revokedAt", "revokedById", "depositHeldAmount", ' +
+      '"peakMonthlyAmount", "createdAt", "updatedAt") VALUES ' +
+      '($1, $2, $3, $4, $5, NULL, NULL, 0, 0, $6::timestamp, ' +
+      `$7::timestamp) RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
+    [
+      randomUUID(),
+      tenantId,
+      metric,
+      grantedById ?? null,
+      reason ?? null,
+      now,
+      now,
+    ],
+  );
+  return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+}
+
+export async function revokePostpaidRow(
+  tx: PlatformTx,
+  tenantId: string,
+  metric: string,
+  revokedById: string | undefined,
+): Promise<BillingRow> {
+  const existing = await grantByPair(tx, tenantId, metric);
+  if (!existing || existing.revokedAt) {
+    throw new NotFoundException(
+      `No active postpaid grant for "${metric}" on this tenant`,
+    );
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'UPDATE "PostpaidGrant" SET "revokedAt" = $1::timestamp, ' +
+      '"revokedById" = $2, "updatedAt" = $3::timestamp ' +
+      'WHERE id = $4 AND "revokedAt" IS NULL ' +
+      `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
+    [now, revokedById ?? null, now, existing.id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException(
+      `No active postpaid grant for "${metric}" on this tenant`,
+    );
+  }
+  return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+}
+
+export async function disableTrustedRow(
+  tx: PlatformTx,
+  tenantId: string,
+  actorId: string | undefined,
+): Promise<BillingRow> {
+  const existing = await grantByPair(tx, tenantId, '*');
+  if (!existing || existing.revokedAt) {
+    throw new NotFoundException(
+      'Tenant does not have trusted postpaid enabled',
+    );
+  }
+  const now = wallTime(new Date());
+  const rows = await query(
+    tx,
+    'UPDATE "PostpaidGrant" SET "revokedAt" = $1::timestamp, ' +
+      '"revokedById" = $2, "updatedAt" = $3::timestamp ' +
+      'WHERE id = $4 AND "revokedAt" IS NULL ' +
+      `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
+    [now, actorId ?? null, now, existing.id],
+  );
+  if (rows.length === 0) {
+    throw new NotFoundException(
+      'Tenant does not have trusted postpaid enabled',
+    );
+  }
+  return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+}

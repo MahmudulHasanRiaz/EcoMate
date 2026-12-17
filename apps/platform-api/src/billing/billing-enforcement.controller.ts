@@ -57,18 +57,18 @@ export class BillingEnforcementController {
   @Roles('SUPERADMIN', 'BILLING')
   grant(
     @Body() dto: GrantPostpaidDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billingMode.grant(dto.tenantId, dto.metric, user?.id, dto.reason);
+    return this.billingMode.grant(dto.tenantId, dto.metric, user?.id, dto.reason, user);
   }
 
   @Post('postpaid/revoke')
   @Roles('SUPERADMIN', 'BILLING')
   revoke(
     @Body() dto: GrantPostpaidDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billingMode.revoke(dto.tenantId, dto.metric, user?.id);
+    return this.billingMode.revoke(dto.tenantId, dto.metric, user?.id, user);
   }
 
   // --- Trusted-tenant postpaid + security deposit ---
@@ -102,9 +102,9 @@ export class BillingEnforcementController {
   @Roles('SUPERADMIN', 'BILLING')
   disableTrusted(
     @Body() dto: DisableTrustedPostpaidDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.billingMode.disableTrusted(dto.tenantId, user?.id);
+    return this.billingMode.disableTrusted(dto.tenantId, user?.id, user);
   }
 
   // --- Offers (F3) ---
@@ -122,9 +122,9 @@ export class BillingEnforcementController {
   @Roles('SUPERADMIN', 'BILLING')
   createOffer(
     @Body() dto: CreateOfferDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.offers.createOffer(dto, user?.id);
+    return this.offers.createOffer(dto, user?.id, user);
   }
 
   @Post('invoices/:invoiceId/offers')
@@ -153,9 +153,9 @@ export class BillingEnforcementController {
   reviewRefund(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReviewDecisionDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.refunds.review(id, dto.decision, user?.id, dto.rejectionReason);
+    return this.refunds.review(id, dto.decision, user?.id, dto.rejectionReason, user);
   }
 
   // --- Deposits (G12) ---
@@ -174,8 +174,8 @@ export class BillingEnforcementController {
   reviewDeposit(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReviewDecisionDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.deposits.review(id, dto.decision, user?.id, dto.rejectionReason);
+    return this.deposits.review(id, dto.decision, user?.id, dto.rejectionReason, user);
   }
 }

@@ -25,6 +25,20 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  QuoteNotExpirableError,
+  billingWritesEnabled,
+  createQuoteRow,
+  declineQuoteRow,
+  expireQuoteRow,
+  listDueQuoteIds,
+  runBillingWrite,
+  sendQuoteRow,
+} from './billing.writes.drizzle';
+import {
+  mintSystemContext,
+  type PlatformPurpose,
+} from '../database';
 
 /**
  * Formal quotes (F2): an operator builds a tailored package, sends it
@@ -75,7 +89,22 @@ export class QuotesService {
     tenantId: string,
     input: CreateQuoteInput,
     createdById?: string,
+    actor?: BillingActor,
   ) {
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (quote) => ({
+          tenantId,
+          action: 'billing.quote.created',
+          entity: 'Quote',
+          entityId: quote.id,
+          after: { planId: quote.planId, planVersionId: quote.planVersionId },
+        }),
+        (tx) => createQuoteRow(tx, tenantId, input, createdById),
+      );
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true },
@@ -194,7 +223,20 @@ export class QuotesService {
   }
 
   /** Send a draft quote to the client (DRAFT → SENT). */
-  async send(id: string, actorId?: string) {
+  async send(id: string, actorId?: string, actor?: BillingActor) {
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (sent) => ({
+          tenantId: sent.tenantId,
+          action: 'billing.quote.sent',
+          entity: 'Quote',
+          entityId: id,
+        }),
+        (tx) => sendQuoteRow(tx, id),
+      );
+    }
     const quote = await this.get(id);
     if (quote.status !== 'DRAFT') {
       throw new ConflictException('Only a draft quote can be sent');
@@ -219,7 +261,7 @@ export class QuotesService {
    * quote is marked ACCEPTED only after both succeed, so a failed
    * change never strands an ACCEPTED quote on the old plan.
    */
-  async accept(id: string, actorId?: string) {
+  async accept(id: string, actorId?: string, actor?: BillingActor) {
     const quote = await this.get(id);
     if (quote.status !== 'SENT') {
       throw new ConflictException('Only a sent quote can be accepted');
@@ -235,6 +277,7 @@ export class QuotesService {
         quote.tenantId,
         { key: override.key, value: override.value, note: `Quote ${quote.id}` },
         actorId,
+        actor,
       );
     }
     await this.tenants.changePlan(
@@ -257,9 +300,28 @@ export class QuotesService {
     return accepted;
   }
 
-  async decline(id: string, reason: string, actorId?: string) {
+  async decline(
+    id: string,
+    reason: string,
+    actorId?: string,
+    actor?: BillingActor,
+  ) {
     if (!reason?.trim()) {
       throw new BadRequestException('A decline reason is required');
+    }
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (declined) => ({
+          tenantId: declined.tenantId,
+          action: 'billing.quote.declined',
+          entity: 'Quote',
+          entityId: id,
+          after: { reason: reason.trim() },
+        }),
+        (tx) => declineQuoteRow(tx, id, reason),
+      );
     }
     const quote = await this.get(id);
     if (quote.status !== 'SENT' && quote.status !== 'DRAFT') {
@@ -286,6 +348,41 @@ export class QuotesService {
 
   /** Expire SENT quotes past validUntil (called by the billing jobs). */
   async expireDue(now = new Date()): Promise<number> {
+    if (billingWritesEnabled(this.readDeps())) {
+      // Per-quote tx + audit (Prisma loop shape, audit count kept):
+      // due ids from a system read tx (billing.read, already
+      // registered), then each expiry is a conditional claim with
+      // its D1 audit in the same tx. A quote decided between list
+      // and claim is skipped, never audited as expired.
+      const due = await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'billing.quote-expire-list',
+          purpose: 'billing.read' as PlatformPurpose,
+          operationClass: 'read',
+        }),
+        (tx) => listDueQuoteIds(tx, now),
+      );
+      let expired = 0;
+      for (const quote of due) {
+        try {
+          await runBillingWrite(
+            this.readDeps(),
+            { systemJob: 'billing.quote-expire' },
+            {
+              tenantId: quote.tenantId,
+              action: 'billing.quote.expired',
+              entity: 'Quote',
+              entityId: quote.id,
+            },
+            (tx) => expireQuoteRow(tx, quote.id, now),
+          );
+          expired += 1;
+        } catch (err) {
+          if (!(err instanceof QuoteNotExpirableError)) throw err;
+        }
+      }
+      return expired;
+    }
     const due = await this.prisma.quote.findMany({
       where: { status: 'SENT', validUntil: { lte: now } },
       select: { id: true, tenantId: true },

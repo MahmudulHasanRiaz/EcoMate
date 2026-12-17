@@ -27,7 +27,10 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintPublicCaptureContext,
+  type PlatformClosureKey,
 } from '../database';
+import { insertPublicLead } from './leads.writes.drizzle';
 import {
   detailLead,
   exportLeadRows,
@@ -95,11 +98,11 @@ export function isLeadOverdue(
 
 /** Lead detail shape the console renders: the converted tenant AND the
  * assigned operator. Shared by list/detail/assign/follow-up/notes so
- * the modal can refresh from any mutation response. */
+ * the modal can refresh from any mutation response. The claim holder
+ * is id + name ONLY (operator name, no email — D5). */
 const LEAD_DETAIL_INCLUDE = {
   convertedTenant: { select: { id: true, name: true, slug: true } },
   assignedTo: { select: { id: true, name: true, email: true } },
-  // Claim holder (D5): id + name ONLY (operator name, no email).
   claimedBy: { select: { id: true, name: true } },
 } as const;
 
@@ -110,6 +113,14 @@ const LEAD_DETAIL_INCLUDE = {
  * lost beacon frees the lead within this window, never wedges it.
  */
 export const LEAD_CLAIM_TTL_SECONDS = 90;
+
+export interface LeadClaimState {
+  claimedById: string | null;
+  holderName: string | null;
+  claimedAt: Date | string | null;
+  claimExpiresAt: Date | string | null;
+  isHolder: boolean;
+}
 
 export interface LeadClaimRequestView {
   id: string;
@@ -159,6 +170,50 @@ export class LeadsService {
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private leadsReadsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('leads.reads')
+    );
+  }
+
+  /**
+   * Platform P5-E dual-path public capture (flag OFF = Prisma
+   * byte-identical in create()). COORDINATOR INTEGRATION (shared
+   * files, not edited here): register closure
+   * 'leads.public-capture' + env pass-throughs OFF. Purpose
+   * 'leads.public-capture' is ALREADY registered (public-capture
+   * identity, write). Claim surface + claim-guarded mutations +
+   * convert stay pinned Prisma (claim soak) — deliberately no
+   * 'leads.writes' closure this batch.
+   */
+  private publicCaptureEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled(
+        'leads.public-capture' as PlatformClosureKey,
+      )
+    );
+  }
+
+  private operatorCtx(
+    actor: LeadActor | undefined,
+    purpose: 'leads.read' | 'leads.export',
+    operationClass: 'read' | 'write',
+  ) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as never,
+      purpose,
+      operationClass,
+    });
+  }
 
   /**
    * Expired claims are presented as no claim: the row keeps the stale
@@ -299,28 +354,6 @@ export class LeadsService {
     return actorId;
   }
 
-  private leadsReadsEnabled(): boolean {
-    return !!(this.platformDb && this.closureFlags?.isEnabled('leads.reads'));
-  }
-
-  private operatorCtx(
-    actor: LeadActor | undefined,
-    purpose: 'leads.read' | 'leads.export',
-    operationClass: 'read' | 'write',
-  ) {
-    if (!actor?.id || !actor?.role) {
-      throw new BadRequestException(
-        'Operator identity is required for this read',
-      );
-    }
-    return mintOperatorContext({
-      operatorId: actor.id,
-      role: actor.role as never,
-      purpose,
-      operationClass,
-    });
-  }
-
   async create(dto: CreateLeadDto, meta: LeadRequestMeta = {}) {
     const ipKey = meta.ip || 'unknown';
     await this.rateLimit.assert(
@@ -377,26 +410,51 @@ export class LeadsService {
       ? dto.tiktokEventId.trim()
       : null;
 
-    const lead = await this.prisma.lead.create({
-      data: {
-        name,
-        contact,
-        contactType,
-        message,
-        monthlyOrders,
-        consentGiven: dto.consentGiven ?? false,
-        consentText,
-        utmSource,
-        utmCampaign,
-        fbp,
-        fbc,
-        eventId,
-        ttclid,
-        tiktokEventId,
-        ip: meta.ip || null,
-        userAgent: meta.userAgent || null,
-      },
-    });
+    const capture = {
+      name,
+      contact,
+      contactType,
+      message,
+      monthlyOrders,
+      consentGiven: dto.consentGiven ?? false,
+      consentText,
+      utmSource,
+      utmCampaign,
+      fbp,
+      fbc,
+      eventId,
+      ttclid,
+      tiktokEventId,
+      ip: meta.ip || null,
+      userAgent: meta.userAgent || null,
+    };
+    // Dual-path insert (P5-E): rate-limit/Turnstile above and the
+    // dispatch/mail hooks below are outside the tx on both paths.
+    // SQL path adds one SYSTEM 'lead.created' audit row in-tx (D1;
+    // Prisma path has none — audit-count gain flagged at flip).
+    const lead = this.publicCaptureEnabled()
+      ? await this.platformDb!.withPlatform(
+          mintPublicCaptureContext({
+            ip: meta.ip,
+            userAgent: meta.userAgent,
+          }),
+          (tx) => insertPublicLead(tx, capture),
+          {
+            audit: (created) => ({
+              action: 'lead.created',
+              entity: 'Lead',
+              entityId: created.id,
+              // No name/contact PII in the audit row.
+              after: {
+                contactType: created.contactType,
+                source: created.source,
+                utmSource: created.utmSource,
+                utmCampaign: created.utmCampaign,
+              },
+            }),
+          },
+        )
+      : await this.prisma.lead.create({ data: capture });
 
     // Ad dispatch (CMS batch 2, item 21): instant-mode platforms
     // enqueue a dispatch for the new lead. Fire-and-forget — the
@@ -487,7 +545,7 @@ export class LeadsService {
           }),
       );
       return {
-        data: data.map((lead: any) => this.presentLead(lead)),
+        data,
         meta: {
           page,
           limit,
@@ -541,7 +599,8 @@ export class LeadsService {
       // not double-audit when `audited` is true.
       const result = await this.platformDb!.withPlatform(
         this.operatorCtx(actor, 'leads.export', 'write'),
-        (tx) => exportLeadRows(tx, { ...query, cap: LEAD_EXPORT_MAX_ROWS }),
+        (tx) =>
+          exportLeadRows(tx, { ...query, cap: LEAD_EXPORT_MAX_ROWS }),
         {
           audit: (r: { rows: unknown[]; truncated: boolean }) => ({
             action: 'lead.export',
@@ -616,7 +675,7 @@ export class LeadsService {
         (tx) => detailLead(tx, id),
       );
       if (!lead) throw new NotFoundException('Lead not found');
-      return this.presentLead(lead);
+      return lead;
     }
     const lead = await this.prisma.lead.findUnique({
       where: { id },
@@ -874,7 +933,8 @@ export class LeadsService {
     const lead = await this.prisma.lead.findUnique({ where: { id } });
     if (!lead) throw new NotFoundException('Lead not found');
     // Terminal status ends the work: release the claim in the same
-    // conditional UPDATE (D5).
+    // conditional UPDATE (D5), so a won/lost/closed lead never stays
+    // locked behind a stale holder.
     const terminal = (LEAD_TERMINAL_STATUSES as readonly string[]).includes(
       dto.status,
     );
@@ -1038,10 +1098,11 @@ export class LeadsService {
     // One transaction, row locked (D5): the lock holds the claim
     // through the conversion so expiry cannot hand the lead to
     // another operator mid-convert, and the conditional UPDATE
-    // (convertedTenantId IS NULL) is the final safety even if claim
-    // logic is bypassed — a second convert matches zero rows and
-    // 409s, never double-converts. WON is terminal: the claim is
-    // released in the same UPDATE. Audit in-tx, fail-closed.
+    // (convertedTenantId IS NULL + claim guard) is the final safety
+    // even if claim logic is bypassed — a second convert matches
+    // zero rows and 409s, never double-converts. WON is terminal:
+    // the claim is released in the same UPDATE. Audit in-tx,
+    // fail-closed like force-open.
     return this.prisma.$transaction(async (tx: any) => {
       const locked = await tx.$queryRaw<
         Array<{
@@ -1060,7 +1121,10 @@ export class LeadsService {
           code: 'LEAD_ALREADY_CONVERTED',
         });
       }
-      if (isLeadClaimActive(lead) && lead.claimedById !== (actorId ?? null)) {
+      if (
+        isLeadClaimActive(lead) &&
+        lead.claimedById !== (actorId ?? null)
+      ) {
         const holder = await tx.platformUser.findUnique({
           where: { id: lead.claimedById },
           select: { name: true },

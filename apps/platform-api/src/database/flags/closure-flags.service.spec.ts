@@ -23,7 +23,7 @@ function makeFlags(
 }
 
 describe('ClosureFlagsService (platform)', () => {
-  it('registry holds leads.reads (P1) + 10 P2 + 15 P3 reads + 12 P4 write closures', () => {
+  it('registry holds leads.reads (P1) + 10 P2 + 15 P3 reads + 12 P4 + 11 P5 write closures', () => {
     expect(Object.keys(PLATFORM_CLOSURE_REGISTRY)).toEqual([
       'leads.reads',
       'tenants.reads',
@@ -63,6 +63,17 @@ describe('ClosureFlagsService (platform)', () => {
       'config.writes',
       'plans.writes',
       'plan-change-requests.writes',
+      'billing.writes',
+      'tenants.writes',
+      'pricing.writes',
+      'pricing-config.writes',
+      'usage.writes',
+      'users.writes',
+      'auth.writes',
+      'jobs.writes',
+      'internal.writes',
+      'ad-dispatch.writes',
+      'leads.public-capture',
     ]);
     expect(closureOverrideEnvName('leads.reads')).toBe(
       'PLATFORM_DRIZZLE_CLOSURE_LEADS_READS',

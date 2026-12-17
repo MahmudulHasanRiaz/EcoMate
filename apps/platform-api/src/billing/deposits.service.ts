@@ -22,6 +22,12 @@ import {
   type BillingActor,
   type BillingReadDeps,
 } from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  rejectDepositRow,
+  requestDepositRow,
+  runBillingWrite,
+} from './billing.writes.drizzle';
 
 /**
  * Flexible deposits (G12): NO fixed mandatory ৳2,000 PAYG deposit —
@@ -66,6 +72,20 @@ export class DepositService {
     ) {
       throw new BadRequestException(
         `Deposit amount must be at least ৳${min.toLocaleString('en-US')}`,
+      );
+    }
+    if (billingWritesEnabled(this.readDeps())) {
+      return runBillingWrite(
+        this.readDeps(),
+        { systemJob: 'billing.deposit-request' },
+        (deposit) => ({
+          tenantId,
+          action: 'billing.deposit.requested',
+          entity: 'PrepaidDeposit',
+          entityId: deposit.id,
+          after: { amount: input.amount },
+        }),
+        (tx) => requestDepositRow(tx, tenantId, input),
       );
     }
     const tenant = await this.prisma.tenant.findUnique({
@@ -138,7 +158,25 @@ export class DepositService {
     decision: 'APPROVED' | 'REJECTED',
     reviewerId?: string,
     rejectionReason?: string,
+    actor?: BillingActor,
   ) {
+    // APPROVED mints open credit (money posting) — pinned Prisma.
+    // REJECTED is a conditional claim only — dual-path.
+    if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
+      const decided = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (row) => ({
+          tenantId: row.tenantId,
+          action: 'billing.deposit.rejected',
+          entity: 'PrepaidDeposit',
+          entityId: id,
+          after: { rejectionReason: rejectionReason!.trim() },
+        }),
+        (tx) => rejectDepositRow(tx, id, reviewerId, rejectionReason),
+      );
+      return { deposit: decided, creditNote: null };
+    }
     const deposit = await this.prisma.prepaidDeposit.findUnique({
       where: { id },
     });
