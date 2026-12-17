@@ -28,9 +28,10 @@ export class EventAggregatorService {
     });
 
     const result = await this.prisma.$executeRawUnsafe(`
-      INSERT INTO "SecurityEventHourly" ("id", "tenant", "bucket", "eventType", "severity", "category", "count", "updatedAt")
+      INSERT INTO "SecurityEventHourly" ("id", "tenant_id", "tenant", "bucket", "eventType", "severity", "category", "count", "updatedAt")
       SELECT
         gen_random_uuid()::text,
+        "tenant_id",
         "tenant",
         date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka' as bucket,
         "eventType",
@@ -40,8 +41,9 @@ export class EventAggregatorService {
         NOW() as "updatedAt"
       FROM "SecurityEvent"
       WHERE "timestamp" >= $1 AND "timestamp" <= $2
-      GROUP BY "tenant", date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka', "eventType", "severity", "category"
-      ON CONFLICT ("tenant", "bucket", "eventType", "severity", "category")
+        AND "tenant_id" = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid
+      GROUP BY "tenant_id", "tenant", date_trunc('hour', "timestamp" AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka', "eventType", "severity", "category"
+      ON CONFLICT ("tenant_id", "tenant", "bucket", "eventType", "severity", "category")
       DO UPDATE SET "count" = EXCLUDED."count", "updatedAt" = NOW()
     `, from.toISOString(), to.toISOString());
 
@@ -61,9 +63,10 @@ export class EventAggregatorService {
     });
 
     const result = await this.prisma.$executeRawUnsafe(`
-      INSERT INTO "SecurityEventDaily" ("id", "tenant", "date", "eventType", "severity", "category", "count", "updatedAt")
+      INSERT INTO "SecurityEventDaily" ("id", "tenant_id", "tenant", "date", "eventType", "severity", "category", "count", "updatedAt")
       SELECT
         gen_random_uuid()::text,
+        "tenant_id",
         "tenant",
         date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date as day,
         "eventType",
@@ -73,8 +76,9 @@ export class EventAggregatorService {
         NOW() as "updatedAt"
       FROM "SecurityEvent"
       WHERE "timestamp" >= $1 AND "timestamp" <= $2
-      GROUP BY "tenant", date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, "eventType", "severity", "category"
-      ON CONFLICT ("tenant", "date", "eventType", "severity", "category")
+        AND "tenant_id" = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid
+      GROUP BY "tenant_id", "tenant", date_trunc('day', "timestamp" AT TIME ZONE 'Asia/Dhaka')::date, "eventType", "severity", "category"
+      ON CONFLICT ("tenant_id", "tenant", "date", "eventType", "severity", "category")
       DO UPDATE SET "count" = EXCLUDED."count", "updatedAt" = NOW()
     `, from.toISOString(), to.toISOString());
 

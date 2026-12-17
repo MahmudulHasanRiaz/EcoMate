@@ -6,6 +6,7 @@ import { SecurityEventCategory, SecurityEventSeverity } from '@prisma/client';
 import { dhakaDayKey, dhakaHourBucket } from '../../common/utils/dhaka-time';
 import { TenantJobData, TenantWorkerHost } from '../../tenancy/tenant-job';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
+import { getTenantContext } from '../../tenancy/tenant-context';
 
 interface EventJobData extends TenantJobData {
   id: string;
@@ -55,6 +56,10 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
     // (the security aggregate unique keys are [tenant, ...]). Legacy jobs with
     // the literal 'default' remain readable for the single-tenant migration.
     const eventTenant = data.tenantId || data.tenant || 'default';
+    // Aggregate unique keys include tenant_id (HIGH fix 2026-12-17): the
+    // upsert target must carry the real tenant UUID, not only the legacy
+    // "tenant" string, or two tenants sharing tenant='default' collide.
+    const tenantId = getTenantContext()?.tenantId || data.tenantId;
 
     try {
       // Fast-path retry check: a retry after a committed run must not touch
@@ -109,7 +114,8 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
 
         await tx.securityEventHourly.upsert({
           where: {
-            tenant_bucket_eventType_severity_category: {
+            tenantId_tenant_bucket_eventType_severity_category: {
+              tenantId,
               tenant: eventTenant,
               bucket: hour,
               eventType: data.eventType,
@@ -118,6 +124,7 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
             },
           },
           create: {
+            tenantId,
             tenant: eventTenant,
             bucket: hour,
             eventType: data.eventType,
@@ -135,7 +142,8 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
 
         await tx.securityEventDaily.upsert({
           where: {
-            tenant_date_eventType_severity_category: {
+            tenantId_tenant_date_eventType_severity_category: {
+              tenantId,
               tenant: eventTenant,
               date: day,
               eventType: data.eventType,
@@ -144,6 +152,7 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
             },
           },
           create: {
+            tenantId,
             tenant: eventTenant,
             date: day,
             eventType: data.eventType,
@@ -168,7 +177,8 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
 
           await tx.securityBlockDaily.upsert({
             where: {
-              tenant_date_blockSource_targetType: {
+              tenantId_tenant_date_blockSource_targetType: {
+                tenantId,
                 tenant: eventTenant,
                 date: day,
                 blockSource,
@@ -176,6 +186,7 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
               },
             },
             create: {
+              tenantId,
               tenant: eventTenant,
               date: day,
               blockSource,

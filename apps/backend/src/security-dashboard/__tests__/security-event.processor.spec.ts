@@ -86,17 +86,17 @@ describe('SecurityEventProcessor', () => {
 
       // Hourly aggregate — where AND create
       const hourly = securityEventHourly.upsert.mock.calls[0][0];
-      expect(hourly.where.tenant_bucket_eventType_severity_category.tenant).toBe('default');
+      expect(hourly.where.tenantId_tenant_bucket_eventType_severity_category.tenant).toBe('default');
       expect(hourly.create.tenant).toBe('default');
 
       // Daily aggregate
       const daily = securityEventDaily.upsert.mock.calls[0][0];
-      expect(daily.where.tenant_date_eventType_severity_category.tenant).toBe('default');
+      expect(daily.where.tenantId_tenant_date_eventType_severity_category.tenant).toBe('default');
       expect(daily.create.tenant).toBe('default');
 
       // Block daily summary
       const block = securityBlockDaily.upsert.mock.calls[0][0];
-      expect(block.where.tenant_date_blockSource_targetType.tenant).toBe('default');
+      expect(block.where.tenantId_tenant_date_blockSource_targetType.tenant).toBe('default');
       expect(block.create.tenant).toBe('default');
     });
 
@@ -105,11 +105,11 @@ describe('SecurityEventProcessor', () => {
 
       const calls = [
         securityEvent.create.mock.calls[0][0].data,
-        securityEventHourly.upsert.mock.calls[0][0].where.tenant_bucket_eventType_severity_category,
+        securityEventHourly.upsert.mock.calls[0][0].where.tenantId_tenant_bucket_eventType_severity_category,
         securityEventHourly.upsert.mock.calls[0][0].create,
-        securityEventDaily.upsert.mock.calls[0][0].where.tenant_date_eventType_severity_category,
+        securityEventDaily.upsert.mock.calls[0][0].where.tenantId_tenant_date_eventType_severity_category,
         securityEventDaily.upsert.mock.calls[0][0].create,
-        securityBlockDaily.upsert.mock.calls[0][0].where.tenant_date_blockSource_targetType,
+        securityBlockDaily.upsert.mock.calls[0][0].where.tenantId_tenant_date_blockSource_targetType,
         securityBlockDaily.upsert.mock.calls[0][0].create,
       ];
       for (const arg of calls) {
