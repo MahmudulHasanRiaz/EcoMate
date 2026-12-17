@@ -1,12 +1,12 @@
 "use client";
 
-import { User, UserRound, Package, MapPin, Heart, Settings, LogOut, Briefcase, UserPlus } from 'lucide-react';
+import { User, UserRound, Package, MapPin, Heart, LogOut, Briefcase, UserPlus } from 'lucide-react';
 import { useStorefrontConfig } from '@/context/StorefrontConfigContext';
 import { hasPlanFeature } from '@/lib/api/storefront-config';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 
-type Section = 'profile' | 'orders' | 'addresses' | 'settings' | 'hr' | 'referral';
+type Section = 'profile' | 'orders' | 'addresses' | 'hr' | 'referral';
 
 function SidebarItem({
   icon, label, isActive, onClick,
@@ -76,7 +76,6 @@ export function Sidebar({
         {hasPlanFeature(config, 'storefront_referral') && (
           <SidebarItem icon={<UserPlus size={18} />} label="Refer a Friend" isActive={activeSection === 'referral'} onClick={() => onNavigate('referral')} />
         )}
-        <SidebarItem icon={<Settings size={18} />} label="Settings" isActive={activeSection === 'settings'} onClick={() => onNavigate('settings')} />
         {(user?.isEmployee || user?.role === 'employee') && (
           <SidebarItem icon={<Briefcase size={18} />} label="My HR" isActive={activeSection === 'hr'} onClick={() => onNavigate('hr')} />
         )}
