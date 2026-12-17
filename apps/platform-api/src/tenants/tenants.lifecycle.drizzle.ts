@@ -1,0 +1,338 @@
+import { randomUUID } from "node:crypto";
+import { BadRequestException, NotFoundException } from "@nestjs/common";
+import {
+  mintOperatorContext,
+  mintSystemContext,
+  type ClosureFlagsService,
+  type PlatformAuditDescriptor,
+  type PlatformDatabaseService,
+  type PlatformRole,
+  type PlatformTx,
+} from "../database";
+import {
+  TENANT_COLUMNS,
+  mapTenant,
+  subscriptionByTenantId,
+  tenantById,
+  type TenantRow,
+} from "./tenants.drizzle";
+
+/**
+ * Drizzle/SQL-first tenant lifecycle status path (platform P10-D).
+ *
+ * This is the PlatformTx form whose absence pinned the three
+ * billing-job callers of TenantsService.updateStatus (grace
+ * suspend, grace cancel, trial-plan suspend): 
+ * `updateTenantStatusRow(tx, tenantId, params)` runs the WHOLE
+ * status operation — tenant pre-read, tenant update, subscription
+ * follow-transition — inside the CALLER's transaction, so a job
+ * sweep (or any future caller) can compose it atomically instead
+ * of splitting writes across Prisma and Drizzle. It opens no
+ * pool, holds no flag logic, and never falls back to Prisma.
+ * Parameterized pure SQL only ($1 placeholders).
+ *
+ * Parity contract with TenantsService.updateStatus (Prisma):
+ * - Missing tenant -> NotFoundException('Tenant not found')
+ *   before any write.
+ * - Tenant: status always; SUSPENDED stamps suspendedAt=now;
+ *   ACTIVE/TRIAL clear suspendedAt + graceEndsAt; DELETED stamps
+ *   deletedAt=now. Other statuses touch status only.
+ * - Subscription follow (only when a subscription exists):
+ *   SUSPENDED -> SUSPENDED unless already CANCELLED;
+ *   PAST_DUE only from ACTIVE; ACTIVE only from SUSPENDED;
+ *   TRIAL only from SUSPENDED; CANCELLED always (cancelAtPeriodEnd
+ *   false, canceledAt/endedAt=now). PAYMENT_PENDING /
+ *   PENDING_VERIFICATION / PROVISIONING / DELETED move the
+ *   tenant only, exactly as Prisma.
+ * - Return is the exact Prisma tenant scalar shape
+ *   (tenant.update, no include) plus the before-status / slug /
+ *   ownerEmail / name the service needs for post-commit mail +
+ *   refresh (external legs stay OUTSIDE the tx).
+ * - updatedAt stamped (now() AT TIME ZONE 'UTC') on both rows
+ *   (Prisma @updatedAt is client-side; tenants.writes convention).
+ *
+ * AUDIT (D1): the tenant.status.update row is the CALLER's facade
+ * descriptor — pass `updateTenantStatusAuditDescriptor(result)`.
+ * When the caller's closure already owns the descriptor, use
+ * `insertUpdateTenantStatusAudit(tx, result, actorId)` as the
+ * extra in-tx row instead (changePlanRow precedent). The Prisma
+ * path keeps its post-commit audit.record() byte-identical; the
+ * SQL path never calls it (no double audit). Audit content is
+ * identical: before {status}, after {status, reason}.
+ * Attribution divergence at flip: operator calls keep the
+ * operator actor; job (SYSTEM) calls gain actorType SYSTEM
+ * (Prisma: PLATFORM, actorId null).
+ *
+ * Registered at P10 integration: closure 'tenants.lifecycle' +
+ * env pass-throughs OFF and purpose 'tenants.lifecycle.write'
+ * (operator roles SUPERADMIN/BILLING/SUPPORT — the updateStatus
+ * controller roles; SYSTEM job identity for the billing sweeps;
+ * default operationClass 'write'; allowlist ['write']). A
+ * dedicated purpose (not tenants.write, whose roles exclude
+ * SUPPORT) keeps the media-retention write surface narrow.
+ * Flag OFF = Prisma byte-identical.
+ * DEC-27 staging shadow/soak before any flag ON.
+ */
+
+export const TENANTS_LIFECYCLE_CLOSURE = "tenants.lifecycle" as const;
+export const TENANTS_LIFECYCLE_PURPOSE =
+  "tenants.lifecycle.write" as const;
+
+export interface TenantsLifecycleDeps {
+  platformDb?: PlatformDatabaseService;
+  closureFlags?: ClosureFlagsService;
+}
+
+/** Flag check, fail-to-Prisma (snapshot guard, P9 shape). */
+export function tenantsLifecycleEnabled(
+  deps: TenantsLifecycleDeps,
+): boolean {
+  if (!deps.platformDb || !deps.closureFlags) return false;
+  const known = deps.closureFlags
+    .snapshot()
+    .some((state) => state.key === TENANTS_LIFECYCLE_CLOSURE);
+  return known && deps.closureFlags.isEnabled(TENANTS_LIFECYCLE_CLOSURE);
+}
+
+export interface TenantStatusActor {
+  id?: string | null;
+  role?: string | null;
+}
+
+/**
+ * Run one lifecycle status closure with its D1 audit descriptor.
+ * Operator identity when an actor is present; SYSTEM identity
+ * naming the job otherwise (billing sweeps have no operator —
+ * never a fake operator, D2). Only call when
+ * tenantsLifecycleEnabled(deps).
+ */
+export function runTenantsLifecycle<T>(
+  deps: TenantsLifecycleDeps,
+  identity: { actor?: TenantStatusActor; job?: string; tenantId: string },
+  audit: PlatformAuditDescriptor | ((result: T) => PlatformAuditDescriptor),
+  fn: (tx: PlatformTx) => Promise<T>,
+): Promise<T> {
+  const { actor, job, tenantId } = identity;
+  const ctx =
+    actor?.id && actor?.role
+      ? mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: TENANTS_LIFECYCLE_PURPOSE,
+          operationClass: "write",
+          tenantIds: [tenantId],
+        })
+      : mintSystemContext({
+          job: job?.trim() ? job : "tenant-status",
+          purpose: TENANTS_LIFECYCLE_PURPOSE,
+          operationClass: "write",
+          tenantIds: [tenantId],
+        });
+  return deps.platformDb!.withPlatform(ctx, fn, { audit });
+}
+
+export interface UpdateTenantStatusParams {
+  status: string;
+  reason?: string;
+  /** Operation instant; defaults to the tx clock read below. */
+  now?: Date;
+}
+
+export interface UpdateTenantStatusResult {
+  /** Exact Prisma tenant scalar shape (post-update). */
+  tenant: TenantRow;
+  tenantId: string;
+  slug: string;
+  name: string;
+  ownerEmail: string;
+  beforeStatus: string;
+  status: string;
+  reason?: string;
+  /** Subscription status after the follow-transition (null = none). */
+  subscriptionStatus: string | null;
+}
+
+/** Wall-time bind for timestamp(3) columns (UTC, Prisma reading). */
+function wallTime(value: Date): string {
+  return value.toISOString().replace("Z", "");
+}
+
+/**
+ * Whole-op status transition on the caller's PlatformTx.
+ * Tenant + subscription rows are locked FOR UPDATE first so a
+ * concurrent status change serialises instead of interleaving
+ * half-transitions (Prisma ran unlocked sequential updates;
+ * stronger, same outcomes — divergence noted for flip).
+ */
+export async function updateTenantStatusRow(
+  tx: PlatformTx,
+  tenantId: string,
+  params: UpdateTenantStatusParams,
+): Promise<UpdateTenantStatusResult> {
+  const now = params.now ?? new Date();
+  const nowWall = wallTime(now);
+
+  // Lock + pre-read in one statement shape per row. tenantById
+  // cannot lock, so read the guard fields under FOR UPDATE, then
+  // the full scalar row for mail/refresh fields.
+  const locked = await tx.query(
+    'SELECT id, status FROM "Tenant" WHERE id = $1 FOR UPDATE',
+    [tenantId],
+  );
+  if (locked.length === 0) {
+    throw new NotFoundException("Tenant not found");
+  }
+  const before = await tenantById(tx, tenantId);
+  if (!before) throw new NotFoundException("Tenant not found");
+  const beforeStatus = before.status as string;
+
+  const sets: string[] = ['"status" = $2::"TenantStatus"'];
+  const binds: unknown[] = [tenantId, params.status];
+  const bind = (value: unknown): string => {
+    binds.push(value);
+    return `$${binds.length}`;
+  };
+  if (params.status === "SUSPENDED") {
+    sets.push(`"suspendedAt" = ${bind(nowWall)}::timestamp`);
+  }
+  if (params.status === "ACTIVE" || params.status === "TRIAL") {
+    sets.push('"suspendedAt" = NULL', '"graceEndsAt" = NULL');
+  }
+  if (params.status === "DELETED") {
+    sets.push(`"deletedAt" = ${bind(nowWall)}::timestamp`);
+  }
+  sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+  const rows = await tx.query(
+    `UPDATE "Tenant" AS t SET ${sets.join(", ")} ` +
+      `WHERE t.id = $1 RETURNING ${TENANT_COLUMNS}`,
+    binds,
+  );
+  if (rows.length === 0) {
+    // Concurrent delete between lock and update cannot happen
+    // under FOR UPDATE; keep the P2025 shape as a belt.
+    const err = new Error(
+      "An operation failed because it depends on one or more " +
+        "records that were required but not found. (Tenant)",
+    ) as Error & { code: string };
+    err.code = "P2025";
+    throw err;
+  }
+  const tenant = mapTenant(rows[0]);
+
+  // Subscription follow-transition (Prisma branch table verbatim).
+  let subscriptionStatus: string | null = null;
+  const subLocked = await tx.query(
+    'SELECT id, status FROM "Subscription" ' +
+      'WHERE "tenantId" = $1 FOR UPDATE',
+    [tenantId],
+  );
+  if (subLocked.length > 0) {
+    const subscription = await subscriptionByTenantId(tx, tenantId);
+    const subId = subLocked[0].id as string;
+    const subStatus = (subscription?.status as string) ?? null;
+    subscriptionStatus = subStatus;
+    let next: string | null = null;
+    if (params.status === "SUSPENDED" && subStatus !== "CANCELLED") {
+      next = "SUSPENDED";
+    } else if (params.status === "PAST_DUE" && subStatus === "ACTIVE") {
+      next = "PAST_DUE";
+    } else if (params.status === "ACTIVE" && subStatus === "SUSPENDED") {
+      next = "ACTIVE";
+    } else if (params.status === "TRIAL" && subStatus === "SUSPENDED") {
+      next = "TRIAL";
+    } else if (params.status === "CANCELLED") {
+      next = "CANCELLED";
+    }
+    if (next) {
+      if (next === "CANCELLED") {
+        await tx.query(
+          'UPDATE "Subscription" SET "status" = $2::"SubscriptionStatus", ' +
+            '"cancelAtPeriodEnd" = false, "canceledAt" = $3::timestamp, ' +
+            '"endedAt" = $3::timestamp, ' +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1`,
+          [subId, next, nowWall],
+        );
+      } else {
+        await tx.query(
+          'UPDATE "Subscription" SET "status" = $2::"SubscriptionStatus", ' +
+            `"updatedAt" = (now() AT TIME ZONE 'UTC') WHERE id = $1`,
+          [subId, next],
+        );
+      }
+      subscriptionStatus = next;
+    }
+  }
+
+  return {
+    tenant,
+    tenantId,
+    slug: before.slug as string,
+    name: before.name as string,
+    ownerEmail: before.ownerEmail as string,
+    beforeStatus,
+    status: tenant.status as string,
+    reason: params.reason,
+    subscriptionStatus,
+  };
+}
+
+/** D1 facade descriptor for the standalone closure. */
+export function updateTenantStatusAuditDescriptor(
+  result: UpdateTenantStatusResult,
+): PlatformAuditDescriptor {
+  return {
+    action: "tenant.status.update",
+    entity: "Tenant",
+    entityId: result.tenantId,
+    tenantId: result.tenantId,
+    before: { status: result.beforeStatus },
+    after: { status: result.status, reason: result.reason },
+  };
+}
+
+/**
+ * Extra in-tx audit row for callers whose closure already owns
+ * the facade descriptor (composition form). Actor shape matches
+ * Prisma AuditService.record (PLATFORM, actorId ?? null).
+ */
+export async function insertUpdateTenantStatusAudit(
+  tx: PlatformTx,
+  result: UpdateTenantStatusResult,
+  actorId?: string | null,
+): Promise<void> {
+  const descriptor = updateTenantStatusAuditDescriptor(result);
+  await tx.query(
+    'INSERT INTO "AuditLog" (id, "actorType", "actorId", "tenantId", ' +
+      'action, entity, "entityId", before, after, "createdAt") VALUES ' +
+      "($1, 'PLATFORM'::\"AuditActorType\", $2, $3, $4, $5, $6, " +
+      "$7::jsonb, $8::jsonb, (now() AT TIME ZONE 'UTC'))",
+    [
+      randomUUID(),
+      actorId ?? null,
+      result.tenantId,
+      descriptor.action,
+      descriptor.entity,
+      descriptor.entityId ?? null,
+      JSON.stringify(descriptor.before ?? null),
+      JSON.stringify(descriptor.after ?? null),
+    ],
+  );
+}
+
+/** Guard for direct callers: status must be a known enum value. */
+export function assertTenantStatus(status: string): void {
+  const known = [
+    "PENDING_VERIFICATION",
+    "PROVISIONING",
+    "TRIAL",
+    "ACTIVE",
+    "PAST_DUE",
+    "PAYMENT_PENDING",
+    "SUSPENDED",
+    "CANCELLED",
+    "DELETED",
+  ];
+  if (!known.includes(status)) {
+    throw new BadRequestException(`Unknown tenant status: ${status}`);
+  }
+}

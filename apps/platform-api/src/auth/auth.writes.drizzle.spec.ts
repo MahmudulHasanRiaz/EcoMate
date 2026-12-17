@@ -1,5 +1,9 @@
 import type { PlatformTx } from '../database';
-import { updatePlatformUserAvatar } from './auth.writes.drizzle';
+import {
+  BackupCodesAlreadyPresentedError,
+  markBackupCodesPresentedRow,
+  updatePlatformUserAvatar,
+} from './auth.writes.drizzle';
 
 /**
  * Fake-tx spec for auth.writes (P5-D): avatar only — pins guard
@@ -101,5 +105,40 @@ describe('auth.writes updatePlatformUserAvatar', () => {
         { userId: 'u-1', avatarAssetId: 'asset-1' },
       ),
     ).rejects.toThrow('Avatar must be an image');
+  });
+});
+
+describe('auth.writes markBackupCodesPresentedRow (P10-C)', () => {
+  const action = 'auth.mfa.backup-codes.presented';
+
+  it('locks, proves absence, returns presentedAt; no secret columns', async () => {
+    const { tx, calls } = fakeTx([[], []]);
+    const result = await markBackupCodesPresentedRow(tx, {
+      userId: 'u-1',
+      action,
+      presentedAt: '2026-12-17T00:00:00.000Z',
+    });
+    expect(result).toEqual({
+      presented: true,
+      presentedAt: '2026-12-17T00:00:00.000Z',
+    });
+    expect(calls[0].text).toContain('pg_advisory_xact_lock');
+    expect(calls[0].params).toEqual([`${action}:u-1`]);
+    for (const call of calls) {
+      expect(call.text).not.toMatch(
+        /passwordHash|mfaSecret|mfaPendingSecret|mfaRecoveryCodes|tokenHash/,
+      );
+    }
+  });
+
+  it('throws sentinel with original timestamp when marker exists', async () => {
+    const { tx } = fakeTx([[], [{ createdAt: '2026-12-10 08:30:00.000' }]]);
+    const err = await markBackupCodesPresentedRow(tx, {
+      userId: 'u-1',
+      action,
+      presentedAt: '2026-12-17T00:00:00.000Z',
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(BackupCodesAlreadyPresentedError);
+    expect(err.presentedAt).toBe('2026-12-10T08:30:00.000Z');
   });
 });

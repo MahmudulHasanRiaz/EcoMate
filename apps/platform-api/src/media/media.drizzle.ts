@@ -10,11 +10,13 @@ import type { PlatformTx } from '../database';
  *
  * Converted reads: operator list/detail/stats/folders/usage,
  * public content + avatar row reads, and the operator
- * storage-settings read. Pinned on Prisma: every write and its
- * pre-reads (requireRow for rename/move/tags/delete, tenant-media
- * loadTenant which also gates proxied writes, storage-settings
- * loadStored on the update/resolveDriver paths), so a write
- * closure never splits across pools.
+ * storage-settings read. Shared guard pre-reads converted
+ * P10-D under this closure: requireRow (actor-conditional),
+ * tenant-media loadTenant (SYSTEM), storage-settings read
+ * (operator or SYSTEM; driver/localPath only). Still pinned:
+ * the updateSettings Prisma-fallback merge read (spreads the
+ * stored JSON — unknown keys must survive) and tenant-media
+ * proxy writes/audit (external HTTP, secret).
  *
  * Secrets: storage credentials are never selected — the stored
  * `media` setting is read as value->>'driver' / ->>'localPath'
@@ -487,4 +489,22 @@ export async function upsertMediaSettings(
     before: settingsScalars(row.beforeDriver, row.beforeLocalPath),
     after: settingsScalars(row.afterDriver, row.afterLocalPath),
   };
+}
+
+/**
+ * Shared guard pre-read (platform P10-D sweep, media.reads):
+ * tenant-media loadTenant gate select {id, slug} exactly.
+ * System identity (operator proxy surface, no operator threaded
+ * into the service); external proxy call stays outside any tx.
+ */
+export async function tenantSlugById(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{ id: string; slug: string } | null> {
+  const rows = await tx.query(
+    'SELECT id, slug FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  if (rows.length === 0) return null;
+  return { id: rows[0].id as string, slug: rows[0].slug as string };
 }

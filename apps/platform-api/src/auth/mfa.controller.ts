@@ -53,8 +53,8 @@ export class MfaController {
 
   @Get('status')
   @UseGuards(LegacyAuthOnlyGuard, ConsoleAuthModeGuard)
-  status(@CurrentPlatformUser() user: { id: string }) {
-    return this.mfa.status(user.id);
+  status(@CurrentPlatformUser() user: { id: string; role: string }) {
+    return this.mfa.status(user.id, { id: user.id, role: user.role });
   }
 
   @Post('setup')
@@ -138,8 +138,13 @@ export class MfaController {
    */
   @Get('backup-codes-status')
   @UseGuards(ConsoleAuthModeGuard)
-  backupCodesStatus(@CurrentPlatformUser() user: { id: string }) {
-    return this.mfa.backupCodesPresentedStatus(user.id);
+  backupCodesStatus(
+    @CurrentPlatformUser() user: { id: string; role: string },
+  ) {
+    return this.mfa.backupCodesPresentedStatus(user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   /**
@@ -150,7 +155,12 @@ export class MfaController {
   @Post('backup-codes-presented')
   @HttpCode(200)
   @UseGuards(ConsoleAuthModeGuard)
-  markBackupCodesPresented(@CurrentPlatformUser() user: { id: string }) {
-    return this.mfa.markBackupCodesPresented(user.id);
+  markBackupCodesPresented(
+    @CurrentPlatformUser() user: { id: string; role: string },
+  ) {
+    return this.mfa.markBackupCodesPresented(user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 }

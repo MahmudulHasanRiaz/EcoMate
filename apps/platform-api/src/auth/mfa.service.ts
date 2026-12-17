@@ -4,13 +4,35 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { AuditService } from '../common/audit.service';
 import { EncryptionService } from '../common/encryption.service';
 import { RedisRateLimitService } from '../common/rate-limit/redis-rate-limit.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  AUTH_READS,
+  AUTH_READ_PURPOSE,
+  backupCodesPresentedRow,
+  mfaStatusRow,
+  type AuthActor,
+} from './auth.reads.drizzle';
+import {
+  AUTH_WRITES,
+  AUTH_WRITE_PURPOSE,
+  BackupCodesAlreadyPresentedError,
+  markBackupCodesPresentedRow,
+} from './auth.writes.drizzle';
 import {
   generateTotpSecret,
   totpAuthUrl,
@@ -71,7 +93,39 @@ export class MfaService {
     private readonly encryption: EncryptionService,
     private readonly audit: AuditService,
     private readonly limiter: RedisRateLimitService,
+    // Platform P10-C dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // AuthModule's PlatformDatabaseModule + ClosureFlagsModule.
+    // Only non-secret legs convert (status, backup-codes marker);
+    // every secret read/write below stays pinned on Prisma.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(AUTH_READS)
+    );
+  }
+
+  private writesEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(AUTH_WRITES)
+    );
+  }
+
+  private ctx(actor: AuthActor, purpose: 'read' | 'write') {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: purpose === 'read' ? AUTH_READ_PURPOSE : AUTH_WRITE_PURPOSE,
+      operationClass: purpose,
+    });
+  }
 
   private async loadUser(userId: string) {
     const user = await this.prisma.platformUser.findUnique({
@@ -83,7 +137,14 @@ export class MfaService {
     return user;
   }
 
-  async status(userId: string): Promise<MfaStatus> {
+  async status(userId: string, actor?: AuthActor): Promise<MfaStatus> {
+    // auth.reads dual-path (P10-C): presence + recovery-code count
+    // only — secret columns are never selected on the SQL path.
+    if (this.readsEnabled() && actor?.id && actor?.role) {
+      return this.platformDb!.withPlatform(this.ctx(actor, 'read'), (tx) =>
+        mfaStatusRow(tx, userId),
+      );
+    }
     const user = await this.loadUser(userId);
     return {
       enabled: !!user.mfaEnabledAt,
@@ -338,7 +399,13 @@ export class MfaService {
    */
   async backupCodesPresentedStatus(
     userId: string,
+    actor?: AuthActor,
   ): Promise<{ presented: boolean; presentedAt: string | null }> {
+    if (this.readsEnabled() && actor?.id && actor?.role) {
+      return this.platformDb!.withPlatform(this.ctx(actor, 'read'), (tx) =>
+        backupCodesPresentedRow(tx, userId, BACKUP_CODES_PRESENTED_ACTION),
+      );
+    }
     const row = await this.prisma.auditLog.findFirst({
       where: { actorId: userId, action: BACKUP_CODES_PRESENTED_ACTION },
       select: { createdAt: true },
@@ -358,7 +425,40 @@ export class MfaService {
    */
   async markBackupCodesPresented(
     userId: string,
+    actor?: AuthActor,
   ): Promise<{ presented: boolean; presentedAt: string | null }> {
+    // auth.writes dual-path (P10-C): advisory-locked absence proof
+    // + the marker as the D1 in-tx audit row, exactly-once under
+    // concurrency (Prisma check-then-insert could duplicate). An
+    // existing marker rolls the tx back via sentinel — no second
+    // audit row — and returns the original timestamp.
+    if (this.writesEnabled() && actor?.id && actor?.role) {
+      const presentedAt = new Date().toISOString();
+      try {
+        return await this.platformDb!.withPlatform(
+          this.ctx(actor, 'write'),
+          (tx) =>
+            markBackupCodesPresentedRow(tx, {
+              userId,
+              action: BACKUP_CODES_PRESENTED_ACTION,
+              presentedAt,
+            }),
+          {
+            audit: {
+              action: BACKUP_CODES_PRESENTED_ACTION,
+              entity: 'PlatformUser',
+              entityId: userId,
+              after: { presentedAt },
+            },
+          },
+        );
+      } catch (err) {
+        if (err instanceof BackupCodesAlreadyPresentedError) {
+          return { presented: true, presentedAt: err.presentedAt };
+        }
+        throw err;
+      }
+    }
     const existing = await this.backupCodesPresentedStatus(userId);
     if (existing.presented) return existing;
     const presentedAt = new Date().toISOString();

@@ -48,6 +48,7 @@ export { parseDatabaseConfig } from './database.config';
 export type { DatabaseConfig } from './database.config';
 export * from './database.errors';
 export {
+  PLATFORM_PUBLIC_CAPTURE_PURPOSES,
   PLATFORM_PURPOSES,
   PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
   PLATFORM_PURPOSE_ROLES,
@@ -59,6 +60,8 @@ export type {
   PlatformAuditDescriptor,
   PlatformContext,
   PlatformIdentity,
+  PlatformPublicCapturePurpose,
+  PlatformPublicCaptureSource,
   PlatformPurpose,
   PlatformRole,
   PlatformTx,

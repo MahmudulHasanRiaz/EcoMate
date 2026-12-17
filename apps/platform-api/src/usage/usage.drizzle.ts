@@ -13,11 +13,12 @@ import { Prisma } from '../generated/prisma/client';
  * money decision in this module (refresh writes the snapshots,
  * billing reads its own ledgers at invoice time), so they are
  * safe read closures — noted explicitly because the same table
- * is meter history. Pinned on Prisma: refreshTenant/refreshAll
- * (snapshot writes + their tenant pre-reads + the post-write
- * getTenantUsage re-read, which stays Prisma because it is
- * called without an operator actor), setOverride/clearOverride
- * and their pre-reads, and loadTenant on every write path.
+ * is meter history. Shared guard pre-reads converted P10-D
+ * under this closure: loadTenant (operator or SYSTEM
+ * 'usage-refresh'), refreshAll census, post-refresh re-read
+ * (SYSTEM). Still pinned: refresh external fetch orchestration
+ * (snapshot write leg is usage.balances) and set/clearOverride
+ * Prisma-fallback legs.
  *
  * Shapes: exact select shapes UsageService consumes — tenant +
  * planVersion/subscription plan name+limits, limitOverrides,
@@ -267,4 +268,20 @@ export async function usageLatestSnapshots(
     date: toDateOnly(row.date),
     lastCollectedAt: toDate(row.lastCollectedAt),
   }));
+}
+
+/**
+ * Shared guard pre-read (platform P10-D sweep, usage.reads):
+ * refreshAll tenant census select {id} exactly (non-deleted,
+ * non-system, createdAt order + id tiebreaker).
+ */
+export async function usageRefreshTenantIds(
+  tx: PlatformTx,
+): Promise<Array<{ id: string }>> {
+  const rows = await tx.query(
+    'SELECT id FROM "Tenant" WHERE status <> $1::"TenantStatus" ' +
+      'AND "isSystem" = false ORDER BY "createdAt" ASC, id ASC',
+    ['DELETED'],
+  );
+  return rows.map((row) => ({ id: row.id as string }));
 }

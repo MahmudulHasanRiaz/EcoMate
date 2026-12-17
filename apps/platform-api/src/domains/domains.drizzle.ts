@@ -19,10 +19,14 @@ import type { PlatformTx } from '../database';
  * would silently empty the TXT instruction when the flag flips.
  * Coordinator/Boss call at flip time (serve DNS instructions from a
  * dedicated audited read, or keep those two reads pinned).
- * Write-path guard reads (verify/setMain/setRedirect/remove/recheck,
- * enrichOne, tenantForFeatureGate) stay Prisma-pinned pre-reads;
- * the writes themselves are domains.writes at the bottom (P4-D),
- * except addDomain's token-writing create, which stays pinned.
+ * Write-path guard reads converted P10-D (shared pre-read sweep
+ * at the bottom: setMain/setRedirect/remove/recheck guards,
+ * enrichOne main host, tenantForFeatureGate, requireTenant,
+ * verify siblings, redirect count) under this same closure.
+ * Still Prisma-pinned: list/listAll token-bearing rows, verify's
+ * guard read (TXT comparison needs the token value), and
+ * addDomain's token-writing create. The writes themselves are
+ * domains.writes at the bottom (P4-D).
  *
  * Dates: timestamp(3) wall time = UTC (Prisma's reading);
  * `(col AT TIME ZONE 'UTC')` + mapper normalisation (leads
@@ -180,9 +184,10 @@ export async function pendingVerificationDomains(
  * Prisma guard read into the returned shape, so the API shape is
  * byte-identical while the secret never crosses the SQL path.
  * addDomain stays Prisma-pinned (its create writes a fresh token).
- * Guard reads (domain row, feature gate, redirect count) stay
- * Prisma-pinned pre-reads, exactly as the Prisma path reads them
- * outside its write tx; DNS/probe externals stay outside any tx.
+ * Guard reads converted P10-D under domains.reads (sweep at the
+ * bottom; token never selected, merged as null when both flags
+ * are ON — see sweep header). DNS/probe externals stay outside
+ * any tx.
  * `updatedAt` is bound explicitly (Prisma @updatedAt is client-side;
  * the column has no DB default/trigger to lean on). A single-row
  * update/delete matching 0 rows synthesises Prisma's P2025.
@@ -375,4 +380,204 @@ export async function removeDomainRow(
     }
   }
   return { deleted: true, domainId: input.id };
+}
+
+/**
+ * Shared guard pre-reads (platform P10-D sweep, domains.reads).
+ * These were the Prisma-pinned pre-reads shared by the Prisma
+ * fallback and the domains.writes SQL path. Converted under the
+ * EXISTING domains.reads closure/purpose: operator identity on
+ * console surfaces, SYSTEM identity on internal/job surfaces,
+ * legacy bare-string actor stays Prisma (no role to mint).
+ * verificationToken is NEVER selected: the guard row carries it
+ * as null to hold the Prisma key shape. Divergence at flip
+ * (Boss call, tenants list/detail precedent): when reads+writes
+ * are both ON, setMain/setRedirect responses carry
+ * verificationToken: null instead of the stored token (the
+ * console's DNS instructions come from list, which stays
+ * Prisma-pinned token-bearing, as does verify's guard read —
+ * TXT comparison needs the token value itself).
+ */
+export type DomainGuardRow = DomainWriteRow & {
+  verificationToken: null;
+};
+
+/** setMain/setRedirect/remove guard: full row minus the secret. */
+export async function domainGuardRow(
+  tx: PlatformTx,
+  tenantId: string,
+  domainId: string,
+): Promise<DomainGuardRow | null> {
+  const rows = await tx.query(
+    `SELECT ${DOMAIN_RETURNING} FROM "TenantDomain" ` +
+      'WHERE id = $1 AND "tenantId" = $2 LIMIT 1',
+    [domainId, tenantId],
+  );
+  if (rows.length === 0) return null;
+  return { ...mapDomainRow(rows[0]), verificationToken: null };
+}
+
+/** recheck guard select {id, tenantId} exactly. */
+export async function domainGuardById(
+  tx: PlatformTx,
+  domainId: string,
+): Promise<{ id: string; tenantId: string } | null> {
+  const rows = await tx.query(
+    'SELECT id, "tenantId" FROM "TenantDomain" WHERE id = $1 LIMIT 1',
+    [domainId],
+  );
+  if (rows.length === 0) return null;
+  return {
+    id: rows[0].id as string,
+    tenantId: rows[0].tenantId as string,
+  };
+}
+
+/** verify promotion census: sibling select shape exactly. */
+export async function domainSiblings(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<
+  Array<{
+    id: string;
+    type: string;
+    status: string;
+    isPrimary: boolean;
+    role: string;
+  }>
+> {
+  const rows = await tx.query(
+    'SELECT id, type, status, "isPrimary", role FROM "TenantDomain" ' +
+      'WHERE "tenantId" = $1 ORDER BY "createdAt" ASC, id ASC',
+    [tenantId],
+  );
+  return rows.map((row) => ({
+    id: row.id as string,
+    type: row.type as string,
+    status: row.status as string,
+    isPrimary: row.isPrimary as boolean,
+    role: row.role as string,
+  }));
+}
+
+/** remove guard: REDIRECT aliases pointing at this main host. */
+export async function redirectDomainCount(
+  tx: PlatformTx,
+  tenantId: string,
+  excludeDomainId: string,
+): Promise<number> {
+  const rows = await tx.query(
+    'SELECT count(*)::int AS count FROM "TenantDomain" ' +
+      'WHERE "tenantId" = $1 AND role = $2::"TenantDomainRole" ' +
+      'AND id <> $3',
+    [tenantId, 'REDIRECT', excludeDomainId],
+  );
+  return rows[0].count as number;
+}
+
+/** requireTenant select {id} exactly. */
+export async function tenantExistsRow(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<{ id: string } | null> {
+  const rows = await tx.query(
+    'SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1',
+    [tenantId],
+  );
+  return rows.length > 0 ? { id: rows[0].id as string } : null;
+}
+
+export interface TenantFeatureGateRow {
+  id: string;
+  slug: string;
+  planVersion: { features: string[] } | null;
+  subscription: {
+    planVersion: { features: string[] } | null;
+    addOns: Array<{
+      addOn: { slug: string; features: unknown } | null;
+    }>;
+  } | null;
+  purchases: Array<{ type: string; effect: unknown }>;
+}
+
+function toJsonValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * tenantForFeatureGate exact select shape: plan features +
+ * subscription plan features + ACTIVE add-ons (startedAt <= now
+ * and not ended — activeAddOnWhere verbatim) + APPLIED
+ * FEATURE_UNLOCK purchases. No secret columns.
+ */
+export async function tenantFeatureGateRow(
+  tx: PlatformTx,
+  tenantId: string,
+  now: Date,
+): Promise<TenantFeatureGateRow | null> {
+  const rows = await tx.query(
+    'SELECT t.id, t.slug, pv.features AS "pv_features", ' +
+      's.id AS "sub_id", spv.features AS "spv_features" ' +
+      'FROM "Tenant" t ' +
+      'LEFT JOIN "PlanVersion" pv ON pv.id = t."planVersionId" ' +
+      'LEFT JOIN "Subscription" s ON s."tenantId" = t.id ' +
+      'LEFT JOIN "PlanVersion" spv ON spv.id = s."planVersionId" ' +
+      'WHERE t.id = $1 LIMIT 1',
+    [tenantId],
+  );
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  const nowWall = wallTime(now);
+  const addOnRows =
+    row.sub_id === null || row.sub_id === undefined
+      ? []
+      : await tx.query(
+          'SELECT a.slug AS slug, a.features AS features ' +
+            'FROM "SubscriptionAddOn" sa ' +
+            'JOIN "AddOn" a ON a.id = sa."addOnId" ' +
+            'WHERE sa."subscriptionId" = $1 ' +
+            'AND sa."startedAt" <= $2::timestamp ' +
+            'AND (sa."endedAt" IS NULL OR sa."endedAt" > $2::timestamp) ' +
+            'ORDER BY sa."startedAt" ASC, sa.id ASC',
+          [row.sub_id as string, nowWall],
+        );
+  const purchaseRows = await tx.query(
+    'SELECT type, effect FROM "TenantPurchase" ' +
+      'WHERE "tenantId" = $1 AND status = $2::"PurchaseStatus" ' +
+      'AND type = $3::"PurchaseType" ' +
+      'ORDER BY "createdAt" ASC, id ASC',
+    [tenantId, 'APPLIED', 'FEATURE_UNLOCK'],
+  );
+  return {
+    id: row.id as string,
+    slug: row.slug as string,
+    planVersion:
+      row.pv_features === null || row.pv_features === undefined
+        ? null
+        : { features: row.pv_features as string[] },
+    subscription:
+      row.sub_id === null || row.sub_id === undefined
+        ? null
+        : {
+            planVersion:
+              row.spv_features === null || row.spv_features === undefined
+                ? null
+                : { features: row.spv_features as string[] },
+            addOns: addOnRows.map((addOn) => ({
+              addOn: {
+                slug: addOn.slug as string,
+                features: toJsonValue(addOn.features),
+              },
+            })),
+          },
+    purchases: purchaseRows.map((purchase) => ({
+      type: purchase.type as string,
+      effect: toJsonValue(purchase.effect),
+    })),
+  };
 }

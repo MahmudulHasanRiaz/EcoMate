@@ -17,12 +17,20 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
   type PlatformRole,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
-import { updatePlatformUserAvatar } from './auth.writes.drizzle';
+import {
+  AUTH_READS,
+  AUTH_READ_PURPOSE,
+  platformMeRow,
+  type AuthActor,
+} from './auth.reads.drizzle';
+import {
+  AUTH_WRITES,
+  AUTH_WRITE_PURPOSE,
+  updatePlatformUserAvatar,
+} from './auth.writes.drizzle';
 import { CentralAuthClient } from './central-auth.client';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
@@ -42,20 +50,7 @@ export interface LoginMeta {
 }
 
 /** Authenticated operator identity for dual-path context minting. */
-export interface AuthActor {
-  id: string;
-  role: string;
-}
-
-// Coordinator integration (P5-D): register 'auth.writes' +
-// PLATFORM_DRIZZLE_CLOSURE_AUTH_WRITES env pass-throughs OFF and
-// purpose 'auth.write' (roles SUPERADMIN/BILLING/SUPPORT/READONLY —
-// PATCH /auth/me is own-profile for every role; default
-// operationClass 'write'; context.ts allowlist ['write']). Casts
-// drop once registered; pre-registration the flag fails to Prisma
-// in production and the purpose mint throws.
-const AUTH_WRITES = 'auth.writes' as PlatformClosureKey;
-const AUTH_WRITE_PURPOSE = 'auth.write' as PlatformPurpose;
+export type { AuthActor };
 
 export interface SessionTokens {
   accessToken: string;
@@ -122,6 +117,21 @@ export class AuthService {
     return !!(
       this.platformDb && this.closureFlags?.isEnabled(AUTH_WRITES)
     );
+  }
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(AUTH_READS)
+    );
+  }
+
+  private readCtx(actor: AuthActor) {
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: AUTH_READ_PURPOSE,
+      operationClass: 'read',
+    });
   }
 
   private writeCtx(actor: AuthActor | undefined) {
@@ -612,7 +622,28 @@ export class AuthService {
     return { success: true };
   }
 
-  async me(userId: string, twoFactorEnabled?: boolean) {
+  async me(
+    userId: string,
+    twoFactorEnabled?: boolean,
+    actor?: AuthActor,
+  ) {
+    // auth.reads dual-path (P10-C; flag OFF or no actor = Prisma
+    // byte-identical below). Safe columns only; MFA presence, never
+    // secret material. Central-ba twoFactorEnabled override applies
+    // to both paths identically.
+    if (this.readsEnabled() && actor?.id && actor?.role) {
+      const row = await this.platformDb!.withPlatform(
+        this.readCtx(actor),
+        (tx) => platformMeRow(tx, userId),
+      );
+      return {
+        ...row,
+        mfaEnabled:
+          twoFactorEnabled !== undefined
+            ? twoFactorEnabled
+            : row.mfaEnabled,
+      };
+    }
     const user = await this.prisma.platformUser.findUnique({
       where: { id: userId },
       select: {
@@ -689,7 +720,8 @@ export class AuthService {
     if (!current) {
       throw new UnauthorizedException('Platform account not found');
     }
-    if (dto.avatarAssetId === undefined) return this.me(userId);
+    if (dto.avatarAssetId === undefined)
+      return this.me(userId, undefined, actor);
 
     let avatarKey: string | null = null;
     if (dto.avatarAssetId !== null) {
@@ -719,6 +751,6 @@ export class AuthService {
       before: { avatarSet: current.avatarKey !== null },
       after: { avatarSet: avatarKey !== null },
     });
-    return this.me(userId);
+    return this.me(userId, undefined, actor);
   }
 }

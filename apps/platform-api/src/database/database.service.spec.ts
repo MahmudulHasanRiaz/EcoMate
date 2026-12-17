@@ -230,12 +230,55 @@ describe('context minters', () => {
     });
   });
 
-  it('system: job required, cannot mint public-capture', () => {
+  it('public-capture signup: own source/purpose, read allowed, mismatch fails', () => {
+    const ctx = mintPublicCaptureContext({
+      source: 'public-signup',
+      purpose: 'signup.public-capture',
+      operationClass: 'read',
+      ip: '203.0.113.9',
+    });
+    expect(ctx.purpose).toBe('signup.public-capture');
+    expect(ctx.operationClass).toBe('read');
+    expect(ctx.identity).toEqual({
+      kind: 'public-capture',
+      source: 'public-signup',
+    });
+    // Default class for the signup capture purpose is 'write'.
+    expect(
+      mintPublicCaptureContext({ source: 'public-signup' }).operationClass,
+    ).toBe('write');
+    // Source/purpose mismatch: each surface mints only its own.
+    expect(() =>
+      mintPublicCaptureContext({
+        source: 'public-signup',
+        purpose: 'leads.public-capture',
+      }),
+    ).toThrow(PlatformPurposeMismatchError);
+    expect(() =>
+      mintPublicCaptureContext({
+        source: 'public-leads',
+        purpose: 'signup.public-capture',
+      }),
+    ).toThrow(PlatformPurposeMismatchError);
+    // No operator may mint the signup capture purpose either.
+    expect(() =>
+      mintOperatorContext({
+        operatorId: OPERATOR,
+        role: 'SUPERADMIN',
+        purpose: 'signup.public-capture',
+      }),
+    ).toThrow(PlatformPurposeMismatchError);
+  });
+
+  it('system: job required, cannot mint either public-capture purpose', () => {
     expect(() =>
       mintSystemContext({ job: ' ', purpose: 'leads.write' }),
     ).toThrow(InvalidPlatformContextError);
     expect(() =>
       mintSystemContext({ job: 'sweep', purpose: 'leads.public-capture' }),
+    ).toThrow(PlatformPurposeMismatchError);
+    expect(() =>
+      mintSystemContext({ job: 'sweep', purpose: 'signup.public-capture' }),
     ).toThrow(PlatformPurposeMismatchError);
   });
 

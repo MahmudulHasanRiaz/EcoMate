@@ -10,12 +10,11 @@ import type { PlatformTx } from '../database';
  * pure SQL only ($1 placeholders, Rust/SQLx-shareable); no raw-SQL
  * escape hatch, no bare pool.
  *
- * Scope: list + detail only. exportRows stays PINNED on Prisma:
- * it is a bulk export (5,000-row cap, SUPERADMIN/BILLING only,
- * before/after JSON payloads) — per PLATFORM-INFRA-DESIGN §4 an
- * export is its own purpose (audit.export) with an audited,
- * fail-closed read, not an ordinary read under audit.read.
- * Converting it here would silently lose that distinction.
+ * Scope: list + detail (audit.reads) + exportRows converted
+ * P10-D under its own closure/purpose `audit.export`
+ * (SUPERADMIN/BILLING, audited fail-closed read, design §4) —
+ * see exportAuditRows at the bottom. Coordinator registration
+ * pending; guarded fail-to-Prisma in AuditQueryService.
  *
  * Shape contract: exact Prisma shape of the reads replaced — all
  * AuditLog scalars (schema order) plus actor {id,email,name} /
@@ -219,4 +218,25 @@ export async function auditLogById(
     [id],
   );
   return rows.length ? mapAuditRow(rows[0]) : null;
+}
+
+/**
+ * Bulk export rows (platform P10-D, closure `audit.export`,
+ * purpose `audit.export` — SUPERADMIN/BILLING, audited
+ * fail-closed read in a write tx, design §4; leads.export
+ * precedent). Same filters/order/shape as listAuditLogs,
+ * capped at cap+1 so the caller can flag truncation exactly
+ * as the Prisma path did. The D1 audit descriptor is the
+ * caller's (AuditQueryService.exportRows); Prisma exported
+ * unaudited, so the SQL path gains one audit.export row —
+ * Boss call at flip.
+ */
+export async function exportAuditRows(
+  tx: PlatformTx,
+  filters: AuditListFilters,
+  cap: number,
+): Promise<{ rows: AuditLogRow[]; truncated: boolean }> {
+  const { data } = await listAuditLogs(tx, filters, 1, cap + 1);
+  const truncated = data.length > cap;
+  return { rows: truncated ? data.slice(0, cap) : data, truncated };
 }

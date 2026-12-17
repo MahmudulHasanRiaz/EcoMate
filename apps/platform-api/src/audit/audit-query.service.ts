@@ -16,7 +16,7 @@ import {
   type PlatformRole,
 } from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
-import { auditLogById, listAuditLogs } from './audit.drizzle';
+import { auditLogById, exportAuditRows, listAuditLogs } from './audit.drizzle';
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface AuditActor {
@@ -30,10 +30,18 @@ export interface AuditActor {
 // READ_ROLES-guarded) / PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
 // plus PLATFORM_DRIZZLE_CLOSURE_AUDIT_READS env pass-throughs.
 // Casts drop once registered; until then the flag cannot enable.
-// exportRows is pinned on Prisma (bulk export needs its own
-// audit.export purpose + audited fail-closed read, design §4).
 const AUDIT_READS = 'audit.reads' as PlatformClosureKey;
 const AUDIT_READ_PURPOSE = 'audit.read' as PlatformPurpose;
+
+// Platform P10-D exportRows dual-path (flag OFF = Prisma
+// byte-identical). Registered at P10 integration: closure
+// 'audit.export' + env pass-throughs OFF, purpose 'audit.export'
+// (operator roles SUPERADMIN/BILLING — the export controller
+// guard; default operationClass 'read', allowlist
+// ['read', 'write'] so the audited export overrides to 'write',
+// leads.export precedent). DEC-27 soak before flag ON.
+const AUDIT_EXPORT_CLOSURE = 'audit.export' as const;
+const AUDIT_EXPORT_PURPOSE = 'audit.export' as const;
 
 // Re-exported for existing importers; the guard lives in common/csv-cell.
 export { csvCell };
@@ -85,6 +93,14 @@ export class AuditQueryService {
     return !!(
       this.platformDb && this.closureFlags?.isEnabled(AUDIT_READS)
     );
+  }
+
+  private exportEnabled(): boolean {
+    if (!this.platformDb || !this.closureFlags) return false;
+    const known = this.closureFlags
+      .snapshot()
+      .some((state) => state.key === (AUDIT_EXPORT_CLOSURE as string));
+    return known && this.closureFlags.isEnabled(AUDIT_EXPORT_CLOSURE);
   }
 
   private operatorCtx(actor: AuditActor | undefined) {
@@ -188,7 +204,47 @@ export class AuditQueryService {
     return row;
   }
 
-  async exportRows(query: AuditQuery) {
+  async exportRows(query: AuditQuery, actor?: AuditActor) {
+    if (this.exportEnabled()) {
+      // D1: audited fail-closed export (design §4) — the
+      // audit.export row lands in the same write tx; a failed
+      // audit insert rolls the export back. Prisma exported
+      // unaudited (audit-count gain, Boss call at flip).
+      // Operator identity required (fail closed, leads pattern).
+      if (!actor?.id || !actor?.role) {
+        throw new BadRequestException(
+          'Operator identity is required for this read',
+        );
+      }
+      return this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: AUDIT_EXPORT_PURPOSE,
+          operationClass: 'write',
+        }),
+        (tx) => exportAuditRows(tx, query, AUDIT_EXPORT_ROW_CAP),
+        {
+          audit: (r: { rows: unknown[]; truncated: boolean }) => ({
+            action: 'audit.export',
+            entity: 'AuditLog',
+            entityId: 'export',
+            after: {
+              rows: r.rows.length,
+              truncated: r.truncated,
+              actorId: query.actorId ?? null,
+              tenantId: query.tenantId ?? null,
+              entity: query.entity ?? null,
+              entityId: query.entityId ?? null,
+              action: query.action ?? null,
+              from: query.from ?? null,
+              to: query.to ?? null,
+              search: query.search ?? null,
+            },
+          }),
+        },
+      );
+    }
     const where = this.buildWhere(query);
     const rows = await this.prisma.auditLog.findMany({
       where,

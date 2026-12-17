@@ -21,9 +21,10 @@ import type { PlatformTx } from "../database";
  * {pricing}}. All scalar columns, camelCase quoted (platform schema
  * has no @map/@@map: "Plan", "PlanVersion", "Subscription",
  * "Tenant" verbatim). Includes assembled from batch queries on the
- * SAME tx. Public plans/add-ons are NOT here: no operator identity
- * exists on that surface, so it stays Prisma until a public purpose
- * is registered (coordinator).
+ * SAME tx. Public plans/add-ons converted P10-D at the bottom
+ * (plans.public-reads closure / plans.public-read SYSTEM
+ * purpose; coordinator registration pending, guarded
+ * fail-to-Prisma in PublicPlansController).
  *
  * Secrets: none exist on Plan/PlanVersion/Subscription/Tenant
  * selects used here; nothing secret is selected.
@@ -676,4 +677,102 @@ export async function createPlanVersion(
   input: PlanVersionInput,
 ): Promise<Record<string, unknown>> {
   return insertPlanVersion(tx, planId, input, new Date());
+}
+
+/**
+ * Public catalogue reads (platform P10-D, closure
+ * `plans.public-reads`, purpose `plans.public-read` —
+ * SYSTEM-only public identity, no operator roles; coordinator
+ * registration pending, guarded fail-to-Prisma in the
+ * controller). Exact Prisma shapes of PublicPlansController:
+ * active+public plans in sortOrder/createdAt order (+ id
+ * tiebreaker) with versions take-1 latest, and active+public
+ * add-ons. Money: price selected ::text exact (Decimal(12,2));
+ * the controller's decimalToNumber normalises to the JSON
+ * number contract exactly as on Prisma — no float arithmetic
+ * here. Private/inactive rows never selected.
+ */
+export interface PublicPlanSqlRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  isFree: boolean;
+  badge: string | null;
+  sortOrder: number;
+  versions: Array<Record<string, unknown>>;
+}
+
+export async function publicPlans(
+  tx: PlatformTx,
+): Promise<PublicPlanSqlRow[]> {
+  const rows = await tx.query(
+    `SELECT ${PLAN_COLUMNS} FROM "Plan" p ` +
+      'WHERE p."isActive" = true AND p."isPublic" = true ' +
+      'ORDER BY p."sortOrder" ASC, p."createdAt" ASC, p.id ASC',
+  );
+  const plans = rows.map(mapPlan);
+  if (plans.length === 0) return [];
+  // Latest version per plan only (Prisma versions take 1,
+  // version DESC) via LATERAL — never fetch all versions.
+  const versionRows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS} FROM "Plan" p ` +
+      'JOIN LATERAL (' +
+      'SELECT * FROM "PlanVersion" pv0 WHERE pv0."planId" = p.id ' +
+      'ORDER BY pv0.version DESC, pv0.id DESC LIMIT 1' +
+      ') pv ON true ' +
+      'WHERE p."isActive" = true AND p."isPublic" = true',
+  );
+  const latestByPlan = new Map<string, Record<string, unknown>>();
+  for (const row of versionRows) {
+    latestByPlan.set(row.planId as string, mapPlanVersion(row));
+  }
+  return plans.map((plan) => ({
+    id: plan.id,
+    slug: plan.slug,
+    name: plan.name as string,
+    description: plan.description as string | null,
+    isFree: plan.isFree as boolean,
+    badge: plan.badge as string | null,
+    sortOrder: plan.sortOrder as number,
+    versions: latestByPlan.has(plan.id)
+      ? [latestByPlan.get(plan.id) as Record<string, unknown>]
+      : [],
+  }));
+}
+
+export interface PublicAddOnSqlRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  price: string;
+  currency: string;
+  interval: string;
+  intervalDays: number | null;
+  features: string[];
+  sortOrder: number;
+}
+
+export async function publicAddOns(
+  tx: PlatformTx,
+): Promise<PublicAddOnSqlRow[]> {
+  const rows = await tx.query(
+    'SELECT id, slug, name, description, price::text AS price, ' +
+      'currency, interval, "intervalDays", features, "sortOrder" ' +
+      'FROM "AddOn" WHERE "isActive" = true AND "isPublic" = true ' +
+      'ORDER BY "sortOrder" ASC, "createdAt" ASC, id ASC',
+  );
+  return rows.map((row) => ({
+    id: row.id as string,
+    slug: row.slug as string,
+    name: row.name as string,
+    description: row.description as string | null,
+    price: String(row.price),
+    currency: row.currency as string,
+    interval: row.interval as string,
+    intervalDays: row.intervalDays as number | null,
+    features: row.features as string[],
+    sortOrder: row.sortOrder as number,
+  }));
 }

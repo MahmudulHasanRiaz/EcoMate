@@ -391,7 +391,7 @@ export class MediaService {
       if (!row) throw new NotFoundException('Media asset not found.');
       return this.mediaViewOf(row, this.storage.publicBaseUrl());
     }
-    const row = await this.requireRow(id);
+    const row = await this.requireRow(id, actor);
     return this.mediaViewOf(row, this.storage.publicBaseUrl());
   }
 
@@ -612,7 +612,7 @@ export class MediaService {
       );
       return this.mediaViewOf(updated, this.storage.publicBaseUrl());
     }
-    const row = await this.requireRow(id);
+    const row = await this.requireRow(id, actor);
     const next = normalizeFilename(filename);
     const updated = await this.prisma.mediaAsset.update({
       where: { id: row.id },
@@ -663,7 +663,7 @@ export class MediaService {
       );
       return this.mediaViewOf(updated, this.storage.publicBaseUrl());
     }
-    const row = await this.requireRow(id);
+    const row = await this.requireRow(id, actor);
     const next = normalizeFolder(folder);
     const updated = await this.prisma.mediaAsset.update({
       where: { id: row.id },
@@ -712,7 +712,7 @@ export class MediaService {
       );
       return this.mediaViewOf(updated, this.storage.publicBaseUrl());
     }
-    const row = await this.requireRow(id);
+    const row = await this.requireRow(id, actor);
     const next = normalizeTags(tags);
     const updated = await this.prisma.mediaAsset.update({
       where: { id: row.id },
@@ -781,7 +781,7 @@ export class MediaService {
       });
       return;
     }
-    const row = await this.requireRow(id);
+    const row = await this.requireRow(id, actor);
     await this.prisma.mediaAsset.delete({ where: { id: row.id } });
     // An avatar pointing at this object would dangle: clear it so
     // /auth/me stays honest (the Avatar fallback chain would cover a
@@ -936,7 +936,7 @@ export class MediaService {
       if (!data) throw new NotFoundException('Media asset not found.');
       return this.usageRefsOf(data.row, data.brandingValue, data.contentRows);
     }
-    const row = await this.requireRow(id);
+    const row = await this.requireRow(id, actor);
     const branding = await this.prisma.platformSetting.findUnique({
       where: { key: 'branding' },
     });
@@ -989,11 +989,28 @@ export class MediaService {
     return refs;
   }
 
-  private async requireRow(id: string): Promise<MediaAssetRow> {
+  /**
+   * P10-D shared guard pre-read sweep (media.reads): SQL when
+   * the reads flag is ON and an operator actor is threaded
+   * (detail/usage + rename/move/tags/delete Prisma-fallback
+   * guard reads); Prisma otherwise (flag OFF byte-identical).
+   * The pre-read ran outside the write tx on Prisma too, so
+   * reads-ON/writes-OFF splits no atomicity that existed.
+   */
+  private async requireRow(
+    id: string,
+    actor?: MediaActor,
+  ): Promise<MediaAssetRow> {
     if (!/^[0-9a-f-]{36}$/i.test(id)) {
       throw new BadRequestException('Invalid media id.');
     }
-    const row = await this.prisma.mediaAsset.findUnique({ where: { id } });
+    const row =
+      actor && this.readsEnabled()
+        ? await this.platformDb!.withPlatform(
+            this.operatorCtx(actor),
+            (tx) => mediaAssetById(tx, id),
+          )
+        : await this.prisma.mediaAsset.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Media asset not found.');
     return row;
   }

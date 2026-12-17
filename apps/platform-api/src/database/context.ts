@@ -3,6 +3,7 @@ import {
   PlatformPurposeMismatchError,
 } from './database.errors';
 import {
+  PLATFORM_PUBLIC_CAPTURE_PURPOSES,
   PLATFORM_PURPOSES,
   PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
   PLATFORM_PURPOSE_ROLES,
@@ -10,6 +11,8 @@ import {
   type OperationClass,
   type PlatformContext,
   type PlatformIdentity,
+  type PlatformPublicCapturePurpose,
+  type PlatformPublicCaptureSource,
   type PlatformPurpose,
   type PlatformRole,
 } from './database.types';
@@ -46,6 +49,13 @@ export interface MintOperatorContextInput {
 }
 
 export interface MintPublicCaptureContextInput {
+  /** Capture surface; defaults to 'public-leads' (the original
+   *  fixed behaviour) when neither source nor purpose is given. */
+  source?: PlatformPublicCaptureSource;
+  /** Must match the source's one purpose; derived from source when
+   *  omitted, and source derived from it when only purpose given. */
+  purpose?: PlatformPublicCapturePurpose;
+  operationClass?: OperationClass;
   ip?: string;
   userAgent?: string;
 }
@@ -104,27 +114,36 @@ export function mintOperatorContext(
 }
 
 /**
- * Public-capture context (design §3): purpose is fixed to
- * `leads.public-capture`, operationClass 'write', no operatorId.
- * Only the public controller path may call this; the repository
- * surface it reaches is insert-one-lead only. Abuse controls (rate
- * limit, Turnstile) stay outside the tx, unchanged.
+ * Public-capture context (design §3): one purpose per capture
+ * surface (`leads.public-capture` / `signup.public-capture`), no
+ * operatorId. Defaults to the original leads surface, operationClass
+ * 'write'. Only the matching public controller path may call this;
+ * the repository surface it reaches stays narrow per purpose. Abuse
+ * controls (rate limit, Turnstile) stay outside the tx, unchanged.
+ * A source/purpose mismatch throws at mint time (fail-closed).
  */
 export function mintPublicCaptureContext(
   input: MintPublicCaptureContextInput = {},
 ): PlatformContext {
+  const source =
+    input.source ??
+    (input.purpose === 'signup.public-capture'
+      ? 'public-signup'
+      : 'public-leads');
+  const purpose = input.purpose ?? PLATFORM_PUBLIC_CAPTURE_PURPOSES[source];
   return mint(
-    { kind: 'public-capture', source: 'public-leads' },
-    'leads.public-capture',
-    'write',
+    { kind: 'public-capture', source },
+    purpose,
+    input.operationClass ??
+      PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS[purpose],
     input,
   );
 }
 
 /**
  * System context for jobs/webhooks with a re-validated payload.
- * Cannot mint `leads.public-capture` (that identity class is
- * public-controller-only) — each future pre-auth surface gets its own
+ * Cannot mint either public-capture purpose (that identity class is
+ * public-controller-only) — each pre-auth surface gets its own
  * purpose, never a generic public/system write.
  */
 export function mintSystemContext(
@@ -213,9 +232,11 @@ export function assertValidPlatformContext(
       return;
     }
     case 'public-capture': {
-      if (ctx.purpose !== 'leads.public-capture') {
+      const expected = PLATFORM_PUBLIC_CAPTURE_PURPOSES[identity.source];
+      if (!expected || ctx.purpose !== expected) {
         throw new PlatformPurposeMismatchError(
-          `public-capture identity may only mint "leads.public-capture", ` +
+          `public-capture source ${JSON.stringify(identity.source)} ` +
+            `may only mint ${JSON.stringify(expected)}, ` +
             `got "${ctx.purpose}"`,
         );
       }
@@ -227,9 +248,13 @@ export function assertValidPlatformContext(
           'system identity requires a non-empty job name',
         );
       }
-      if (ctx.purpose === 'leads.public-capture') {
+      if (
+        (Object.values(PLATFORM_PUBLIC_CAPTURE_PURPOSES) as string[]).includes(
+          ctx.purpose,
+        )
+      ) {
         throw new PlatformPurposeMismatchError(
-          'system identity may not mint "leads.public-capture"; that ' +
+          `system identity may not mint "${ctx.purpose}"; that ` +
             'purpose is public-controller-only (mintPublicCaptureContext)',
         );
       }
@@ -314,6 +339,15 @@ function assertOperationClass(
     'provisioning.write': ['read', 'write'],
     'jobs.read': ['read'],
     'tenants.money': ['money'],
+    // Public signup reads run read-only; 'write' stays allowed for
+    // the capture surface's own audited writes (leads precedent is
+    // write-only because its closure only inserts).
+    'signup.public-capture': ['read', 'write'],
+    'auth.read': ['read'],
+    'tenants.lifecycle.write': ['write'],
+    'plans.public-read': ['read'],
+    // 'read' = plain rows; 'write' = audited export (leads.export).
+    'audit.export': ['read', 'write'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

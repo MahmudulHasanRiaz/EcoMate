@@ -401,6 +401,36 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'tenants money whole-op (changePlan PlatformTx form: proration credit, plan/subscription switch, plan + metered close-out invoices, coupon redemption, exact bignumber, audit in-tx) dual-path (platform P9; flag OFF, external usage fetch prepared pre-tx).',
     expiry: 'Remove with the tenants.money Prisma path at L3.',
   },
+  'signup.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'signup public-read closures (subdomain availability, assertAvailable, status, retry decision read; public-capture identity, secret hashes never selected) served by Drizzle instead of Prisma (platform P10-B; flag OFF, create/verify/resend pinned).',
+    expiry: 'Remove with the signup Prisma read path at L3.',
+  },
+  'auth.reads': {
+    owner: 'drizzle-migration',
+    description:
+      'auth self-read closures (me/MFA-status/backup-marker, secrets never selected) served by Drizzle instead of Prisma (platform P10-C; flag OFF, secret/session legs pinned).',
+    expiry: 'Remove with the auth Prisma read path at L3.',
+  },
+  'tenants.lifecycle': {
+    owner: 'drizzle-migration',
+    description:
+      'tenants lifecycle status whole-op PlatformTx form (updateStatus tenant + subscription follow-transition, audit in-tx; operator or SYSTEM job identity) dual-path (platform P10-D; flag OFF, mail/refresh post-commit).',
+    expiry: 'Remove with the tenants.lifecycle Prisma path at L3.',
+  },
+  'plans.public-reads': {
+    owner: 'drizzle-migration',
+    description:
+      'plans public catalogue reads (public plans + add-ons; SYSTEM-only public identity) served by Drizzle instead of Prisma (platform P10-D; flag OFF).',
+    expiry: 'Remove with the plans public Prisma read path at L3.',
+  },
+  'audit.export': {
+    owner: 'drizzle-migration',
+    description:
+      'audit bulk export rows (SUPERADMIN/BILLING, audited export row in-tx) served by Drizzle instead of Prisma (platform P10-D; flag OFF).',
+    expiry: 'Remove with the audit export Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

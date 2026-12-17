@@ -249,8 +249,11 @@ export class TenantsController {
 
   @Get(":id/domains")
   @Roles(...READ_ROLES)
-  listDomains(@Param("id", ParseUUIDPipe) id: string) {
-    return this.domains.list(id);
+  listDomains(
+    @Param("id", ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.domains.list(id, user);
   }
 
   @Post(":id/domains")
@@ -260,7 +263,7 @@ export class TenantsController {
     @Body() dto: AddDomainDto,
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.domains.addDomain(id, dto, user?.id);
+    return this.domains.addDomain(id, dto, user);
   }
 
   @Post(":id/domains/:domainId/verify")

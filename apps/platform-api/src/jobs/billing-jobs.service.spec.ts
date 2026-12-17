@@ -533,6 +533,9 @@ describe('BillingJobsService', () => {
       expect(tenants.updateStatus).toHaveBeenCalledWith(
         'tenant-11',
         expect.objectContaining({ status: 'SUSPENDED' }),
+        undefined,
+        undefined,
+        'billing-trial-expiry',
       );
       expect(mail.sendTrialExpired).toHaveBeenCalledWith(
         expect.objectContaining({ to: 'owner@susp.test', graceEndsAt: null }),
@@ -1236,10 +1239,16 @@ describe('BillingJobsService', () => {
       expect(tenants.updateStatus).toHaveBeenCalledWith(
         'tenant-1',
         expect.objectContaining({ status: 'SUSPENDED' }),
+        undefined,
+        undefined,
+        'billing-grace-suspend',
       );
       expect(tenants.updateStatus).toHaveBeenCalledWith(
         'tenant-2',
         expect.objectContaining({ status: 'CANCELLED' }),
+        undefined,
+        undefined,
+        'billing-grace-suspend',
       );
     });
   });

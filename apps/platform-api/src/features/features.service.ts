@@ -14,6 +14,7 @@ import {
 import {
   bulkUpdateFeatureKind,
   featureByKey,
+  featureKindsByKeys,
   listFeatures,
   planVersionNumbers,
   planVersionsWithFeature,
@@ -95,12 +96,37 @@ export class FeaturesService {
 
   private readonly reads: FeaturesReads;
   // P4-D dual-path writes (features.writes; flag OFF = Prisma
-  // byte-identical). convertToAddOn stays Prisma-pinned (pricing
-  // money delegate). Guard reads stay pinned pre-reads.
+  // byte-identical). convertToAddOn delegate stays Prisma-pinned
+  // (pricing money). Guard pre-reads converted P10-D under
+  // features.reads (actor-conditional, see guardRead).
   private readonly writes: FeaturesWrites;
 
   private actorIdOf(actor: FeatureWriteActor): string | undefined {
     return typeof actor === 'string' ? actor : actor?.id;
+  }
+
+  /**
+   * P10-D shared guard pre-read sweep (features.reads): SQL
+   * when the reads flag is ON and an operator actor object is
+   * threaded; Prisma otherwise (flag OFF byte-identical, bare
+   * string/no actor has no mintable identity — console-only
+   * surface, no SYSTEM fallback).
+   */
+  private guardRead<T>(
+    actor: FeatureWriteActor,
+    sqlFn: (tx: never) => Promise<any>,
+    prismaFn: () => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.reads.enabled() ||
+      !actor ||
+      typeof actor === 'string' ||
+      !actor.id ||
+      !actor.role
+    ) {
+      return prismaFn();
+    }
+    return this.reads.read(actor, sqlFn as never);
   }
 
   private present(row: FeatureRow) {
@@ -287,7 +313,11 @@ export class FeaturesService {
    * too, under their own action.
    */
   async update(key: string, dto: UpdateFeatureDto, actor?: FeatureWriteActor) {
-    const before = await this.prisma.feature.findUnique({ where: { key } });
+    const before: any = await this.guardRead(
+      actor,
+      (tx) => featureByKey(tx, key),
+      () => this.prisma.feature.findUnique({ where: { key } }),
+    );
     if (!before) throw new NotFoundException(`Feature "${key}" not found`);
     if (
       dto.kind === undefined &&
@@ -358,10 +388,15 @@ export class FeaturesService {
   /** Bulk classification (Boss §0 decision 1: individual + bulk marking). */
   async bulkKind(dto: BulkKindDto, actor?: FeatureWriteActor) {
     const keys = [...new Set(dto.keys)];
-    const rows = await this.prisma.feature.findMany({
-      where: { key: { in: keys } },
-      select: { key: true, kind: true },
-    });
+    const rows = await this.guardRead(
+      actor,
+      (tx) => featureKindsByKeys(tx, keys),
+      () =>
+        this.prisma.feature.findMany({
+          where: { key: { in: keys } },
+          select: { key: true, kind: true },
+        }),
+    );
     const found = new Set(rows.map((row) => row.key));
     const missing = keys.filter((key) => !found.has(key));
     if (missing.length > 0) {
@@ -433,10 +468,15 @@ export class FeaturesService {
     dto: ConvertToAddOnDto,
     actor?: FeatureWriteActor,
   ) {
-    const feature = await this.prisma.feature.findUnique({
-      where: { key },
-      select: { key: true, addOnId: true },
-    });
+    const feature: any = await this.guardRead(
+      actor,
+      (tx) => featureByKey(tx, key),
+      () =>
+        this.prisma.feature.findUnique({
+          where: { key },
+          select: { key: true, addOnId: true },
+        }),
+    );
     if (!feature) throw new NotFoundException(`Feature "${key}" not found`);
     if (feature.addOnId) {
       throw new ConflictException(

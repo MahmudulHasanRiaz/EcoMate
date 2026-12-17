@@ -24,6 +24,7 @@ import {
   PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
   type PlatformRole,
@@ -33,6 +34,7 @@ import {
   usageDailyWindow,
   usageLatestSnapshots,
   usageOverviewTenants,
+  usageRefreshTenantIds,
   usageTenantById,
 } from './usage.drizzle';
 import {
@@ -261,6 +263,16 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** Scheduled refresh / post-refresh re-read: no operator. */
+  private systemCtx(tenantId?: string) {
+    return mintSystemContext({
+      job: 'usage-refresh',
+      purpose: USAGE_READ_PURPOSE,
+      operationClass: 'read',
+      tenantIds: tenantId ? [tenantId] : undefined,
+    });
+  }
+
   /**
    * Scheduled daily usage refresh: without it UsageDaily only moves when
    * an operator clicks refresh, so SWU/meter history (and margin) goes
@@ -330,7 +342,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     id: string,
     actor?: UsageActor,
   ): Promise<TenantUsageResponse> {
-    const tenant = await this.loadTenant(id);
+    const tenant = await this.loadTenant(id, actor);
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
       throw new BadGatewayException(
@@ -455,7 +467,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       actor,
     );
 
-    return this.getTenantUsage(id);
+    return this.getTenantUsage(id, undefined, actor);
   }
 
   /**
@@ -521,24 +533,25 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     const window = windowDays(days);
     const start = new Date(Date.now() - window * 86_400_000);
 
-    // Operator console read dual-paths under usage.reads; the
-    // post-refresh re-read in refreshTenant passes no actor and
-    // stays Prisma-pinned (write closure never splits).
-    const { tenant, rows } =
-      actor && this.readsEnabled()
-        ? await this.platformDb!.withPlatform(
-            this.operatorCtx(actor),
-            async (tx) => {
-              const found = await usageTenantById(tx, id);
-              if (!found) throw new NotFoundException('Tenant not found');
-              return {
-                tenant: found,
-                rows: await usageDailyWindow(tx, id, start),
-              };
-            },
-          )
+    // P10-D: console read dual-paths under usage.reads with
+    // operator identity; the post-refresh re-read (scheduled
+    // refresh, no actor) uses SYSTEM identity under the same
+    // closure — the snapshot write leg already committed under
+    // usage.balances, so no write closure splits.
+    const { tenant, rows } = this.readsEnabled()
+      ? await this.platformDb!.withPlatform(
+          actor ? this.operatorCtx(actor) : this.systemCtx(id),
+          async (tx) => {
+            const found = await usageTenantById(tx, id);
+            if (!found) throw new NotFoundException('Tenant not found');
+            return {
+              tenant: found,
+              rows: await usageDailyWindow(tx, id, start),
+            };
+          },
+        )
         : {
-            tenant: await this.loadTenant(id),
+            tenant: await this.loadTenant(id, actor),
             rows: await this.prisma.usageDaily.findMany({
               where: { tenantId: id, date: { gte: start } },
               orderBy: { date: 'asc' },
@@ -817,12 +830,19 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
   }
 
   async refreshAll(actor?: UsageActor) {
-    const tenants = await this.prisma.tenant.findMany({
-      // System tenant (console inbox) is not metered/listed.
-      where: { status: { not: 'DELETED' }, isSystem: false },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
-    });
+    // P10-D shared pre-read sweep (usage.reads): operator or
+    // SYSTEM identity; Prisma byte-identical when flag OFF.
+    const tenants = this.readsEnabled()
+      ? await this.platformDb!.withPlatform(
+          actor ? this.operatorCtx(actor) : this.systemCtx(),
+          (tx) => usageRefreshTenantIds(tx),
+        )
+      : await this.prisma.tenant.findMany({
+          // System tenant (console inbox) is not metered/listed.
+          where: { status: { not: 'DELETED' }, isSystem: false },
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+        });
 
     // Bounded concurrency, order-preserving report: failures are listed
     // in tenant order exactly as the sequential sweep reported them.
@@ -911,7 +931,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    const tenant = await this.loadTenant(tenantId);
+    const tenant = await this.loadTenant(tenantId, actor);
     const existing = await this.prisma.tenantLimitOverride.findUnique({
       where: { tenantId_key: { tenantId, key } },
     });
@@ -993,7 +1013,7 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    const tenant = await this.loadTenant(tenantId);
+    const tenant = await this.loadTenant(tenantId, actor);
     const existing = await this.prisma.tenantLimitOverride.findUnique({
       where: { tenantId_key: { tenantId, key } },
     });
@@ -1061,7 +1081,21 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async loadTenant(id: string) {
+  /**
+   * P10-D shared guard pre-read sweep (usage.reads): SQL
+   * usageTenantById (exact select shape) when the reads flag
+   * is ON — operator identity when threaded, SYSTEM
+   * 'usage-refresh' otherwise; Prisma byte-identical OFF.
+   */
+  private async loadTenant(id: string, actor?: UsageActor) {
+    if (this.readsEnabled()) {
+      const tenant = await this.platformDb!.withPlatform(
+        actor ? this.operatorCtx(actor) : this.systemCtx(id),
+        (tx) => usageTenantById(tx, id),
+      );
+      if (!tenant) throw new NotFoundException('Tenant not found');
+      return tenant;
+    }
     // Only the fields callers read: the full include dragged plan
     // features[]/limits/pricing JSON twice (tenant + subscription
     // planVersion) on every usage read and refresh.

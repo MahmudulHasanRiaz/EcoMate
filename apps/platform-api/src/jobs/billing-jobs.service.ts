@@ -1064,10 +1064,14 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       this.settings.getTrialDefaults().trialEndPolicy ??
       'grace_then_suspend';
     if (policy === 'suspend_immediately') {
-      await this.tenants.updateStatus(subscription.tenantId, {
-        status: 'SUSPENDED',
-        reason: 'Trial ended',
-      });
+      // P10-D: tenants.lifecycle Tx form; SYSTEM job identity.
+      await this.tenants.updateStatus(
+        subscription.tenantId,
+        { status: 'SUSPENDED', reason: 'Trial ended' },
+        undefined,
+        undefined,
+        'billing-trial-expiry',
+      );
     } else {
       await this.transition({
         job: 'billing-trial-expiry',
@@ -1877,6 +1881,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         await this.tenants.updateStatus(
           tenant.id,
           { status: 'SUSPENDED', reason: 'Grace period ended with an unpaid invoice' } as any,
+          undefined,
+          undefined,
+          'billing-grace-suspend',
         );
         counts.suspended += 1;
       } catch (error) {
@@ -1913,6 +1920,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         await this.tenants.updateStatus(
           tenant.id,
           { status: 'CANCELLED', reason: `Suspended for ${cancelAfterDays} days without payment` } as any,
+          undefined,
+          undefined,
+          'billing-grace-suspend',
         );
         counts.cancelled += 1;
       } catch (error) {

@@ -25,7 +25,13 @@ import {
 } from '../database';
 import { DnsLookupService } from './dns-lookup.service';
 import {
+  domainGuardById,
+  domainGuardRow,
+  domainSiblings,
   mainHostForTenant,
+  redirectDomainCount,
+  tenantExistsRow,
+  tenantFeatureGateRow,
   markDomainChecked,
   redirectDomainByHost,
   removeDomainRow,
@@ -196,8 +202,31 @@ export class DomainsService {
     };
   }
 
-  async list(tenantId: string) {
-    await this.requireTenant(tenantId);
+  /**
+   * P10-D shared guard pre-read sweep (domains.reads): SQL when
+   * the reads flag is ON and identity is mintable (operator
+   * object on console surfaces, SYSTEM job on internal/poll
+   * surfaces); Prisma otherwise (flag OFF byte-identical, legacy
+   * bare-string actor has no role to mint). verificationToken
+   * is never selected on the SQL path — verify's guard read
+   * stays Prisma-pinned because TXT comparison needs the token.
+   */
+  private guardRead<T>(
+    actor: DomainWriteActor,
+    job: string,
+    sqlFn: (tx: never) => Promise<any>,
+    prismaFn: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.reads.enabled() || typeof actor === 'string') {
+      return prismaFn();
+    }
+    return actor
+      ? this.reads.read(actor, sqlFn as never)
+      : this.reads.systemRead(job, sqlFn as never);
+  }
+
+  async list(tenantId: string, actor?: DomainWriteActor) {
+    await this.requireTenant(tenantId, actor);
     const rows = await this.prisma.tenantDomain.findMany({
       where: { tenantId },
       orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
@@ -268,10 +297,16 @@ export class DomainsService {
   }
 
   async recheck(domainId: string, actor?: DomainWriteActor) {
-    const domain = await this.prisma.tenantDomain.findUnique({
-      where: { id: domainId },
-      select: { id: true, tenantId: true },
-    });
+    const domain = await this.guardRead(
+      actor,
+      'domain-recheck',
+      (tx) => domainGuardById(tx, domainId),
+      () =>
+        this.prisma.tenantDomain.findUnique({
+          where: { id: domainId },
+          select: { id: true, tenantId: true },
+        }),
+    );
     if (!domain) throw new NotFoundException('Domain not found');
 
     const result = await this.verify(domain.tenantId, domain.id, actor);
@@ -287,7 +322,7 @@ export class DomainsService {
   }
 
   async addDomain(tenantId: string, dto: AddDomainDto, actor?: DomainWriteActor) {
-    const tenant = await this.tenantForFeatureGate(tenantId);
+    const tenant = await this.tenantForFeatureGate(tenantId, actor);
     if (!tenant) throw new NotFoundException('Tenant not found');
 
     const host = normaliseHost(dto.host);
@@ -351,7 +386,7 @@ export class DomainsService {
       });
 
       return {
-        domain: await this.enrichOne(domain),
+        domain: await this.enrichOne(domain, actor),
         dns: verificationToken
           ? this.dnsInstructions(host, verificationToken, isApex)
           : null,
@@ -384,7 +419,7 @@ export class DomainsService {
       };
       return {
         verified: true,
-        domain: await this.enrichOne(domain),
+        domain: await this.enrichOne(domain, actor),
         checks: {
           txt: na,
           traffic: {
@@ -542,16 +577,22 @@ export class DomainsService {
       });
       return {
         verified: false,
-        domain: await this.enrichOne(pending),
+        domain: await this.enrichOne(pending, actor),
         checks,
         dns: instructions,
       };
     }
 
-    const siblings = await this.prisma.tenantDomain.findMany({
-      where: { tenantId },
-      select: { id: true, type: true, status: true, isPrimary: true, role: true },
-    });
+    const siblings = await this.guardRead(
+      actor,
+      'domain-verification',
+      (tx) => domainSiblings(tx, tenantId),
+      () =>
+        this.prisma.tenantDomain.findMany({
+          where: { tenantId },
+          select: { id: true, type: true, status: true, isPrimary: true, role: true },
+        }),
+    );
     const hasVerifiedCustomMain = siblings.some(
       (row: any) =>
         row.id !== domain.id &&
@@ -641,7 +682,7 @@ export class DomainsService {
 
     return {
       verified: true,
-      domain: await this.enrichOne(updated),
+      domain: await this.enrichOne(updated, actor),
       checks,
       dns: instructions,
     };
@@ -649,9 +690,15 @@ export class DomainsService {
 
   /** Make a verified custom host (or the platform subdomain) the main host. */
   async setMain(tenantId: string, domainId: string, actor?: DomainWriteActor) {
-    const domain = await this.prisma.tenantDomain.findFirst({
-      where: { id: domainId, tenantId },
-    });
+    const domain: any = await this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => domainGuardRow(tx, tenantId, domainId),
+      () =>
+        this.prisma.tenantDomain.findFirst({
+          where: { id: domainId, tenantId },
+        }),
+    );
     if (!domain) throw new NotFoundException('Domain not found');
     if (domain.type === 'CUSTOM') {
       if (!VERIFIED_STATUSES.includes(domain.status)) {
@@ -659,7 +706,7 @@ export class DomainsService {
           'Only a verified domain can become the main domain',
         );
       }
-      const tenant = await this.tenantForFeatureGate(tenantId);
+      const tenant = await this.tenantForFeatureGate(tenantId, actor);
       if (!tenant) throw new NotFoundException('Tenant not found');
       this.assertCustomDomainFeature(tenant);
     }
@@ -700,7 +747,7 @@ export class DomainsService {
       entityId: domain.id,
       after: { host: domain.host },
     });
-    return this.enrichOne(updated);
+    return this.enrichOne(updated, actor);
   }
 
   /** Explicitly turn a verified custom host into / out of a redirect alias. */
@@ -710,9 +757,15 @@ export class DomainsService {
     enabled: boolean,
     actor?: DomainWriteActor,
   ) {
-    const domain = await this.prisma.tenantDomain.findFirst({
-      where: { id: domainId, tenantId },
-    });
+    const domain: any = await this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => domainGuardRow(tx, tenantId, domainId),
+      () =>
+        this.prisma.tenantDomain.findFirst({
+          where: { id: domainId, tenantId },
+        }),
+    );
     if (!domain) throw new NotFoundException('Domain not found');
     if (domain.type !== 'CUSTOM') {
       throw new BadRequestException(
@@ -730,7 +783,7 @@ export class DomainsService {
           'The main domain cannot redirect to itself — make another domain main first',
         );
       }
-      const tenant = await this.tenantForFeatureGate(tenantId);
+      const tenant = await this.tenantForFeatureGate(tenantId, actor);
       if (!tenant) throw new NotFoundException('Tenant not found');
       this.assertCustomDomainFeature(tenant);
     }
@@ -771,21 +824,33 @@ export class DomainsService {
       entityId: domain.id,
       after: { host: domain.host, enabled },
     });
-    return this.enrichOne(updated);
+    return this.enrichOne(updated, actor);
   }
 
   async remove(tenantId: string, domainId: string, actor?: DomainWriteActor) {
-    const domain = await this.prisma.tenantDomain.findFirst({
-      where: { id: domainId, tenantId },
-    });
+    const domain: any = await this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => domainGuardRow(tx, tenantId, domainId),
+      () =>
+        this.prisma.tenantDomain.findFirst({
+          where: { id: domainId, tenantId },
+        }),
+    );
     if (!domain) throw new NotFoundException('Domain not found');
     if (domain.type !== 'CUSTOM') {
       throw new BadRequestException('The primary tenant subdomain cannot be removed');
     }
     if (domain.isPrimary) {
-      const redirects = await this.prisma.tenantDomain.count({
-        where: { tenantId, role: 'REDIRECT', id: { not: domain.id } },
-      });
+      const redirects = await this.guardRead(
+        actor,
+        'internal-domains',
+        (tx) => redirectDomainCount(tx, tenantId, domain.id),
+        () =>
+          this.prisma.tenantDomain.count({
+            where: { tenantId, role: 'REDIRECT', id: { not: domain.id } },
+          }),
+      );
       if (redirects > 0) {
         throw new ConflictException(
           'Redirect domains point to this main domain — make another domain main or remove the redirects first',
@@ -1027,18 +1092,36 @@ export class DomainsService {
     }));
   }
 
-  private async enrichOne(domain: any) {
+  private async enrichOne(domain: any, actor?: DomainWriteActor) {
     if (!domain || domain.role !== 'REDIRECT') {
       return { ...domain, redirectToHost: null };
     }
-    const main = await this.prisma.tenantDomain.findFirst({
-      where: { tenantId: domain.tenantId, isPrimary: true },
-      select: { host: true },
-    });
+    const main = await this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => mainHostForTenant(tx, domain.tenantId),
+      () =>
+        this.prisma.tenantDomain.findFirst({
+          where: { tenantId: domain.tenantId, isPrimary: true },
+          select: { host: true },
+        }),
+    );
     return { ...domain, redirectToHost: main?.host ?? null };
   }
 
-  private async tenantForFeatureGate(tenantId: string) {
+  private async tenantForFeatureGate(
+    tenantId: string,
+    actor?: DomainWriteActor,
+  ) {
+    return this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => tenantFeatureGateRow(tx, tenantId, new Date()),
+      () => this.prismaTenantForFeatureGate(tenantId),
+    );
+  }
+
+  private async prismaTenantForFeatureGate(tenantId: string) {
     return this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: {
@@ -1067,11 +1150,20 @@ export class DomainsService {
     });
   }
 
-  private async requireTenant(tenantId: string) {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true },
-    });
+  private async requireTenant(
+    tenantId: string,
+    actor?: DomainWriteActor,
+  ) {
+    const tenant = await this.guardRead(
+      actor,
+      'internal-domains',
+      (tx) => tenantExistsRow(tx, tenantId),
+      () =>
+        this.prisma.tenant.findUnique({
+          where: { id: tenantId },
+          select: { id: true },
+        }),
+    );
     if (!tenant) throw new NotFoundException('Tenant not found');
   }
 

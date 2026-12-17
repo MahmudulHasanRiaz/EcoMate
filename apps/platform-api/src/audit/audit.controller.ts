@@ -33,12 +33,18 @@ export class AuditController {
 
   @Get('export')
   @Roles(...EXPORT_ROLES)
-  async export(@Query() query: AuditQuery & { format?: string }) {
+  async export(
+    @Query() query: AuditQuery & { format?: string },
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
     const format = (query.format ?? 'csv').toLowerCase();
     if (format !== 'csv' && format !== 'json') {
       throw new BadRequestException('format must be csv or json');
     }
-    const { rows, truncated } = await this.audit.exportRows(query);
+    const { rows, truncated } = await this.audit.exportRows(
+      query,
+      user ? { id: user.id, role: user.role } : undefined,
+    );
     const stamp = new Date()
       .toISOString()
       .replace(/[-:T]/g, '')

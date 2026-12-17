@@ -70,6 +70,14 @@ import {
   type ChangePlanCloseOutSnapshot,
   type ChangePlanRowResult,
 } from "./tenants.money.drizzle";
+import {
+  insertUpdateTenantStatusAudit,
+  runTenantsLifecycle,
+  tenantsLifecycleEnabled,
+  updateTenantStatusAuditDescriptor,
+  updateTenantStatusRow,
+  type UpdateTenantStatusResult,
+} from "./tenants.lifecycle.drizzle";
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface TenantActor {
@@ -545,7 +553,45 @@ export class TenantsService {
     dto: UpdateTenantStatusDto,
     actorId?: string,
     actor?: TenantActor,
+    systemJob?: string,
   ) {
+    // Platform P10-D dual-path (tenants.lifecycle; flag OFF =
+    // Prisma byte-identical below). Whole-op in one withPlatform
+    // tx via updateTenantStatusRow — the Tx form whose absence
+    // pinned the billing-job callers (grace suspend/cancel,
+    // trial-plan suspend). Operator identity when threaded;
+    // SYSTEM identity naming the job otherwise. D1 audit in-tx;
+    // mail + refresh post-commit. See
+    // tenants.lifecycle.drizzle.ts header for coordinator
+    // registration (closure + purpose + env, shared files).
+    if (
+      tenantsLifecycleEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      const result = await runTenantsLifecycle(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        { actor, job: systemJob, tenantId: id },
+        (r: UpdateTenantStatusResult) =>
+          updateTenantStatusAuditDescriptor(r),
+        (tx) =>
+          updateTenantStatusRow(tx, id, {
+            status: dto.status,
+            reason: dto.reason,
+          }),
+      );
+      await this.statusSideEffects(
+        {
+          status: result.beforeStatus,
+          slug: result.slug,
+          name: result.name,
+          ownerEmail: result.ownerEmail,
+        },
+        dto,
+      );
+      return result.tenant;
+    }
     const tenant: any = this.useSql(actor)
       ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
       : await this.prisma.tenant.findUnique({ where: { id } });
@@ -628,6 +674,21 @@ export class TenantsService {
       after: { status: updated.status, reason: dto.reason },
     });
 
+    await this.statusSideEffects(tenant, dto);
+
+    return updated;
+  }
+
+  /** Post-commit status mail + entitlement refresh (both paths). */
+  private async statusSideEffects(
+    tenant: {
+      status: string;
+      slug: string;
+      name: string;
+      ownerEmail: string;
+    },
+    dto: UpdateTenantStatusDto,
+  ): Promise<void> {
     try {
       if (dto.status === "SUSPENDED" && tenant.status !== "SUSPENDED") {
         await this.mail.sendSuspension({
@@ -655,8 +716,42 @@ export class TenantsService {
         `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
       );
     }
+  }
 
-    return updated;
+  /**
+   * P10-D Tx-form adapter: whole status transition on the
+   * CALLER's PlatformTx (composition inside a job sweep tx).
+   * The audit descriptor lands as an extra in-tx row; mail +
+   * refresh return as afterCommit for the caller to run
+   * post-commit (external legs never run inside a tx).
+   */
+  async updateStatusRow(
+    tx: PlatformTx,
+    id: string,
+    dto: UpdateTenantStatusDto,
+    actorId?: string,
+  ): Promise<{
+    result: UpdateTenantStatusResult;
+    afterCommit: () => Promise<void>;
+  }> {
+    const result = await updateTenantStatusRow(tx, id, {
+      status: dto.status,
+      reason: dto.reason,
+    });
+    await insertUpdateTenantStatusAudit(tx, result, actorId);
+    return {
+      result,
+      afterCommit: () =>
+        this.statusSideEffects(
+          {
+            status: result.beforeStatus,
+            slug: result.slug,
+            name: result.name,
+            ownerEmail: result.ownerEmail,
+          },
+          dto,
+        ),
+    };
   }
 
   /**

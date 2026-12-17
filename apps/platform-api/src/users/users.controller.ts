@@ -144,7 +144,10 @@ export class UsersController {
     @Param('sessionId') sessionId: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.revokeSession(id, sessionId, user.id);
+    return this.users.revokeSession(id, sessionId, user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Post('invite')

@@ -14,8 +14,10 @@ import {
   imports: [
     ProvisioningModule,
     DomainConfigModule,
-    // tenants.provisioning dual-path expireStale sweep (P6-B; flag
-    // OFF = Prisma; construction never connects — lazy pool).
+    // tenants.provisioning dual-path expireStale sweep (P6-B) +
+    // signup.reads dual-path public reads (P10-B; flag OFF /
+    // unregistered = Prisma; construction never connects — lazy
+    // pool).
     PlatformDatabaseModule,
     ClosureFlagsModule,
   ],

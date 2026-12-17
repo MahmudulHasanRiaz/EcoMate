@@ -6,6 +6,7 @@ import {
   PLATFORM_CLOSURE_REGISTRY,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintSystemContext,
   type PlatformClosureKey,
   type PlatformPurpose,
   type PlatformRole,
@@ -127,7 +128,7 @@ export class MediaStorageService {
     );
   }
 
-  private async loadStored(): Promise<StoredMediaSettings> {
+  private async prismaLoadStored(): Promise<StoredMediaSettings> {
     try {
       const row = await this.prisma.platformSetting.findUnique({
         where: { key: MEDIA_SETTING_KEY },
@@ -142,16 +143,22 @@ export class MediaStorageService {
   }
 
   private async loadStoredDrizzle(
-    actor: MediaActor,
+    actor?: MediaActor,
   ): Promise<StoredMediaSettings> {
     try {
       return await this.platformDb!.withPlatform(
-        mintOperatorContext({
-          operatorId: actor.id,
-          role: actor.role as PlatformRole,
-          purpose: MEDIA_READ_PURPOSE,
-          operationClass: 'read',
-        }),
+        actor
+          ? mintOperatorContext({
+              operatorId: actor.id,
+              role: actor.role as PlatformRole,
+              purpose: MEDIA_READ_PURPOSE,
+              operationClass: 'read',
+            })
+          : mintSystemContext({
+              job: 'media-storage',
+              purpose: MEDIA_READ_PURPOSE,
+              operationClass: 'read',
+            }),
         (tx) => storedMediaSettings(tx, MEDIA_SETTING_KEY),
       );
     } catch (err) {
@@ -183,17 +190,21 @@ export class MediaStorageService {
 
   /**
    * Effective storage settings (env overrides + stored setting +
-   * defaults). Only the operator read (actor present) dual-paths
-   * under media.reads; updateSettings/resolveDriver callers pass
-   * no actor, so write-adjacent settings reads stay Prisma-pinned.
-   * The fail-soft loadStored contract (unavailable -> defaults)
-   * is preserved on both paths.
+   * defaults). P10-D shared pre-read sweep: the read dual-paths
+   * under media.reads with operator identity when threaded and
+   * SYSTEM identity otherwise (resolveDriver has no operator);
+   * storedMediaSettings selects driver/localPath only, so no
+   * credential-adjacent stray key is ever pulled into the
+   * process. The updateSettings Prisma-fallback MERGE read
+   * stays Prisma-pinned: it spreads the stored JSON, and
+   * dropping unknown keys there would delete them on upsert.
+   * The fail-soft contract (unavailable -> defaults) is
+   * preserved on both paths.
    */
   async getSettings(actor?: MediaActor): Promise<MediaStorageSettings> {
-    const stored =
-      actor && this.readsEnabled()
-        ? await this.loadStoredDrizzle(actor)
-        : await this.loadStored();
+    const stored = this.readsEnabled()
+      ? await this.loadStoredDrizzle(actor)
+      : await this.prismaLoadStored();
     return this.effectiveSettings(stored);
   }
 
@@ -273,7 +284,7 @@ export class MediaStorageService {
       );
       return { ...this.effectiveSettings(result.after), audited: true };
     }
-    const stored = await this.loadStored();
+    const stored = await this.prismaLoadStored();
     const next: StoredMediaSettings = { ...stored };
     if (input.driver !== undefined) next.driver = input.driver;
     if (input.localPath !== undefined) {

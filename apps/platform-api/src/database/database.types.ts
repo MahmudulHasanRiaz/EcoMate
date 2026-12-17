@@ -89,6 +89,11 @@ export const PLATFORM_PURPOSES = [
   'provisioning.write',
   'jobs.read',
   'tenants.money',
+  'signup.public-capture',
+  'auth.read',
+  'tenants.lifecycle.write',
+  'plans.public-read',
+  'audit.export',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -184,6 +189,16 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   // System-only (hourly tick / operator trigger already guarded).
   'jobs.read': [],
   'tenants.money': ['SUPERADMIN', 'BILLING'],
+  // Public-capture only (mintPublicCaptureContext), like leads.
+  'signup.public-capture': [],
+  // Own-profile self-read for every role (same set as auth.write).
+  'auth.read': ['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'],
+  // updateStatus controller roles; SYSTEM job identity for sweeps.
+  'tenants.lifecycle.write': ['SUPERADMIN', 'BILLING', 'SUPPORT'],
+  // SYSTEM-only public catalogue identity, no operator roles.
+  'plans.public-read': [],
+  // Bulk PII export: SUPERADMIN/BILLING only (leads.export rule).
+  'audit.export': ['SUPERADMIN', 'BILLING'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -258,13 +273,32 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'provisioning.write': 'write',
   'jobs.read': 'read',
   'tenants.money': 'money',
+  'signup.public-capture': 'write',
+  'auth.read': 'read',
+  'tenants.lifecycle.write': 'write',
+  'plans.public-read': 'read',
+  'audit.export': 'read',
 };
+
+/** Pre-auth public-capture surfaces (design §3, D2). Each source has
+ *  exactly one matching purpose; a public-capture identity may mint
+ *  only its own purpose, never the other surface's. */
+export const PLATFORM_PUBLIC_CAPTURE_PURPOSES = {
+  'public-leads': 'leads.public-capture',
+  'public-signup': 'signup.public-capture',
+} as const satisfies Record<string, PlatformPurpose>;
+
+export type PlatformPublicCaptureSource =
+  keyof typeof PLATFORM_PUBLIC_CAPTURE_PURPOSES;
+
+export type PlatformPublicCapturePurpose =
+  (typeof PLATFORM_PUBLIC_CAPTURE_PURPOSES)[PlatformPublicCaptureSource];
 
 export type PlatformIdentity =
   | { kind: 'operator'; operatorId: string; role: PlatformRole }
-  /** Pre-auth public lead capture (design §3). No operatorId — never
+  /** Pre-auth public capture (design §3). No operatorId — never
    *  mint a fake/system operator user for it. */
-  | { kind: 'public-capture'; source: 'public-leads' }
+  | { kind: 'public-capture'; source: PlatformPublicCaptureSource }
   /** Jobs/webhooks, re-validated payload (later packets). */
   | { kind: 'system'; job: string };
 

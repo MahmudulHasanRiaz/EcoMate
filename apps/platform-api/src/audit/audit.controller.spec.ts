@@ -35,9 +35,15 @@ describe('AuditController', () => {
   it('exports CSV as a downloadable file', async () => {
     const { controller, audit } = makeController();
 
-    const result = await controller.export({ format: 'csv' } as any);
+    const result = await controller.export({ format: 'csv' } as any, {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    } as any);
 
-    expect(audit.exportRows).toHaveBeenCalledWith({ format: 'csv' });
+    expect(audit.exportRows).toHaveBeenCalledWith(
+      { format: 'csv' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
     expect(audit.toCsv).toHaveBeenCalledWith([{ id: 'log-1' }]);
     expect(result).toBeInstanceOf(StreamableFile);
     const options = (result as any).options;

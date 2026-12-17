@@ -57,10 +57,8 @@ import { wallTime, type JobsDeps } from './jobs.reads.drizzle';
  * updates assert RETURNING row presence (Prisma P2025 parity:
  * a vanished row fails the tx, never a silent half-apply).
  *
- * PINNED on Prisma (delegated, other modules): tenants
- * .updateStatus (grace suspend/cancel + trial-plan suspend —
- * tenants lifecycle writes + mail + backend push, no
- * PlatformTx form), offers.recordRedemption coupon tx
+ * PINNED on Prisma (delegated, other modules):
+ * offers.recordRedemption coupon tx
  * (offers module, P8 pin), billingMode.applyPaidDeposit txs
  * (billing.money SQL form applyPaidDepositSql is unexported —
  * export it there, never duplicate money logic here),
@@ -68,7 +66,12 @@ import { wallTime, type JobsDeps } from './jobs.reads.drizzle';
  * resolve/fetchPeriodUsage, ceilings.checkTenant,
  * maxHeld.snapshotPricedLimits, margins.getDashboard,
  * quotes.expireDue, retention cleanup, email/sms balance
- * expire/reconcile (email/sms-balance.money, P7).
+ * expire/reconcile (email/sms-balance.money, P7). tenants
+ * .updateStatus (grace suspend/cancel + trial-plan suspend)
+ * converted P10-D: tenants.lifecycle Tx form
+ * (tenants/tenants.lifecycle.drizzle.ts), SYSTEM job identity,
+ * mail/refresh post-commit; flag OFF until coordinator
+ * registers closure + purpose.
  */
 
 export const JOBS_SWEEPS_CLOSURE = 'jobs.sweeps' as const;

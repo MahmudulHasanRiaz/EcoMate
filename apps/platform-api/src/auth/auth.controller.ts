@@ -75,7 +75,7 @@ export class AuthController {
 
   @Get('me')
   @UseGuards(ConsoleAuthModeGuard)
-  me(@CurrentPlatformUser() user: { id: string }, @Req() req: any) {
+  me(@CurrentPlatformUser() user: { id: string; role: string }, @Req() req: any) {
     // In central-ba mode the guard stashed the verified BA session on
     // the request; /me reads `twoFactorEnabled` from it so the shape
     // stays identical while the source of truth moves to BA.
@@ -84,6 +84,7 @@ export class AuthController {
     return this.auth.me(
       user.id,
       typeof twoFactorEnabled === 'boolean' ? twoFactorEnabled : undefined,
+      { id: user.id, role: user.role },
     );
   }
 

@@ -17,8 +17,9 @@ jest.mock('../database', () => ({
  * Fake-tx spec for the audit.reads closure (P3-A): filter parity
  * with buildWhere (equality, action/search ILIKE escaping, from/to
  * wall-time binds, invalid dates ignored), actor/tenant LEFT JOIN
- * null mapping, Json before/after, and the export pin (exportRows
- * never touches the SQL path).
+ * null mapping, Json before/after, and exportRows dual-path
+ * (P10-D audit.export: unregistered closure = Prisma; registered
+ * + enabled = SQL with D1 audit descriptor).
  */
 
 interface CapturedCall {
@@ -144,7 +145,12 @@ describe('AuditQueryService dual-path wiring', () => {
     const platformDb: any = {
       withPlatform: jest.fn(async (_ctx: unknown, fn: any) => fn(tx)),
     };
-    const flags: any = { isEnabled: jest.fn().mockReturnValue(enabled) };
+    const flags: any = {
+      isEnabled: jest.fn().mockReturnValue(enabled),
+      snapshot: jest.fn().mockReturnValue(
+        enabled ? [{ key: 'audit.export' }] : [],
+      ),
+    };
     const service = new AuditQueryService(prisma, platformDb, flags);
     return { service, prisma, platformDb };
   }
@@ -160,12 +166,30 @@ describe('AuditQueryService dual-path wiring', () => {
     expect(prisma.auditLog.findUnique).not.toHaveBeenCalled();
   });
 
-  it('flag ON: exportRows stays pinned on Prisma (bulk export)', async () => {
-    const { service, prisma, platformDb } = makeService(true);
-    const result = await service.exportRows({});
+  it('export closure unregistered: exportRows stays on Prisma', async () => {
+    const { service, prisma, platformDb } = makeService(false);
+    const result = await service.exportRows({}, actor);
     expect(result.rows[0].id).toBe('prisma-log');
     expect(platformDb.withPlatform).not.toHaveBeenCalled();
     expect(prisma.auditLog.findMany).toHaveBeenCalled();
+  });
+
+  it('export registered+ON: SQL rows with D1 audit descriptor, Prisma untouched', async () => {
+    const { service, prisma, platformDb } = makeService(true);
+    const result = await service.exportRows({ tenantId: 'tenant-1' }, actor);
+    expect(result.rows[0].id).toBe('log-1');
+    expect(result.truncated).toBe(false);
+    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
+    const [ctx, , options] = platformDb.withPlatform.mock.calls[0];
+    expect(ctx).toMatchObject({
+      purpose: 'audit.export',
+      operationClass: 'write',
+    });
+    expect(options.audit(result)).toMatchObject({
+      action: 'audit.export',
+      entity: 'AuditLog',
+      after: { rows: 1, truncated: false, tenantId: 'tenant-1' },
+    });
   });
 
   it('flag OFF: Prisma path byte-identical', async () => {

@@ -36,6 +36,7 @@ import {
 } from './users.drizzle';
 import {
   deletePlatformUser,
+  revokePlatformSessionFamily,
   revokePlatformUserInvite,
   updatePlatformUser,
 } from './users.writes.drizzle';
@@ -481,9 +482,19 @@ export class UsersService {
   }
 
   async remove(id: string, actorId: string, actor?: UsersActor) {
-    const current = await this.prisma.platformUser.findUnique({
-      where: { id },
-    });
+    // P10-C: the guard pre-read is the last Prisma piece of this
+    // non-secret op (delete leg converted P6-D) — serve it from
+    // users.reads safe columns when enabled. It still runs before
+    // the central delete, in the same order, on both paths; the
+    // conditional SQL DELETE re-checks atomically either way.
+    const current =
+      this.readsEnabled() && actor?.id && actor?.role
+        ? await this.platformDb!.withPlatform(this.operatorCtx(actor), (tx) =>
+            platformUserById(tx, id),
+          )
+        : await this.prisma.platformUser.findUnique({
+            where: { id },
+          });
     if (!current) throw new NotFoundException('Platform user not found');
     if (id === actorId) {
       throw new BadRequestException('You cannot delete your own account');
@@ -778,7 +789,33 @@ export class UsersService {
    * Central-ba mode: revokes the single BA session by id. A 404 from
    * the central service (unknown session) surfaces as NotFound.
    */
-  async revokeSession(id: string, sessionId: string, actorId: string) {
+  async revokeSession(
+    id: string,
+    sessionId: string,
+    actorId: string,
+    actor?: UsersActor,
+  ) {
+    // users.writes dual-path (P10-C), legacy mode only: family
+    // revoke whole-op in one tx + D1 audit. familyId is a session
+    // identifier, not a secret; tokenHash never read/bound.
+    // Central-ba mode keeps the Prisma pre-read + central call
+    // below, unchanged even with the flag on.
+    if (this.writesEnabled() && !isCentralAuthMode()) {
+      const result = await this.platformDb!.withPlatform(
+        this.writeCtx(actor),
+        (tx) =>
+          revokePlatformSessionFamily(tx, { userId: id, familyId: sessionId }),
+        {
+          audit: (r) => ({
+            action: 'users.session.revoke',
+            entity: 'PlatformRefreshToken',
+            entityId: sessionId,
+            after: { userId: id, revokedCount: r.revokedCount },
+          }),
+        },
+      );
+      return { success: true, revokedCount: result.revokedCount };
+    }
     const user = await this.prisma.platformUser.findUnique({
       where: { id },
     });

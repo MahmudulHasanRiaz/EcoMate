@@ -2857,9 +2857,46 @@
       "default": "",
       "label": "Platform plan-change-requests.money closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_MONEY"
+    },
+    {
+      "default": "",
+      "label": "Platform jobs.reads closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_JOBS_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform jobs.sweeps closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_JOBS_SWEEPS"
+    },
+    {
+      "default": "",
+      "label": "Platform tenants.money closure override (true/false, empty = unset)",
       "name": "PLATFORM_DRIZZLE_CLOSURE_TENANTS_MONEY"
+    },
+    {
+      "default": "",
+      "label": "Platform signup.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_SIGNUP_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform auth.reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUTH_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform tenants.lifecycle closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_TENANTS_LIFECYCLE"
+    },
+    {
+      "default": "",
+      "label": "Platform plans.public-reads closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_PLANS_PUBLIC_READS"
+    },
+    {
+      "default": "",
+      "label": "Platform audit.export closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUDIT_EXPORT"
     },
     {
       "default": "5",

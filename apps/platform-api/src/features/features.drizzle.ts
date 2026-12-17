@@ -11,8 +11,11 @@ import type { PlatformTx } from '../database';
  * findUnique + addOn select, detail plan versions containing the key
  * (or '*') + plan select, detail latest-version rows per plan.
  * Exact Prisma shapes; FeaturesService.present() shaping is shared
- * verbatim on both paths. Write-path guard reads (update, bulkKind,
- * convertToAddOn) stay Prisma-pinned.
+ * verbatim on both paths. Write-path guard pre-reads converted
+ * P10-D under this closure (update before-row + convertToAddOn
+ * guard via featureByKey, bulkKind census via
+ * featureKindsByKeys; actor-conditional). convertToAddOn's
+ * pricing delegate stays Prisma-pinned (money).
  *
  * Decimals: AddOn.price / PlanVersion.price pinned ::text ->
  * Prisma.Decimal (accounting precedent), so Number(...) in present()
@@ -224,7 +227,8 @@ export async function planVersionNumbers(
 /**
  * Write path (features.writes, P4-D). Parameterized pure SQL on a
  * PlatformTx; no secret columns exist on Feature/AddOn. Guard reads
- * (before-row, bulk key census) stay Prisma-pinned pre-reads as in
+ * (before-row, bulk key census) converted P10-D under
+ * features.reads, as in
  * the Prisma path. `updatedAt` bound explicitly (Prisma @updatedAt
  * is client-side). 0-row single update synthesises Prisma P2025.
  * convertToAddOn stays Prisma-pinned: it delegates to pricing's
@@ -322,4 +326,25 @@ export async function bulkUpdateFeatureKind(
       ],
     );
   }
+}
+
+/**
+ * Shared guard pre-read (platform P10-D sweep, features.reads):
+ * bulkKind key census select {key, kind} exactly. Empty key
+ * list short-circuits (Prisma `in: []` matches nothing).
+ */
+export async function featureKindsByKeys(
+  tx: PlatformTx,
+  keys: string[],
+): Promise<Array<{ key: string; kind: string }>> {
+  if (keys.length === 0) return [];
+  const placeholders = keys.map((_, i) => `$${i + 1}`).join(', ');
+  const rows = await tx.query(
+    `SELECT key, kind FROM "Feature" WHERE key IN (${placeholders})`,
+    keys,
+  );
+  return rows.map((row) => ({
+    key: row.key as string,
+    kind: row.kind as string,
+  }));
 }

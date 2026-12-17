@@ -17,16 +17,18 @@ import {
  * 'users.write', operationClass 'write' — no pool, no flag logic,
  * never falls back to Prisma. Parameterized pure SQL only.
  *
- * SAFE subset only. PINNED on Prisma (secret/password/MFA/session/
+ * SAFE subset only. PINNED on Prisma (secret/password/MFA/
  * external-central ordering — never split, never select secrets):
  * create + acceptInvite (passwordHash write, central create first),
- * resetPassword,
- * resetMfa (via MfaService.clearMfa), revokeSession (refresh-token
- * family), invite (tokenHash write + mail send). This file never
- * selects passwordHash / mfaSecret / mfaPendingSecret /
- * mfaRecoveryCodes / invite tokenHash — pre-reads name only the
- * safe columns the guards/audit consume (the Prisma pre-reads were
- * full-row; the wire/audit shapes are unchanged).
+ * resetPassword, resetMfa (via MfaService.clearMfa), invite
+ * (tokenHash write + mail send). This file never selects
+ * passwordHash / mfaSecret / mfaPendingSecret / mfaRecoveryCodes /
+ * any tokenHash — pre-reads name only the safe columns the
+ * guards/audit consume (the Prisma pre-reads were full-row; the
+ * wire/audit shapes are unchanged). P10-C: revokeSession's legacy
+ * family revoke converted below — familyId is a session
+ * identifier, not a secret; tokenHash is never read or bound.
+ * Central-ba session revoke stays on the central service.
  *
  * Converted: remove (P6-D, see deletePlatformUser), update
  * (name/role/status only; self + last-superadmin
@@ -227,4 +229,46 @@ export async function deletePlatformUser(
       role: rows[0].role as string,
     },
   };
+}
+
+export interface RevokeSessionFamilyResult {
+  revokedCount: number;
+}
+
+/**
+ * Revoke one legacy session family (P10-C): user existence (id
+ * only), family existence, then one conditional UPDATE stamping
+ * revokedAt on still-live rows — all in the caller's tx with the
+ * D1 audit descriptor, so existence check and revoke cannot split
+ * (Prisma: findMany + updateMany on separate statements).
+ * Idempotent like Prisma: an already-revoked family succeeds with
+ * revokedCount 0; unknown user/family keep their 404 messages.
+ * tokenHash is never selected or bound.
+ */
+export async function revokePlatformSessionFamily(
+  tx: PlatformTx,
+  input: { userId: string; familyId: string },
+): Promise<RevokeSessionFamilyResult> {
+  const users = await tx.query(
+    'SELECT id FROM "PlatformUser" WHERE id = $1',
+    [input.userId],
+  );
+  if (users.length === 0) {
+    throw new NotFoundException('Platform user not found');
+  }
+  const family = await tx.query(
+    'SELECT id FROM "PlatformRefreshToken" ' +
+      'WHERE "userId" = $1 AND "familyId" = $2 LIMIT 1',
+    [input.userId, input.familyId],
+  );
+  if (family.length === 0) {
+    throw new NotFoundException('Session not found');
+  }
+  const revoked = await tx.query(
+    'UPDATE "PlatformRefreshToken" SET "revokedAt" = $3 ' +
+      'WHERE "userId" = $1 AND "familyId" = $2 AND "revokedAt" IS NULL ' +
+      'RETURNING id',
+    [input.userId, input.familyId, wallTime(new Date())],
+  );
+  return { revokedCount: revoked.length };
 }
