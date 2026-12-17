@@ -10,9 +10,15 @@ import {
   divMoney,
   money,
   moneyToString,
+  mulMoney,
   roundMoney,
   type MoneyValue,
 } from '../common/finance/money';
+import {
+  operateManagedInTx,
+  operatePhysicalInTx,
+  withSerializableRetry,
+} from '../stock/stock-write-drizzle.repository';
 import type { DatabaseService } from '../database/database.service';
 import {
   mapProductRow,
@@ -67,20 +73,34 @@ import { mapSupplierRow } from '../suppliers/suppliers-drizzle.repository';
  * pre-read status/items outside; hardening, messages/order
  * identical). Duplicate short-close lines keep Prisma's stale-
  * snapshot remaining check + unconditional increments.
- * REFUSED/PINNED on Prisma even with flags on:
- * createGrn/createGrnTx — whole Serializable closure assessed
- * packet23: stock legs are StockService.operate('add')/
- * addPhysical private logic bound to Prisma.TransactionClient
- * (resolveTargets/lockRows/applyStockChange/logInventory/
- * logManagedStockLedger/applyPhysicalChange/physical ledger)
- * with NO tx-scoped SQL leaf in stock-drizzle.repository
- * (reads only), plus cache-invalidate + stock-status notify
- * side effects inside the tx with no public post-commit seam.
- * Converting GRN here would fork private stock truth into
- * purchases and drop those side effects — unsafe. Serializable
- * + P2034 retry + clientKey replay stay untouched until a
- * stock-owned SQL add-leg leaf exists. buildSummary Number()
- * display math unchanged on both paths.
+ * packet24 batch B ('purchases.grn', granular key, flag OFF):
+ * createGrn WHOLE Serializable owning closure converted now
+ * that packet23 batch A landed the stock SQL leaf
+ * (operateManagedInTx/operatePhysicalInTx): GRN + items +
+ * purchaseItem increments + costing lots (FIFO birth) + managed
+ * /physical stock legs + supplier money increments + status
+ * recompute + 'grn' event in ONE withTenant Serializable tx,
+ * whole-tx retry on 40001/40P01 (Prisma P2034 twin, max 3),
+ * clientKey replay + 23505 winner lookup. Cache-invalidate +
+ * stock-status notify return as an outcome list; the service
+ * fires them POST-commit (Prisma fired them in-tx before the
+ * outer commit — hardening, same targets/reasons, invalidation
+ * collapsed to once). Router decision stays StockRouterService
+ * truth via callback; IM setting read in-tx (Prisma read it on
+ * the root client mid-tx — hardening). Exact money: unitBase =
+ * totalBill/quantity unrounded, company-damage spread
+ * unrounded, roundMoney ONCE at unitCost and totalCost persist
+ * (totalCost from UNROUNDED line unit, never round-then-mul);
+ * lot/supplier legs carry persisted 2dp values exactly.
+ * Pinned divergences: 1.005-class exact-vs-float (golden:
+ * totalBill 10 qty64 accepted11 rejected1 company -> totalCost
+ * 1.88 exact vs 1.87 float, supplier +0.01); event damageValue
+ * exact JSON number vs float; DB-clock timestamps; guards
+ * inside tx; dto not mutated with __eff; duplicate-line
+ * find-first eff + stale remaining check PRESERVED; quantity-0
+ * line fails loud (divMoney) vs Prisma Infinity persist error;
+ * retry-exhausted raw 40001 vs Prisma P2034. buildSummary
+ * Number() display math unchanged on both paths.
  *
  * SQL-first parameterized pure SQL, tenant_id = $1 on every table,
  * read-only withTenant tx. Decimals ::text -> Prisma.Decimal exact
@@ -106,6 +126,11 @@ const READ_OPTIONS = {
 const WRITE_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'write',
+} as const;
+
+const WRITE_SER_OPTIONS = {
+  ...WRITE_OPTIONS,
+  isolationLevel: 'serializable',
 } as const;
 
 const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
@@ -184,6 +209,40 @@ export interface UpdatePurchaseConfigInput {
   orderDate?: string;
   expectedDate?: string;
   notes?: string;
+}
+
+export interface GrnLineInput {
+  purchaseItemId: string;
+  productId?: string;
+  variantId?: string;
+  receivedQty: number;
+  acceptedQty: number;
+  rejectedQty: number;
+  damageResponsibility?: 'supplier' | 'company';
+  freeOfCharge?: boolean;
+  lineWarehouseId?: string;
+}
+
+export interface CreateGrnInput {
+  warehouseId: string;
+  notes?: string;
+  items: GrnLineInput[];
+}
+
+/** StockRouterService decision shape (service-owned truth). */
+export interface GrnStockDecision {
+  ms: string;
+  pi: string;
+}
+export type GrnResolveDecision = (
+  availabilityMode: string,
+  imEnabled: boolean,
+) => GrnStockDecision;
+
+export interface GrnOutcome {
+  grn: Row;
+  /** Post-commit cache/notify targets, leg order (service fires). */
+  notify: { productId: string; variantId: string | null; reason: string }[];
 }
 
 type Row = Record<string, unknown>;
@@ -898,8 +957,8 @@ export class PurchasesDrizzleRepository {
    * Disposition-gate leaf: identical done/partial logic to Prisma
    * recomputeStatus, one aggregate query, explicit tenant_id on
    * both tables. Converted callers: shortClose/cancel
-   * (packet23). GRN stays Prisma-pinned (see header); this leaf
-   * must only run inside a converted caller's withTenant tx.
+   * (packet23), GRN (packet24); this leaf must only run inside
+   * a converted caller's withTenant tx.
    */
   async recomputeStatusInTx(
     tx: Tx,
@@ -1421,4 +1480,487 @@ export class PurchasesDrizzleRepository {
       WRITE_OPTIONS,
     );
   }
+  // ---- packet24 batch B GRN ('purchases.grn', granular, flag OFF) ----
+
+  /** clientKey replay lookup (read tx); null = no winner yet. */
+  private async grnByClientKey(
+    tenantId: string,
+    key: string,
+  ): Promise<Row | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${GRN_COLS('g')} FROM "GoodsReceiptNote" g ` +
+            `WHERE g.tenant_id = $1 AND g."clientKey" = $2 LIMIT 1`,
+          [tenantId, key],
+        );
+        if (rows.length === 0) return null;
+        const itemRows = await tx.query(
+          `SELECT ${GRN_ITEM_COLS('gi')} FROM "GoodsReceiptNoteItem" gi ` +
+            `WHERE gi.tenant_id = $1 AND gi."grnId" = $2 ORDER BY gi.id ASC`,
+          [tenantId, rows[0].id],
+        );
+        return { ...mapGrn(rows[0]), items: itemRows.map(mapGrnItem) };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * packet24 createGrn whole Serializable closure: purchase guard
+   * (404/cancelled, inside tx) -> clientKey replay -> warehouse
+   * validation -> line validation (exact Prisma order/messages,
+   * duplicate-line stale-snapshot semantics preserved) -> GRN
+   * counter mint -> GRN + items (exact money, rounding once) ->
+   * purchaseItem receivedQty increments -> IM setting + product
+   * modes -> per accepted line: LOT mint + costing lot + managed
+   * and/or physical stock leg via the packet23 stock SQL leaf
+   * (lock order identical: counter row, then products-then-
+   * variants id order inside operateManagedInTx; FIFO lots are
+   * born here, never claimed) -> supplier totalPurchases/balance
+   * increments -> disposition status recompute -> 'grn' event.
+   * ONE withTenant Serializable tx; whole-tx retry on
+   * 40001/40P01 max 3 (Prisma P2034 parity). 23505 with a
+   * clientKey returns the race winner (Prisma P2002 parity);
+   * other 23505/23503 map to P2002/P2003 shapes. Notify targets
+   * return for post-commit firing by the service.
+   */
+  async createGrn(
+    tenantId: string,
+    purchaseId: string,
+    input: CreateGrnInput,
+    userId: string | undefined,
+    idempotencyKey: string | undefined,
+    resolveDecision: GrnResolveDecision,
+  ): Promise<GrnOutcome> {
+    const key = idempotencyKey?.trim() || undefined;
+    try {
+      return await withSerializableRetry(() =>
+        this.database.withTenant(
+          tenantId,
+          async (tx) => {
+            const purchaseRows = await tx.query(
+              `SELECT pu.id, pu."supplierId", pu.status::text AS status ` +
+                `FROM "Purchase" pu ` +
+                `WHERE pu.tenant_id = $1 AND pu.id = $2 LIMIT 1`,
+              [tenantId, purchaseId],
+            );
+            if (purchaseRows.length === 0)
+              throw new NotFoundException(
+                `Purchase with ID ${purchaseId} not found`,
+              );
+            const purchase = purchaseRows[0];
+            if (purchase.status === 'cancelled')
+              throw new ConflictException(
+                'Cannot create GRN for a cancelled purchase',
+              );
+            // Idempotent replay: same key returns the original GRN,
+            // never re-posts (checked after cancelled, Prisma order).
+            if (key) {
+              const existing = await tx.query(
+                `SELECT ${GRN_COLS('g')} FROM "GoodsReceiptNote" g ` +
+                  `WHERE g.tenant_id = $1 AND g."clientKey" = $2 LIMIT 1`,
+                [tenantId, key],
+              );
+              if (existing.length > 0) {
+                const itemRows = await tx.query(
+                  `SELECT ${GRN_ITEM_COLS('gi')} FROM "GoodsReceiptNoteItem" gi ` +
+                    `WHERE gi.tenant_id = $1 AND gi."grnId" = $2 ORDER BY gi.id ASC`,
+                  [tenantId, existing[0].id],
+                );
+                return {
+                  grn: { ...mapGrn(existing[0]), items: itemRows.map(mapGrnItem) },
+                  notify: [],
+                };
+              }
+            }
+
+            const warehouseIds = Array.from(
+              new Set(
+                [
+                  input.warehouseId,
+                  ...input.items.map((i) => i.lineWarehouseId).filter(Boolean),
+                ] as string[],
+              ),
+            );
+            for (const wid of warehouseIds) {
+              const wh = await tx.query(
+                `SELECT w.id FROM "Warehouse" w ` +
+                  `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
+                [tenantId, wid],
+              );
+              if (wh.length === 0)
+                throw new BadRequestException(`Warehouse ${wid} not found`);
+            }
+
+            const itemIds = input.items.map((i) => i.purchaseItemId);
+            const purchaseItems = itemIds.length
+              ? await tx.query(
+                  `SELECT ${ITEM_COLS('i')} FROM "PurchaseItem" i ` +
+                    `WHERE i.tenant_id = $1 AND i.id = ANY($2) ` +
+                    `AND i."purchaseId" = $3`,
+                  [tenantId, itemIds, purchaseId],
+                )
+              : [];
+            const piMap = new Map(purchaseItems.map((pi) => [pi.id as string, pi]));
+
+            const priorLines = itemIds.length
+              ? await tx.query(
+                  `SELECT "purchaseItemId", "receivedQty", "acceptedQty", ` +
+                    `"rejectedQty" FROM "GoodsReceiptNoteItem" ` +
+                    `WHERE tenant_id = $1 AND "purchaseItemId" = ANY($2)`,
+                  [tenantId, itemIds],
+                )
+              : [];
+            const prior = new Map<
+              string,
+              { received: number; accepted: number; rejected: number }
+            >();
+            for (const l of priorLines) {
+              if (!l.purchaseItemId) continue;
+              const e = prior.get(l.purchaseItemId as string) || {
+                received: 0, accepted: 0, rejected: 0,
+              };
+              e.received += Number(l.receivedQty);
+              e.accepted += Number(l.acceptedQty);
+              e.rejected += Number(l.rejectedQty);
+              prior.set(l.purchaseItemId as string, e);
+            }
+
+            interface Eff {
+              productId: string;
+              variantId: string | null;
+              lineWarehouseId: string;
+              responsibility: string;
+              freeOfCharge: boolean;
+            }
+            const effs: Eff[] = [];
+            for (const d of input.items) {
+              if (d.receivedQty < 0)
+                throw new BadRequestException(
+                  `receivedQty must be >= 0 for item ${d.purchaseItemId}`,
+                );
+              if (d.acceptedQty < 0)
+                throw new BadRequestException(
+                  `acceptedQty must be >= 0 for item ${d.purchaseItemId}`,
+                );
+              if (d.rejectedQty < 0)
+                throw new BadRequestException(
+                  `rejectedQty must be >= 0 for item ${d.purchaseItemId}`,
+                );
+              if (d.acceptedQty + d.rejectedQty > d.receivedQty)
+                throw new BadRequestException(
+                  `acceptedQty (${d.acceptedQty}) + rejectedQty (${d.rejectedQty}) exceeds receivedQty (${d.receivedQty}) for item ${d.purchaseItemId}`,
+                );
+              const pi = piMap.get(d.purchaseItemId);
+              if (!pi)
+                throw new NotFoundException(
+                  `Purchase item ${d.purchaseItemId} not found in purchase`,
+                );
+              if (d.productId && pi.productId && d.productId !== pi.productId)
+                throw new BadRequestException(
+                  `productId ${d.productId} does not match purchase item ${d.purchaseItemId}`,
+                );
+              const effVariantId =
+                (pi.variantId as string | null) || d.variantId || null;
+              if (d.variantId && pi.variantId && d.variantId !== pi.variantId)
+                throw new BadRequestException(
+                  `variantId ${d.variantId} does not match purchase item ${d.purchaseItemId}`,
+                );
+              if (!pi.productId && !d.productId)
+                throw new BadRequestException(
+                  `productId is required for item ${d.purchaseItemId}`,
+                );
+              const prev = prior.get(d.purchaseItemId) || {
+                received: 0, accepted: 0, rejected: 0,
+              };
+              const remaining =
+                Number(pi.quantity) - prev.received -
+                Number(pi.shortClosedQty || 0);
+              if (d.receivedQty > remaining)
+                throw new ConflictException(
+                  `Received qty (${prev.received + d.receivedQty}) exceeds remaining qty (${remaining + prev.received} ordered, ${prev.received} already received, ${Number(pi.shortClosedQty || 0)} short-closed) for item ${d.purchaseItemId}`,
+                );
+              const effProductId = (pi.productId as string) || d.productId!;
+              if (d.variantId && d.variantId !== pi.variantId) {
+                const variant = await tx.query(
+                  `SELECT v.id, v."productId" FROM "ProductVariant" v ` +
+                    `WHERE v.tenant_id = $1 AND v.id = $2 LIMIT 1`,
+                  [tenantId, d.variantId],
+                );
+                if (variant.length === 0 || variant[0].productId !== effProductId)
+                  throw new BadRequestException(
+                    `Variant ${d.variantId} does not belong to product ${effProductId}`,
+                  );
+              }
+              effs.push({
+                productId: effProductId,
+                variantId: effVariantId,
+                lineWarehouseId: d.lineWarehouseId || input.warehouseId,
+                responsibility: d.damageResponsibility || 'supplier',
+                freeOfCharge: d.freeOfCharge === true,
+              });
+            }
+
+            // Exact line money, unrounded until persist (rounding once).
+            const lineMoney = input.items.map((d, idx) => {
+              const pi = piMap.get(d.purchaseItemId)!;
+              const eff = effs[idx];
+              const unitBase = divMoney(
+                pi.totalBill as string,
+                String(pi.quantity),
+              );
+              let lineUnit = unitBase;
+              if (eff.freeOfCharge) {
+                lineUnit = money('0');
+              } else if (
+                d.rejectedQty > 0 &&
+                eff.responsibility === 'company' &&
+                d.acceptedQty > 0
+              ) {
+                lineUnit = divMoney(
+                  mulMoney(unitBase, String(d.acceptedQty + d.rejectedQty)),
+                  String(d.acceptedQty),
+                );
+              }
+              return {
+                unitBase,
+                unitCost: moneyToString(roundMoney(lineUnit)),
+                totalCost: moneyToString(
+                  roundMoney(mulMoney(lineUnit, String(d.acceptedQty))),
+                ),
+              };
+            });
+
+            const grnNumber = await this.mintNumberInTx(tx, tenantId, 'GRN');
+            const grnId = randomUUID();
+            const grnRows = await tx.query(
+              `INSERT INTO "GoodsReceiptNote" AS g ` +
+                `(tenant_id, id, "grnNumber", "purchaseId", "warehouseId", ` +
+                `"receivedBy", "receivedAt", status, notes, "createdAt", ` +
+                `"clientKey") VALUES ($1, $2, $3, $4, $5, $6, ${NOW_UTC}, ` +
+                `'received', $7, ${NOW_UTC}, $8) RETURNING ${GRN_COLS('g')}`,
+              [
+                tenantId, grnId, grnNumber, purchaseId, input.warehouseId,
+                userId ?? null, input.notes ?? null, key ?? null,
+              ],
+            );
+            const createdItems: Row[] = [];
+            for (let idx = 0; idx < input.items.length; idx++) {
+              const d = input.items[idx];
+              const pi = piMap.get(d.purchaseItemId)!;
+              const eff = effs[idx];
+              const rows = await tx.query(
+                `INSERT INTO "GoodsReceiptNoteItem" AS gi ` +
+                  `(tenant_id, id, "grnId", "purchaseItemId", "productId", ` +
+                  `"variantId", "expectedQty", "receivedQty", "acceptedQty", ` +
+                  `"rejectedQty", "unitCost", "totalCost", ` +
+                  `"damageResponsibility", "freeOfCharge", "lineWarehouseId") ` +
+                  `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` +
+                  `$11::numeric, $12::numeric, $13, $14, $15) ` +
+                  `RETURNING ${GRN_ITEM_COLS('gi')}`,
+                [
+                  tenantId, randomUUID(), grnId, d.purchaseItemId,
+                  eff.productId, eff.variantId, pi.quantity, d.receivedQty,
+                  d.acceptedQty, d.rejectedQty, lineMoney[idx].unitCost,
+                  lineMoney[idx].totalCost, eff.responsibility,
+                  eff.freeOfCharge, eff.lineWarehouseId,
+                ],
+              );
+              createdItems.push(rows[0]);
+            }
+
+            for (const d of input.items) {
+              await tx.query(
+                `UPDATE "PurchaseItem" AS i ` +
+                  `SET "receivedQty" = i."receivedQty" + $3 ` +
+                  `WHERE i.tenant_id = $1 AND i.id = $2 RETURNING i.id AS "id"`,
+                [tenantId, d.purchaseItemId, d.receivedQty],
+              );
+            }
+
+            const settingRows = await tx.query(
+              `SELECT value FROM "SystemSetting" ` +
+                `WHERE tenant_id = $1 AND key = 'inventory_enabled' LIMIT 1`,
+              [tenantId],
+            );
+            const imEnabled = settingRows[0]?.value === 'true';
+            const productIds = Array.from(
+              new Set(effs.map((e) => e.productId)),
+            );
+            const products = productIds.length
+              ? await tx.query(
+                  `SELECT p.id, p."availabilityMode"::text AS "availabilityMode" ` +
+                    `FROM "Product" p WHERE p.tenant_id = $1 AND p.id = ANY($2)`,
+                  [tenantId, productIds],
+                )
+              : [];
+            const modeMap = new Map(
+              products.map((p) => [p.id as string, p.availabilityMode as string]),
+            );
+
+            let supplierIncrement = money('0');
+            const notify: GrnOutcome['notify'] = [];
+            for (const created of createdItems) {
+              // Prisma find-first semantics for duplicate lines: the
+              // first dto line for this purchaseItemId owns eff.
+              const firstIdx = input.items.findIndex(
+                (i) => i.purchaseItemId === created.purchaseItemId,
+              );
+              const eff = effs[firstIdx];
+              supplierIncrement = addMoney(
+                supplierIncrement,
+                created.totalCost as string,
+              );
+              if (Number(created.acceptedQty) <= 0) continue;
+
+              const lotNumber = await this.mintNumberInTx(tx, tenantId, 'LOT');
+              await tx.query(
+                `INSERT INTO "CostingLot" AS cl ` +
+                  `(tenant_id, id, "purchaseId", "grnId", "productId", ` +
+                  `"variantId", "warehouseId", "lotNumber", "unitCost", ` +
+                  `"totalCost", quantity, "remainingQty", "receivedAt", ` +
+                  `"createdAt", "transferId", "sourceConsumptionId") ` +
+                  `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, ` +
+                  `$10::numeric, $11, $11, ${NOW_UTC}, ${NOW_UTC}, NULL, NULL) ` +
+                  `RETURNING cl.id AS "id"`,
+                [
+                  tenantId, randomUUID(), purchaseId, grnId, eff.productId,
+                  eff.variantId, eff.lineWarehouseId, lotNumber,
+                  created.unitCost, created.totalCost, created.acceptedQty,
+                ],
+              );
+
+              const decision = resolveDecision(
+                modeMap.get(eff.productId) || 'MANAGED_STOCK',
+                imEnabled,
+              );
+              if (decision.ms !== 'skip') {
+                const targets = await operateManagedInTx(
+                  tx, tenantId, 'add',
+                  {
+                    productId: eff.productId,
+                    variantId: eff.variantId ?? undefined,
+                    quantity: Number(created.acceptedQty),
+                    reference: grnNumber,
+                    referenceType: 'PURCHASE',
+                    referenceId: purchaseId,
+                    ledgerType: 'PURCHASE_RECEIVE',
+                    performedBy: userId,
+                  },
+                );
+                for (const t of targets)
+                  notify.push({
+                    productId: t.productId,
+                    variantId: t.variantId,
+                    reason: 'managed:add',
+                  });
+              }
+              if (decision.pi !== 'skip') {
+                const targets = await operatePhysicalInTx(
+                  tx, tenantId, 'add',
+                  {
+                    productId: eff.productId,
+                    variantId: eff.variantId ?? undefined,
+                    quantity: Number(created.acceptedQty),
+                    warehouseId: eff.lineWarehouseId,
+                    reference: grnNumber,
+                    // Persisted 2dp unit cost; String() round-trips
+                    // exact inside the leaf's exactUnitCost.
+                    unitCost: Number(created.unitCost),
+                    performedBy: userId,
+                  },
+                );
+                for (const t of targets)
+                  notify.push({
+                    productId: t.productId,
+                    variantId: t.variantId,
+                    reason: 'managed:add',
+                  });
+              }
+            }
+
+            const supplierRows = await tx.query(
+              `UPDATE "Supplier" AS s SET ` +
+                `"totalPurchases" = s."totalPurchases" + $3::numeric, ` +
+                `balance = s.balance + $3::numeric, "updatedAt" = ${NOW_UTC} ` +
+                `WHERE s.tenant_id = $1 AND s.id = $2 RETURNING s.id AS "id"`,
+              [
+                tenantId, purchase.supplierId,
+                moneyToString(roundMoney(supplierIncrement)),
+              ],
+            );
+            if (supplierRows.length === 0) {
+              const e = new Error(
+                'Record to update not found (Supplier)',
+              ) as Error & { code: string };
+              e.code = 'P2025';
+              throw e;
+            }
+
+            const newStatus = await this.recomputeStatusInTx(
+              tx, tenantId, purchaseId, purchase.status as string,
+            );
+            await this.setPurchaseStatusInTx(tx, tenantId, purchaseId, newStatus);
+
+            await this.insertEventInTx(
+              tx, tenantId, purchaseId, 'grn',
+              `GRN ${grnNumber} received (${input.items.length} line(s), accepted value ৳${roundMoney(supplierIncrement).toFixed(2)})`,
+              {
+                grnNumber,
+                lines: input.items.map((d, idx) => ({
+                  purchaseItemId: d.purchaseItemId,
+                  receivedQty: d.receivedQty,
+                  acceptedQty: d.acceptedQty,
+                  rejectedQty: d.rejectedQty,
+                  damageResponsibility: effs[idx].responsibility,
+                  damageValue:
+                    effs[idx].responsibility === 'company'
+                      ? Number(
+                          moneyToString(
+                            mulMoney(lineMoney[idx].unitBase, String(d.rejectedQty)),
+                          ),
+                        )
+                      : 0,
+                  freeOfCharge: effs[idx].freeOfCharge,
+                  warehouseId: effs[idx].lineWarehouseId,
+                })),
+                status: newStatus,
+              },
+              userId,
+            );
+
+            return {
+              grn: {
+                ...mapGrn(grnRows[0]),
+                items: createdItems.map(mapGrnItem),
+              },
+              notify,
+            };
+          },
+          WRITE_SER_OPTIONS,
+        ),
+      );
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (key && code === '23505') {
+        // Lost the clientKey race: the winner's GRN is the truth.
+        const winner = await this.grnByClientKey(tenantId, key);
+        if (winner) return { grn: winner, notify: [] };
+      }
+      if (code === '23505' || code === '23503') {
+        const e = new Error(
+          code === '23505'
+            ? 'Unique constraint failed (GoodsReceiptNote tenant/clientKey or grnNumber)'
+            : 'Foreign key constraint failed (GoodsReceiptNote)',
+        ) as Error & { code: string; cause?: unknown };
+        e.code = code === '23505' ? 'P2002' : 'P2003';
+        e.cause = err;
+        throw e;
+      }
+      throw err;
+    }
+  }
+
 }

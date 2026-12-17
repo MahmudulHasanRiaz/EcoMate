@@ -305,6 +305,62 @@ export function selectOrdersWrites(
 }
 
 /**
+ * Packet24-A REFUSAL — 'orders.create' owning closure NOT
+ * converted (assessed, unsafe to split, no flag proposed for
+ * registry until prerequisites land). create() is 2,231 lines
+ * (orders.service.ts:2108-4338); its exactly-once tx is
+ * 1,608 lines (:2679-4286) with 33 direct tx.* sites over 17
+ * models (order+items nested create, payment, coupon+
+ * couponUsage, discountApplication, checkoutLead x2,
+ * orderItemComboComponent, orderStockCycle, customerProfile,
+ * marketingSession, shipping/warehouse/settings reads) PLUS
+ * in-tx legs owned by OTHER modules that have no SQL InTx
+ * leaf, so the whole tx cannot run in one withTenant tx
+ * without either splitting exactly-once across pools or
+ * duplicating foreign-module logic inside orders:
+ *  1. DiscountsService.evaluateForCart(dto, tx) (:3261) —
+ *     gated-rule FOR UPDATE + cap/first-order groupBy counts
+ *     on the caller tx; findActiveRules reads via this.prisma
+ *     OUTSIDE the tx even today. Pinned in
+ *     discounts-drizzle.repository.ts header.
+ *  2. CustomerAddressService.syncFromOrder(tx) (:4192) —
+ *     address-book writes on caller tx. Pinned in
+ *     customers-drizzle.repository.ts header.
+ *  3. TrackingCaptureService.capture(payload, tx) via
+ *     firePurchaseInstant/fireOrderPlacedEvent (:4248/:4266)
+ *     — TrackingSnapshot+TrackingOutbox(+dispatch dedup
+ *     marker) writes on caller tx, exactly-once eventId
+ *     ledger; eligibilityGate.checkOrderEvent +
+ *     trackingSettings.buildConfigSnapshot +
+ *     trackingContext.getByCtxId read via Prisma outside the
+ *     tx (uncommitted order reads not-found => always
+ *     eligible: quirk any conversion must preserve/pin).
+ * Stock legs ARE unblocked by packet23 leaf
+ * (operateManagedInTx, reserveAllocatedInTx in
+ * stock-write-drizzle.repository.ts) except
+ * hasExistingPhysicalReservation + stockRouter
+ * isInventoryManagementEnabled(tx) reads (trivial SQL, but
+ * stock-module files). Catch-and-continue shortfall legs
+ * (allowStockShortfall, :4025/:4123) need SAVEPOINT-per-leg
+ * on the Drizzle path (packet23 staff-event precedent).
+ * Pre-tx autocommit writes (findOrCreateCustomer,
+ * customerProfile.create, linkPhones) and post-tx legs
+ * (journal/referral/COD-alert/marketing/analytics) sit
+ * outside the tx today and would stay shared. Coupon lock
+ * SQL (:3292) has NO tenant predicate (unique is
+ * (tenantId,code)) — Drizzle path must add tenant_id=$1,
+ * a pinned hardening divergence. Prerequisites, in order:
+ * discounts evaluateForCart InTx leaf, customers
+ * syncFromOrder InTx leaf, tracking capture InTx leaf
+ * (each own-module packet + golden), then orders.create
+ * whole-tx conversion under proposed key 'orders.create'
+ * with embedded-PG golden: zero-diff vs Prisma shape,
+ * tenant isolation, parallel creates (counter uniqueness,
+ * stock race, coupon/discount cap race), rollback
+ * (no burned displayId, no partial stock/coupon/tracking).
+ */
+
+/**
  * Packet23-B harder-write selection (granular keys, flag OFF;
  * registry/env companions land in coordinator integration,
  * cast until then): 'orders.update' (non-item/customer/

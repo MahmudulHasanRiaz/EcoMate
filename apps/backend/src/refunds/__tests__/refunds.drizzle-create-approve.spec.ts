@@ -25,6 +25,13 @@ const REGISTRY = {
     description: 't',
     expiry: 't',
   },
+  // packet24-E: registered so the targetStatusId branch can
+  // resolve (env here never enables it; its own spec covers on).
+  'refunds.create-target-status': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 const makeFlags = (on: boolean) =>
   new ClosureFlagsService({
@@ -194,7 +201,7 @@ describe('refunds.create-approve dual-path (packet22-B)', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('flag on: targetStatusId refused leg stays Prisma', async () => {
+  it('create-approve on, create-target-status off: targetStatusId stays Prisma', async () => {
     const { svc, prisma, calls } = makeHarness(true);
     await expect(
       inTenant(() =>

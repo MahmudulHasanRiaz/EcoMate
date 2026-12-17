@@ -52,6 +52,9 @@ import {
  * Errors surface; flag-off is the rollback. Selection lives in
  * each service via courierSettlementDrizzleRead() below.
  *
+ * Packet24-D import commit lives in courier-settlement-
+ * import-drizzle.repository.ts ('courier-settlement.
+ * import-commit', flag OFF); analyze/preview stay pinned.
  * Packet19-D adds 'courier-settlement.writes' (flag OFF, proposed
  * closure — coordinator registers + env): safe non-money writes
  * only, see the writes section in the class. Packet23-C money

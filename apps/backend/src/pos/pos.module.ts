@@ -11,6 +11,7 @@ import { CommissionsModule } from '../commissions/commissions.module';
 import { CustomersModule } from '../customers/customers.module';
 import { SalesChannelModule } from '../sales-channel/sales-channel.module';
 import { AccountingModule } from '../accounting/accounting.module';
+import { StoresModule } from '../stores/stores.module';
 
 @Module({
   imports: [
@@ -20,6 +21,8 @@ import { AccountingModule } from '../accounting/accounting.module';
     CustomersModule,
     SalesChannelModule,
     AccountingModule,
+    // Packet24-C: StockStatusSyncService for pos.sale-create notify.
+    StoresModule,
     DatabaseModule,
     ClosureFlagsModule,
   ],

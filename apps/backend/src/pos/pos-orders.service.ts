@@ -40,6 +40,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { PosDrizzleRepository, selectPosReads } from './pos-drizzle.repository';
+import {
+  PosSaleDrizzleRepository,
+  selectPosSaleCreate,
+} from './pos-sale-drizzle.repository';
+import { CacheService } from '../cache/cache.service';
+import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
 
 @Injectable()
 export class PosOrdersService {
@@ -75,12 +81,20 @@ export class PosOrdersService {
     // Drizzle read path (packet11-E, 'pos.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet24-C 'pos.sale-create': post-commit cache/notify twins of
+    // the StockService legs (global CacheModule / StoresModule).
+    @Optional() private readonly cache?: CacheService,
+    @Optional() private readonly stockStatus?: StockStatusSyncService,
   ) {
     this.drizzleReads = database
       ? new PosDrizzleRepository(database)
       : undefined;
+    this.drizzleSale = database
+      ? new PosSaleDrizzleRepository(database)
+      : undefined;
   }
   private readonly drizzleReads?: PosDrizzleRepository;
+  private readonly drizzleSale?: PosSaleDrizzleRepository;
   private drizzleRead() {
     return selectPosReads(this.flags, this.drizzleReads);
   }
@@ -854,6 +868,60 @@ export class PosOrdersService {
     cashierId: string,
     idempotencyKey?: string,
   ) {
+    // Packet24-C owning closure (flag OFF = Prisma below, untouched):
+    // whole sale in one withTenant tx; see pos-sale-drizzle.repository.
+    const sale = selectPosSaleCreate(this.flags, this.drizzleSale);
+    if (sale) {
+      // Tracking config is read off-tx on the Prisma path too
+      // (separate connections mid-tx); precompute, failure skips
+      // the capture leg exactly as the Prisma try/catch does.
+      let trackingConfig: Record<string, unknown> | null = null;
+      try {
+        trackingConfig =
+          await this.trackingSettings.buildConfigSnapshot('offline');
+      } catch (err) {
+        this.logger.error('Failed to build tracking config snapshot:', err);
+      }
+      const { year, month, day } = dhakaDateParts();
+      const dateStr = `${String(year).slice(2)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+      const outcome = await sale.repository.createSale(sale.tenantId, {
+        dto,
+        sessionId,
+        cashierId,
+        idempotencyKey,
+        dateStr,
+        trackingConfig,
+        resolveStock: (mode, op, im) =>
+          this.stockRouter.resolve(mode, op, im),
+      });
+      const order = outcome.order as any;
+      if (!outcome.replayed) {
+        if (outcome.notify.length > 0) {
+          await this.cache?.invalidateByPrefix('product:');
+          for (const n of outcome.notify) {
+            try {
+              void this.stockStatus
+                ?.notifyStockChanged(n.productId, n.variantId, n.reason)
+                .catch(() => undefined);
+            } catch {
+              // never propagate into the hot mutation path
+            }
+          }
+        }
+        for (const payment of (order.payments ?? []) as { id: string }[]) {
+          await this.paymentJournal?.tryPostOrderPayment(payment.id);
+        }
+        try {
+          await this.commissionsService.processOrderCommissions(order.id);
+        } catch (err) {
+          this.logger.error(
+            `Commission hook failed for POS order ${order.id}:`,
+            err,
+          );
+        }
+      }
+      return order;
+    }
     const session = await this.prisma.posSession.findFirst({
       where: { id: sessionId },
       include: { showroom: true },

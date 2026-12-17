@@ -1237,6 +1237,35 @@ export const CLOSURE_REGISTRY = {
       'purchases.cancel harder stock/orders closure (packet23, exact-money where money) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the purchases.cancel Prisma path at L3.',
   },
+  'purchases.grn': {
+    owner: 'drizzle-migration',
+    packetId: 'packet24',
+    description:
+      'purchases.grn exactly-once owning closure (packet24, whole-tx, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the purchases.grn Prisma path at L3.',
+  },
+  'pos.sale-create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet24',
+    description:
+      'pos.sale-create exactly-once owning closure (packet24, whole-tx, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the pos.sale-create Prisma path at L3.',
+  },
+  'courier-settlement.import-commit': {
+    owner: 'drizzle-migration',
+    packetId: 'packet24',
+    description:
+      'courier-settlement.import-commit exactly-once owning closure (packet24, whole-tx, exact-money) served by Drizzle instead of Prisma.',
+    requires: ['customer-credit.grant-spend', 'courier-settlement.writes'],
+    expiry: 'Remove with the courier-settlement.import-commit Prisma path at L3.',
+  },
+  'refunds.create-target-status': {
+    owner: 'drizzle-migration',
+    packetId: 'packet24',
+    description:
+      'refunds.create-target-status exactly-once owning closure (packet24, whole-tx, exact-money) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the refunds.create-target-status Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

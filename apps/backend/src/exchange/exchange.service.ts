@@ -132,6 +132,22 @@ export class ExchangeService {
    * stock-reserve/verify + refund/payment-transfer + return-leg
    * transaction and deriveExchangeDisplayId is an exactly-once
    * counter upsert, so no 'exchange.writes' closure exists.
+   * Packet24-E census REFUSED (createFromOrder, ~510 lines):
+   * pre-tx Prisma reads (original+items, products/variants,
+   * recorded-paid aggregate, returns.orderItemsSnapshot) +
+   * deriveExchangeDisplayId counter tx, then ONE Prisma tx:
+   * order FOR UPDATE, fresh paid aggregate, status lookups,
+   * order+items create, ordersService.applyStockForLine(
+   * 'reserve', tx) per line + verifyStockForOrder(tx) — orders-
+   * create batch territory, no tx-scoped SQL leaf exported —
+   * linkUnmatchedDispatches(tx), settle(tx) (sibling credit/
+   * refund aggregates, refund create, exchangedCreditAmount
+   * update), transfer payment create, returns.create(tx)
+   * return leg, original status+timeline update. Converting
+   * needs SQL leaves for applyStock/verify + returns.create +
+   * settle in the same tx; converting any leg alone splits
+   * exactly-once credit/stock across pools. Unblocks after
+   * orders-create owning closure lands those leaves.
    * Enabled but unwired throws rather than silently serving
    * Prisma.
    */

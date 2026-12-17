@@ -11,13 +11,14 @@ import { PurchasesService } from '../purchases.service';
 /**
  * Money dual-path tests (packet22 batch E, 'purchases.create').
  * create + items-bearing update totals only; config update stays
- * 'purchases.writes'; GRN/shortClose/cancel PINNED Prisma (stock
- * tx closure split refused). Real flags + injected registry;
+ * 'purchases.writes'; GRN/shortClose/cancel have their own
+ * granular keys (packet23/24). Real flags + injected registry;
  * fakes else. Golden embedded PG: packet22e spec (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = Object.fromEntries(
-  ['purchases.reads', 'purchases.writes', 'purchases.create'].map((k) => [
+  ['purchases.reads', 'purchases.writes', 'purchases.create',
+   'purchases.short-close', 'purchases.cancel', 'purchases.grn'].map((k) => [
     k,
     { owner: 'd', description: 't', expiry: 't' },
   ]),

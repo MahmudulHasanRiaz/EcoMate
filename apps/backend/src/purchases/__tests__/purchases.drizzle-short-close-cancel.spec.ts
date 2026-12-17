@@ -5,14 +5,14 @@ import { PurchasesService } from '../purchases.service';
 /**
  * Packet23 batch E dual-path tests: granular
  * 'purchases.short-close' + 'purchases.cancel' whole closures
- * (no stock/money legs). GRN stays Prisma-pinned. Real flags +
+ * (no stock/money legs). GRN has its own key (packet24). Flags +
  * injected registry; fakes else. Golden: packet23e spec.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = Object.fromEntries(
   [
     'purchases.reads', 'purchases.writes', 'purchases.create',
-    'purchases.short-close', 'purchases.cancel',
+    'purchases.short-close', 'purchases.cancel', 'purchases.grn',
   ].map((k) => [k, { owner: 'd', description: 't', expiry: 't' }]),
 );
 function makeFlags(closures?: string) {
@@ -195,7 +195,7 @@ describe('packet23E purchases.short-close/cancel dual-path', () => {
       .rejects.toThrow('A reason is required to cancel a purchase');
   });
 
-  it('PIN: GRN stays Prisma even with both new keys ON', async () => {
+  it('PIN: GRN stays Prisma with short-close/cancel ON (own key OFF)', async () => {
     const prisma = {
       ...makePrisma('cancelled'),
       goodsReceiptNote: { findFirst: jest.fn() },

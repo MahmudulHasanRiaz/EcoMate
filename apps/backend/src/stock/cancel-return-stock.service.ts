@@ -33,6 +33,21 @@ function stockKeyOf(productId: string, variantId?: string | null): string {
  * Cycle termination:
  *   - After processing all items: set OrderStockCycle.status = TERMINATED
  */
+/**
+ * Packet24-E census REFUSED (no SQL leaf yet): every entry
+ * (releaseForCancellation/restoreForOrder/restoreForReturnItems/
+ * restoreForReturnOrder/damageWriteOff/holdReservationForReturn-
+ * Pending) is a caller-Prisma-tx or autocommit leg — 2,606 lines,
+ * ~118 Prisma/stock/cache call sites transitive (cycle, settled-
+ * returns replay, combo/standalone managed+physical+costing
+ * restore, stockRouter read outside tx, stockService.operate*
+ * legs opening their OWN txs, in-tx cache invalidate). Callers
+ * owning the tx: orders cancel/trash/status, dispatch sync,
+ * refunds cancelToo/target-Cancelled, returns/rtn/scanner,
+ * stock-reconciliation heal. A whole restoreForOrder SQL leaf
+ * is its own packet; converting a leg here splits exactly-once
+ * release/restore from the owning closure.
+ */
 @Injectable()
 export class CancelReturnStockService {
   private readonly logger = new Logger(CancelReturnStockService.name);

@@ -3077,6 +3077,46 @@
       "default": "",
       "label": "Tenant-cohort allowlist for purchases.cancel (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_PURCHASES_CANCEL_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag purchases.grn (packet24, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_GRN"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for purchases.grn (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PURCHASES_GRN_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag pos.sale-create (packet24, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_POS_SALE_CREATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for pos.sale-create (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_POS_SALE_CREATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier-settlement.import-commit (packet24, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_IMPORT_COMMIT"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for courier-settlement.import-commit (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SETTLEMENT_IMPORT_COMMIT_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag refunds.create-target-status (packet24, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_CREATE_TARGET_STATUS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for refunds.create-target-status (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REFUNDS_CREATE_TARGET_STATUS_TENANTS"
     }
   ]
 }

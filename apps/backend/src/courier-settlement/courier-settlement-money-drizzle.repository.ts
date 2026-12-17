@@ -89,11 +89,9 @@ import { FINALIZED_INVOICE_STATES } from './cost-projection';
  * createdAt/updatedAt/finalizedAt/attemptedAt.
  *
  * PINNED Prisma (exactly-once / split-closure unsafe):
- * import analyze/commitOrSchedule/commit/ingest whole closure
- * (prepare() match-index reads + persistRows + settlement
- * payment booking + customer-credit grant inside one Prisma
- * $transaction; converting the write leg alone would split it
- * and still depend on Prisma prepare reads), source-class
+ * import analyze/preview/ingest-analyze-leg (packet24-D
+ * converted commitOrSchedule/commit whole closure in
+ * courier-settlement-import-drizzle.repository.ts), source-class
  * adjustment create (rematchRow matching closure), settings
  * standalone reads, expected-cod, cost project() read. Preserved
  * bugs: reverse deltaN formula, cross-invoice rowId adjustment

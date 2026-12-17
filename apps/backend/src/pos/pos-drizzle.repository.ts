@@ -27,15 +27,11 @@ import {
  * coarse 'pos.writes'): 'pos.session-open' + 'pos.session-close'
  * (cash-drawer balances, exact bignumber rounding-once HALF_UP
  * 2dp, one withTenant money tx each; see money section below).
- * PINNED Prisma (exactly-once/stock/identity unsafe to split):
- * create() sale tx (orderCounter upsert, order/orderItem/
- * orderStockCycle/reservation/combo snapshot/customerProfile
- * updateMany/payment creates + StockService reserve/deduct/
- * addPhysical legs on a Prisma tx — money+stock exactly-once;
- * idempotency check-then-create runs outside the tx), 
+ * Packet24-C: create() sale converted as owning closure
+ * 'pos.sale-create' (pos-sale-drizzle.repository.ts, whole sale
+ * one withTenant tx incl. stock SQL legs). Still PINNED Prisma:
  * initiateTransfer stockTransfer+items create (stock),
- * quickCreateCustomer userProfile create (identity). They stay
- * Prisma until the stock/orders closures convert their legs.
+ * quickCreateCustomer userProfile create (identity).
  *
  * EXCLUSIONS — stay on Prisma: every POS write and every read
  * inside a write closure (create/order/stock-deduction tx sites,

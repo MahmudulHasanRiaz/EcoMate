@@ -26,7 +26,9 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   RefundsDrizzleRepository,
+  RefundsTargetCancelledPinnedError,
   selectRefundsCreateApprove,
+  selectRefundsCreateTargetStatus,
   selectRefundsReads,
   selectRefundsWrites,
 } from './refunds-drizzle.repository';
@@ -176,26 +178,51 @@ export class RefundsService {
 
   async create(dto: CreateRefundDto, recordedBy?: string, actorEmail?: string) {
     // Packet22-B money closure ('refunds.create-approve', flag-off):
-    // plain create only. cancelToo (stock/dispatch-cancel Prisma-tx
-    // legs + external courier prepare) and targetStatusId
-    // (post-commit status leg, Cancelled runs stock release) are
-    // REFUSED legs — pinned to Prisma even with the flag on.
-    // Packet23 stock-leg assessment (exact pin reason): whole
-    // cancelToo closure = refund+ledger+order-cancel +
-    // CancelReturnStockService.releaseForCancellation (2,606-line
-    // private Prisma-tx closure: orderStockCycle, settled returns,
-    // combo/standalone restore, router reads outside tx, in-tx
-    // cache invalidate) + DispatchCancelService.apply, preceded
-    // by prepare() external courier push. No tx-scoped SQL
-    // release leaf exists (stock-drizzle.repository is reads
-    // only); converting here would fork stock truth and split
-    // exactly-once release from the refund tx. targetStatusId=
-    // Cancelled shares the same release leg post-commit, so it
-    // pins with it; non-Cancelled targetStatusId also stays
-    // pinned because it is one post-commit leg of this create
-    // (splitting it from the refund closure changes failure
-    // atomicity). Unblocks when stock owns a SQL release leaf +
-    // post-commit cache/notify seam.
+    // plain create only. Packet24-E ('refunds.create-target-
+    // status', flag-off): targetStatusId naming a NON-Cancelled
+    // status converts whole-tx (refund+ledger+timeline+status/
+    // paymentStatus in one withTenant tx; Prisma's post-commit
+    // status leg becomes atomic — pinned hardening divergence).
+    // REFUSED, pinned to Prisma even with flags on: cancelToo and
+    // targetStatusId=Cancelled. Exact pin reason (packet24 census):
+    // whole cancelToo closure = refund+ledger+order-cancel +
+    // CancelReturnStockService.releaseForCancellation ->
+    // restoreForOrder (2,606-line file, ~118 Prisma/stock/cache
+    // call sites transitive: orderStockCycle, settled-returns
+    // replay, combo/standalone managed+physical+costing restore,
+    // stockRouter read outside tx, stockService.operate* legs
+    // opening their OWN txs, in-tx cache invalidate) +
+    // DispatchCancelService.apply(tx), preceded by prepare()
+    // external courier push. No tx-scoped SQL release leaf exists
+    // (packet23-A stock leaf covers operate/reserve/deduct/FIFO
+    // primitives, not the cycle/settled-claim restore closure);
+    // converting here would fork stock truth and split
+    // exactly-once release from the refund tx. Unblocks when
+    // stock owns a SQL restoreForOrder leaf + dispatch-cancel
+    // apply converts with its owning closure.
+    if (!dto.cancelToo && dto.targetStatusId) {
+      const drizzle = selectRefundsCreateTargetStatus(
+        this.flags,
+        this.drizzleReads,
+      );
+      if (drizzle) {
+        try {
+          const { refund, mirrors } = await drizzle.repository.createRefund(
+            drizzle.tenantId,
+            dto,
+            recordedBy,
+            actorEmail,
+          );
+          await this.afterRefundCreate(dto.orderId, mirrors);
+          return refund;
+        } catch (err) {
+          // Cancelled target: repo threw before any write (tx
+          // rolled back clean) — fall through to Prisma pinned
+          // path below, byte-identical.
+          if (!(err instanceof RefundsTargetCancelledPinnedError)) throw err;
+        }
+      }
+    }
     if (!dto.cancelToo && !dto.targetStatusId) {
       const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
       if (drizzle) {

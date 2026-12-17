@@ -10,8 +10,8 @@ import { PurchasesService } from '../purchases.service';
 /**
  * Dual-path write tests (packet20h, 'purchases.writes'). Config
  * leg of update (supplier/dates/notes) + remove only; items
- * update/create/GRN/shortClose/cancel PINNED on Prisma (asserted
- * flag ON). Real flags + injected registry; fakes else.
+ * update/create/GRN/shortClose/cancel stay Prisma under
+ * writes-only ON (own granular keys). Real flags + registry.
  * Golden embedded PG proof: golden20h (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
@@ -21,6 +21,11 @@ const REGISTRY = {
   // packet22E: money key registered here so the writes-only PIN
   // below proves granular separation (create key OFF = Prisma).
   'purchases.create': { owner: 'd', description: 't', expiry: 't' },
+  // packet23/24: granular keys registered so PIN assertions run
+  // the real selector (unknown keys throw in dev).
+  'purchases.short-close': { owner: 'd', description: 't', expiry: 't' },
+  'purchases.cancel': { owner: 'd', description: 't', expiry: 't' },
+  'purchases.grn': { owner: 'd', description: 't', expiry: 't' },
 };
 const purchaseRow = {
   tenantId: TENANT_ID, id: 'po-1', supplierId: 'sup-1',
@@ -162,7 +167,7 @@ describe('PurchasesService writes closure (packet20h)', () => {
       .rejects.toThrow('Cannot delete purchase with existing GRNs. Cancel it instead.');
   });
 
-  it('PIN writes-only ON: items update/create (purchases.create OFF) + GRN/shortClose/cancel stay Prisma', async () => {
+  it('PIN writes-only ON: items update/create + GRN/shortClose/cancel (own keys OFF) stay Prisma', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(happy);
     const svc = makeService(prisma, database, enabled());
@@ -170,6 +175,7 @@ describe('PurchasesService writes closure (packet20h)', () => {
     await inTenant(() => svc.create({ supplierId: 's', items: [] } as never)).catch(() => undefined);
     await inTenant(() => svc.cancel('po-1', { reason: 'r' } as never)).catch(() => undefined);
     await inTenant(() => svc.shortClose('po-1', { items: [] } as never)).catch(() => undefined);
+    await inTenant(() => svc.createGrn('po-1', { warehouseId: 'w', items: [] } as never)).catch(() => undefined);
     expect(withTenant).not.toHaveBeenCalled();
     expect(prisma.purchase.findFirst).toHaveBeenCalled();
   });

@@ -29,10 +29,20 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * legs, stay Prisma even with the flag on): create() with
  * cancelToo (stock release + dispatch-cancel apply are Prisma-tx
  * cross-module legs, courier prepare is external) or
- * targetStatusId (post-commit status leg; Cancelled variant runs
- * the stock release), approved -> rejected (reverses a counted
+ * targetStatusId=Cancelled (stock release leg), approved ->
+ * rejected (reverses a counted
  * legacy sum; outside the approve-complete scope), and
  * RefundPermissionGuard's settings read (authorization gate).
+ * Packet24-E ('refunds.create-target-status', flag-off):
+ * create() with targetStatusId naming a NON-Cancelled status —
+ * refund slices + ledger mirrors + timeline + status/
+ * paymentStatus in ONE withTenant tx (Prisma ran the status leg
+ * post-commit; atomicity hardening + invalid-target-throws-
+ * before-any-write are pinned divergences). A Cancelled target
+ * throws RefundsTargetCancelledPinnedError before any write and
+ * the service falls through to the Prisma pinned path (stock
+ * release leg). cancelToo stays pinned (release + dispatch-
+ * cancel apply + external courier prepare).
  * Post-commit legs stay where they are on both paths:
  * analytics/COD invalidation and the payment-journal mirror
  * (own 'accounting.journal-posting' closure, after commit).
@@ -92,6 +102,41 @@ export function selectRefundsCreateApprove(
     );
   }
   return { repository, tenantId: requireTenantId() };
+}
+
+// Coordinator registers 'refunds.create-target-status' + env
+// companions in the packet24 integration (not touched here).
+const REFUNDS_CREATE_TARGET_STATUS_KEY =
+  'refunds.create-target-status' as ClosureKey;
+
+export function selectRefundsCreateTargetStatus(
+  flags: ClosureFlagsService | undefined,
+  repository: RefundsDrizzleRepository | undefined,
+): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags?.isClosureEnabled(REFUNDS_CREATE_TARGET_STATUS_KEY, tenantId))
+    return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "refunds.create-target-status" is enabled but ' +
+        'DatabaseService is not wired into RefundsModule; refusing ' +
+        'to silently fall back to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+/**
+ * Thrown (before any write, tx rolls back clean) when
+ * targetStatusId names 'Cancelled': that variant runs the
+ * CancelReturnStockService release leg and stays Prisma-pinned.
+ * The service catches exactly this and falls through.
+ */
+export class RefundsTargetCancelledPinnedError extends Error {
+  constructor() {
+    super('targetStatusId=Cancelled is Prisma-pinned (stock release)');
+    this.name = 'RefundsTargetCancelledPinnedError';
+  }
 }
 
 // Coordinator registers 'refunds.writes' + env companions in the
@@ -365,6 +410,7 @@ export class RefundsDrizzleRepository {
       exchangeOrderId?: string;
       sourcePaymentId?: string;
       sourcePaymentIds?: string[];
+      targetStatusId?: string;
     },
     recordedBy?: string,
     actorEmail?: string,
@@ -400,7 +446,8 @@ export class RefundsDrizzleRepository {
   ) {
     const amountExact = money(String(dto.amount));
     const orderRows = await tx.query(
-      `SELECT id, "displayId", kind::text AS kind, timeline ` +
+      `SELECT id, "displayId", kind::text AS kind, timeline, ` +
+        `total::text AS total ` +
         `FROM "Order" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
       [tenantId, dto.orderId],
     );
@@ -421,6 +468,22 @@ export class RefundsDrizzleRepository {
       throw new BadRequestException(
         'Refund reason is required — it is recorded on the ledger row.',
       );
+    }
+    // Packet24-E target-status leg: resolved in-tx before any
+    // write. Unknown id -> same 400 message as Prisma's
+    // post-commit leg, but nothing is committed (pinned
+    // atomicity hardening). 'Cancelled' -> pinned sentinel.
+    let targetStatusId: string | null = null;
+    if (dto.targetStatusId) {
+      const st = await tx.query(
+        `SELECT id, name FROM "OrderStatus" ` +
+          `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, dto.targetStatusId],
+      );
+      if (!st[0]) throw new BadRequestException('Invalid target status');
+      if (st[0].name === 'Cancelled')
+        throw new RefundsTargetCancelledPinnedError();
+      targetStatusId = dto.targetStatusId;
     }
     // Gateway + account resolution replicates payments/payment-account
     // (requireConfiguredGateway + resolvePaymentAccountId) in-tx.
@@ -725,11 +788,39 @@ export class RefundsDrizzleRepository {
       ? [...(locked[0].timeline as unknown[])]
       : [];
     current.push(...refundEntries);
-    await tx.query(
-      `UPDATE "Order" SET timeline = $3::jsonb, "updatedAt" = ${NOW_UTC} ` +
-        `WHERE tenant_id = $1 AND id = $2`,
-      [tenantId, dto.orderId, JSON.stringify(current)],
-    );
+    if (targetStatusId) {
+      // Exact twin of Prisma's post-commit leg: Σ approved/
+      // completed refunds (the just-created pending slices are
+      // excluded, exactly as on the Prisma path) vs order total,
+      // bignumber-exact instead of float.
+      const agg = await tx.query(
+        `SELECT COALESCE(SUM(amount), 0)::text AS total FROM "Refund" ` +
+          `WHERE tenant_id = $1 AND "orderId" = $2 ` +
+          `AND status IN ('completed', 'approved')`,
+        [tenantId, dto.orderId],
+      );
+      const isFullRefund = !money(agg[0].total as string).isLessThan(
+        order.total as string,
+      );
+      await tx.query(
+        `UPDATE "Order" SET timeline = $3::jsonb, "statusId" = $4, ` +
+          `"paymentStatus" = $5, "updatedAt" = ${NOW_UTC} ` +
+          `WHERE tenant_id = $1 AND id = $2`,
+        [
+          tenantId,
+          dto.orderId,
+          JSON.stringify(current),
+          targetStatusId,
+          isFullRefund ? 'REFUNDED' : 'PARTIAL_REFUNDED',
+        ],
+      );
+    } else {
+      await tx.query(
+        `UPDATE "Order" SET timeline = $3::jsonb, "updatedAt" = ${NOW_UTC} ` +
+          `WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, dto.orderId, JSON.stringify(current)],
+      );
+    }
     return {
       refund: isBulk ? createdRefunds : createdRefunds[0],
       mirrors,
