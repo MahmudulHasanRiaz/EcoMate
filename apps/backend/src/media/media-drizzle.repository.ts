@@ -8,8 +8,16 @@ import {
 
 /**
  * Drizzle read path for media (packet8 batch B, dual-path flag-off,
- * hr-leave pattern). Covers ONLY the lowest-risk pure reads:
- * findAll (list + count) and findOne (detail). The service still
+ * hr-leave pattern; packet11-D expansion). Covers the pure reads:
+ * findAll (list + count), findOne (detail), getAttachments
+ * (media + attachments + product/combo/category/variant name
+ * resolution), listFolders rows (MediaFolder paths + Media
+ * folders; tree shaping stays in the service),
+ * foldersForOperator media stats rows (mimeType/size; totals
+ * stay in the service) and resolveDerivatives (the
+ * MediaResolverService url -> derivativeManifest/blurUrl/
+ * updatedAt lookup behind product/category/cms derivative
+ * enrichment). The service still
  * derives `category` via categoryOfMedia on BOTH paths, and still
  * throws the identical NotFoundException for a missing findOne row.
  * listForOperator/detailForOperator delegate to findAll/findOne, so
@@ -26,11 +34,12 @@ import {
  *   closure must never split across pools. (rename/move re-read via
  *   detailForOperator AFTER their Prisma write commits, as today;
  *   that trailing read is this closure, no tx is split.)
- * - listFolders/foldersForOperator (folder tree + library totals),
- *   getAttachments (cross-entity name resolution), MediaResolverService
- *   and the media file controller: reads outside this batch's
- *   enumerated list/findOne scope; they stay Prisma until their own
- *   closure.
+ * - The media file controller (storage/signature delivery, no DB
+ *   read) and every media-queue read (recover/backfill batch
+ *   scans feed enqueue closures; processor reads feed derivative
+ *   writes): stay Prisma. migrateOrphans' entity/systemSetting
+ *   scans feed writes and stay Prisma; no secret-bearing
+ *   SystemSetting row is read here.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle
  * query builder: Boss's SQL-first principle (DECISIONS.md,
@@ -146,6 +155,23 @@ export interface MediaListQuery {
   attached?: string;
   folder?: string;
   category?: string;
+}
+
+/** getAttachments bundle: shaping to details stays in the service. */
+export interface MediaAttachmentsBundle {
+  attachments: MediaAttachmentRow[];
+  products: { id: string; name: string; slug: string }[];
+  combos: { id: string; name: string }[];
+  categories: { id: string; name: string }[];
+  variants: { id: string; sku: string; product: { name: string } | null }[];
+}
+
+/** resolveDerivatives row (MediaResolverService select). */
+export interface MediaDerivativeRow {
+  url: string;
+  derivativeManifest: unknown;
+  blurUrl: string | null;
+  updatedAt: Date;
 }
 
 /**
@@ -435,6 +461,208 @@ export class MediaDrizzleRepository {
           attachments,
           _count: { attachments: attachments.length },
         };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * getAttachments reads in one read-only tenant transaction:
+   * media existence + full attachments, then name resolution for
+   * product/combo/category/variant attachment targets (only the
+   * non-empty id sets, exactly as the Prisma Promise.all skips
+   * empty ones). Null when the media row is absent in this
+   * tenant (service throws the identical 404). The Prisma entity
+   * queries carry no tenant predicate (RLS only); every query
+   * here adds tenant_id = $1, and the variant -> product join is
+   * tenant-predicated so a corrupt cross-tenant product reads as
+   * product: null on both paths. Attachment order stabilised
+   * (createdAt, id) inside Prisma's unspecified include order;
+   * entity rows are consumed via id maps in the service, so
+   * their order is unobservable — id ASC pins it anyway.
+   */
+  async getAttachments(
+    tenantId: string,
+    id: string,
+  ): Promise<MediaAttachmentsBundle | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const mediaRows = await tx.query(
+          'SELECT m.id FROM "Media" m ' +
+            'WHERE m.tenant_id = $1 AND m.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        if (mediaRows.length === 0) return null;
+
+        const attachmentRows = await tx.query(
+          'SELECT a.tenant_id AS "tenantId", a.id, a."mediaId", ' +
+            'a."entityType", a."entityId", ' +
+            '(a."createdAt" AT TIME ZONE \'UTC\') AS "createdAt" ' +
+            'FROM "MediaAttachment" a ' +
+            'WHERE a.tenant_id = $1 AND a."mediaId" = $2 ' +
+            'ORDER BY a."createdAt" ASC, a.id ASC',
+          [tenantId, id],
+        );
+        const attachments = attachmentRows.map(mapMediaAttachmentRow);
+        const idsOf = (type: string): string[] =>
+          attachments
+            .filter((a) => a.entityType === type)
+            .map((a) => a.entityId);
+
+        const productIds = idsOf('product');
+        const comboIds = idsOf('combo');
+        const categoryIds = idsOf('category');
+        const variantIds = idsOf('variant');
+
+        const products = productIds.length
+          ? (
+              await tx.query(
+                'SELECT p.id, p.name, p.slug FROM "Product" p ' +
+                  'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[]) ' +
+                  'ORDER BY p.id ASC',
+                [tenantId, productIds],
+              )
+            ).map((r) => ({
+              id: r.id as string,
+              name: r.name as string,
+              slug: r.slug as string,
+            }))
+          : [];
+        const combos = comboIds.length
+          ? (
+              await tx.query(
+                'SELECT c.id, c.name FROM "Combo" c ' +
+                  'WHERE c.tenant_id = $1 AND c.id = ANY($2::text[]) ' +
+                  'ORDER BY c.id ASC',
+                [tenantId, comboIds],
+              )
+            ).map((r) => ({ id: r.id as string, name: r.name as string }))
+          : [];
+        const categories = categoryIds.length
+          ? (
+              await tx.query(
+                'SELECT c.id, c.name FROM "Category" c ' +
+                  'WHERE c.tenant_id = $1 AND c.id = ANY($2::text[]) ' +
+                  'ORDER BY c.id ASC',
+                [tenantId, categoryIds],
+              )
+            ).map((r) => ({ id: r.id as string, name: r.name as string }))
+          : [];
+        const variants = variantIds.length
+          ? (
+              await tx.query(
+                'SELECT v.id, v.sku, p.name AS "productName" ' +
+                  'FROM "ProductVariant" v ' +
+                  'LEFT JOIN "Product" p ON p.id = v."productId" ' +
+                  'AND p.tenant_id = $1 ' +
+                  'WHERE v.tenant_id = $1 AND v.id = ANY($2::text[]) ' +
+                  'ORDER BY v.id ASC',
+                [tenantId, variantIds],
+              )
+            ).map((r) => ({
+              id: r.id as string,
+              sku: r.sku as string,
+              product:
+                r.productName == null
+                  ? null
+                  : { name: r.productName as string },
+            }))
+          : [];
+
+        return { attachments, products, combos, categories, variants };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * listFolders source rows: explicit MediaFolder paths + every
+   * Media folder value. Tree/count shaping stays in the service,
+   * shared by both paths. Row order is unobservable (paths go
+   * into a Set, counts are filters); no ORDER BY is added so the
+   * scan stays a plain tenant-index walk.
+   */
+  async listFolderRows(
+    tenantId: string,
+  ): Promise<{ folderPaths: string[]; mediaFolders: string[] }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const folderRows = await tx.query(
+          'SELECT f.path FROM "MediaFolder" f WHERE f.tenant_id = $1',
+          [tenantId],
+        );
+        const mediaRows = await tx.query(
+          'SELECT m.folder FROM "Media" m WHERE m.tenant_id = $1',
+          [tenantId],
+        );
+        return {
+          folderPaths: folderRows.map((r) => r.path as string),
+          mediaFolders: mediaRows.map((r) => r.folder as string),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * foldersForOperator library totals source rows (mimeType +
+   * size for every media row); byKind/totalBytes shaping stays
+   * in the service. size is INTEGER — no Decimal mapping.
+   */
+  async operatorMediaStats(
+    tenantId: string,
+  ): Promise<{ mimeType: string; size: number }[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT m."mimeType", m.size FROM "Media" m ' +
+            'WHERE m.tenant_id = $1',
+          [tenantId],
+        );
+        return rows.map((r) => ({
+          mimeType: r.mimeType as string,
+          size: r.size as number,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * MediaResolverService.resolve lookup: derivative manifest /
+   * blur / updatedAt by exact url set. The Prisma query carries
+   * no tenant predicate (RLS only, and only when a tenant
+   * context exists); here tenant_id = $1 is explicit and the
+   * caller only selects this path with a validated tenant.
+   * Duplicate urls (corrupt/legacy) resolve last-wins in the
+   * service map on both paths; id ASC pins which row is last
+   * inside Prisma's unspecified order.
+   */
+  async resolveDerivatives(
+    tenantId: string,
+    urls: string[],
+  ): Promise<MediaDerivativeRow[]> {
+    if (urls.length === 0) return [];
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT m.url, m."derivativeManifest", m."blurUrl", ' +
+            '(m."updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt" ' +
+            'FROM "Media" m ' +
+            'WHERE m.tenant_id = $1 AND m.url = ANY($2::text[]) ' +
+            'ORDER BY m.id ASC',
+          [tenantId, urls],
+        );
+        return rows.map((r) => ({
+          url: r.url as string,
+          derivativeManifest: r.derivativeManifest ?? null,
+          blurUrl: r.blurUrl as string | null,
+          updatedAt: toDate(r.updatedAt),
+        }));
       },
       READ_OPTIONS,
     );

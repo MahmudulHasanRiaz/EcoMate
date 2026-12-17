@@ -37,7 +37,8 @@ export class CourierManagerController {
     // _redx / _carrybee micro features). Global module in the app;
     // optional so unit constructions keep working.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-    // 'courier-manager.reads' dual-path (default-note only here;
+    // 'courier-manager.reads' dual-path (default-note + legacy
+    // webhook order lookup here;
     // credential routes stay Prisma). Optional/appended,
     // fail-to-Prisma. See courier-manager-drizzle.repository.ts.
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
@@ -479,13 +480,26 @@ export class CourierManagerController {
       data['delivery_status']) as string;
 
     if (orderId && status) {
-      let order = await this.prisma.order.findFirst({
-        where: { displayId: orderId },
-      });
+      // Packet11-C reads dual-path (only id consumed; no trashed
+      // filter, exactly as the Prisma calls). Update stays Prisma.
+      const drizzle = this.drizzle();
+      let order: { id: string } | null = drizzle
+        ? await drizzle.repository.orderByDisplayId(drizzle.tenantId, orderId, {
+            trashedNull: false,
+          })
+        : await this.prisma.order.findFirst({
+            where: { displayId: orderId },
+          });
       if (!order)
-        order = await this.prisma.order.findFirst({
-          where: { courierConsignmentId: orderId },
-        });
+        order = drizzle
+          ? await drizzle.repository.orderByConsignmentId(
+              drizzle.tenantId,
+              orderId,
+              false,
+            )
+          : await this.prisma.order.findFirst({
+              where: { courierConsignmentId: orderId },
+            });
 
       if (order) {
         const statusMap: Record<string, string> = {

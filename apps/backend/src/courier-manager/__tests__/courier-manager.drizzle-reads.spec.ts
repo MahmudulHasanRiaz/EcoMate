@@ -4,15 +4,19 @@ import { WebhookAttemptService } from '../webhook-attempt.service';
 import { CourierAccountsService } from '../courier-accounts.service';
 import { CourierCustomerHistoryService } from '../courier-customer-history.service';
 import { CourierManagerController } from '../courier-manager.controller';
+import { CourierTrackingService } from '../courier-tracking.service';
+import { CourierManagerDrizzleRepository } from '../courier-manager-drizzle.repository';
 
 /**
  * Dual-path tests (packet9 batch B, customers/media pattern).
  * Scope: 'courier-manager.reads' closure ONLY — webhook attempts
  * (9 sites), history report-cache + calibration (4), channel
- * assignments (9), default-office-note (2). Secrets/credentials,
- * dispatch/order/webhook processing and settlement stay Prisma
- * even with the closure enabled; no SQL issued here may name a
- * secret column (asserted).
+ * assignments (9), default-office-note (2), plus packet11-C
+ * reads (48: channel-options sources, tracking, manager probes,
+ * controller lookup, webhook resolution/helpers). Secrets/
+ * credentials, all writes and settlement stay Prisma even with
+ * the closure enabled; no SQL issued here may name a secret
+ * column (asserted).
  *
  * 'courier-manager.reads' is NOT in the shipped registry yet —
  * registry entry + env companions land in the integration packet
@@ -369,6 +373,175 @@ describe('courier-manager drizzle dual-path', () => {
       expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
       expect(calls[1].sql).toContain('ON CONFLICT (tenant_id, key)');
       expectNoSecretColumns(calls);
+    });
+  });
+
+
+  describe('packet11-C reads', () => {
+    const encryption = {
+      encrypt: jest.fn((v: string) => `enc:${v}`),
+      decrypt: jest.fn((v: string) => v.replace(/^enc:/, '')),
+    } as never;
+
+    it('flag on: listChannelOptions five sources via SQL, labels only', async () => {
+      const prisma = {
+        store: { findMany: jest.fn() },
+        warehouse: { findMany: jest.fn() },
+        salesChannelEntity: { findMany: jest.fn() },
+        courierChannelAssignment: { findMany: jest.fn() },
+        courierCredentialSet: { findMany: jest.fn() },
+      };
+      const { database, calls } = makeDb((sql) => {
+        if (sql.includes('FROM "Store"'))
+          return [{ id: 'st-1', kind: 'NATIVE', name: 'Native', domainNormalised: null }];
+        if (sql.includes('FROM "Warehouse"'))
+          return [{ id: 'wh-1', name: 'Dhaka', isActive: true }];
+        if (sql.includes('FROM "SalesChannelEntity"'))
+          return [{ id: 'en-1', channel: 'MESSAGING', name: 'Page', isActive: true, sortOrder: 0 }];
+        if (sql.includes('FROM "CourierChannelAssignment"'))
+          return [{ ...assignmentRow, channelKind: 'showroom', channelRefId: 'wh-1' }];
+        if (sql.includes('FROM "CourierCredentialSet"'))
+          return [{ id: 'acc-1', label: 'Main' }];
+        return [];
+      });
+      const svc = new CourierAccountsService(
+        prisma as never, encryption, undefined, database, flagsOn,
+      );
+      const out = await inTenant(() => svc.listChannelOptions('pathao'));
+      expect(out.map((o) => o.kind)).toEqual([
+        'website', 'showroom', 'messaging',
+      ]);
+      expect(out[1].assignedAccountName).toBe('Main');
+      expect(prisma.store.findMany).not.toHaveBeenCalled();
+      expect(prisma.courierCredentialSet.findMany).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(5);
+      const labelCall = calls.find((c) =>
+        c.sql.includes('FROM "CourierCredentialSet"'),
+      );
+      expect(labelCall?.sql).toContain('SELECT id, label');
+      expectNoSecretColumns(calls);
+    });
+
+    it('flag on: tracking order+dispatches and cache read via SQL', async () => {
+      const prisma = {
+        order: { findFirst: jest.fn() },
+        courierReportCache: { findFirst: jest.fn(), upsert: jest.fn() },
+        courierCredentials: { findFirst: jest.fn() },
+        isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
+      };
+      const cache = {
+        get: jest.fn().mockResolvedValue(null),
+        set: jest.fn().mockResolvedValue(undefined),
+      };
+      const { database, calls } = makeDb((sql) => {
+        if (sql.includes('FROM "Order"'))
+          return [{ customerId: null, customerPhone: '01712345678', guestPhone: null }];
+        if (sql.includes('FROM "Dispatch"'))
+          return [{ courier: 'pathao', consignmentId: 'CN-1', trackingCode: 'TC-1' }];
+        if (sql.includes('FROM "CourierReportCache"'))
+          return [{
+            report: {
+              courier: 'pathao', phone: '01712345678', consignmentId: 'CN-1',
+              configured: true, events: [], fetchedAt: RECEIVED.toISOString(),
+              currentStatus: 'delivered',
+            },
+            courierStatus: 'delivered',
+            fetchedAt: RECEIVED,
+            expiresAt: new Date(Date.now() + 3_600_000),
+          }];
+        return [];
+      });
+      const svc = new CourierTrackingService(
+        prisma as never, cache as never, {} as never, undefined,
+        database, flagsOn,
+      );
+      const out = await inTenant(() => svc.getOrderTracking('ord-1'));
+      expect(out.trackers).toHaveLength(1);
+      expect(out.trackers[0].consignmentId).toBe('CN-1');
+      expect(prisma.order.findFirst).not.toHaveBeenCalled();
+      expect(prisma.courierReportCache.findFirst).not.toHaveBeenCalled();
+      expectNoSecretColumns(calls);
+    });
+
+    it('flag on: controller legacy webhook lookup by displayId via SQL, update stays Prisma', async () => {
+      const prisma = {
+        order: {
+          findFirst: jest.fn(),
+          update: jest.fn().mockResolvedValue({}),
+        },
+      };
+      const { database, calls } = makeDb(() => [{
+        id: 'ord-1', courierStatus: null, courierTrackingCode: null,
+        courierConsignmentId: null, trashedAt: null,
+      }]);
+      const controller = new CourierManagerController(
+        {} as never, {} as never, prisma as never, {} as never,
+        {} as never, undefined, undefined, undefined, database, flagsOn,
+      );
+      await expect(
+        inTenant(() =>
+          controller.webhook('pathao', {
+            merchant_order_id: 'ORD-1', status: 'delivered',
+          }),
+        ),
+      ).resolves.toEqual({ received: true });
+      expect(prisma.order.findFirst).not.toHaveBeenCalled();
+      expect(prisma.order.update).toHaveBeenCalledWith({
+        where: { id: 'ord-1' },
+        data: { courierStatus: 'Delivered' },
+      });
+      expect(calls[0].sql).toContain('"displayId" = $2');
+      expect(calls[0].sql).not.toContain('trashedAt" IS NULL');
+      expectNoSecretColumns(calls);
+    });
+
+    it('repository probes: tenant-predicated, parameterized, no secrets', async () => {
+      const { database, calls } = makeDb((sql) => {
+        if (sql.includes('count(*)')) return [{ n: '2' }];
+        if (sql.includes('FROM "Order" o')) return [];
+        return [{
+          id: 'x-1', status: 'DELIVERED', orderId: 'ord-1',
+          courierStatus: null, courierTrackingCode: null,
+          courierConsignmentId: 'CN-1', trashedAt: null,
+          timeline: [], shippingAddress: { address: 'Dhaka' },
+          name: 'Delivered', statusName: 'Shipping',
+        }];
+      });
+      const repo = new CourierManagerDrizzleRepository(database);
+      await repo.orderByConsignmentId(TENANT_ID, 'CN-1', true);
+      await repo.dispatchOrderId(TENANT_ID, 'pathao', 'CN-1');
+      await repo.dispatchByConsignment(TENANT_ID, 'pathao', 'CN-1');
+      await repo.hasProgressDispatch(TENANT_ID, 'ord-1');
+      await expect(
+        repo.dispatchCountWithConsignment(TENANT_ID, 'ord-1', 'pathao'),
+      ).resolves.toBe(2);
+      await repo.exchangeOrders(TENANT_ID, 'ord-1');
+      await repo.liveDispatchesForOrders(TENANT_ID, 'pathao', ['ord-1']);
+      await repo.orderWithStatusName(TENANT_ID, 'ord-1');
+      await repo.openReturnForOrder(TENANT_ID, 'ord-1');
+      await repo.orderStatusByName(TENANT_ID, 'Delivered');
+      for (const c of calls) {
+        expect(c.options).toEqual({
+          accessMode: 'read-only', operationClass: 'read',
+        });
+      }
+      expectNoSecretColumns(calls);
+    });
+
+    it('flag off: tracking stays on Prisma, database untouched', async () => {
+      const prisma = {
+        order: { findFirst: jest.fn().mockResolvedValue(null) },
+      };
+      const { database, calls } = makeDb(() => []);
+      const svc = new CourierTrackingService(
+        prisma as never, {} as never, {} as never, undefined,
+        database, flagsOff,
+      );
+      await expect(inTenant(() => svc.getOrderTracking('ord-1'))).resolves.toEqual({
+        orderId: 'ord-1', trackers: [],
+      });
+      expect(prisma.order.findFirst).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveLength(0);
     });
   });
 

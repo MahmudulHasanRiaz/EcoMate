@@ -2,7 +2,16 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
+  Inject,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  PayrollDrizzleRepository,
+  selectPayrollReads,
+} from '../payroll/payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerStatus } from '@prisma/client';
 import { CreateEarningDto } from './dto/create-earning.dto';
@@ -10,7 +19,20 @@ import { CreateDeductionDto } from './dto/create-deduction.dto';
 
 @Injectable()
 export class HrLedgersService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: PayrollDrizzleRepository;
+  constructor(
+    private prisma: PrismaService,
+    // Drizzle read path (packet11-E, 'payroll.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new PayrollDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectPayrollReads(this.flags, this.drizzleReads);
+  }
 
   private async ensureEmployee(employeeId: string) {
     const employee = await this.prisma.employee.findFirst({
@@ -20,10 +42,7 @@ export class HrLedgersService {
     return employee;
   }
 
-  private buildWhere(filter: {
-    employeeId?: string;
-    status?: LedgerStatus;
-  }) {
+  private buildWhere(filter: { employeeId?: string; status?: LedgerStatus }) {
     const where: { employeeId?: string; status?: LedgerStatus } = {};
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.status) where.status = filter.status;
@@ -38,7 +57,9 @@ export class HrLedgersService {
         type: dto.type,
         amount: dto.amount,
         reason: dto.reason,
-        applicableFrom: dto.applicableFrom ? new Date(dto.applicableFrom) : null,
+        applicableFrom: dto.applicableFrom
+          ? new Date(dto.applicableFrom)
+          : null,
         applicableTo: dto.applicableTo ? new Date(dto.applicableTo) : null,
         status: LedgerStatus.draft,
         createdById: actorId ?? null,
@@ -54,15 +75,26 @@ export class HrLedgersService {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
     const where = this.buildWhere(filter);
-    const [data, total] = await Promise.all([
-      this.prisma.employeeEarning.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.employeeEarning.count({ where }),
-    ]);
+    const d = this.drizzleRead();
+    const [data, total] = d
+      ? await d.repository
+          .listEarnings(
+            d.tenantId,
+            page,
+            perPage,
+            filter.employeeId,
+            filter.status,
+          )
+          .then((r) => [r.data, r.total] as const)
+      : await Promise.all([
+          this.prisma.employeeEarning.findMany({
+            where,
+            skip: (page - 1) * perPage,
+            take: perPage,
+            orderBy: { createdAt: 'desc' },
+          }),
+          this.prisma.employeeEarning.count({ where }),
+        ]);
     return {
       data,
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
@@ -94,7 +126,9 @@ export class HrLedgersService {
         type: dto.type,
         amount: dto.amount,
         reason: dto.reason,
-        applicableFrom: dto.applicableFrom ? new Date(dto.applicableFrom) : null,
+        applicableFrom: dto.applicableFrom
+          ? new Date(dto.applicableFrom)
+          : null,
         applicableTo: dto.applicableTo ? new Date(dto.applicableTo) : null,
         status: LedgerStatus.draft,
         createdById: actorId ?? null,
@@ -110,15 +144,26 @@ export class HrLedgersService {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
     const where = this.buildWhere(filter);
-    const [data, total] = await Promise.all([
-      this.prisma.employeeDeduction.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.employeeDeduction.count({ where }),
-    ]);
+    const d = this.drizzleRead();
+    const [data, total] = d
+      ? await d.repository
+          .listDeductions(
+            d.tenantId,
+            page,
+            perPage,
+            filter.employeeId,
+            filter.status,
+          )
+          .then((r) => [r.data, r.total] as const)
+      : await Promise.all([
+          this.prisma.employeeDeduction.findMany({
+            where,
+            skip: (page - 1) * perPage,
+            take: perPage,
+            orderBy: { createdAt: 'desc' },
+          }),
+          this.prisma.employeeDeduction.count({ where }),
+        ]);
     return {
       data,
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },

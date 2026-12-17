@@ -112,8 +112,9 @@ export class ProductsService {
    * findOne's post-write read-back in generateVariants/
    * reorderVariants inherits the flipped read (never atomic
    * with the write on either path). Media derivative
-   * enrichment and the slug cache stay as they are on both
-   * paths. See products-drizzle.repository.ts header.
+   * enrichment rides 'media.reads' (packet11-D); the slug
+   * cache stays as it is on both paths.
+   * See products-drizzle.repository.ts header.
    *
    * The cohort check uses the tenant from request context when
    * one is present (cohort configured + no tenant = off, per

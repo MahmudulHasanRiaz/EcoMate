@@ -34,6 +34,36 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * - CourierManagerController default-office-note SystemSetting
  *   findFirst + upsert. (2 sites)
  *
+ * Packet11-C expansion (reads only, same closure, flag still OFF):
+ * 48 further Prisma read sites dual-pathed, no writes, no secret
+ * column ever selected:
+ * - CourierAccountsService.listChannelOptions sources (5): Store,
+ *   Warehouse(showroom), SalesChannelEntity, channel assignments
+ *   (listAssignments above), account id/label ONLY (Prisma read the
+ *   full credential-set row; only id+label were consumed).
+ * - CourierTrackingService (3): order phones + its dispatches
+ *   (courier/consignmentId/trackingCode only, createdAt DESC),
+ *   report-cache reads x2 (report/status/fetchedAt/expiresAt).
+ * - CourierManagerService (6): order timeline x3, live-dispatch
+ *   probes x2 (orderId/status), Steadfast-bulk order id by
+ *   displayId. The deep dispatch() order include (customer/items/
+ *   payments, money gate) stays Prisma.
+ * - CourierManagerController legacy webhook order lookup (2):
+ *   by displayId, then courierConsignmentId (no trashed filter,
+ *   exactly as Prisma; only id consumed).
+ * - CourierWebhookService resolution/helpers (32): findSteadfast/
+ *   Pathao/CarrybeeOrder chains (9), exchange-aware invoice
+ *   target (4), RedX direct (1), Carrybee create-failed (2),
+ *   record-only/skip/exceptional/unknown dispatch probes (4),
+ *   consignment-update address+dispatch (2), cancelled-progress
+ *   (1), manual-identifier backfill probes (2), upsertDispatch
+ *   sticky-status probe (1), tryAdvanceOrderStatus reads (5),
+ *   addTimelineEntry order read (1). Full-row Prisma order reads
+ *   are narrowed to the consumed columns (id, courierStatus,
+ *   courierTrackingCode, courierConsignmentId, trashedAt);
+ *   every write that follows stays on Prisma, untransacted
+ *   exactly as today — reads never split a write tx.
+ *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
  * - Every secret/credential surface: CourierCredentials reads and
  *   writes (incl. reveal, webhook-secret generation, enabled
@@ -43,13 +73,15 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  *   credential-set read here is the assignment account assert,
  *   which selects id/courier/label/enabled ONLY — no *Enc column,
  *   no credentials JSON — narrower than the Prisma full row.
- * - Money/settlement/order/dispatch: CourierManagerService
- *   dispatch + tracking + payments, CourierWebhookService/
- *   consumer order-status transitions, dispatch-log list (payloads
- *   carry COD amounts + customer data), steadfast payment reads.
- * - listChannelOptions (Store/Warehouse/SalesChannelEntity
- *   cross-module reads) and resolveForOrder/resolveDefault
- *   (credential resolution) stay Prisma until their own closures.
+ * - Money/settlement: dispatch booking writes + deep order
+ *   includes (payments/COD), order/dispatch status WRITES,
+ *   dispatch-log list (payloads carry COD amounts + customer
+ *   data), steadfast payment reads, bulk order includes.
+ * - resolveForOrder/resolveDefault/resolveForDispatchRecord and
+ *   listAccounts (decrypts for fieldsPresent) stay Prisma:
+ *   credential resolution needs the secret columns this closure
+ *   must never select. webhook-status (webhookSecret presence)
+ *   likewise stays Prisma.
  *
  * Shape pinned, never widened: every SELECT lists exactly the
  * columns the Prisma call selected (or, for full-row Prisma reads
@@ -352,6 +384,23 @@ export interface CompleteAttemptInput {
   completedAt: Date;
   durationMs?: number;
 }
+
+/** Consumed columns of full-row Prisma Order reads (packet11-C). */
+export interface WebhookOrderRow {
+  id: string;
+  courierStatus: string | null;
+  courierTrackingCode: string | null;
+  courierConsignmentId: string | null;
+  trashedAt: Date | null;
+}
+
+const WEBHOOK_ORDER_COLUMNS = [
+  'id',
+  '"courierStatus"',
+  '"courierTrackingCode"',
+  '"courierConsignmentId"',
+  `("trashedAt" AT TIME ZONE 'UTC') AS "trashedAt"`,
+].join(', ');
 
 export class CourierManagerDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -970,6 +1019,634 @@ export class CourierManagerDrizzleRepository {
         return { deleted: true };
       },
       WRITE_OPTIONS,
+    );
+  }
+
+  // ── Packet11-C reads: channel options / tracking / order+dispatch
+  //    resolution. Pure parameterized SQL, tenant_id = $1 + RLS,
+  //    READ_OPTIONS, exact consumed shape, no secret column. ──────
+
+  /** listChannelOptions Store source, exact Prisma select/order. */
+  async channelStores(
+    tenantId: string,
+  ): Promise<
+    { id: string; kind: string; name: string; domainNormalised: string | null }[]
+  > {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, kind, name, "domainNormalised" FROM "Store" ' +
+            'WHERE tenant_id = $1 ORDER BY "createdAt" ASC, id ASC',
+          [tenantId],
+        );
+        return rows.map((r) => ({
+          id: r.id as string,
+          kind: r.kind as string,
+          name: r.name as string,
+          domainNormalised: r.domainNormalised as string | null,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** listChannelOptions showroom Warehouse source. */
+  async channelShowrooms(
+    tenantId: string,
+  ): Promise<{ id: string; name: string; isActive: boolean }[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, name, "isActive" FROM "Warehouse" ' +
+            "WHERE tenant_id = $1 AND type = 'showroom'::\"WarehouseType\" " +
+            'ORDER BY name ASC, id ASC',
+          [tenantId],
+        );
+        return rows.map((r) => ({
+          id: r.id as string,
+          name: r.name as string,
+          isActive: r.isActive as boolean,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** listChannelOptions SalesChannelEntity source. */
+  async channelEntities(
+    tenantId: string,
+  ): Promise<
+    {
+      id: string;
+      channel: string;
+      name: string;
+      isActive: boolean;
+      sortOrder: number;
+    }[]
+  > {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, channel, name, "isActive", "sortOrder" ' +
+            'FROM "SalesChannelEntity" WHERE tenant_id = $1 ' +
+            "AND channel IN ('MESSAGING', 'PHONE_CALL') " +
+            'ORDER BY "sortOrder" ASC, "createdAt" ASC, id ASC',
+          [tenantId],
+        );
+        return rows.map((r) => ({
+          id: r.id as string,
+          channel: r.channel as string,
+          name: r.name as string,
+          isActive: r.isActive as boolean,
+          sortOrder: r.sortOrder as number,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * listChannelOptions account labels: id/label ONLY from the
+   * credential-set table — never an *Enc column (Prisma read the
+   * full row; only id+label were consumed).
+   */
+  async accountLabels(
+    tenantId: string,
+    courier: string,
+  ): Promise<{ id: string; label: string }[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, label FROM "CourierCredentialSet" ' +
+            'WHERE tenant_id = $1 AND courier = $2 ORDER BY id ASC',
+          [tenantId, courier],
+        );
+        return rows.map((r) => ({
+          id: r.id as string,
+          label: r.label as string,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * CourierTrackingService.getOrderTracking source: order phones +
+   * dispatches newest-first, consumed columns only (Prisma included
+   * full Dispatch rows; courier/consignmentId/trackingCode read).
+   */
+  async trackingOrder(
+    tenantId: string,
+    orderId: string,
+  ): Promise<{
+    customerId: string | null;
+    customerPhone: string | null;
+    guestPhone: string | null;
+    dispatches: {
+      courier: string;
+      consignmentId: string | null;
+      trackingCode: string | null;
+    }[];
+  } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const orders = await tx.query(
+          'SELECT "customerId", "customerPhone", "guestPhone" ' +
+            'FROM "Order" WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+          [tenantId, orderId],
+        );
+        if (orders.length === 0) return null;
+        const dispatches = await tx.query(
+          'SELECT courier, "consignmentId", "trackingCode" ' +
+            'FROM "Dispatch" WHERE tenant_id = $1 AND "orderId" = $2 ' +
+            'ORDER BY "createdAt" DESC, id DESC',
+          [tenantId, orderId],
+        );
+        return {
+          customerId: orders[0].customerId as string | null,
+          customerPhone: orders[0].customerPhone as string | null,
+          guestPhone: orders[0].guestPhone as string | null,
+          dispatches: dispatches.map((d) => ({
+            courier: d.courier as string,
+            consignmentId: d.consignmentId as string | null,
+            trackingCode: d.trackingCode as string | null,
+          })),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Tracking DB-cache read: report/status/fetchedAt/expiresAt. */
+  async trackingCache(
+    tenantId: string,
+    courier: string,
+    phone: string,
+  ): Promise<{
+    report: unknown;
+    courierStatus: string | null;
+    fetchedAt: Date;
+    expiresAt: Date;
+  } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT report, "courierStatus", ' +
+            '("fetchedAt" AT TIME ZONE \'UTC\') AS "fetchedAt", ' +
+            '("expiresAt" AT TIME ZONE \'UTC\') AS "expiresAt" ' +
+            'FROM "CourierReportCache" WHERE tenant_id = $1 ' +
+            'AND courier = $2 AND phone = $3 LIMIT 1',
+          [tenantId, courier, phone],
+        );
+        if (rows.length === 0) return null;
+        return {
+          report: rows[0].report ?? null,
+          courierStatus: rows[0].courierStatus as string | null,
+          fetchedAt: toDate(rows[0].fetchedAt),
+          expiresAt: toDate(rows[0].expiresAt),
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Order timeline read (manager notes / webhook timeline append). */
+  async orderTimeline(
+    tenantId: string,
+    orderId: string,
+    trashedNull: boolean,
+  ): Promise<{ timeline: unknown } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT timeline FROM "Order" WHERE tenant_id = $1 AND id = $2' +
+            (trashedNull ? ' AND "trashedAt" IS NULL' : '') +
+            ' LIMIT 1',
+          [tenantId, orderId],
+        );
+        return rows.length > 0 ? { timeline: rows[0].timeline ?? null } : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Live (non-CANCELLED) dispatches for orders+courier: id/status. */
+  async liveDispatchesForOrders(
+    tenantId: string,
+    courier: string,
+    orderIds: string[],
+  ): Promise<{ orderId: string | null; status: string }[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT "orderId", status FROM "Dispatch" ' +
+            'WHERE tenant_id = $1 AND "orderId" = ANY($2::text[]) ' +
+            'AND courier = $3::"CourierService" ' +
+            "AND status <> 'CANCELLED'::\"DispatchStatus\" ORDER BY id ASC",
+          [tenantId, orderIds, courier],
+        );
+        return rows.map((r) => ({
+          orderId: r.orderId as string | null,
+          status: r.status as string,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  private mapWebhookOrder(
+    row: Record<string, unknown>,
+  ): WebhookOrderRow {
+    return {
+      id: row.id as string,
+      courierStatus: row.courierStatus as string | null,
+      courierTrackingCode: row.courierTrackingCode as string | null,
+      courierConsignmentId: row.courierConsignmentId as string | null,
+      trashedAt: row.trashedAt == null ? null : toDate(row.trashedAt),
+    };
+  }
+
+  private async webhookOrderWhere(
+    tenantId: string,
+    sql: string,
+    params: unknown[],
+  ): Promise<WebhookOrderRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(sql, params);
+        return rows.length > 0 ? this.mapWebhookOrder(rows[0]) : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Order by displayId. trashedNull/courierService mirror each
+   * Prisma call site exactly (controller legacy webhook passes
+   * neither; bulk/create-failed/invoice-target pass both/one).
+   */
+  async orderByDisplayId(
+    tenantId: string,
+    displayId: string,
+    opts: { trashedNull: boolean; courierService?: string },
+  ): Promise<WebhookOrderRow | null> {
+    const params: unknown[] = [tenantId, displayId];
+    let extra = '';
+    if (opts.courierService) {
+      params.push(opts.courierService);
+      extra += ` AND "courierService" = $${params.length}::"CourierService"`;
+    }
+    if (opts.trashedNull) extra += ' AND "trashedAt" IS NULL';
+    return this.webhookOrderWhere(
+      tenantId,
+      `SELECT ${WEBHOOK_ORDER_COLUMNS} FROM "Order" ` +
+        `WHERE tenant_id = $1 AND "displayId" = $2${extra} ` +
+        'ORDER BY id ASC LIMIT 1',
+      params,
+    );
+  }
+
+  /** Order by courierConsignmentId (trashed filter per call site). */
+  async orderByConsignmentId(
+    tenantId: string,
+    consignmentId: string,
+    trashedNull: boolean,
+  ): Promise<WebhookOrderRow | null> {
+    return this.webhookOrderWhere(
+      tenantId,
+      `SELECT ${WEBHOOK_ORDER_COLUMNS} FROM "Order" ` +
+        'WHERE tenant_id = $1 AND "courierConsignmentId" = $2' +
+        (trashedNull ? ' AND "trashedAt" IS NULL' : '') +
+        ' ORDER BY id ASC LIMIT 1',
+      [tenantId, consignmentId],
+    );
+  }
+
+  /** RedX direct order by tracking code + courierService, untrashed. */
+  async orderByTrackingCode(
+    tenantId: string,
+    trackingCode: string,
+    courierService: string,
+  ): Promise<WebhookOrderRow | null> {
+    return this.webhookOrderWhere(
+      tenantId,
+      `SELECT ${WEBHOOK_ORDER_COLUMNS} FROM "Order" ` +
+        'WHERE tenant_id = $1 AND "courierTrackingCode" = $2 ' +
+        'AND "courierService" = $3::"CourierService" ' +
+        'AND "trashedAt" IS NULL ORDER BY id ASC LIMIT 1',
+      [tenantId, trackingCode, courierService],
+    );
+  }
+
+  /** Order by id, consumed columns (viaDispatch trashed check). */
+  async orderById(
+    tenantId: string,
+    id: string,
+  ): Promise<WebhookOrderRow | null> {
+    return this.webhookOrderWhere(
+      tenantId,
+      `SELECT ${WEBHOOK_ORDER_COLUMNS} FROM "Order" ` +
+        'WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+      [tenantId, id],
+    );
+  }
+
+  /** Consignment-update address read: shippingAddress only. */
+  async orderShippingAddress(
+    tenantId: string,
+    id: string,
+  ): Promise<{ shippingAddress: unknown } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT "shippingAddress" FROM "Order" ' +
+            'WHERE tenant_id = $1 AND id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        return rows.length > 0
+          ? { shippingAddress: rows[0].shippingAddress ?? null }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** tryAdvanceOrderStatus order + status name (join, one read). */
+  async orderWithStatusName(
+    tenantId: string,
+    id: string,
+  ): Promise<{
+    id: string;
+    trashedAt: Date | null;
+    status: { name: string };
+  } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT o.id, (o."trashedAt" AT TIME ZONE \'UTC\') AS "trashedAt", ' +
+            's.name AS "statusName" FROM "Order" o ' +
+            'JOIN "OrderStatus" s ON s.tenant_id = o.tenant_id ' +
+            'AND s.id = o."statusId" ' +
+            'WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1',
+          [tenantId, id],
+        );
+        if (rows.length === 0) return null;
+        return {
+          id: rows[0].id as string,
+          trashedAt:
+            rows[0].trashedAt == null ? null : toDate(rows[0].trashedAt),
+          status: { name: rows[0].statusName as string },
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** OrderStatus by name: id/name (id consumed). */
+  async orderStatusByName(
+    tenantId: string,
+    name: string,
+  ): Promise<{ id: string; name: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, name FROM "OrderStatus" ' +
+            'WHERE tenant_id = $1 AND name = $2 LIMIT 1',
+          [tenantId, name],
+        );
+        return rows.length > 0
+          ? { id: rows[0].id as string, name: rows[0].name as string }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Open (non-CLOSED) Return probe for an order: id only. */
+  async openReturnForOrder(
+    tenantId: string,
+    orderId: string,
+  ): Promise<{ id: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id FROM "Return" WHERE tenant_id = $1 ' +
+            'AND "orderId" = $2 AND status <> \'CLOSED\'::"ReturnStatus" ' +
+            'ORDER BY id ASC LIMIT 1',
+          [tenantId, orderId],
+        );
+        return rows.length > 0 ? { id: rows[0].id as string } : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Dispatch-registry order resolution: dispatch by courier+
+   * consignment whose order is untrashed (Prisma relation filter;
+   * NULL orderId never matches the join, as in Prisma).
+   */
+  async dispatchOrderId(
+    tenantId: string,
+    courier: string,
+    consignmentId: string,
+  ): Promise<{ orderId: string | null } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT d."orderId" FROM "Dispatch" d ' +
+            'JOIN "Order" o ON o.tenant_id = d.tenant_id ' +
+            'AND o.id = d."orderId" ' +
+            'WHERE d.tenant_id = $1 AND d.courier = $2::"CourierService" ' +
+            'AND d."consignmentId" = $3 AND o."trashedAt" IS NULL ' +
+            'ORDER BY d.id ASC LIMIT 1',
+          [tenantId, courier, consignmentId],
+        );
+        return rows.length > 0
+          ? { orderId: rows[0].orderId as string | null }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Dispatch by courier+consignment: id/status probe. */
+  async dispatchByConsignment(
+    tenantId: string,
+    courier: string,
+    consignmentId: string,
+  ): Promise<{ id: string; status: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, status FROM "Dispatch" WHERE tenant_id = $1 ' +
+            'AND courier = $2::"CourierService" AND "consignmentId" = $3 ' +
+            'ORDER BY id ASC LIMIT 1',
+          [tenantId, courier, consignmentId],
+        );
+        return rows.length > 0
+          ? { id: rows[0].id as string, status: rows[0].status as string }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Exceptional probe: dispatch by order+courier+consignment. */
+  async dispatchByOrderConsignment(
+    tenantId: string,
+    orderId: string,
+    courier: string,
+    consignmentId: string,
+  ): Promise<{ id: string; status: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, status FROM "Dispatch" WHERE tenant_id = $1 ' +
+            'AND "orderId" = $2 AND courier = $3::"CourierService" ' +
+            'AND "consignmentId" = $4 ORDER BY id ASC LIMIT 1',
+          [tenantId, orderId, courier, consignmentId],
+        );
+        return rows.length > 0
+          ? { id: rows[0].id as string, status: rows[0].status as string }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Oldest dispatch for order+courier (create-failed optimistic). */
+  async oldestDispatchForOrder(
+    tenantId: string,
+    orderId: string,
+    courier: string,
+  ): Promise<{ id: string; status: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id, status FROM "Dispatch" WHERE tenant_id = $1 ' +
+            'AND "orderId" = $2 AND courier = $3::"CourierService" ' +
+            'ORDER BY "createdAt" ASC, id ASC LIMIT 1',
+          [tenantId, orderId, courier],
+        );
+        return rows.length > 0
+          ? { id: rows[0].id as string, status: rows[0].status as string }
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Manual (NULL-consignment) dispatch awaiting identifiers. */
+  async manualDispatchForOrder(
+    tenantId: string,
+    orderId: string,
+    courier: string,
+  ): Promise<{ id: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id FROM "Dispatch" WHERE tenant_id = $1 ' +
+            'AND "orderId" = $2 AND courier = $3::"CourierService" ' +
+            'AND "consignmentId" IS NULL ' +
+            'ORDER BY "createdAt" ASC, id ASC LIMIT 1',
+          [tenantId, orderId, courier],
+        );
+        return rows.length > 0 ? { id: rows[0].id as string } : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Cancelled-progress probe: any progressed dispatch for order. */
+  async hasProgressDispatch(
+    tenantId: string,
+    orderId: string,
+  ): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT id FROM "Dispatch" WHERE tenant_id = $1 ' +
+            'AND "orderId" = $2 AND status = ANY(ARRAY[' +
+            "'HANDED_OVER','PICKED_UP','IN_TRANSIT','ASSIGNED_TO_HUB'," +
+            "'ASSIGNED_TO_RIDER','DELIVERED','PARTIAL']::\"DispatchStatus\"[]) " +
+            'ORDER BY id ASC LIMIT 1',
+          [tenantId, orderId],
+        );
+        return rows.length > 0;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Count of consignment-linked dispatches (invoice-target). */
+  async dispatchCountWithConsignment(
+    tenantId: string,
+    orderId: string,
+    courier: string,
+  ): Promise<number> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT count(*)::text AS n FROM "Dispatch" ' +
+            'WHERE tenant_id = $1 AND "orderId" = $2 ' +
+            'AND courier = $3::"CourierService" ' +
+            'AND "consignmentId" IS NOT NULL',
+          [tenantId, orderId, courier],
+        );
+        return Number(rows[0].n);
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Dispatchable exchanges of an original order, newest first
+   * (status name not in terminal set), consumed columns only.
+   */
+  async exchangeOrders(
+    tenantId: string,
+    originalId: string,
+  ): Promise<WebhookOrderRow[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT o.id, o."courierStatus", o."courierTrackingCode", ' +
+            'o."courierConsignmentId", ' +
+            '(o."trashedAt" AT TIME ZONE \'UTC\') AS "trashedAt" ' +
+            'FROM "Order" o JOIN "OrderStatus" s ' +
+            'ON s.tenant_id = o.tenant_id AND s.id = o."statusId" ' +
+            'WHERE o.tenant_id = $1 AND o.kind = \'EXCHANGE\'::"OrderKind" ' +
+            'AND o."exchangeOfOrderId" = $2 AND o."trashedAt" IS NULL ' +
+            "AND s.name NOT IN ('Delivered','Cancelled','Returned'," +
+            "'Return Pending') " +
+            'ORDER BY o."createdAt" DESC, o.id DESC',
+          [tenantId, originalId],
+        );
+        return rows.map((r) => this.mapWebhookOrder(r));
+      },
+      READ_OPTIONS,
     );
   }
 }

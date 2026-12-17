@@ -92,10 +92,13 @@ export class MediaService {
    * off, cohort mismatch — is the Prisma path. Rollback is flipping
    * the closure flag off.
    *
-   * Scope is the pure list/detail reads ONLY (findAll/findOne;
-   * listForOperator/detailForOperator delegate to them). Uploads,
-   * writes, storage, folder reads/writes, getAttachments and the
-   * resolver stay on Prisma. See media-drizzle.repository.ts header.
+   * Scope is the pure reads ONLY: findAll/findOne
+   * (listForOperator/detailForOperator delegate to them),
+   * getAttachments, listFolders, foldersForOperator stats, and
+   * (via MediaResolverService) derivative resolution. Uploads,
+   * writes, storage, folder writes and every read inside a
+   * write/queue closure stay on Prisma.
+   * See media-drizzle.repository.ts header.
    *
    * findAll/findOne already requireTenantId() on the Prisma path,
    * so the validated tenantId is in hand for the cohort check.
@@ -291,6 +294,12 @@ export class MediaService {
 
   async getAttachments(id: string) {
     const tenantId = requireTenantId();
+    const drizzle = this.drizzleRead(tenantId);
+    if (drizzle) {
+      const bundle = await drizzle.getAttachments(tenantId, id);
+      if (!bundle) throw new NotFoundException('Media not found');
+      return this.attachmentDetails(bundle);
+    }
     const media = await this.prisma.media.findFirst({
       where: { id, tenantId },
       include: { attachments: true },
@@ -350,6 +359,28 @@ export class MediaService {
         : (Promise.resolve([]) as Promise<VariantInfo[]>),
     ]);
 
+    return this.attachmentDetails({
+      attachments: media.attachments,
+      products,
+      combos,
+      categories,
+      variants,
+    });
+  }
+
+  /** Shared getAttachments shaping for both read paths. */
+  private attachmentDetails(bundle: {
+    attachments: { entityType: string; entityId: string }[];
+    products: { id: string; name: string; slug: string }[];
+    combos: { id: string; name: string }[];
+    categories: { id: string; name: string }[];
+    variants: {
+      id: string;
+      sku: string;
+      product: { name: string } | null;
+    }[];
+  }): { entityType: string; entityId: string; entityName: string }[] {
+    const { attachments, products, combos, categories, variants } = bundle;
     const productMap = new Map(products.map((p) => [p.id, p]));
     const comboMap = new Map(combos.map((c) => [c.id, c]));
     const categoryMap = new Map(categories.map((c) => [c.id, c]));
@@ -360,7 +391,7 @@ export class MediaService {
       entityId: string;
       entityName: string;
     }[] = [];
-    for (const att of media.attachments) {
+    for (const att of attachments) {
       let entityName = att.entityId;
       if (att.entityType === 'product') {
         const p = productMap.get(att.entityId);
@@ -511,12 +542,15 @@ export class MediaService {
   }
 
   async foldersForOperator(tenantId: string) {
+    const drizzle = this.drizzleRead(tenantId);
     const [tree, rows] = await Promise.all([
       this.listFolders(),
-      this.prisma.media.findMany({
-        where: { tenantId },
-        select: { mimeType: true, size: true },
-      }),
+      drizzle
+        ? drizzle.operatorMediaStats(tenantId)
+        : this.prisma.media.findMany({
+            where: { tenantId },
+            select: { mimeType: true, size: true },
+          }),
     ]);
     const byKind = { image: 0, video: 0, audio: 0, other: 0 };
     let totalBytes = 0;
@@ -1436,20 +1470,27 @@ export class MediaService {
     rootFileCount: number;
   }> {
     const tenantId = requireTenantId();
-    const [folderRows, mediaRows] = await Promise.all([
-      this.prisma.mediaFolder.findMany({
-        where: { tenantId },
-        select: { path: true },
-      }),
-      this.prisma.media.findMany({
-        where: { tenantId },
-        select: { folder: true },
-      }),
-    ]);
+    const drizzle = this.drizzleRead(tenantId);
+    const { folderPaths, mediaFolders } = drizzle
+      ? await drizzle.listFolderRows(tenantId)
+      : await Promise.all([
+          this.prisma.mediaFolder.findMany({
+            where: { tenantId },
+            select: { path: true },
+          }),
+          this.prisma.media.findMany({
+            where: { tenantId },
+            select: { folder: true },
+          }),
+        ]).then(([folderRows, mediaRows]) => ({
+          folderPaths: folderRows.map((r: any) => r.path as string),
+          mediaFolders: mediaRows.map((r: any) => r.folder as string),
+        }));
+    const mediaRows = mediaFolders.map((folder) => ({ folder }));
     const paths = new Set<string>([
       ...BUILTIN_CATEGORY_IDS,
-      ...folderRows.map((r: any) => r.path as string),
-      ...mediaRows.map((r: any) => r.folder as string),
+      ...folderPaths,
+      ...mediaFolders,
     ]);
     // A nested folder implies its ancestors (a row for `a/b` without a
     // row for `a` still shows `a` in the tree).

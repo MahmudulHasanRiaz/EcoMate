@@ -15,9 +15,14 @@ import { tenantCompound } from '../tenancy/tenant-context';
  *   Fail-closed: the store's own pixel and EcoMate must never double-count.
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 /** Order source tracking categories. */
 export type OrderSourceCategory =
@@ -156,7 +161,22 @@ export function resolveOrderSourceCategory(order: OrderSourceInput): OrderSource
 export class OrderSourcePolicyService {
   private readonly logger = new Logger(OrderSourcePolicyService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /** Packet11-B: fixed non-secret config reads ride 'tracking.reads'. */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead() {
+    return selectTrackingReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Check if an order is eligible for tracking based on its source category
@@ -176,9 +196,12 @@ export class OrderSourcePolicyService {
     const configKey = SOURCE_CONFIG_KEYS[category];
 
     // Read configuration (database-backed with runtime defaults)
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key: configKey },
-    });
+    const drizzle = this.drizzleRead();
+    const setting = drizzle
+      ? await drizzle.repository.settingByKey(drizzle.tenantId, configKey)
+      : await this.prisma.systemSetting.findFirst({
+          where: { key: configKey },
+        });
 
     const configValue = setting?.value === 'true' || (!setting && SOURCE_DEFAULTS[category]);
 
@@ -221,11 +244,17 @@ export class OrderSourcePolicyService {
       'EXTERNAL_STORE',
     ];
 
-    const settings = await this.prisma.systemSetting.findMany({
-      where: {
-        key: { in: categories.map((c) => SOURCE_CONFIG_KEYS[c]) },
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const settings = drizzle
+      ? await drizzle.repository.settingsByKeys(
+          drizzle.tenantId,
+          categories.map((c) => SOURCE_CONFIG_KEYS[c]),
+        )
+      : await this.prisma.systemSetting.findMany({
+          where: {
+            key: { in: categories.map((c) => SOURCE_CONFIG_KEYS[c]) },
+          },
+        });
 
     const settingMap = new Map(settings.map((s) => [s.key, s.value]));
 

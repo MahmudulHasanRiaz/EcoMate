@@ -274,8 +274,9 @@ export class CourierAccountsService {
 
   /**
    * DatabaseService/ClosureFlagsService optional (appended),
-   * fail-to-Prisma. 'courier-manager.reads' covers ONLY channel
-   * assignments here; account CRUD/decrypt/resolve (secrets) stay
+   * fail-to-Prisma. 'courier-manager.reads' covers channel
+   * assignments + listChannelOptions sources (account id/label
+   * only) here; account CRUD/decrypt/resolve (secrets) stay
    * Prisma on both paths. See courier-manager-drizzle.repository.ts.
    */
   constructor(
@@ -926,35 +927,75 @@ export class CourierAccountsService {
       }
     };
 
+    // Packet11-C dual-path: same five sources via pure SQL; each
+    // source still degrades to [] independently, as safeFindMany.
+    const drizzle = this.drizzle();
+    const safeDrizzle = async (
+      fn: () => Promise<any[]>,
+    ): Promise<any[]> => {
+      try {
+        return (await fn()) ?? [];
+      } catch (err) {
+        this.logger.warn(
+          `channel-options source degraded to []: ${(err as Error)?.message}`,
+        );
+        return [];
+      }
+    };
     const [stores, warehouses, entities, assignmentRows, accountRows] =
-      await Promise.all([
-        safeFindMany(p.store, {
-          orderBy: { createdAt: 'asc' },
-          select: { id: true, kind: true, name: true, domainNormalised: true },
-        }),
-        safeFindMany(p.warehouse, {
-          where: { type: 'showroom' },
-          orderBy: { name: 'asc' },
-          select: { id: true, name: true, isActive: true },
-        }),
-        safeFindMany(p.salesChannelEntity, {
-          where: { channel: { in: ['MESSAGING', 'PHONE_CALL'] } },
-          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-          select: {
-            id: true,
-            channel: true,
-            name: true,
-            isActive: true,
-            sortOrder: true,
-          },
-        }),
-        courier
-          ? safeFindMany(this.assignments, { where: { courier } })
-          : Promise.resolve([] as any[]),
-        courier
-          ? safeFindMany(this.accounts, { where: { courier } })
-          : Promise.resolve([] as any[]),
-      ]);
+      drizzle
+        ? await Promise.all([
+            safeDrizzle(() =>
+              drizzle.repository.channelStores(drizzle.tenantId),
+            ),
+            safeDrizzle(() =>
+              drizzle.repository.channelShowrooms(drizzle.tenantId),
+            ),
+            safeDrizzle(() =>
+              drizzle.repository.channelEntities(drizzle.tenantId),
+            ),
+            courier
+              ? safeDrizzle(() =>
+                  drizzle.repository.listAssignments(
+                    drizzle.tenantId,
+                    courier,
+                  ),
+                )
+              : Promise.resolve([] as any[]),
+            courier
+              ? safeDrizzle(() =>
+                  drizzle.repository.accountLabels(drizzle.tenantId, courier),
+                )
+              : Promise.resolve([] as any[]),
+          ])
+        : await Promise.all([
+            safeFindMany(p.store, {
+              orderBy: { createdAt: 'asc' },
+              select: { id: true, kind: true, name: true, domainNormalised: true },
+            }),
+            safeFindMany(p.warehouse, {
+              where: { type: 'showroom' },
+              orderBy: { name: 'asc' },
+              select: { id: true, name: true, isActive: true },
+            }),
+            safeFindMany(p.salesChannelEntity, {
+              where: { channel: { in: ['MESSAGING', 'PHONE_CALL'] } },
+              orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+              select: {
+                id: true,
+                channel: true,
+                name: true,
+                isActive: true,
+                sortOrder: true,
+              },
+            }),
+            courier
+              ? safeFindMany(this.assignments, { where: { courier } })
+              : Promise.resolve([] as any[]),
+            courier
+              ? safeFindMany(this.accounts, { where: { courier } })
+              : Promise.resolve([] as any[]),
+          ]);
 
     const labelByAccountId = new Map<string, string>(
       accountRows.map((a: any) => [a.id, a.label]),

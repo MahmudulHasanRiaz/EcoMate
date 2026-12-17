@@ -324,10 +324,10 @@ export class MonitoringService {
   /**
    * Dual-path read selection (packet9 batch A): 'tracking.reads'
    * closure only — see tracking-drizzle-selection.ts. Scope is
-   * the monitoring aggregates below except
-   * getPurchaseReconciliation (Order/SystemSetting reads stay
-   * Prisma); watchdog/health-score ride the closure through
-   * these methods. See tracking-drizzle.repository.ts header.
+   * the monitoring aggregates below plus (packet11-B)
+   * getPurchaseReconciliation's 8 reads; watchdog/health-score
+   * ride the closure through these methods. See
+   * tracking-drizzle.repository.ts header.
    */
   private drizzleRead() {
     return selectTrackingReads(this.flags, this.drizzleReads);
@@ -1113,33 +1113,50 @@ export class MonitoringService {
     const dateFilter = { gte: range.from, lte: range.to };
 
     // === STEP 1: Resolve configuration ===
-    const [settings, sourceSettings] = await Promise.all([
-      this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_meta_purchase_mode',
-              'tracking_meta_validated_status',
-              'tracking_tiktok_purchase_mode',
-              'tracking_tiktok_validated_status',
-            ],
-          },
-        },
-      }),
-      this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_send_website_orders',
-              'tracking_send_pos_orders',
-              'tracking_send_incomplete_conversion_orders',
-              'tracking_send_manual_orders',
-              'tracking_send_external_store_orders',
-            ],
-          },
-        },
-      }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const [settings, sourceSettings] = drizzle
+      ? await Promise.all([
+          drizzle.repository.settingsByKeys(drizzle.tenantId, [
+            'tracking_meta_purchase_mode',
+            'tracking_meta_validated_status',
+            'tracking_tiktok_purchase_mode',
+            'tracking_tiktok_validated_status',
+          ]),
+          drizzle.repository.settingsByKeys(drizzle.tenantId, [
+            'tracking_send_website_orders',
+            'tracking_send_pos_orders',
+            'tracking_send_incomplete_conversion_orders',
+            'tracking_send_manual_orders',
+            'tracking_send_external_store_orders',
+          ]),
+        ])
+      : await Promise.all([
+          this.prisma.systemSetting.findMany({
+            where: {
+              key: {
+                in: [
+                  'tracking_meta_purchase_mode',
+                  'tracking_meta_validated_status',
+                  'tracking_tiktok_purchase_mode',
+                  'tracking_tiktok_validated_status',
+                ],
+              },
+            },
+          }),
+          this.prisma.systemSetting.findMany({
+            where: {
+              key: {
+                in: [
+                  'tracking_send_website_orders',
+                  'tracking_send_pos_orders',
+                  'tracking_send_incomplete_conversion_orders',
+                  'tracking_send_manual_orders',
+                  'tracking_send_external_store_orders',
+                ],
+              },
+            },
+          }),
+        ]);
 
     const settingMap = Object.fromEntries(settings.map((s: any) => [s.key, s.value]));
     const sourceSettingMap = Object.fromEntries(sourceSettings.map((s: any) => [s.key, s.value]));
@@ -1156,31 +1173,37 @@ export class MonitoringService {
     };
 
     // === STEP 2: Business lifecycle metrics ===
-    const newOrders = await this.prisma.order.count({
-      where: { trashedAt: null, createdAt: dateFilter },
-    });
-
     // Get all non-trashed orders and scan timeline for status transitions in range
     // (P8: canonical columns ride along for the dual-read classifier).
-    const allOrders = await this.prisma.order.findMany({
-      where: { trashedAt: null },
-      select: {
-        id: true,
-        displayId: true,
-        timeline: true,
-        source: true,
-        salesChannel: true,
-        sourcePlatform: true,
-        sourceType: true,
-        posSessionId: true,
-        idempotencyKey: true,
-        salesChannelType: true,
-        marketingChannel: true,
-        storeId: true,
-        showroomId: true,
-        status: { select: { name: true } },
-      },
-    });
+    const purchaseOrderReads = drizzle
+      ? await drizzle.repository.purchaseOrders(drizzle.tenantId, range)
+      : null;
+    const newOrders =
+      purchaseOrderReads?.newOrders ??
+      (await this.prisma.order.count({
+        where: { trashedAt: null, createdAt: dateFilter },
+      }));
+    const allOrders =
+      purchaseOrderReads?.orders ??
+      (await this.prisma.order.findMany({
+        where: { trashedAt: null },
+        select: {
+          id: true,
+          displayId: true,
+          timeline: true,
+          source: true,
+          salesChannel: true,
+          sourcePlatform: true,
+          sourceType: true,
+          posSessionId: true,
+          idempotencyKey: true,
+          salesChannelType: true,
+          marketingChannel: true,
+          storeId: true,
+          showroomId: true,
+          status: { select: { name: true } },
+        },
+      }));
 
     // Classify each order's source with the ONE shared policy. This used to be a
     // private copy of the same rules, which is exactly how two classifiers drift
@@ -1278,10 +1301,15 @@ export class MonitoringService {
     }
 
     // === STEP 4: Canonical Purchase snapshots ===
-    const purchaseSnapshots = await this.prisma.trackingSnapshot.findMany({
-      where: { eventType: 'Purchase', createdAt: dateFilter },
-      select: { id: true, eventId: true, orderId: true, payload: true, createdAt: true },
-    });
+    const purchaseTrackingReads = drizzle
+      ? await drizzle.repository.purchaseTracking(drizzle.tenantId, range)
+      : null;
+    const purchaseSnapshots =
+      purchaseTrackingReads?.snapshots ??
+      (await this.prisma.trackingSnapshot.findMany({
+        where: { eventType: 'Purchase', createdAt: dateFilter },
+        select: { id: true, eventId: true, orderId: true, payload: true, createdAt: true },
+      }));
 
     const canonicalPurchases = purchaseSnapshots.length;
     // Snapshot orderId is the human-readable displayId (ORD-…), while business
@@ -1330,9 +1358,11 @@ export class MonitoringService {
     const missingEligiblePurchases = missingOrderIds.length;
 
     // Deduped = capture-level duplicates in range
-    const dedupedCaptures = await this.prisma.trackingDispatchEvent.count({
-      where: { createdAt: dateFilter, message: 'capture dedup' },
-    });
+    const dedupedCaptures =
+      purchaseTrackingReads?.dedupedCaptures ??
+      (await this.prisma.trackingDispatchEvent.count({
+        where: { createdAt: dateFilter, message: 'capture dedup' },
+      }));
 
     // Trigger mode breakdown
     let instantPurchases = 0;
@@ -1348,18 +1378,22 @@ export class MonitoringService {
       else if (triggerMode === 'browser') browserPurchases++;
     }
 
-    const replayedEvents = await this.prisma.trackingDispatchEvent.count({
-      where: { createdAt: dateFilter, message: 'replay' },
-    });
+    const replayedEvents =
+      purchaseTrackingReads?.replayedEvents ??
+      (await this.prisma.trackingDispatchEvent.count({
+        where: { createdAt: dateFilter, message: 'replay' },
+      }));
 
     // === STEP 5: Provider delivery reconciliation ===
-    const dispatchRows = await this.prisma.trackingDispatch.findMany({
-      where: {
-        eventId: { startsWith: 'purchase_' },
-        createdAt: dateFilter,
-      },
-      select: { provider: true, destinationId: true, status: true, orderId: true },
-    });
+    const dispatchRows =
+      purchaseTrackingReads?.dispatchRows ??
+      (await this.prisma.trackingDispatch.findMany({
+        where: {
+          eventId: { startsWith: 'purchase_' },
+          createdAt: dateFilter,
+        },
+        select: { provider: true, destinationId: true, status: true, orderId: true },
+      }));
 
     const providerMap: Record<string, { expected: number; sent: number; pending: number; failed: number; skipped: number }> = {};
     for (const row of dispatchRows) {

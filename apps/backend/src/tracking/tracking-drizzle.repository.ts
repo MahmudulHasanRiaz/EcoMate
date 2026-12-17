@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { MonitoringDateRange } from './dto/monitoring.dto';
 
@@ -15,22 +16,35 @@ import type { MonitoringDateRange } from './dto/monitoring.dto';
  * the services on BOTH paths; this repository returns only the
  * raw aggregate rows/counts the Prisma calls returned.
  *
+ * Packet11-B extension (+25 sites, same 'tracking.reads'
+ * closure, flag OFF): purchase-reconciliation reads (8: two
+ * non-secret SystemSetting key lists, order count + unbounded
+ * order scan with status-name join — no Decimal/money column
+ * selected — purchase snapshots, dedup/replay event counts,
+ * purchase dispatch rows; Prisma's unescaped LIKE 'purchase_%'
+ * wildcard quirk preserved verbatim for equivalence), replay
+ * reads (9: listDead, recoverable scan, replay() pre-reads —
+ * none in a tx; the DEAD status guard race is unchanged, the
+ * reset write stays Prisma), order-source-policy config reads
+ * (2, fixed non-secret keys only), identity profile lookups
+ * (4, exact Prisma selects; hashing/shaping stays in service),
+ * context getByCtxId (1, full scalar shape), reconciler
+ * due-pending audit count (1, no write depends on it).
+ *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
- * - getPurchaseReconciliation: reads the Order table (orders
- *   closure's territory, unbounded timeline scan) plus
- *   SystemSetting; converting it here would split order reads
- *   across closures.
  * - TrackingSettingsService.get: secret-bearing, hot dispatch +
  *   public-config path, catch-and-env-fallback semantics; its own
  *   closure decision. Relay health therefore still reads the
  *   enabled setting via Prisma on both paths (no tx is split —
  *   the setting read was never in a tx with the counts).
- * - Capture/dispatcher/outbox-relay/reconciler/replay/retention/
- *   deletion/identity/context/page-view/order-source-policy:
+ * - Capture/dispatcher/outbox-relay/retention/deletion/
+ *   eligibility-gate order read/ensureForCustomer tx reads:
  *   writes, claim/lease semantics, exactly-once guards, PII
  *   erasure, or tx spans with order creation. Their internal
  *   reads stay Prisma too — a write closure must never split
  *   across pools. No money/stock writes anywhere in this batch.
+ *   Reconciler claim-safety cross-check reads likewise stay
+ *   Prisma; only its audit-only count converted.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle
  * query builder: Boss's SQL-first principle (DECISIONS.md,
@@ -160,6 +174,58 @@ export interface TimelineResult {
   events: TrackingDispatchEventRow[];
 }
 
+/* ---- Packet11-B row shapes (exact Prisma selects) ---- */
+
+export interface SettingRow { key: string; value: string }
+
+export interface PurchaseOrderRow {
+  id: string; displayId: string; timeline: Prisma.JsonValue;
+  source: string | null; salesChannel: string | null;
+  sourcePlatform: string | null; sourceType: string | null;
+  posSessionId: string | null; idempotencyKey: string | null;
+  salesChannelType: string | null; marketingChannel: string | null;
+  storeId: string | null; showroomId: string | null;
+  status: { name: string };
+}
+
+export interface PurchaseSnapshotRow {
+  id: string; eventId: string; orderId: string | null;
+  payload: Prisma.JsonValue; createdAt: Date;
+}
+
+export interface PurchaseDispatchRow {
+  provider: string; destinationId: string; status: string;
+  orderId: string | null;
+}
+
+export interface TrackingContextRow {
+  tenantId: string; id: string; ctxId: string; externalId: string;
+  ip: string | null; userAgent: string | null; url: string | null;
+  referrer: string | null; identifiers: Prisma.JsonValue;
+  firstSeenAt: Date; lastSeenAt: Date; createdAt: Date; updatedAt: Date;
+}
+
+export interface TrackingSnapshotRow {
+  tenantId: string; id: string; eventId: string; eventType: string;
+  orderId: string | null; ctxId: string | null; eventTime: bigint;
+  actionSource: string | null; schemaVersion: number;
+  payload: Prisma.JsonValue; createdAt: Date;
+}
+
+export interface TrackingOutboxRow {
+  tenantId: string; id: string; snapshotId: string;
+  configSnapshot: Prisma.JsonValue; status: string; attemptCount: number;
+  nextAttemptAt: Date; priority: number; lockedAt: Date | null;
+  lockedBy: string | null; lastError: string | null; createdAt: Date;
+  publishedAt: Date | null; dispatchedAt: Date | null;
+}
+
+export interface TrackingReplayArchiveRow {
+  tenantId: string; id: string; snapshotId: string; eventId: string;
+  eventType: string; eventTime: bigint; archivedPayload: Prisma.JsonValue;
+  configSnapshot: Prisma.JsonValue; versions: Prisma.JsonValue; archivedAt: Date;
+}
+
 const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
@@ -177,6 +243,10 @@ function wallTime(date: Date): string {
 
 function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
+}
+
+function toDateOrNull(value: unknown): Date | null {
+  return value === null || value === undefined ? null : toDate(value);
 }
 
 function toCount(value: unknown): number {
@@ -706,5 +776,434 @@ export class TrackingDrizzleRepository {
       },
       READ_OPTIONS,
     );
+  }
+
+  /* ---- Packet11-B: purchase reconciliation (8 sites) ---- */
+
+  /** Non-secret setting rows by fixed key list (1 site per call). */
+  async settingsByKeys(
+    tenantId: string,
+    keys: string[],
+  ): Promise<SettingRow[]> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT key, value FROM "SystemSetting" ` +
+          `WHERE tenant_id = $1 AND key = ANY($2::text[]) ORDER BY key ASC`,
+        [tenantId, keys],
+      );
+      return rows.map((r) => ({ key: r.key as string, value: r.value as string }));
+    }, READ_OPTIONS);
+  }
+
+  /** Single non-secret setting value (order-source check, 1 site). */
+  async settingByKey(
+    tenantId: string,
+    key: string,
+  ): Promise<SettingRow | null> {
+    const rows = await this.settingsByKeys(tenantId, [key]);
+    return rows[0] ?? null;
+  }
+
+  /** New-order count + unbounded non-trashed order scan (2 sites). */
+  async purchaseOrders(
+    tenantId: string,
+    range: MonitoringDateRange,
+  ): Promise<{ newOrders: number; orders: PurchaseOrderRow[] }> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const counted = await tx.query(
+        `SELECT count(*)::text AS count FROM "Order" ` +
+          `WHERE tenant_id = $1 AND "trashedAt" IS NULL ` +
+          `AND "createdAt" >= $2::timestamp AND "createdAt" <= $3::timestamp`,
+        [tenantId, wallTime(range.from), wallTime(range.to)],
+      );
+      const rows = await tx.query(
+        `SELECT o.id, o."displayId", o.timeline, o.source::text AS source, ` +
+          `o."salesChannel"::text AS "salesChannel", o."sourcePlatform", ` +
+          `o."sourceType", o."posSessionId", o."idempotencyKey", ` +
+          `o."salesChannelType"::text AS "salesChannelType", ` +
+          `o."marketingChannel"::text AS "marketingChannel", ` +
+          `o."storeId", o."showroomId", s.name AS "statusName" ` +
+          `FROM "Order" AS o JOIN "OrderStatus" AS s ` +
+          `ON s.id = o."statusId" AND s.tenant_id = $1 ` +
+          `WHERE o.tenant_id = $1 AND o."trashedAt" IS NULL ORDER BY o.id ASC`,
+        [tenantId],
+      );
+      return {
+        newOrders: toCount(counted[0]?.count),
+        orders: rows.map((r) => ({
+          id: r.id as string,
+          displayId: r.displayId as string,
+          timeline: r.timeline as Prisma.JsonValue,
+          source: r.source as string | null,
+          salesChannel: r.salesChannel as string | null,
+          sourcePlatform: r.sourcePlatform as string | null,
+          sourceType: r.sourceType as string | null,
+          posSessionId: r.posSessionId as string | null,
+          idempotencyKey: r.idempotencyKey as string | null,
+          salesChannelType: r.salesChannelType as string | null,
+          marketingChannel: r.marketingChannel as string | null,
+          storeId: r.storeId as string | null,
+          showroomId: r.showroomId as string | null,
+          status: { name: r.statusName as string },
+        })),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /** Purchase snapshots + dedup/replay counts + dispatch rows (4 sites). */
+  async purchaseTracking(
+    tenantId: string,
+    range: MonitoringDateRange,
+  ): Promise<{
+    snapshots: PurchaseSnapshotRow[];
+    dedupedCaptures: number;
+    replayedEvents: number;
+    dispatchRows: PurchaseDispatchRow[];
+  }> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const params = [tenantId, wallTime(range.from), wallTime(range.to)];
+      const window =
+        `tenant_id = $1 AND "createdAt" >= $2::timestamp ` +
+        `AND "createdAt" <= $3::timestamp`;
+      const snaps = await tx.query(
+        `SELECT id, "eventId", "orderId", payload, ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+          `FROM "TrackingSnapshot" WHERE ${window} AND "eventType" = 'Purchase' ` +
+          `ORDER BY id ASC`,
+        params,
+      );
+      const count = async (message: string): Promise<number> => {
+        const rows = await tx.query(
+          `SELECT count(*)::text AS count FROM "TrackingDispatchEvent" ` +
+            `WHERE ${window} AND message = $4`,
+          [...params, message],
+        );
+        return toCount(rows[0]?.count);
+      };
+      const dedupedCaptures = await count('capture dedup');
+      const replayedEvents = await count('replay');
+      // Prisma startsWith is unescaped LIKE: 'purchase_%' also matches
+      // 'purchaseX...'. Preserved verbatim for dual-path equivalence.
+      const dispatches = await tx.query(
+        `SELECT provider, "destinationId", status, "orderId" ` +
+          `FROM "TrackingDispatch" WHERE ${window} AND "eventId" LIKE 'purchase_%' ` +
+          `ORDER BY id ASC`,
+        params,
+      );
+      return {
+        snapshots: snaps.map((r) => ({
+          id: r.id as string,
+          eventId: r.eventId as string,
+          orderId: r.orderId as string | null,
+          payload: r.payload as Prisma.JsonValue,
+          createdAt: toDate(r.createdAt),
+        })),
+        dedupedCaptures,
+        replayedEvents,
+        dispatchRows: dispatches.map((r) => ({
+          provider: r.provider as string,
+          destinationId: r.destinationId as string,
+          status: r.status as string,
+          orderId: r.orderId as string | null,
+        })),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /* ---- Packet11-B: replay reads (9 sites) ---- */
+
+  /** Admin DEAD list inputs (3 sites), createdAt DESC as Prisma. */
+  async listDeadReads(tenantId: string, limit: number) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const outboxes = await tx.query(
+        `SELECT id, "snapshotId", "lastError", ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", "attemptCount" ` +
+          `FROM "TrackingOutbox" WHERE tenant_id = $1 AND status = 'DEAD' ` +
+          `ORDER BY "createdAt" DESC, id DESC LIMIT $2`,
+        [tenantId, limit],
+      );
+      const ids = outboxes.map((r) => r.snapshotId as string);
+      const snapshots = ids.length
+        ? await tx.query(
+            `SELECT id, "eventId", "eventType" FROM "TrackingSnapshot" ` +
+              `WHERE tenant_id = $1 AND id = ANY($2::text[])`,
+            [tenantId, ids],
+          )
+        : [];
+      const archives = ids.length
+        ? await tx.query(
+            `SELECT "snapshotId", versions FROM "TrackingReplayArchive" ` +
+              `WHERE tenant_id = $1 AND "snapshotId" = ANY($2::text[])`,
+            [tenantId, ids],
+          )
+        : [];
+      return {
+        outboxes: outboxes.map((r) => ({
+          id: r.id as string,
+          snapshotId: r.snapshotId as string,
+          lastError: r.lastError as string | null,
+          createdAt: toDate(r.createdAt),
+          attemptCount: r.attemptCount as number,
+        })),
+        snapshots: snapshots.map((r) => ({
+          id: r.id as string,
+          eventId: r.eventId as string,
+          eventType: r.eventType as string,
+        })),
+        archives: archives.map((r) => ({
+          snapshotId: r.snapshotId as string,
+          versions: r.versions,
+        })),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /** Bulk-recovery scan inputs (3 sites), oldest-first as Prisma. */
+  async recoverableScan(tenantId: string, limit: number) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const outboxes = await tx.query(
+        `SELECT id, "snapshotId" FROM "TrackingOutbox" ` +
+          `WHERE tenant_id = $1 AND status = 'DEAD' ` +
+          `ORDER BY "createdAt" ASC, id ASC LIMIT $2`,
+        [tenantId, limit],
+      );
+      const ids = outboxes.map((r) => r.snapshotId as string);
+      const snapshots = ids.length
+        ? await tx.query(
+            `SELECT id, payload FROM "TrackingSnapshot" ` +
+              `WHERE tenant_id = $1 AND id = ANY($2::text[])`,
+            [tenantId, ids],
+          )
+        : [];
+      const archives = ids.length
+        ? await tx.query(
+            `SELECT "snapshotId", "archivedPayload" FROM "TrackingReplayArchive" ` +
+              `WHERE tenant_id = $1 AND "snapshotId" = ANY($2::text[])`,
+            [tenantId, ids],
+          )
+        : [];
+      return {
+        outboxes: outboxes.map((r) => ({
+          id: r.id as string,
+          snapshotId: r.snapshotId as string,
+        })),
+        snapshots: snapshots.map((r) => ({
+          id: r.id as string,
+          payload: r.payload as Prisma.JsonValue,
+        })),
+        archives: archives.map((r) => ({
+          snapshotId: r.snapshotId as string,
+          archivedPayload: r.archivedPayload,
+        })),
+      };
+    }, READ_OPTIONS);
+  }
+
+  /** replay() archive + outbox pre-reads, full shapes (2 sites). */
+  async replayArchiveAndOutbox(
+    tenantId: string,
+    snapshotId: string,
+  ): Promise<{
+    archive: TrackingReplayArchiveRow | null;
+    outbox: TrackingOutboxRow | null;
+  }> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const archives = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, "snapshotId", "eventId", ` +
+          `"eventType", "eventTime"::text AS "eventTime", "archivedPayload", ` +
+          `"configSnapshot", versions, ` +
+          `("archivedAt" AT TIME ZONE 'UTC') AS "archivedAt" ` +
+          `FROM "TrackingReplayArchive" ` +
+          `WHERE tenant_id = $1 AND "snapshotId" = $2 LIMIT 1`,
+        [tenantId, snapshotId],
+      );
+      const outboxes = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, "snapshotId", "configSnapshot", ` +
+          `status, "attemptCount", ` +
+          `("nextAttemptAt" AT TIME ZONE 'UTC') AS "nextAttemptAt", priority, ` +
+          `("lockedAt" AT TIME ZONE 'UTC') AS "lockedAt", "lockedBy", ` +
+          `"lastError", ("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `("publishedAt" AT TIME ZONE 'UTC') AS "publishedAt", ` +
+          `("dispatchedAt" AT TIME ZONE 'UTC') AS "dispatchedAt" ` +
+          `FROM "TrackingOutbox" ` +
+          `WHERE tenant_id = $1 AND "snapshotId" = $2 LIMIT 1`,
+        [tenantId, snapshotId],
+      );
+      const a = archives[0];
+      const o = outboxes[0];
+      return {
+        archive: a
+          ? {
+              tenantId: a.tenantId as string, id: a.id as string,
+              snapshotId: a.snapshotId as string, eventId: a.eventId as string,
+              eventType: a.eventType as string,
+              eventTime: BigInt(a.eventTime as string),
+              archivedPayload: a.archivedPayload as Prisma.JsonValue,
+              configSnapshot: a.configSnapshot as Prisma.JsonValue, versions: a.versions as Prisma.JsonValue,
+              archivedAt: toDate(a.archivedAt),
+            }
+          : null,
+        outbox: o
+          ? {
+              tenantId: o.tenantId as string, id: o.id as string,
+              snapshotId: o.snapshotId as string,
+              configSnapshot: o.configSnapshot as Prisma.JsonValue, status: o.status as string,
+              attemptCount: o.attemptCount as number,
+              nextAttemptAt: toDate(o.nextAttemptAt),
+              priority: o.priority as number,
+              lockedAt: toDateOrNull(o.lockedAt),
+              lockedBy: o.lockedBy as string | null,
+              lastError: o.lastError as string | null,
+              createdAt: toDate(o.createdAt),
+              publishedAt: toDateOrNull(o.publishedAt),
+              dispatchedAt: toDateOrNull(o.dispatchedAt),
+            }
+          : null,
+      };
+    }, READ_OPTIONS);
+  }
+
+  /** replay() live-snapshot fallback, full shape (1 site). */
+  async replaySnapshot(
+    tenantId: string,
+    snapshotId: string,
+  ): Promise<TrackingSnapshotRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, "eventId", "eventType", ` +
+          `"orderId", "ctxId", "eventTime"::text AS "eventTime", ` +
+          `"actionSource", "schemaVersion", payload, ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+          `FROM "TrackingSnapshot" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, snapshotId],
+      );
+      const r = rows[0];
+      return r
+        ? {
+            tenantId: r.tenantId as string, id: r.id as string,
+            eventId: r.eventId as string, eventType: r.eventType as string,
+            orderId: r.orderId as string | null,
+            ctxId: r.ctxId as string | null,
+            eventTime: BigInt(r.eventTime as string),
+            actionSource: r.actionSource as string | null,
+            schemaVersion: r.schemaVersion as number, payload: r.payload as Prisma.JsonValue,
+            createdAt: toDate(r.createdAt),
+          }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  /* ---- Packet11-B: identity / context / reconciler (6 sites) ---- */
+
+  /** CustomerProfile id by Better Auth user id (1 site). */
+  async profileIdByBetterAuthUserId(tenantId: string, betterAuthUserId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT id FROM "CustomerProfile" ` +
+          `WHERE tenant_id = $1 AND "betterAuthUserId" = $2 LIMIT 1`,
+        [tenantId, betterAuthUserId],
+      );
+      return rows[0] ? { id: rows[0].id as string } : null;
+    }, READ_OPTIONS);
+  }
+
+  /** CustomerProfile contact select for advanced matching (1 site). */
+  async profileContactByBetterAuthUserId(tenantId: string, betterAuthUserId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT email, phone, name FROM "CustomerProfile" ` +
+          `WHERE tenant_id = $1 AND "betterAuthUserId" = $2 LIMIT 1`,
+        [tenantId, betterAuthUserId],
+      );
+      const r = rows[0];
+      return r
+        ? {
+            email: r.email as string | null,
+            phone: r.phone as string,
+            name: r.name as string,
+          }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  /** CustomerProfile raw select for mirror enrichment (1 site). */
+  async profileRawByBetterAuthUserId(tenantId: string, betterAuthUserId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT id, email, phone, name FROM "CustomerProfile" ` +
+          `WHERE tenant_id = $1 AND "betterAuthUserId" = $2 LIMIT 1`,
+        [tenantId, betterAuthUserId],
+      );
+      const r = rows[0];
+      return r
+        ? {
+            id: r.id as string,
+            email: r.email as string | null,
+            phone: r.phone as string,
+            name: r.name as string,
+          }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  /** CustomerProfile Better Auth id by profile id (1 site). */
+  async profileBetterAuthUserIdById(tenantId: string, customerId: string) {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT "betterAuthUserId" FROM "CustomerProfile" ` +
+          `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, customerId],
+      );
+      return rows[0]
+        ? { betterAuthUserId: rows[0].betterAuthUserId as string | null }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  /** Full TrackingContext row by ctxId (1 site). */
+  async contextByCtxId(
+    tenantId: string,
+    ctxId: string,
+  ): Promise<TrackingContextRow | null> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT tenant_id AS "tenantId", id, "ctxId", "externalId", ip, ` +
+          `"userAgent", url, referrer, identifiers, ` +
+          `("firstSeenAt" AT TIME ZONE 'UTC') AS "firstSeenAt", ` +
+          `("lastSeenAt" AT TIME ZONE 'UTC') AS "lastSeenAt", ` +
+          `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+          `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
+          `FROM "TrackingContext" WHERE tenant_id = $1 AND "ctxId" = $2 LIMIT 1`,
+        [tenantId, ctxId],
+      );
+      const r = rows[0];
+      return r
+        ? {
+            tenantId: r.tenantId as string, id: r.id as string,
+            ctxId: r.ctxId as string, externalId: r.externalId as string,
+            ip: r.ip as string | null,
+            userAgent: r.userAgent as string | null,
+            url: r.url as string | null,
+            referrer: r.referrer as string | null,
+            identifiers: r.identifiers as Prisma.JsonValue,
+            firstSeenAt: toDate(r.firstSeenAt),
+            lastSeenAt: toDate(r.lastSeenAt),
+            createdAt: toDate(r.createdAt), updatedAt: toDate(r.updatedAt),
+          }
+        : null;
+    }, READ_OPTIONS);
+  }
+
+  /** Reconciler audit-only due PENDING count (1 site). */
+  async duePendingCount(tenantId: string, now: Date): Promise<number> {
+    return this.database.withTenant(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT count(*)::text AS count FROM "TrackingOutbox" ` +
+          `WHERE tenant_id = $1 AND status = 'PENDING' ` +
+          `AND "nextAttemptAt" <= $2::timestamp`,
+        [tenantId, wallTime(now)],
+      );
+      return toCount(rows[0]?.count);
+    }, READ_OPTIONS);
   }
 }

@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 import { SessionsController } from './sessions.controller';
 import { SessionsService } from './sessions.service';
 import { PosOrdersController } from './pos-orders.controller';
@@ -11,7 +13,16 @@ import { SalesChannelModule } from '../sales-channel/sales-channel.module';
 import { AccountingModule } from '../accounting/accounting.module';
 
 @Module({
-  imports: [MediaModule, TrackingModule, CommissionsModule, CustomersModule, SalesChannelModule, AccountingModule],
+  imports: [
+    MediaModule,
+    TrackingModule,
+    CommissionsModule,
+    CustomersModule,
+    SalesChannelModule,
+    AccountingModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+  ],
   controllers: [SessionsController, PosOrdersController],
   providers: [SessionsService, PosOrdersService],
 })

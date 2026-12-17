@@ -10,8 +10,10 @@ import type { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 
 /**
  * Dual-path read selection for the 'tracking.reads' closure
- * (packet9 batch A, checkout-leads pattern), shared by
- * MonitoringService, DlqService and MonitoringController: the
+ * (packet9 batch A + packet11-B, checkout-leads pattern),
+ * shared by MonitoringService, DlqService, MonitoringController,
+ * ReplayService, IdentityResolutionService, TrackingContextService,
+ * OrderSourcePolicyService and ReconcilerService (audit count): the
  * closure-flag system is the only enable path —
  * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_TRACKING_READS (+ optional
  * tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED master

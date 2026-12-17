@@ -1272,6 +1272,36 @@
       "default": "",
       "label": "Tenant-cohort allowlist for stock.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_STOCK_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for pos.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_POS_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for pos.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_POS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for accounting.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for accounting.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACCOUNTING_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for payroll.reads (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_READS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for payroll.reads (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_PAYROLL_READS_TENANTS"
     }
   ]
 }

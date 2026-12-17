@@ -1,5 +1,12 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierManagerDrizzleRepository,
+  selectCourierManagerDrizzle,
+} from './courier-manager-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { CourierTokenService } from './courier-token.service';
@@ -50,23 +57,42 @@ export class CourierTrackingService {
   private readonly logger = new Logger(CourierTrackingService.name);
   private inflight = new Map<string, Promise<void>>();
 
+  private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
     private readonly tokenStore: CourierTokenService,
     @Optional() private readonly steadfastSets?: SteadfastCredentialSetsService,
-  ) {}
+    // 'courier-manager.reads' dual-path (packet11-C: order+dispatch
+    // source, report-cache reads; credential fetch stays Prisma).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new CourierManagerDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
 
   async getOrderTracking(orderId: string) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      select: {
-        customerId: true,
-        customerPhone: true,
-        guestPhone: true,
-        dispatches: { orderBy: { createdAt: 'desc' } },
-      },
-    });
+    const drizzle = this.drizzle();
+    const order = drizzle
+      ? await drizzle.repository.trackingOrder(drizzle.tenantId, orderId)
+      : await this.prisma.order.findFirst({
+          where: { id: orderId },
+          select: {
+            customerId: true,
+            customerPhone: true,
+            guestPhone: true,
+            dispatches: { orderBy: { createdAt: 'desc' } },
+          },
+        });
     if (!order) return { orderId, trackers: [] };
 
     // D-A: snapshot phone is the source of truth; the profile is never read.
@@ -131,9 +157,16 @@ export class CourierTrackingService {
       if (fresh) return { ...fresh, phone };
 
       // 2. DB cache hit
-      const dbRow = await this.prisma.courierReportCache.findFirst({
-        where: {  courier, phone  },
-      });
+      const drizzleCache = this.drizzle();
+      const dbRow = drizzleCache
+        ? await drizzleCache.repository.trackingCache(
+            drizzleCache.tenantId,
+            courier,
+            phone,
+          )
+        : await this.prisma.courierReportCache.findFirst({
+            where: { courier, phone },
+          });
 
       if (dbRow) {
         const dbResult = dbRow.report as unknown as CourierTrackingResult;
@@ -227,9 +260,16 @@ export class CourierTrackingService {
       this.logger.warn(`Tracking failed for ${courier}/${consignmentId}: ${e.message}`);
 
       // Fallback: check if we have stale DB data (race guard)
-      const dbRow = await this.prisma.courierReportCache.findFirst({
-        where: {  courier, phone  },
-      });
+      const drizzleCache = this.drizzle();
+      const dbRow = drizzleCache
+        ? await drizzleCache.repository.trackingCache(
+            drizzleCache.tenantId,
+            courier,
+            phone,
+          )
+        : await this.prisma.courierReportCache.findFirst({
+            where: { courier, phone },
+          });
       if (dbRow) {
         const staleResult = dbRow.report as unknown as CourierTrackingResult;
         return { ...staleResult, phone, stale: true, staleAt: staleResult.fetchedAt };

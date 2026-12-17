@@ -3,14 +3,36 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
+  Optional,
+  Inject,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  AccountingDrizzleRepository,
+  selectAccountingReads,
+} from './accounting-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { dhakaDateParts } from '../common/utils/dhaka-time';
 import { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
 
 @Injectable()
 export class AccountingService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: AccountingDrizzleRepository;
+  constructor(
+    private prisma: PrismaService,
+    // Drizzle read path (packet11-E, 'accounting.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new AccountingDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectAccountingReads(this.flags, this.drizzleReads);
+  }
 
   async createEntry(dto: CreateJournalEntryDto, userId?: string) {
     if (!dto.lines || dto.lines.length === 0) {
@@ -84,7 +106,9 @@ export class AccountingService {
 
     return this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
-        where: { tenantId_date_family: tenantCompound({   date: dateStr, family: 'JE'   }) },
+        where: {
+          tenantId_date_family: tenantCompound({ date: dateStr, family: 'JE' }),
+        },
         update: { seq: { increment: 1 } },
         create: { date: dateStr, family: 'JE', seq: 1 },
       });
@@ -123,19 +147,24 @@ export class AccountingService {
     const where: any = {};
     if (periodId) where.periodId = periodId;
 
-    const [data, total] = await Promise.all([
-      this.prisma.journalEntry.findMany({
-        where,
-        include: {
-          lines: { include: { account: true } },
-          period: true,
-        },
-        orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.journalEntry.count({ where }),
-    ]);
+    const d = this.drizzleRead();
+    const [data, total] = d
+      ? await d.repository
+          .listEntries(d.tenantId, page, perPage, periodId)
+          .then((r) => [r.data, r.total] as const)
+      : await Promise.all([
+          this.prisma.journalEntry.findMany({
+            where,
+            include: {
+              lines: { include: { account: true } },
+              period: true,
+            },
+            orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
+            skip: (page - 1) * perPage,
+            take: perPage,
+          }),
+          this.prisma.journalEntry.count({ where }),
+        ]);
 
     return {
       data,
@@ -147,13 +176,16 @@ export class AccountingService {
   }
 
   async getEntry(id: string) {
-    const entry = await this.prisma.journalEntry.findFirst({
-      where: { id },
-      include: {
-        lines: { include: { account: true } },
-        period: true,
-      },
-    });
+    const d = this.drizzleRead();
+    const entry = d
+      ? await d.repository.getEntry(d.tenantId, id)
+      : await this.prisma.journalEntry.findFirst({
+          where: { id },
+          include: {
+            lines: { include: { account: true } },
+            period: true,
+          },
+        });
     if (!entry)
       throw new NotFoundException(`Journal entry with ID ${id} not found`);
     return entry;
@@ -184,8 +216,11 @@ export class AccountingService {
     // COALESCE) filtered by periodId. Prisma's query builder cannot express SUM with
     // conditional CASE WHEN across joined relations; this avoids fetching all lines and
     // aggregating in application memory, which would be O(n) per account.
-    const rows = await this.prisma.$queryRawUnsafe<any[]>(
-      `SELECT a.type, a.id as account_id, a.code as account_code, a.name as account_name,
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.trialBalanceRows(d.tenantId, periodId)
+      : await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT a.type, a.id as account_id, a.code as account_code, a.name as account_name,
               COALESCE(SUM(CASE WHEN je.id IS NOT NULL AND je."periodId" = $1 THEN jel.debit ELSE 0 END), 0) as total_debit,
               COALESCE(SUM(CASE WHEN je.id IS NOT NULL AND je."periodId" = $1 THEN jel.credit ELSE 0 END), 0) as total_credit
        FROM "Account" a
@@ -194,8 +229,8 @@ export class AccountingService {
        WHERE a."isActive" = true
        GROUP BY a.id, a.code, a.name, a.type
        ORDER BY a.code`,
-      periodId,
-    );
+          periodId,
+        );
 
     const accounts = rows.map((row: any) => ({
       ...row,
@@ -219,8 +254,11 @@ export class AccountingService {
     // Raw SQL needed: same multi-table LEFT JOIN pattern as trialBalance, also filtering
     // account types (income/expense only). Prisma cannot express the CASE-wrapped
     // debit-credit difference per line across a polymorphic period filter.
-    const rows = await this.prisma.$queryRawUnsafe<any[]>(
-      `SELECT a.type, a.id as account_id, a.code as account_code, a.name as account_name,
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.profitAndLossRows(d.tenantId, periodId)
+      : await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT a.type, a.id as account_id, a.code as account_code, a.name as account_name,
               COALESCE(SUM(CASE WHEN je.id IS NOT NULL AND je."periodId" = $1 THEN jel.debit - jel.credit ELSE 0 END), 0) as balance
        FROM "Account" a
        LEFT JOIN "JournalEntryLine" jel ON jel."accountId" = a.id
@@ -228,8 +266,8 @@ export class AccountingService {
        WHERE a.type IN ('income', 'expense') AND a."isActive" = true
        GROUP BY a.id, a.code, a.name, a.type
        ORDER BY a.code`,
-      periodId,
-    );
+          periodId,
+        );
 
     const incomeAccounts: any[] = [];
     const expenseAccounts: any[] = [];
@@ -261,8 +299,11 @@ export class AccountingService {
     // Raw SQL needed: same multi-table LEFT JOIN / conditional aggregation pattern, filtering
     // to balance-sheet account types (asset/liability/equity). Prisma cannot express
     // COALESCE(SUM(CASE ...)) across joined relations in a single query.
-    const rows = await this.prisma.$queryRawUnsafe<any[]>(
-      `SELECT a.type, a.id as account_id, a.code as account_code, a.name as account_name,
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.balanceSheetRows(d.tenantId, periodId)
+      : await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT a.type, a.id as account_id, a.code as account_code, a.name as account_name,
               COALESCE(SUM(CASE WHEN je.id IS NOT NULL AND je."periodId" = $1 THEN jel.debit - jel.credit ELSE 0 END), 0) as balance
        FROM "Account" a
        LEFT JOIN "JournalEntryLine" jel ON jel."accountId" = a.id
@@ -270,8 +311,8 @@ export class AccountingService {
        WHERE a.type IN ('asset', 'liability', 'equity') AND a."isActive" = true
        GROUP BY a.id, a.code, a.name, a.type
        ORDER BY a.code`,
-      periodId,
-    );
+          periodId,
+        );
 
     const assetAccounts: any[] = [];
     const liabilityAccounts: any[] = [];
@@ -307,6 +348,27 @@ export class AccountingService {
   }
 
   async accountLedger(accountId: string, periodId?: string) {
+    const d = this.drizzleRead();
+    if (d) {
+      const bundle = await d.repository.accountLedger(
+        d.tenantId,
+        accountId,
+        periodId,
+      );
+      if (!bundle)
+        throw new NotFoundException(`Account with ID ${accountId} not found`);
+      const entries = bundle.lines.map((line: any) => ({
+        ...line,
+        debit: Number(line.debit),
+        credit: Number(line.credit),
+      }));
+      const totalDebit = entries.reduce((s: number, e: any) => s + e.debit, 0);
+      const totalCredit = entries.reduce(
+        (s: number, e: any) => s + e.credit,
+        0,
+      );
+      return { account: bundle.account, entries, totalDebit, totalCredit };
+    }
     const account = await this.prisma.account.findFirst({
       where: { id: accountId },
     });

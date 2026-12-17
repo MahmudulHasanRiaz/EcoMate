@@ -1,5 +1,12 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, BadRequestException, Logger, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, Optional, Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierManagerDrizzleRepository,
+  selectCourierManagerDrizzle,
+} from './courier-manager-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierTokenService } from './courier-token.service';
 import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
@@ -240,12 +247,29 @@ const STEADFAST_BULK_ERROR_RULES: Record<string, string> = {
 export class CourierManagerService {
   private readonly logger = new Logger(CourierManagerService.name);
 
+  private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly tokenStore: CourierTokenService,
     @Optional() private readonly steadfastSets?: SteadfastCredentialSetsService,
     @Optional() private readonly courierAccounts?: CourierAccountsService,
-  ) {}
+    // 'courier-manager.reads' dual-path (packet11-C reads only:
+    // timeline x3, live-dispatch probes, bulk order id; booking
+    // writes + credential resolution stay Prisma).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new CourierManagerDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
 
   private async fetchWithTimeout(
     url: string,
@@ -461,10 +485,17 @@ export class CourierManagerService {
     const note = this.courierNameNote(sent, raw);
     if (!note) return;
     try {
-      const current = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        select: { timeline: true },
-      });
+      const drizzleTimeline = this.drizzle();
+      const current = drizzleTimeline
+        ? await drizzleTimeline.repository.orderTimeline(
+            drizzleTimeline.tenantId,
+            orderId,
+            false,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: orderId },
+            select: { timeline: true },
+          });
       const timeline = ((current?.timeline as unknown[]) || []) as any[];
       timeline.push({
         type: 'courier',
@@ -491,10 +522,17 @@ export class CourierManagerService {
     message: string,
   ): Promise<void> {
     try {
-      const current = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        select: { timeline: true },
-      });
+      const drizzleTimeline = this.drizzle();
+      const current = drizzleTimeline
+        ? await drizzleTimeline.repository.orderTimeline(
+            drizzleTimeline.tenantId,
+            orderId,
+            false,
+          )
+        : await this.prisma.order.findFirst({
+            where: { id: orderId },
+            select: { timeline: true },
+          });
       const timeline = ((current?.timeline as unknown[]) || []) as any[];
       timeline.push({
         type: 'courier',
@@ -544,14 +582,21 @@ export class CourierManagerService {
       },
     });
 
-    const existing = await this.prisma.dispatch.findMany({
-      where: {
-        orderId: { in: orderIds },
-        courier: courier as any,
-        status: { not: 'CANCELLED' },
-      },
-      select: { orderId: true, status: true },
-    });
+    const drizzleExisting = this.drizzle();
+    const existing = drizzleExisting
+      ? await drizzleExisting.repository.liveDispatchesForOrders(
+          drizzleExisting.tenantId,
+          courier,
+          orderIds,
+        )
+      : await this.prisma.dispatch.findMany({
+          where: {
+            orderId: { in: orderIds },
+            courier: courier as any,
+            status: { not: 'CANCELLED' },
+          },
+          select: { orderId: true, status: true },
+        });
     const alreadyDispatched = new Set(existing.map((e) => e.orderId));
 
     const results: {
@@ -1532,14 +1577,21 @@ export class CourierManagerService {
         // stuck-accepted) and the merchant_order_id → displayId fallback in
         // findPathaoOrder cannot resolve. Retries skip orders that already
         // own a live row, so a re-sent bulk never duplicates.
-        const live = await this.prisma.dispatch.findMany({
-          where: {
-            orderId: { in: orders.map((o: any) => o.id) },
-            courier: 'pathao' as any,
-            status: { not: 'CANCELLED' },
-          },
-          select: { orderId: true },
-        });
+        const drizzleLive = this.drizzle();
+        const live = drizzleLive
+          ? await drizzleLive.repository.liveDispatchesForOrders(
+              drizzleLive.tenantId,
+              'pathao',
+              orders.map((o: any) => o.id),
+            )
+          : await this.prisma.dispatch.findMany({
+              where: {
+                orderId: { in: orders.map((o: any) => o.id) },
+                courier: 'pathao' as any,
+                status: { not: 'CANCELLED' },
+              },
+              select: { orderId: true },
+            });
         const liveIds = new Set((live || []).map((r: any) => r.orderId));
         for (let i = 0; i < orders.length; i++) {
           const o = orders[i];
@@ -1905,10 +1957,17 @@ export class CourierManagerService {
                 : {}),
             },
           });
-          const currentOrder = await this.prisma.order.findFirst({
-            where: { id: order.id },
-            select: { timeline: true },
-          });
+          const drizzleTimeline = this.drizzle();
+          const currentOrder = drizzleTimeline
+            ? await drizzleTimeline.repository.orderTimeline(
+                drizzleTimeline.tenantId,
+                order.id,
+                false,
+              )
+            : await this.prisma.order.findFirst({
+                where: { id: order.id },
+                select: { timeline: true },
+              });
           const timeline = ((currentOrder?.timeline as unknown[]) || []);
           timeline.push({
             type: 'courier',
@@ -2965,10 +3024,17 @@ export class CourierManagerService {
 
       if (status === 'success' && consignmentId) {
         try {
-          const order = await this.prisma.order.findFirst({
-            where: { displayId: invoice, trashedAt: null },
-            select: { id: true },
-          });
+          const drizzleOrder = this.drizzle();
+          const order = drizzleOrder
+            ? await drizzleOrder.repository.orderByDisplayId(
+                drizzleOrder.tenantId,
+                invoice,
+                { trashedNull: true },
+              )
+            : await this.prisma.order.findFirst({
+                where: { displayId: invoice, trashedAt: null },
+                select: { id: true },
+              });
           // Match the invoice back to the input order (carries payments) so
           // the persisted courierAmount equals the cod_amount actually sent.
           const bulkOrder = orders.find((o: any) => o.displayId === invoice);

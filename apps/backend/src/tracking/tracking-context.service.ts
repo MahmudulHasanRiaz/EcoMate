@@ -1,13 +1,29 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { mergeContext, ContextInput, StoredIdentifiers } from './context-merge';
 import { sanitizeTrackingUrl } from './url-sanitize';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 @Injectable()
 export class TrackingContextService {
   private readonly logger = new Logger(TrackingContextService.name);
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /** Packet11-B: getByCtxId rides 'tracking.reads'; upsert tx stays Prisma. */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
 
   async upsertContext(
     ctxId: string,
@@ -78,6 +94,9 @@ export class TrackingContextService {
   }
 
   async getByCtxId(ctxId: string) {
-    return this.prisma.trackingContext.findFirst({ where: { ctxId } });
+    const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
+    return drizzle
+      ? drizzle.repository.contextByCtxId(drizzle.tenantId, ctxId)
+      : this.prisma.trackingContext.findFirst({ where: { ctxId } });
   }
 }

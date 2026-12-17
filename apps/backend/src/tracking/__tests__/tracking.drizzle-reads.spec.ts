@@ -15,11 +15,12 @@ import type { MonitoringDateRange } from '../dto/monitoring.dto';
  * ClosureFlagsService from env objects so the matrix below is
  * the production selection logic, not a stub.
  *
- * Scope under test: MonitoringService aggregates (except
- * getPurchaseReconciliation), DlqService.getStats dead count,
- * MonitoringController timeline. Purchase reconciliation,
- * settings reads and every write path stay on Prisma even with
- * the closure enabled — asserted for reconciliation below.
+ * Scope under test: MonitoringService aggregates,
+ * DlqService.getStats dead count, MonitoringController
+ * timeline. Packet11-B adds purchase reconciliation + replay/
+ * identity/context/source-policy/reconciler reads (separate
+ * spec); secret settings reads and every write path stay on
+ * Prisma even with the closure enabled.
  *
  * 'tracking.reads' is NOT in the shipped registry yet — its
  * registry entry and env pass-throughs land in the packet9
@@ -461,17 +462,28 @@ describe('enabled path: shapes, SQL tenant predicate, parameters', () => {
     }
   });
 
-  it('purchase reconciliation stays on Prisma even when enabled', async () => {
+  it('purchase reconciliation rides closure when enabled (packet11-B)', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, calls } = makeDatabase((sql) => {
+      if (sql.includes('"SystemSetting"')) return [];
+      if (sql.includes('count(*)') && sql.includes('"Order"')) {
+        return countRow(0);
+      }
+      return [];
+    });
     const service = makeMonitoring(prisma, database, enabledFlags());
     const result = await inTenant(() =>
       service.getPurchaseReconciliation(range),
     );
     expect(result.newOrders).toBe(0);
-    expect(prisma.systemSetting.findMany).toHaveBeenCalled();
-    expect(prisma.order.findMany).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call.sql).toContain('tenant_id = $1');
+      expect(call.params[0]).toBe(TENANT_ID);
+    }
+    expect(prisma.systemSetting.findMany).not.toHaveBeenCalled();
+    expect(prisma.order.findMany).not.toHaveBeenCalled();
+    expect(prisma.order.count).not.toHaveBeenCalled();
   });
 });
 

@@ -11,9 +11,13 @@ import { bootGoldenDb, type GoldenDb } from './embedded-pg';
  * CourierReportCache read/upsert/smart-scale, SystemSetting
  * value/upsert, CourierChannelAssignment list/create/update/
  * delete with the id/courier/label/enabled-only account assert.
+ * Packet11-C adds the 48-read expansion: channel-options sources,
+ * tracking order/cache, manager probes, controller lookup and
+ * webhook order/dispatch resolution (Order/Dispatch/OrderStatus/
+ * Return/Store/Warehouse/SalesChannelEntity below).
  * Secrets (CourierCredentials, credential-set *Enc columns,
- * CourierAuthToken), dispatch/order/webhook processing and
- * settlement are NOT in this closure and not covered here; the
+ * CourierAuthToken), all writes and settlement are NOT in this
+ * closure and not covered here; the
  * credential-set table below carries its *Enc columns precisely
  * so the assert's narrow select is exercised against the real
  * shape.
@@ -46,6 +50,8 @@ const TENANT_B = '22222222-2222-4222-8222-222222222222';
 const TENANT_TABLES = [
   'WebhookAttempt', 'CourierReportCache', 'SystemSetting',
   'CourierChannelAssignment', 'CourierCredentialSet',
+  'Order', 'OrderStatus', 'Dispatch', 'Return',
+  'Store', 'Warehouse', 'SalesChannelEntity',
 ];
 
 const TENANT_COL =
@@ -138,12 +144,109 @@ CREATE TABLE "CourierChannelAssignment" (
 CREATE UNIQUE INDEX "CourierChannelAssignment_tenant_id_courier_channelKind_channelRefId_key"
   ON "CourierChannelAssignment"("tenant_id", "courier", "channelKind", "channelRefId");
 
+CREATE TYPE "CourierService" AS ENUM ('steadfast','pathao','redx','carrybee');
+CREATE TYPE "DispatchStatus" AS ENUM (
+  'DISPATCHED','HANDED_OVER','PICKED_UP','IN_TRANSIT','ASSIGNED_TO_RIDER',
+  'PICKUP_FAILED','ASSIGNED_TO_HUB','HOLD','DELIVERED','PARTIAL',
+  'RETURN_PENDING','RETURNED','CANCELLED');
+CREATE TYPE "OrderKind" AS ENUM ('SALE','RETURN','EXCHANGE');
+CREATE TYPE "ReturnStatus" AS ENUM (
+  'REQUESTED','IN_TRANSIT','DELIVERED','RECEIVED','RESTOCKED','CLOSED');
+CREATE TYPE "StoreKind" AS ENUM ('NATIVE','WOOCOMMERCE','SHOPIFY','CUSTOM');
+CREATE TYPE "WarehouseType" AS ENUM ('main','showroom','storage');
+
+CREATE TABLE "OrderStatus" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "name" TEXT NOT NULL,
+    "color" TEXT NOT NULL DEFAULT '#6B7280',
+    "nextStatuses" JSONB DEFAULT '[]'::jsonb,
+    "isInitial" BOOLEAN NOT NULL DEFAULT false,
+    "isFinal" BOOLEAN NOT NULL DEFAULT false,
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "OrderStatus_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX "OrderStatus_tenant_id_name_key"
+  ON "OrderStatus"("tenant_id", "name");
+
+CREATE TABLE "Order" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "displayId" TEXT NOT NULL,
+    "kind" "OrderKind" NOT NULL DEFAULT 'SALE',
+    "exchangeOfOrderId" TEXT,
+    "customerId" TEXT, "statusId" TEXT NOT NULL,
+    "shippingAddress" JSONB DEFAULT '{}'::jsonb,
+    "courierService" "CourierService",
+    "courierConsignmentId" TEXT, "courierTrackingCode" TEXT,
+    "courierStatus" TEXT,
+    "timeline" JSONB DEFAULT '[]'::jsonb,
+    "guestPhone" TEXT, "customerPhone" TEXT,
+    "trashedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Order_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "Dispatch" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "orderId" TEXT,
+    "courier" "CourierService" NOT NULL,
+    "consignmentId" TEXT, "trackingCode" TEXT,
+    "status" "DispatchStatus" NOT NULL DEFAULT 'DISPATCHED',
+    "courierStatus" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Dispatch_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX "Dispatch_tenant_id_courier_consignmentId_key"
+  ON "Dispatch"("tenant_id", "courier", "consignmentId");
+
+CREATE TABLE "Return" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "orderId" TEXT NOT NULL,
+    "status" "ReturnStatus" NOT NULL DEFAULT 'REQUESTED',
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Return_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "Store" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "kind" "StoreKind" NOT NULL, "name" TEXT NOT NULL,
+    "domainNormalised" TEXT,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Store_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "Warehouse" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "name" TEXT NOT NULL, "slug" TEXT NOT NULL,
+    "type" "WarehouseType" NOT NULL DEFAULT 'main',
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Warehouse_pkey" PRIMARY KEY ("id")
+);
+
+CREATE TABLE "SalesChannelEntity" (
+    ${TENANT_COL},
+    "id" TEXT NOT NULL, "channel" TEXT NOT NULL, "name" TEXT NOT NULL,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "SalesChannelEntity_pkey" PRIMARY KEY ("id")
+);
+
 DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY[
     'WebhookAttempt','CourierReportCache','SystemSetting',
-    'CourierChannelAssignment','CourierCredentialSet'
+    'CourierChannelAssignment','CourierCredentialSet',
+    'Order','OrderStatus','Dispatch','Return',
+    'Store','Warehouse','SalesChannelEntity'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -274,7 +377,45 @@ async function seedAll(): Promise<void> {
   await seed(TENANT_B, 'CourierChannelAssignment', [
     { id: 'asg-b-1', courier: 'pathao', accountId: 'acc-b-1', channelKind: 'website', channelRefId: 'native', channelName: null, separateStoreShopId: null, createdAt: T('2026-01-10'), updatedAt: T('2026-01-10') },
   ]);
+
+  // Packet11-C: same displayId/consignment in both tenants,
+  // trashed + exchange + manual-dispatch shapes.
+  for (const [tenant, tag] of [[TENANT_A, 'a'], [TENANT_B, 'b']] as const) {
+    await seed(tenant, 'OrderStatus', [
+      { id: `st-${tag}-ship`, name: 'Shipping', createdAt: T('2026-01-01') },
+      { id: `st-${tag}-del`, name: 'Delivered', createdAt: T('2026-01-01') },
+      { id: `st-${tag}-conf`, name: 'Confirmed', createdAt: T('2026-01-01') },
+    ]);
+    await seed(tenant, 'Order', [
+      { id: `ord-${tag}-1`, displayId: 'ORD-100', kind: 'SALE', exchangeOfOrderId: null, customerId: null, statusId: `st-${tag}-ship`, shippingAddress: J({ address: 'ঢাকা' }), courierService: 'pathao', courierConsignmentId: 'CN-100', courierTrackingCode: 'TC-100', courierStatus: 'in_transit', timeline: J([{ type: 'courier', status: 'DISPATCHED' }]), guestPhone: null, customerPhone: '01712345678', trashedAt: null, createdAt: T('2026-02-01'), updatedAt: T('2026-02-01') },
+      { id: `ord-${tag}-trash`, displayId: 'ORD-TRASH', kind: 'SALE', exchangeOfOrderId: null, customerId: null, statusId: `st-${tag}-ship`, shippingAddress: J({}), courierService: 'pathao', courierConsignmentId: 'CN-TRASH', courierTrackingCode: null, courierStatus: null, timeline: J([]), guestPhone: null, customerPhone: null, trashedAt: T('2026-02-02'), createdAt: T('2026-02-01'), updatedAt: T('2026-02-02') },
+      { id: `ord-${tag}-ex1`, displayId: 'Ex-1', kind: 'EXCHANGE', exchangeOfOrderId: `ord-${tag}-1`, customerId: null, statusId: `st-${tag}-conf`, shippingAddress: J({}), courierService: 'pathao', courierConsignmentId: null, courierTrackingCode: null, courierStatus: null, timeline: J([]), guestPhone: null, customerPhone: null, trashedAt: null, createdAt: T('2026-02-03'), updatedAt: T('2026-02-03') },
+      { id: `ord-${tag}-ex2`, displayId: 'Ex-2', kind: 'EXCHANGE', exchangeOfOrderId: `ord-${tag}-1`, customerId: null, statusId: `st-${tag}-del`, shippingAddress: J({}), courierService: 'pathao', courierConsignmentId: null, courierTrackingCode: null, courierStatus: null, timeline: J([]), guestPhone: null, customerPhone: null, trashedAt: null, createdAt: T('2026-02-04'), updatedAt: T('2026-02-04') },
+    ]);
+    await seed(tenant, 'Dispatch', [
+      { id: `dsp-${tag}-1`, orderId: `ord-${tag}-1`, courier: 'pathao', consignmentId: 'CN-100', trackingCode: 'TC-100', status: 'IN_TRANSIT', courierStatus: 'order.in-transit', createdAt: T('2026-02-01'), updatedAt: T('2026-02-01') },
+      { id: `dsp-${tag}-manual`, orderId: `ord-${tag}-1`, courier: 'steadfast', consignmentId: null, trackingCode: null, status: 'DISPATCHED', courierStatus: null, createdAt: T('2026-02-01'), updatedAt: T('2026-02-01') },
+      { id: `dsp-${tag}-cancel`, orderId: `ord-${tag}-1`, courier: 'pathao', consignmentId: 'CN-CANCEL', trackingCode: null, status: 'CANCELLED', courierStatus: null, createdAt: T('2026-02-02'), updatedAt: T('2026-02-02') },
+    ]);
+    await seed(tenant, 'Return', [
+      { id: `ret-${tag}-open`, orderId: `ord-${tag}-1`, status: 'IN_TRANSIT', createdAt: T('2026-02-05'), updatedAt: T('2026-02-05') },
+    ]);
+    await seed(tenant, 'Store', [
+      { id: `store-${tag}-native`, kind: 'NATIVE', name: 'Native', domainNormalised: null, createdAt: T('2026-01-01'), updatedAt: T('2026-01-01') },
+      { id: `store-${tag}-woo`, kind: 'WOOCOMMERCE', name: 'Woo', domainNormalised: 'woo.example', createdAt: T('2026-01-02'), updatedAt: T('2026-01-02') },
+    ]);
+    await seed(tenant, 'Warehouse', [
+      { id: `wh-${tag}-1`, name: 'ঢাকা শোরুম', slug: `dhaka-${tag}`, type: 'showroom', isActive: true, createdAt: T('2026-01-01'), updatedAt: T('2026-01-01') },
+      { id: `wh-${tag}-main`, name: 'Main', slug: `main-${tag}`, type: 'main', isActive: true, createdAt: T('2026-01-01'), updatedAt: T('2026-01-01') },
+    ]);
+    await seed(tenant, 'SalesChannelEntity', [
+      { id: `en-${tag}-1`, channel: 'MESSAGING', name: 'Page', isActive: true, sortOrder: 1, createdAt: T('2026-01-01'), updatedAt: T('2026-01-01') },
+      { id: `en-${tag}-2`, channel: 'PHONE_CALL', name: 'Call Center', isActive: true, sortOrder: 0, createdAt: T('2026-01-01'), updatedAt: T('2026-01-01') },
+      { id: `en-${tag}-3`, channel: 'OTHER', name: 'Other', isActive: true, sortOrder: 0, createdAt: T('2026-01-01'), updatedAt: T('2026-01-01') },
+    ]);
+  }
 }
+
 
 beforeAll(async () => {
   golden = await bootGoldenDb();
@@ -383,6 +524,133 @@ describe('courier-manager golden equivalence', () => {
     assertZeroDiff('assignments A', old, rows);
     const b = await repo.listAssignments(TENANT_B, 'pathao');
     expect(b.map((r) => r.id)).toEqual(['asg-b-1']);
+  });
+});
+
+
+describe('courier-manager golden packet11-C reads', () => {
+  it('channel-option sources A zero-diff vs old-shape + B isolation', async () => {
+    const stores = await repo.channelStores(TENANT_A);
+    const oldStores = await oldQuery(
+      TENANT_A,
+      `SELECT id, kind, name, "domainNormalised" FROM "Store"
+       ORDER BY "createdAt" ASC, id ASC`,
+      [],
+    );
+    assertZeroDiff('channel stores A', oldStores, stores);
+    expect((await repo.channelShowrooms(TENANT_A)).map((r) => r.id)).toEqual([
+      'wh-a-1',
+    ]);
+    expect((await repo.channelEntities(TENANT_A)).map((r) => r.id)).toEqual([
+      'en-a-2', 'en-a-1',
+    ]);
+    expect(await repo.accountLabels(TENANT_A, 'pathao')).toEqual([
+      { id: 'acc-a-1', label: 'Main' },
+      { id: 'acc-a-2', label: 'Disabled' },
+    ]);
+    expect((await repo.channelStores(TENANT_B)).map((r) => r.id)).toEqual([
+      'store-b-native', 'store-b-woo',
+    ]);
+  });
+
+  it('tracking order/cache + timeline, tenant-isolated', async () => {
+    const order = await repo.trackingOrder(TENANT_A, 'ord-a-1');
+    expect(order?.customerPhone).toBe('01712345678');
+    expect(order?.dispatches.map((d) => d.consignmentId)).toEqual([
+      'CN-CANCEL', null, 'CN-100',
+    ]);
+    expect(await repo.trackingOrder(TENANT_A, 'ord-b-1')).toBeNull();
+    const cache = await repo.trackingCache(TENANT_A, 'redx', '01712345678');
+    expect(cache?.expiresAt.toISOString()).toBe('2026-02-07T10:00:00.000Z');
+    const tl = await repo.orderTimeline(TENANT_A, 'ord-a-1', false);
+    expect(tl?.timeline).toEqual([{ type: 'courier', status: 'DISPATCHED' }]);
+    expect(await repo.orderTimeline(TENANT_A, 'ord-a-trash', true)).toBeNull();
+    expect(await repo.orderTimeline(TENANT_A, 'ord-a-trash', false)).not.toBeNull();
+  });
+
+  it('order resolution shapes zero-diff + trashed/courier filters', async () => {
+    const byDisplay = await repo.orderByDisplayId(TENANT_A, 'ORD-100', {
+      trashedNull: true,
+      courierService: 'pathao',
+    });
+    const old = await oldQuery(
+      TENANT_A,
+      `SELECT id, "courierStatus", "courierTrackingCode",
+              "courierConsignmentId",
+              ("trashedAt" AT TIME ZONE 'UTC') AS "trashedAt"
+       FROM "Order" WHERE "displayId" = $1
+         AND "courierService" = 'pathao' AND "trashedAt" IS NULL
+       ORDER BY id ASC LIMIT 1`,
+      ['ORD-100'],
+    );
+    assertZeroDiff('order by display A', old[0], byDisplay);
+    // Same displayId in B resolves to B row only.
+    expect(
+      (await repo.orderByDisplayId(TENANT_B, 'ORD-100', { trashedNull: true }))
+        ?.id,
+    ).toBe('ord-b-1');
+    expect(
+      await repo.orderByConsignmentId(TENANT_A, 'CN-TRASH', true),
+    ).toBeNull();
+    expect(
+      (await repo.orderByConsignmentId(TENANT_A, 'CN-TRASH', false))?.id,
+    ).toBe('ord-a-trash');
+    expect(
+      (await repo.orderByTrackingCode(TENANT_A, 'TC-100', 'pathao'))?.id,
+    ).toBe('ord-a-1');
+    expect(
+      (await repo.orderShippingAddress(TENANT_A, 'ord-a-1'))?.shippingAddress,
+    ).toEqual({ address: 'ঢাকা' });
+  });
+
+  it('dispatch probes/count/exchanges/status/return, isolated', async () => {
+    expect(await repo.dispatchOrderId(TENANT_A, 'pathao', 'CN-100')).toEqual({
+      orderId: 'ord-a-1',
+    });
+    expect(
+      (await repo.dispatchByConsignment(TENANT_A, 'pathao', 'CN-100'))?.status,
+    ).toBe('IN_TRANSIT');
+    expect(
+      await repo.dispatchByOrderConsignment(
+        TENANT_A, 'ord-a-1', 'pathao', 'CN-100',
+      ),
+    ).toEqual({ id: 'dsp-a-1', status: 'IN_TRANSIT' });
+    expect(
+      (await repo.oldestDispatchForOrder(TENANT_A, 'ord-a-1', 'pathao'))?.id,
+    ).toBe('dsp-a-1');
+    expect(
+      (await repo.manualDispatchForOrder(TENANT_A, 'ord-a-1', 'steadfast'))
+        ?.id,
+    ).toBe('dsp-a-manual');
+    expect(await repo.hasProgressDispatch(TENANT_A, 'ord-a-1')).toBe(true);
+    expect(await repo.hasProgressDispatch(TENANT_A, 'ord-a-ex1')).toBe(false);
+    expect(
+      await repo.dispatchCountWithConsignment(TENANT_A, 'ord-a-1', 'pathao'),
+    ).toBe(2);
+    expect(
+      (await repo.liveDispatchesForOrders(TENANT_A, 'pathao', ['ord-a-1']))
+        .map((r) => r.status),
+    ).toEqual(['IN_TRANSIT']);
+    expect(await repo.liveDispatchesForOrders(TENANT_A, 'pathao', [])).toEqual(
+      [],
+    );
+    // Delivered exchange excluded; Confirmed exchange remains.
+    expect(
+      (await repo.exchangeOrders(TENANT_A, 'ord-a-1')).map((r) => r.id),
+    ).toEqual(['ord-a-ex1']);
+    expect(await repo.orderWithStatusName(TENANT_A, 'ord-a-1')).toEqual({
+      id: 'ord-a-1',
+      trashedAt: null,
+      status: { name: 'Shipping' },
+    });
+    expect(await repo.orderWithStatusName(TENANT_A, 'ord-b-1')).toBeNull();
+    expect(
+      (await repo.orderStatusByName(TENANT_A, 'Delivered'))?.id,
+    ).toBe('st-a-del');
+    expect((await repo.openReturnForOrder(TENANT_A, 'ord-a-1'))?.id).toBe(
+      'ret-a-open',
+    );
+    expect(await repo.openReturnForOrder(TENANT_B, 'ord-a-1')).toBeNull();
   });
 });
 
@@ -531,7 +799,7 @@ describe('courier-manager golden writes', () => {
     });
   });
 
-  it('catalog: RLS forced + policy on all five; no-GUC raw read sees 0', async () => {
+  it('catalog: RLS forced + policy on all tables; no-GUC raw read sees 0', async () => {
     const rows = await oldQuery(
       TENANT_A,
       `SELECT tablename FROM pg_policies

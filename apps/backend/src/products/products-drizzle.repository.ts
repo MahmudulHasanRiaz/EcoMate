@@ -47,8 +47,12 @@ import type { TenantTx } from '../database/database.types';
  *   generateVariants/reorderVariants (suppliers precedent: it
  *   was never atomic with the write on the Prisma path either).
  * - Media derivative enrichment (MediaResolverService.resolve)
- *   and the findBySlug cache: media module / cache layer, stay
- *   Prisma/in-memory on both paths exactly as today.
+ *   rides the 'media.reads' closure since packet11-D (tenant-
+ *   context gated; no tenant = Prisma), not this closure. The
+ *   findBySlug cache stays in-memory on both paths. No other
+ *   pure product read remains: hasStock already inlines the
+ *   findInStockProductIds rule above, and every remaining
+ *   delegate read sits inside a write closure (excluded).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle
  * query builder: Boss's SQL-first principle (DECISIONS.md,

@@ -30,9 +30,11 @@ import { processorsEnabled } from '../common/worker-mode';
   imports: [
     PrismaModule,
     // DatabaseModule + ClosureFlagsModule are imported for the
-    // 'tracking.reads' dual-path monitoring reads (packet9 batch
-    // A, flag-off fail-to-Prisma); construction never connects
-    // (lazy pool), so flag-off boot is unchanged.
+    // 'tracking.reads' dual-path reads (packet9 monitoring +
+    // packet11-B purchase-reconciliation/replay/identity/
+    // context/source-policy/reconciler-audit, flag-off
+    // fail-to-Prisma); construction never connects (lazy pool),
+    // so flag-off boot is unchanged.
     DatabaseModule,
     ClosureFlagsModule,
     BullModule.registerQueue({ name: 'tracking' }),
