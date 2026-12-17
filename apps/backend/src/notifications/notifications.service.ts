@@ -18,6 +18,11 @@ import {
   type ShadowCompareService,
 } from '../database/shadow';
 import { NotificationsDrizzleRepository } from './notifications-drizzle.repository';
+import {
+  NotificationsSendLogDrizzleRepository,
+  selectNotificationsSendLog,
+  type NotificationLogCreateInput,
+} from './notifications-send-log-drizzle.repository';
 import { EmailQueueService } from '../queue/email-queue/email-queue.service';
 import { CreateNotificationSettingDto } from './dto/create-notification-setting.dto';
 import { UpdateNotificationSettingDto } from './dto/update-notification-setting.dto';
@@ -26,6 +31,7 @@ import { SendNotificationDto } from './dto/send-notification.dto';
 @Injectable()
 export class NotificationsService {
   private readonly drizzleReads?: NotificationsDrizzleRepository;
+  private readonly drizzleSendLog?: NotificationsSendLogDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -48,6 +54,9 @@ export class NotificationsService {
     this.drizzleReads = database
       ? new NotificationsDrizzleRepository(database)
       : undefined;
+    this.drizzleSendLog = database
+      ? new NotificationsSendLogDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -62,7 +71,8 @@ export class NotificationsService {
    * Scope is the pure admin reads ONLY (findAllSettings/
    * findAllLogs). Settings writes have their own closure
    * ('notifications.writes', drizzleWrite below); sendNotification
-   * (dispatch + log create) stays pinned Prisma either way.
+   * has its own whole-op closure ('notifications.send-log',
+   * packet50-B, flag OFF).
    *
    * The cohort check uses the tenant from request context when one
    * is present (cohort configured + no tenant = off, per
@@ -102,7 +112,8 @@ export class NotificationsService {
    * DRIZZLE_DATABASE_ENABLED. Default off = Prisma. Registry entry
    * + env companions land in the packet17 integration packet (cast
    * goes away then); until registered production warns + fails to
-   * Prisma. sendNotification never follows this selection.
+   * Prisma. sendNotification never follows this selection
+   * (its own 'notifications.send-log' selector instead).
    */
   private drizzleWrite(): {
     repository: NotificationsDrizzleRepository;
@@ -206,39 +217,56 @@ export class NotificationsService {
   }
 
   async sendNotification(dto: SendNotificationDto, performedBy?: string) {
-    const setting = await this.prisma.notificationSetting.findFirst({
-      where: {
-         channel: dto.channel, type: dto.eventType ,
-      },
-    });
+    // Packet50-B whole-op dual-path ('notifications.send-log',
+    // flag OFF = exact Prisma legs below): one selector picks
+    // BOTH DB legs (setting lookup + log create) or neither;
+    // email dispatch between them is shared and outside any
+    // tx on both paths, never dual-executed. Context-less
+    // stays Prisma; enabled-but-unwired throws pre-dispatch.
+    const drizzle = selectNotificationsSendLog(
+      this.drizzleSendLog,
+      this.flags,
+    );
+    const createLog = (data: NotificationLogCreateInput) =>
+      drizzle
+        ? drizzle.repository.createLog(drizzle.tenantId, data)
+        : this.prisma.notificationLog.create({ data });
+    const setting = drizzle
+      ? await drizzle.repository.findSettingEnabled(
+        drizzle.tenantId,
+        dto.channel,
+        dto.eventType,
+        )
+      : await this.prisma.notificationSetting.findFirst({
+        where: {
+            channel: dto.channel,
+            type: dto.eventType,
+          },
+        });
 
     if (!setting) {
-      return this.prisma.notificationLog.create({
-        data: {
-          channel: dto.channel,
-          eventType: dto.eventType,
-          recipient: dto.recipient,
-          subject: dto.subject,
-          content: dto.content,
-          status: 'failed',
-          error: 'Notification setting not found',
-          metadata: performedBy ? { performedBy } : {},
-        },
+      return createLog({
+        channel: dto.channel,
+        eventType: dto.eventType,
+        recipient: dto.recipient,
+        subject: dto.subject,
+        content: dto.content,
+        status: 'failed',
+        error: 'Notification setting not found',
+        metadata: performedBy ? { performedBy } : {},
       });
     }
 
     if (!setting.enabled) {
-      return this.prisma.notificationLog.create({
-        data: {
-          channel: dto.channel,
-          eventType: dto.eventType,
-          recipient: dto.recipient,
-          subject: dto.subject,
-          content: dto.content,
-          status: 'failed',
-          error: 'Notification setting is disabled',
-          metadata: performedBy ? { performedBy } : {},
-        },
+      return createLog({
+        channel: dto.channel,
+        eventType: dto.eventType,
+        recipient: dto.recipient,
+        subject: dto.subject,
+        content: dto.content,
+        status: 'failed',
+        error: 'Notification setting is disabled',
+        metadata: performedBy ? { performedBy } : {},
       });
     }
 
@@ -246,17 +274,15 @@ export class NotificationsService {
     // 'email'). Anything else must fail loudly — the previous code
     // logged status 'sent' without dispatching (gorust-audit-c).
     if (dto.channel !== 'email') {
-      return this.prisma.notificationLog.create({
-        data: {
-          channel: dto.channel,
-          eventType: dto.eventType,
-          recipient: dto.recipient,
-          subject: dto.subject,
-          content: dto.content,
-          status: 'failed',
-          error: `channel_not_implemented: ${dto.channel}`,
-          metadata: performedBy ? { performedBy } : {},
-        },
+      return createLog({
+        channel: dto.channel,
+        eventType: dto.eventType,
+        recipient: dto.recipient,
+        subject: dto.subject,
+        content: dto.content,
+        status: 'failed',
+        error: `channel_not_implemented: ${dto.channel}`,
+        metadata: performedBy ? { performedBy } : {},
       });
     }
 
@@ -270,29 +296,25 @@ export class NotificationsService {
 
       // Enqueued != sent: delivery happens in the email worker and can
       // still fail (balance, SMTP). Log 'pending' (admin status vocabulary), never 'sent', here.
-      return this.prisma.notificationLog.create({
-        data: {
-          channel: dto.channel,
-          eventType: dto.eventType,
-          recipient: dto.recipient,
-          subject: dto.subject,
-          content: dto.content,
-          status: 'pending',
-          metadata: performedBy ? { performedBy } : {},
-        },
+      return createLog({
+        channel: dto.channel,
+        eventType: dto.eventType,
+        recipient: dto.recipient,
+        subject: dto.subject,
+        content: dto.content,
+        status: 'pending',
+        metadata: performedBy ? { performedBy } : {},
       });
     } catch (error: any) {
-      return this.prisma.notificationLog.create({
-        data: {
-          channel: dto.channel,
-          eventType: dto.eventType,
-          recipient: dto.recipient,
-          subject: dto.subject,
-          content: dto.content,
-          status: 'failed',
-          error: error.message,
-          metadata: performedBy ? { performedBy } : {},
-        },
+      return createLog({
+        channel: dto.channel,
+        eventType: dto.eventType,
+        recipient: dto.recipient,
+        subject: dto.subject,
+        content: dto.content,
+        status: 'failed',
+        error: error.message,
+        metadata: performedBy ? { performedBy } : {},
       });
     }
   }

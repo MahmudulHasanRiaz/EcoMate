@@ -12,6 +12,7 @@ import { OrdersModule } from '../orders/orders.module';
 import { ReturnsModule } from '../returns/returns.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   controllers: [ScannerController],
@@ -53,6 +54,7 @@ import { ClosureFlagsModule } from '../database/flags';
     ReturnsModule,
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
   ],
 })
 export class ScannerModule {}

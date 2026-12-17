@@ -11,9 +11,10 @@ import type { DatabaseService } from '../database/database.service';
  * findFirst existence checks fold into the write's RETURNING
  * row-count (0 rows = P2025, service maps to its NotFound).
  *
- * EXCLUSION — pinned Prisma: sendNotification (dispatch +
- * NotificationLog create, incl. its setting lookup). Exactly-once
- * dispatch surface; never split across pools.
+ * Packet50-B 'notifications.send-log' (flag OFF) converts
+ * sendNotification whole-op in
+ * notifications-send-log-drizzle.repository.ts (both DB legs
+ * under one flag, dispatch external/shared, never split).
  *
  * Write semantics matched to Prisma: id app-generated (uuid()
  * client-side); createdAt = updatedAt = (now() AT TIME ZONE 'UTC')
@@ -110,7 +111,7 @@ const SETTING_COLUMNS = [
   `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
 ].join(', ');
 
-const LOG_COLUMNS = [
+export const LOG_COLUMNS = [
   'tenant_id AS "tenantId"',
   'id',
   'channel',

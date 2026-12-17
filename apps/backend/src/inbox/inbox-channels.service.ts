@@ -1707,10 +1707,12 @@ window.fbAsyncInit=function(){
         !claimed.message ||
         !claimed.conversation
       ) {
-        // Includes Packet49-D 'held_approval': a pending/
-        // rejected stamp is a no-op here (job completes, row
-        // stays QUEUED, no attempt burned) — only a human
-        // approval flipping the stamp + re-enqueue sends it.
+        // Includes Packet49-D 'held_approval' (pending/
+        // rejected stamp; only a human approval flipping
+        // the stamp + re-enqueue sends it) and Packet50-D
+        // 'exhausted' (D8 budget spent; sweep alert-only):
+        // both no-op here — job completes, row stays
+        // QUEUED, no attempt burned, no second budget.
         return true;
       }
       message = claimed.message;

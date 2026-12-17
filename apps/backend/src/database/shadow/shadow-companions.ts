@@ -89,7 +89,18 @@ import {
  * convert + settings, SMS enqueue/send + settings writes,
  * dispatch create/status/stock, packing locks/scan/mark,
  * return create/receive/restock/refund-link) are NOT
- * shadowed/dual-executed.
+ * shadowed/dual-executed. Packet50-G adds the admin/identity/ops
+ * tranche (channel-entities/scanner/dashboard/users/feed/
+ * backup pure reads), same wiring — 86 companions / 258 env
+ * names, OFF, appended empty/OFF to all 4 surfaces in this batch.
+ * Their write/money/stock legs (entity create/update/remove/
+ * day-close + ensure/backfill, scanner execute/purpose handlers,
+ * user create/update/delete + central-auth, feed config create/
+ * update/token-regenerate + generation touch/log writes, backup
+ * create/restore/download/queue) are NOT shadowed/dual-executed.
+ * settings.reads deliberately deferred: its repo legs INSERT
+ * create-if-missing, so dual-running it would dual-execute a
+ * write.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -300,6 +311,29 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
     'packing queue/detail/locks/check (lock/scan/mark excluded)',
   ),
   dual('returns.reads', 'return list/detail (create/receive/restock excluded)'),
+  // Packet50-G tranche: admin/identity/ops pure reads (assembled
+  // shapes compared; write/money/stock legs excluded, see header).
+  dual(
+    'channel-entities.reads',
+    'channel entity list (create/update/remove/day-close excluded)',
+  ),
+  dual(
+    'scanner.reads',
+    'generic scan resolve (execute/purpose handlers excluded)',
+  ),
+  dual(
+    'dashboard.reads',
+    'pending refunds/payments + activity reads (read-only module)',
+  ),
+  dual(
+    'users.reads',
+    'user list/detail pre-role (create/update/delete excluded)',
+  ),
+  dual(
+    'feed.reads',
+    'feed config/log lists (config writes/token/generation excluded)',
+  ),
+  dual('backup.reads', 'backup job list/detail (create/restore excluded)'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

@@ -8,7 +8,8 @@ import { NotificationsService } from '../notifications.service';
  * Selection via real ClosureFlagsService + injected registry
  * (shipped entry lands in packet17 integration). Fakes only:
  * NOT golden proof (DEC-22; packet17g golden covers real DB).
- * sendNotification stays pinned Prisma even with writes on.
+ * sendNotification stays Prisma with writes on (its own
+ * 'notifications.send-log' closure, packet50-B, is off here).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const row = {
@@ -22,7 +23,7 @@ const row = {
   updatedAt: new Date('2026-12-02T11:30:00.000Z'),
 };
 const REGISTRY = Object.fromEntries(
-  ['notifications.reads', 'notifications.writes'].map((k) => [
+  ['notifications.reads', 'notifications.writes', 'notifications.send-log'].map((k) => [
     k,
     { owner: 'drizzle-migration', description: 'test', expiry: 'test' },
   ]),
@@ -143,7 +144,7 @@ describe('notifications.writes selection', () => {
     ).rejects.toMatchObject({ code: 'P2002' });
   });
 
-  it('sendNotification pinned Prisma even with writes on', async () => {
+  it('sendNotification Prisma with writes on, send-log off', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDb(() => [row]);
     const s = svc(prisma, database, writesOn());

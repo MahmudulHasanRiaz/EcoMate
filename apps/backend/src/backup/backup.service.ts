@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
@@ -46,6 +46,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   BackupDrizzleRepository,
   selectBackupReads,
@@ -258,6 +263,9 @@ export class BackupService implements OnModuleInit {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly closureFlags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new BackupDrizzleRepository(database)
@@ -1689,29 +1697,44 @@ export class BackupService implements OnModuleInit {
     }
 
     const drizzle = this.drizzleRead();
-    const [items, total] = drizzle
-      ? await drizzle.repository
-          .listBackups(
-            drizzle.tenantId,
-            {
-              type: query.type,
-              scope: query.scope,
-              status: query.status,
-              search: query.search,
-            },
-            page,
-            limit,
-          )
-          .then((r) => [r.items, r.total] as const)
-      : await Promise.all([
-          this.prisma.backupJob.findMany({
-            where,
-            orderBy: { createdAt: 'desc' },
-            skip: (page - 1) * limit,
-            take: limit,
-          }),
-          this.prisma.backupJob.count({ where }),
-        ]);
+    // Packet50-G shadow (OFF): job list/detail reads only;
+    // create/restore/download/queue never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const filters = {
+      type: query.type,
+      scope: query.scope,
+      status: query.status,
+      search: query.search,
+    };
+    const prismaRead = async () => {
+      const [items, total] = await Promise.all([
+        this.prisma.backupJob.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        this.prisma.backupJob.count({ where }),
+      ]);
+      return { items, total };
+    };
+    const { items, total } = drizzle
+      ? await drizzle.repository.listBackups(
+          drizzle.tenantId,
+          filters,
+          page,
+          limit,
+        )
+      : await (shadowReadOrNull(
+          this.shadow,
+          'backup.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.listBackups(tenantId, filters, page, limit)
+            : null,
+        ) ?? prismaRead());
     return {
       items,
       total,
@@ -1723,9 +1746,19 @@ export class BackupService implements OnModuleInit {
 
   async getBackup(id: string) {
     const drizzle = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.backupJob.findFirst({ where: { id } });
     const job = drizzle
       ? await drizzle.repository.getBackup(drizzle.tenantId, id)
-      : await this.prisma.backupJob.findFirst({ where: { id } });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'backup.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.getBackup(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!job) throw new NotFoundException('Backup not found');
     return job;
   }

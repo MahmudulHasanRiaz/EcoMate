@@ -3,6 +3,7 @@ import { FeedController } from './feed.controller';
 import { FeedService } from './feed.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule for the closure-flag-gated
@@ -11,7 +12,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * flag-off boot unchanged.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [FeedController],
   providers: [FeedService],
 })

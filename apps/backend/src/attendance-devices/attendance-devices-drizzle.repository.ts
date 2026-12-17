@@ -32,7 +32,9 @@ import type { DatabaseService } from '../database/database.service';
  *   create/update return the full row minus credentialsEncrypted
  *   (stripped in the service, both paths); deleteDevice returns the
  *   FULL row including credentialsEncrypted, as the Prisma delete
- *   did — preserved, not "fixed", in a migration slice.
+ *   did — preserved under THIS flag; packet50-C converts
+ *   create/update/delete presence/write-only under the separate
+ *   'attendance-devices.credential-presence' flag.
  * - createDevice: undefined DTO fields insert NULL / DB defaults
  *   (enabled false, syncStatus 'IDLE' set by the service), id is
  *   app-generated (Prisma @default(uuid()) is client-side),

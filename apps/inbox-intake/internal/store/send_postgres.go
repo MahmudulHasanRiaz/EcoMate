@@ -160,6 +160,13 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	if approvalHeld(stampApproval, stamp.ApprovalState) {
 		return SendContext{}, ClaimHeldApproval, nil
 	}
+	// Packet50-D exhausted-budget gate (Node parity): the
+	// sweep is alert-only at attempts >= SendMaxAttempts;
+	// a stray job must not claim a second budget. The 5th
+	// send runs at attempts=4 (increment on release).
+	if msg.Attempts >= SendMaxAttempts {
+		return SendContext{}, ClaimExhausted, nil
+	}
 	now, err := dbNowTx(ctx, tx)
 	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send db clock: %w", err)
@@ -198,6 +205,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	}
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
+		 AND m.attempts < $5
 		 AND `+approvalEligibleSQL+`
 		 AND NOT (jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
 		   AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
@@ -206,7 +214,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		     m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
 		   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
 		   AND m.metadata -> 'send' ->> 'claimOwner' <> $4)`,
-		stamp.Owner)
+		stamp.Owner, SendMaxAttempts)
 	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send stamp: %w", err)
 	}

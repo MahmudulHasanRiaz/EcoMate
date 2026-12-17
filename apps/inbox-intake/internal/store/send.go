@@ -44,6 +44,12 @@ const (
 	// is), so no claim was stamped and no provider call may
 	// follow. Node claimSend 'held_approval' parity.
 	ClaimHeldApproval ClaimOutcome = "held_approval"
+	// ClaimExhausted: Packet50-D exhausted-budget gate —
+	// attempts at/over the D8 budget (SendMaxAttempts) is
+	// sweep alert-only, so the claim refuses too: no stamp
+	// write, no attempt burn, no second provider budget
+	// from a stray/duplicate job. Node 'exhausted' parity.
+	ClaimExhausted ClaimOutcome = "exhausted"
 )
 
 // SendContext is everything one send attempt needs, loaded under the
@@ -80,7 +86,9 @@ type SendStore interface {
 	// worker: row lock + status check + stamp-approval gate
 	// (Packet49-D: held stamp/job -> ClaimHeldApproval, the
 	// stamp is the approval authority, a job stamped approved
-	// never overwrites a held stamp) + live-lease check + stamp
+	// never overwrites a held stamp) + exhausted-budget gate
+	// (Packet50-D: attempts >= SendMaxAttempts ->
+	// ClaimExhausted) + live-lease check + stamp
 	// metadata.send (actor, approval state, claim lease) in one
 	// transaction. Two workers racing the same message: exactly one
 	// wins; the loser sees ClaimAlreadyClaimed and must not send.

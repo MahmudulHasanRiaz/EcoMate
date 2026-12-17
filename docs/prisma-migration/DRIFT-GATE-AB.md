@@ -615,3 +615,40 @@ new rows; self-diff OK. index-drift strict OK.
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 50 batch H — wrong-table index owner closure (still NOT-READY)
+
+One false-pass path found and closed: **index-drift checked the live
+index name only, never its owner table.** A declared index created
+on the wrong table — `CREATE INDEX "m_id_idx" ON other(...)`, an
+inline `CONSTRAINT "m_id_idx" UNIQUE` on `other`, or
+`ALTER TABLE other ADD CONSTRAINT "m_id_idx" UNIQUE` — counted as
+present, so the declared table could have no such index at all and
+the gate still passed (the schema-unique name being taken also
+blocks creating the right index under that name). The owner map was
+already tracked for DROP TABLE / SET SCHEMA / rename replay;
+`indexDrift` never compared it. It now reports a known owner other
+than `public.<declared table>` as missing, with `liveOwner` named
+in the report. Owner follows table renames in both directions;
+drop-and-recreate on the declared table passes again. Unknown owner
+(a bare `ADD CONSTRAINT` fragment with no ALTER TABLE context —
+impossible inside a real migration file) stays present, since it
+cannot be proven wrong from the fragment; that is documented in
+code, not silent. Declared-column shape of a same-name index remains
+catalog-verifier territory (Gate A verify compares index columns
+exactly), not this name/owner replay.
+
+Proof: planted tests 57 → 58 (drift 39 + verifier 19). Real-repo
+index-drift strict unchanged: backend 765 declared/775 live,
+platform 147/155, auth 24/23, missing = the same 3 allowlisted
+names, remaining 0 — no declared index in history lives on a wrong
+table. Gate A full verify OK all three DBs on fresh scratch
+catalogs (PGlite PG17.5; rows backend 5,577 / platform 1,296 /
+auth 210, unchanged — no catalog query changed): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs.
+catalog self-diff OK. Trigger golden 213/213.
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

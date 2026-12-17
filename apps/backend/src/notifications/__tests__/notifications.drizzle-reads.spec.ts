@@ -152,6 +152,14 @@ const REGISTERED = {
       'notifications module write closures (packet17-G) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the notifications Prisma write path at L3.',
   },
+  // Packet50-B: registered here (off in every env below) so
+  // sendNotification's own selector resolves; its dual-path
+  // is covered by packet50b-send-log.spec/golden.
+  'notifications.send-log': {
+    owner: 'drizzle-migration',
+    description: 'notifications send-log closure (packet50-B).',
+    expiry: 'Remove with the notifications Prisma send path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

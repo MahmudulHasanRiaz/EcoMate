@@ -110,7 +110,7 @@ describe('runRead never dual-executes money/stock writes', () => {
     const service = new ShadowCompareService({
       env: {
         DRIZZLE_SHADOW_ENABLED: 'true',
-        DRIZZLE_SHADOW_CLOSURES: 'dashboard.reads',
+        DRIZZLE_SHADOW_CLOSURES: 'settings.reads',
       } as NodeJS.ProcessEnv,
       auditLog: () => {},
       warnLog: () => {},
@@ -119,7 +119,7 @@ describe('runRead never dual-executes money/stock writes', () => {
     const drizzle = jest.fn(async () => 2);
     await expect(
       service.runRead({
-        key: 'dashboard.reads' as never,
+        key: 'settings.reads' as never,
         tenantId: TENANT,
         prisma: async () => 1,
         drizzle,

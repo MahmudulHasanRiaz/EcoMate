@@ -528,11 +528,34 @@ export interface SubmitProofWriteData {
   note?: string | null;
 }
 
+export interface SubmitProofWholeOpResult {
+  proof: BillingRow;
+  invoiceNumber: string;
+  /** Exact 2dp text bound into the row; audit descriptor reuses it. */
+  amountText: string;
+}
+
+/**
+ * Packet50-E: BillingService.submitProof whole-op deepen. The
+ * invoice row is now read FOR UPDATE inside the billing.writes tx
+ * (serialising against settle/approve whole-ops, which lock the
+ * same row) so a proof can never land on an invoice that flipped
+ * OPEN->PAID between the status check and the insert — previously
+ * an unlocked read-then-insert race. The amount is rounded ONCE
+ * (exact bignumber HALF_UP 2dp, moneyText) and that same text is
+ * bound into the row AND returned for the caller's D1 audit
+ * descriptor in-tx fail-closed — previously the audit carried
+ * String(dto.amount) raw (250.005 audited, 250.01 stored).
+ * Duplicate (methodId, transactionId) still guarded by the
+ * in-tx probe + partial-unique backstop. Existing billing.writes
+ * closure/purpose only, flag OFF; no secret columns selected
+ * (method id/name/type only). Prisma leg byte-identical.
+ */
 export async function submitProofRow(
   tx: PlatformTx,
   tenantId: string,
   dto: SubmitProofWriteData,
-): Promise<{ proof: BillingRow; invoiceNumber: string }> {
+): Promise<SubmitProofWholeOpResult> {
   const invoices = await query<{
     id: string;
     tenantId: string;
@@ -541,7 +564,7 @@ export async function submitProofRow(
   }>(
     tx,
     'SELECT id, "tenantId", status::text AS status, number FROM "Invoice" ' +
-      'WHERE id = $1 LIMIT 1',
+      'WHERE id = $1 LIMIT 1 FOR UPDATE',
     [dto.invoiceId],
   );
   const invoice = invoices[0];
@@ -585,6 +608,7 @@ export async function submitProofRow(
       'This transaction id was already submitted for this payment method',
     );
   }
+  const amountText = moneyText(dto.amount);
   const now = wallTime(new Date());
   // Partial unique index (methodId, transactionId) WHERE status IN
   // (PENDING, APPROVED) is the race backstop; a 23505 here surfaces
@@ -602,7 +626,7 @@ export async function submitProofRow(
       invoice.id,
       tenantId,
       dto.methodId,
-      moneyText(dto.amount),
+      amountText,
       transactionId,
       dto.senderNumber ?? null,
       dto.note ?? null,
@@ -618,7 +642,7 @@ export async function submitProofRow(
     [dto.methodId],
   );
   proof.method = methodRows[0] ?? null;
-  return { proof, invoiceNumber: invoice.number };
+  return { proof, invoiceNumber: invoice.number, amountText };
 }
 
 // ── deposits / refunds: request + reject branch ─────────────────────

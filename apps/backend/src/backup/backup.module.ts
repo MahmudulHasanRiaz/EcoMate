@@ -8,6 +8,7 @@ import { StorageService } from '../storage/storage.service';
 import { processorsEnabled } from '../common/worker-mode';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * Backups are a platform/ops-only job. There is intentionally NO controller
@@ -28,6 +29,7 @@ import { ClosureFlagsModule } from '../database/flags';
     // 'backup.reads' dual-path (packet15-H); lazy pool, flag-off safe.
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
     ObservabilityModule,
     BullModule.registerQueue(
       { name: 'backup' },

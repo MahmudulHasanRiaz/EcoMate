@@ -1153,3 +1153,46 @@ test('49H planted: catalog subscription/foreign/language/am surface', () => {
   // Tablespace location is machine-specific: not dumped.
   assert.ok(!sql.includes('pg_tablespace_location'));
 });
+
+test('50H planted: declared index on the wrong table is missing', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing;
+  // Name-only presence passed all three creation forms on `other`:
+  // the declared table had no such index, and the schema-unique name
+  // being taken also blocks creating the right one.
+  for (const sql of [
+    'CREATE INDEX "m_id_idx" ON public.other(id);',
+    'CREATE TABLE other (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+    'ALTER TABLE public.other ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+  ]) {
+    assert.deepEqual(missing([sql]).map((x) => x.name), ['m_id_idx']);
+    assert.equal(missing([sql])[0].liveOwner, 'public.other');
+  }
+  // Correct owner passes in each form.
+  for (const sql of [
+    'CREATE INDEX "m_id_idx" ON public.m(id);',
+    'CREATE TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+  ]) {
+    assert.deepEqual(missing([sql]), []);
+  }
+  // Owner follows table renames in both directions.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' ALTER TABLE public.m RENAME TO other;',
+  ]).map((x) => x.liveOwner), ['public.other']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.other(id);' +
+    ' ALTER TABLE public.other RENAME TO m;',
+  ]), []);
+  // Wrong-table index dropped and recreated on the declared table.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.other(id);' +
+    ' DROP INDEX "m_id_idx";' +
+    ' CREATE INDEX "m_id_idx" ON public.m(id);',
+  ]), []);
+  // Unknown owner (bare fragment, no ALTER TABLE context) cannot be
+  // proven wrong and stays present -- documented, not a silent pass
+  // for a known-wrong owner.
+  assert.deepEqual(missing(['ADD CONSTRAINT "m_id_idx" UNIQUE(id);']), []);
+});

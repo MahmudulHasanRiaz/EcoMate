@@ -20,6 +20,11 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   FeedDrizzleRepository,
@@ -127,6 +132,9 @@ export class FeedService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new FeedDrizzleRepository(database)
@@ -888,9 +896,24 @@ export class FeedService {
     if (drizzle) {
       return drizzle.repository.listConfigs(drizzle.tenantId);
     }
-    return this.prisma.productFeedConfig.findMany({
-      orderBy: { platform: 'asc' },
-    });
+    // Packet50-G shadow (OFF): pure list/log reads only, hashed
+    // diffs (config token never logged); config writes, token
+    // regeneration and generation touch/log writes excluded.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.productFeedConfig.findMany({
+        orderBy: { platform: 'asc' },
+      });
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'feed.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.listConfigs(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async createConfig(dto: any) {
@@ -966,11 +989,23 @@ export class FeedService {
     }
     const where: any = {};
     if (platform) where.platform = platform;
-    return this.prisma.productFeedLog.findMany({
-      where,
-      orderBy: { fetchedAt: 'desc' },
-      take: 100,
-    });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.productFeedLog.findMany({
+        where,
+        orderBy: { fetchedAt: 'desc' },
+        take: 100,
+      });
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'feed.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.logs(tenantId, platform) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async getTaxonomy(): Promise<{ id: number; path: string }[]> {

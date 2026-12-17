@@ -206,6 +206,7 @@ const (
 	OutcomeClaimedElse Outcome = "claimed_elsewhere"
 	OutcomeNotFound    Outcome = "not_found"
 	OutcomeUnapproved  Outcome = "unapproved"
+	OutcomeExhausted   Outcome = "exhausted"
 	OutcomeError       Outcome = "error"
 )
 
@@ -281,6 +282,14 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 			"actor", job.Actor.Kind)
 		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeUnapproved)})
 		return OutcomeUnapproved
+	case store.ClaimExhausted:
+		// Packet50-D: D8 budget spent — row stays QUEUED
+		// for the sweep's exhausted alert; never a second
+		// provider budget from a stray/duplicate job.
+		w.log().Info("inbox send exhausted (budget spent)", "messageId", job.MessageID,
+			"attempt", attempt)
+		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeExhausted)})
+		return OutcomeExhausted
 	case store.ClaimAlreadyClaimed:
 		// Another worker owns it; if that worker dies, the lease +
 		// reaper redeliver. Defer briefly so this job copy does not

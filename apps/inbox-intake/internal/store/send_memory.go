@@ -74,6 +74,10 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	if approvalHeld(stampApproval, stamp.ApprovalState) {
 		return SendContext{}, ClaimHeldApproval, nil
 	}
+	// Packet50-D exhausted-budget gate (PG/Node parity).
+	if m.Attempts >= SendMaxAttempts {
+		return SendContext{}, ClaimExhausted, nil
+	}
 	now := nowMS()
 	if m.Send != nil && m.Send.ClaimOwner != "" && m.Send.ClaimOwner != stamp.Owner &&
 		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now) {

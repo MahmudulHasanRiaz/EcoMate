@@ -1977,6 +1977,20 @@ export const CLOSURE_REGISTRY = {
       'gateways.payment-form-presence dual-path (packet49, pure parameterized SQL withTenant explicit tenant_id, PipraPay configured-presence boolean in SQL credential values never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the gateways.payment-form-presence Prisma path at L3.',
   },
+  'notifications.send-log': {
+    owner: 'drizzle-migration',
+    packetId: 'packet50',
+    description:
+      'notifications.send-log dual-path (packet50, pure parameterized SQL withTenant explicit tenant_id, sendNotification whole-op setting-enabled lookup + single log create, email dispatch shared outside tx never dual-executed, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the notifications.send-log Prisma path at L3.',
+  },
+  'attendance-devices.credential-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet50',
+    description:
+      'attendance-devices.credential-presence dual-path (packet50, pure parameterized SQL withTenant explicit tenant_id, create/update/delete presence boolean in SQL ciphertext never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the attendance-devices.credential-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

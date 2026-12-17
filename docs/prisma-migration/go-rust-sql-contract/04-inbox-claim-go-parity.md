@@ -48,7 +48,11 @@ owns retry timing (Node `nextAttemptAt` unset).
   +1). Retryable failure releases immediately (attempts+1, lastError,
   claim cleared, still QUEUED) for BullMQ backoff. Exhausted-retry
   `markFailed` (no owner) flips only QUEUED with **no live claim**,
-  tenant-scoped.
+  tenant-scoped. Packet50-D: claim also refuses
+  `attempts >= 5` (`exhausted`/`ClaimExhausted`, conditional
+  UPDATE carries the predicate) — sweep exhausted alert-only
+  now binds stray jobs too, no second provider budget;
+  attempts=4 (the 5th send) still claims.
 - Honest bound: no provider idempotency key exists → at most one
   owner sends at a time, at-least-once delivery, at most the single
   in-flight part can duplicate. Crash → lease expiry → reclaim resumes

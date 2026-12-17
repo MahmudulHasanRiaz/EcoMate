@@ -9,6 +9,11 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   ChannelEntitiesDrizzleRepository,
   selectChannelEntitiesReads,
   selectChannelEntitiesDayClose,
@@ -41,7 +46,7 @@ import {
   startOfDhakaDay,
 } from '../common/utils/dhaka-time';
 import { ChannelProfilePictureService } from '../inbox/channel-profile-picture.service';
-import { requireTenantId } from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 const blank = (v: unknown) =>
   v === undefined ? undefined : v === '' || v === null ? null : v;
@@ -143,6 +148,9 @@ export class ChannelEntitiesService {
     // Drizzle read path (packet12-B, 'channel-entities.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ChannelEntitiesDrizzleRepository(database)
@@ -248,10 +256,24 @@ export class ChannelEntitiesService {
     }
     const d = this.drizzleRead();
     if (d) return d.repository.listEntities(d.tenantId, channel);
-    return this.prisma.salesChannelEntity.findMany({
-      where: channel ? { channel } : {},
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    });
+    // Packet50-G shadow (OFF): compare the pure list read only;
+    // ensure-default/backfill write legs above never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.salesChannelEntity.findMany({
+        where: channel ? { channel } : {},
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      });
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'channel-entities.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.listEntities(tenantId, channel) : null,
+      ) ?? prismaRead()
+    );
   }
   async createEntity(dto: CreateEntityDto) {
     if (!dto.name?.trim()) throw new BadRequestException('Name is required');

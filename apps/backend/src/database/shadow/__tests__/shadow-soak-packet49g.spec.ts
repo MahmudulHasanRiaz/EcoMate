@@ -100,8 +100,8 @@ describe('packet49-G companions + surfaces (all 4 OFF)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(80);
-    expect(allShadowCompanionEnvNames()).toHaveLength(240);
+    expect(SHADOW_COMPANIONS).toHaveLength(86);
+    expect(allShadowCompanionEnvNames()).toHaveLength(258);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -124,7 +124,7 @@ describe('packet49-G companions + surfaces (all 4 OFF)', () => {
     }
   });
 
-  it('all 240 OFF verbatim on surfaces; tranche +18, none =true', () => {
+  it('all 258 OFF verbatim on surfaces; tranche +18, none =true', () => {
     expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(renderEnvExampleCompanions());
@@ -138,13 +138,13 @@ describe('packet49-G companions + surfaces (all 4 OFF)', () => {
       expect(found?.default ?? found?.value).toBe('');
     }
     // Tranche entries are renderer-verbatim in portainer.
-    for (const entry of renderPortainerCompanions().slice(222)) {
+    for (const entry of renderPortainerCompanions().slice(222, 240)) {
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }
     const tranche = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(tranche).toHaveLength(18);
-    expect(allShadowCompanionEnvNames().slice(222)).toEqual(tranche);
+    expect(allShadowCompanionEnvNames().slice(222, 240)).toEqual(tranche);
     for (const rel of [
       'docker-compose.yml',
       '.env.example',
@@ -154,7 +154,7 @@ describe('packet49-G companions + surfaces (all 4 OFF)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(240);
+      expect(distinct.size).toBe(258);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(DELIVERY_AREAS|REFERRALS|ORDER_SMS|DISPATCH|PACKING|RETURNS)_READS[=:] ?true/,
       );

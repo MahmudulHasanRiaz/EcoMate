@@ -27,6 +27,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { UsersDrizzleRepository } from './users-drizzle.repository';
 
 function emptyHandover() {
@@ -66,6 +71,9 @@ export class UsersService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly closureFlags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new UsersDrizzleRepository(database)
@@ -220,43 +228,69 @@ export class UsersService {
     orderBy[sortField] = sortOrder;
 
     const drizzle = this.drizzleRead();
-    const [users, total] = drizzle
-      ? await drizzle.repository
-          .findAll(
-            drizzle.tenantId,
-            {
-              search: query.search,
-              status: query.status,
-              memberIds,
-              sortField,
-              sortOrder,
-            },
-            page,
-            perPage,
-          )
-          .then((r) => [r.users, r.total] as const)
-      : await Promise.all([
-      this.prisma.userProfile.findMany({
-        where,
-        skip,
-        take: perPage,
-        orderBy,
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          username: true,
-          email: true,
-          phoneNumber: true,
-          status: true,
-          betterAuthUserId: true,
-          moduleAccess: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-      }),
-      this.prisma.userProfile.count({ where }),
-        ]);
+    // Packet50-G shadow (OFF): pre-role list shape only; role
+    // assembly + create/update/delete never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const [users, total] = await Promise.all([
+        this.prisma.userProfile.findMany({
+          where,
+          skip,
+          take: perPage,
+          orderBy,
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            email: true,
+            phoneNumber: true,
+            status: true,
+            betterAuthUserId: true,
+            moduleAccess: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        }),
+        this.prisma.userProfile.count({ where }),
+      ]);
+      return { users, total };
+    };
+    const { users, total } = drizzle
+      ? await drizzle.repository.findAll(
+          drizzle.tenantId,
+          {
+            search: query.search,
+            status: query.status,
+            memberIds,
+            sortField,
+            sortOrder,
+          },
+          page,
+          perPage,
+        )
+      : await (shadowReadOrNull(
+          this.shadow,
+          'users.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () =>
+                repo.findAll(
+                  tenantId,
+                  {
+                    search: query.search,
+                    status: query.status,
+                    memberIds,
+                    sortField,
+                    sortOrder,
+                  },
+                  page,
+                  perPage,
+                )
+            : null,
+        ) ?? prismaRead());
 
     // Roles for the page, from the same bulk call shape as the filter
     // (cached 45 s in the client, so a filtered list costs one call).
@@ -285,24 +319,34 @@ export class UsersService {
 
   async findByEmail(email: string) {
     const drizzle = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.userProfile.findFirst({
+        where: { email },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          username: true,
+          email: true,
+          phoneNumber: true,
+          status: true,
+          betterAuthUserId: true,
+          moduleAccess: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
     const user = drizzle
       ? await drizzle.repository.findByEmail(drizzle.tenantId, email)
-      : await this.prisma.userProfile.findFirst({
-      where: { email },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        status: true,
-        betterAuthUserId: true,
-        moduleAccess: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'users.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findByEmail(tenantId, email) : null,
+        ) ?? prismaRead());
 
     if (!user) {
       throw new NotFoundException('User not found');
@@ -315,24 +359,34 @@ export class UsersService {
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.userProfile.findFirst({
+        where: { id },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          username: true,
+          email: true,
+          phoneNumber: true,
+          status: true,
+          betterAuthUserId: true,
+          moduleAccess: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
     const user = drizzle
       ? await drizzle.repository.findById(drizzle.tenantId, id)
-      : await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        status: true,
-        betterAuthUserId: true,
-        moduleAccess: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'users.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findById(tenantId, id) : null,
+        ) ?? prismaRead());
 
     if (!user) {
       throw new NotFoundException('User not found');

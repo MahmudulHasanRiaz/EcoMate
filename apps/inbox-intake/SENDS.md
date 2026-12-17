@@ -305,6 +305,21 @@ before. Only a human approval flipping the stamp to
 `approved` plus re-enqueue releases the row. Flag OFF,
 Go still 0 live traffic, standalone only.
 
+## Exhausted-budget claim gate (Packet50-D)
+
+The sweep treated attempts >= 5 QUEUED as exhausted
+alert-only (never a second provider budget), but the
+claim did not: a stray/duplicate job (fresh BullMQ
+attemptsMade on Node, reset job attempt on Go) claimed
+the row and burned a 6th+ provider attempt. Both engines
+now refuse the claim (`exhausted` / `ClaimExhausted`, no
+stamp write, no attempt burn) at attempts >= 5, with the
+attempts predicate in the conditional claim UPDATE too.
+Boundary: the 5th send runs at attempts=4 (increment on
+release/complete/fail), so attempts=4 still claims. Row
+stays QUEUED for the exhausted alert / markFailed leg.
+Flag OFF, Go still 0 live traffic, standalone only.
+
 ## Unverified
 
 Real provider APIs are **untested** — all provider tests run

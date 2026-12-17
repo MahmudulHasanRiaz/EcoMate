@@ -163,6 +163,20 @@ import {
  * flips the stamp to 'approved' (then re-enqueues) may
  * release the row — a job alone never forges approval.
  *
+ * Packet50-D exhausted-budget claim gate (Node + standalone
+ * Go, flag OFF): the sweep treats attempts >= 5 QUEUED as
+ * exhausted alert-only (never a second provider budget),
+ * but the CLAIM did not — a stray/duplicate job (fresh
+ * BullMQ attemptsMade, Go job attempt reset) claimed the
+ * row and burned a 6th+ provider attempt. claimSend now
+ * refuses attempts >= INBOX_SEND_MAX_ATTEMPTS with outcome
+ * 'exhausted', no stamp write, no attempt burn; the
+ * attempts predicate rides the conditional claim UPDATE
+ * too. Boundary attempts=4 is the last claimable attempt
+ * (attempts increments on release/complete/fail, so the
+ * 5th send runs at attempts=4). The row stays QUEUED for
+ * the sweep's exhausted alert / markFailed leg.
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -265,7 +279,9 @@ export type InboxClaimOutcome =
   | 'not_queued'
   | 'not_found'
   /** Packet49-D: stamp approval held; no claim, no send. */
-  | 'held_approval';
+  | 'held_approval'
+  /** Packet50-D: D8 budget spent; no claim, no 2nd budget. */
+  | 'exhausted';
 
 export interface InboxClaimResult {
   outcome: InboxClaimOutcome;
@@ -540,6 +556,12 @@ export class InboxClaimOutboxDrizzleRepository {
         ) {
           return { outcome: 'held_approval' as const };
         }
+        // Packet50-D exhausted-budget gate (Go ClaimSend
+        // parity): sweep alert-only must also bind the
+        // claim, or a stray job grants a second budget.
+        if (message.attempts >= INBOX_SEND_MAX_ATTEMPTS) {
+          return { outcome: 'exhausted' as const };
+        }
         const claimUntil =
           typeof send.claimUntil === 'string'
             ? Date.parse(send.claimUntil)
@@ -602,11 +624,12 @@ export class InboxClaimOutboxDrizzleRepository {
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
+            `AND m.attempts < $5 ` +
             `AND ${APPROVAL_ELIGIBLE} ` +
             `AND NOT (${LIVE_CLAIM} ` +
             `AND m.metadata -> 'send' ->> 'claimOwner' <> $4) ` +
             `RETURNING m.id`,
-          [tenantId, messageId, JSON.stringify(stamp), owner],
+          [tenantId, messageId, JSON.stringify(stamp), owner, INBOX_SEND_MAX_ATTEMPTS],
         );
         if (!claimedRows.length) {
           return { outcome: 'already_claimed' as const };

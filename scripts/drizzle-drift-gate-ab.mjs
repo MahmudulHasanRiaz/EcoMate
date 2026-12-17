@@ -65,6 +65,12 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 50 batch H: index-drift checks the live index's OWNER
+ * table, not just its name -- a declared index created on the wrong
+ * table (CREATE INDEX / ADD CONSTRAINT / inline constraint) counted
+ * as present, so the declared table could have no such index at all
+ * and the gate still passed. Owner was already tracked for DROP
+ * TABLE replay; indexDrift never compared it. Adoption NOT-READY.
  * Packet 49 batch H: index-drift replay tracks ALTER SCHEMA RENAME
  * (public renamed away left every index live; another schema renamed
  * to public stayed missing), DROP COLUMN ... CASCADE and DROP
@@ -712,13 +718,33 @@ export function parseMigrationIndexes(sqlTexts) {
       }
     }
   }
-  return { created: live, dropped };
+  // 50H: expose the owner map (live name -> `schema.table`, absent =
+  // owner unknown) so indexDrift can compare it with the declared
+  // table instead of trusting the name alone.
+  return { created: live, dropped, owners: owner };
 }
 
 export function indexDrift(schemaText, sqlTexts) {
   const declared = parsePrismaIndexes(schemaText);
-  const { created, dropped } = parseMigrationIndexes(sqlTexts);
-  const missing = declared.filter((d) => !created.has(d.name));
+  const { created, dropped, owners } = parseMigrationIndexes(sqlTexts);
+  // 50H: name-only presence false-passed a declared index created on
+  // the WRONG table -- index names are schema-unique, so the wrong-
+  // table index also blocks creating the right one under that name,
+  // yet the gate reported the declared index present. A known owner
+  // other than `public.<declared table>` is missing (liveOwner named
+  // so the report shows where the name actually lives). Unknown
+  // owner (bare ADD CONSTRAINT fragment with no ALTER TABLE context;
+  // in a real migration file the context is always present) stays
+  // present -- it cannot be proven wrong from the fragment.
+  const missing = declared
+    .filter((d) => {
+      if (!created.has(d.name)) return true;
+      const liveOwner = owners.get(d.name);
+      return liveOwner != null && liveOwner !== `public.${d.table}`;
+    })
+    .map((d) => (created.has(d.name)
+      ? { ...d, liveOwner: owners.get(d.name) }
+      : d));
   const declaredNames = new Set(declared.map((d) => d.name));
   const sqlOnly = [...created]
     .filter((n) => !declaredNames.has(n))

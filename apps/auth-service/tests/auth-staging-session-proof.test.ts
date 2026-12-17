@@ -1315,3 +1315,125 @@ test('49F non-canonical session-cookie names (WSP/bare) refused', async () => {
     assert.equal(m.get(), null);
   }
 });
+
+test('50F folded/comma-joined Set-Cookie session segment refused', async () => {
+  // A proxy/header folder can join several Set-Cookie values into
+  // ONE header line. Node's getSetCookie() does not split a folded
+  // line back apart, and the parser classified only the first
+  // cookie: `foo=bar; Path=/, __Secure-...session_token=rotated`
+  // was ignored as a non-session cookie while agents that split
+  // folded headers stored the rotated token (the 48/49 F jar
+  // divergence in folded form). A folded mint was worse: sign-in
+  // validation refused (0 kept tokens) but revocableCookies also
+  // missed the folded pair, so the live mint orphaned with no
+  // self-revoke. BA emits one Set-Cookie header per cookie, never
+  // a folded line; a session-like segment after a comma refuses.
+  const tokenAttrs = 'Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const foldedLive =
+    `foo=bar; Path=/, __Secure-better-auth.session_token=rotated.sig; ${tokenAttrs}`;
+  const diverging = [
+    foldedLive,
+    // dont_remember=false first: parser used to return early.
+    `__Secure-better-auth.dont_remember=false; Path=/, __Secure-better-auth.session_token=rotated.sig; ${tokenAttrs}`,
+    // Bare clearing segment second.
+    'foo=bar; Path=/, __Secure-better-auth.session_token; Max-Age=0; Path=/',
+    // Chunked cache + live dont_remember segments second.
+    'foo=bar; Path=/, __Secure-better-auth.session_data.0=chunk; Max-Age=300; Path=/',
+    'foo=bar; Path=/, __Secure-better-auth.dont_remember=true; Path=/',
+    // Expires comma first, folded session segment after it.
+    `foo=bar; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/, __Secure-better-auth.session_token=rotated.sig; ${tokenAttrs}`,
+  ];
+  for (const setCookie of diverging) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && res.status === 200) {
+        const headers = new Headers(res.headers);
+        headers.append('set-cookie', setCookie);
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /folded\/comma-joined .* refusing proof/,
+    );
+    assert.ok(m.get(), 'state kept on folded get-session cookie');
+    assert.equal(sessions.size, 1, 'session not falsely handled');
+  }
+  // Bare-null / sign-out success carrying a folded live token is
+  // not already-dead/revoked.
+  for (const where of ['get-session', 'sign-out'] as const) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    if (where === 'get-session') sessions.clear();
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(`/${where}`)) {
+        const headers = new Headers(res.headers);
+        headers.append('set-cookie', foldedLive);
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW }),
+      /folded\/comma-joined .* refusing proof/,
+    );
+    assert.ok(m.get(), `state kept: ${where} folded live set is not dead/revoked`);
+  }
+  // Mint side: folded token alone and on a non-200 sign-in both
+  // refuse AND self-revoke (revocableCookies extracts the folded
+  // pair). Folded value is token-1.sig, the mock's live session.
+  const foldedMint =
+    `foo=bar; Path=/, __Secure-better-auth.session_token=token-1.sig; ${tokenAttrs}`;
+  const mintCases: [Parameters<typeof mockFetch>[0], RegExp][] = [
+    [{ mintAttrs: foldedMint }, /folded\/comma-joined .* refusing proof; minted session revoked/],
+    [
+      { signInStatus: 500, mintAttrs: foldedMint },
+      /carried a session cookie; minted session revoked/,
+    ],
+  ];
+  for (const [opts, want] of mintCases) {
+    const bad = mockFetch(opts);
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), bad.fetchFn, m.io, { nowMs: NOW }),
+      want,
+    );
+    assert.equal(m.get(), null);
+    assert.equal(bad.sessions.size, 0, 'folded mint not orphaned');
+  }
+  // Positive controls: a non-session cookie whose Expires value
+  // contains a comma, and a folded pair of non-session cookies,
+  // are still ignored; canonical clearing still counts as dead.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    sessions.clear();
+    const wrapped = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session')) {
+        const headers = new Headers(res.headers);
+        headers.append(
+          'set-cookie',
+          '__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+        );
+        headers.append(
+          'set-cookie',
+          'other_app=x; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/',
+        );
+        headers.append('set-cookie', 'foo=bar; Path=/, baz=qux; Path=/');
+        return new Response(await res.text(), { status: 200, headers });
+      }
+      return res;
+    }) as typeof fetch;
+    const out = await runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW });
+    assert.match(out, /PASS cleanup.*already unresolved/);
+    assert.equal(m.get(), null);
+  }
+});

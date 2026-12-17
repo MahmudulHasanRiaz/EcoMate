@@ -1627,6 +1627,10 @@ export class BillingService {
    * this method (the partial unique index enforces the same rule).
    */
   async submitProof(tenantId: string, dto: SubmitProofDto) {
+    // Packet50-E whole-op: invoice FOR UPDATE + exact amountText
+    // shared by row and D1 audit in one tx (fail-closed); no
+    // unlocked status read, no raw-float audit amount. Prisma
+    // leg below unchanged.
     if (billingWritesEnabled(this.readDeps())) {
       const { proof } = await runBillingWrite(
         this.readDeps(),
@@ -1639,7 +1643,7 @@ export class BillingService {
           after: {
             invoiceId: dto.invoiceId,
             invoiceNumber: result.invoiceNumber,
-            amount: String(dto.amount),
+            amount: result.amountText,
             transactionId: dto.transactionId.trim(),
           },
         }),

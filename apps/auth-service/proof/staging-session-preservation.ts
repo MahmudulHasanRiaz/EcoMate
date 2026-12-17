@@ -51,7 +51,10 @@
 // cookie fails closed) + packet 49 batch F (Set-Cookie parser
 // differential: whitespace/bare session-cookie names a browser
 // still honours refused instead of silently dropped; a
-// whitespace-name mint self-revokes). Runbook:
+// whitespace-name mint self-revokes) + packet 50 batch F (folded/
+// comma-joined Set-Cookie: a session-like segment after a comma
+// in one header line refused instead of classified by the first
+// cookie only; a folded mint self-revokes). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -551,6 +554,14 @@ interface SessionSetCookie {
   clearing: boolean;
 }
 
+/** Names whose presence in a response can move the session jar. */
+function sessionLikeName(name: string): boolean {
+  return (
+    /^(?:__Secure-)?better-auth\.dont_remember$/.test(name) ||
+    /session_(token|data)(\.\d+)?$/.test(name)
+  );
+}
+
 /**
  * Parse + pin ONE Set-Cookie entry against the configured BA
  * cookie shape (45/46/47 F rules, shared by mint and counted
@@ -585,10 +596,29 @@ function parseSessionSetCookie(
   const rawName = eq < 0 ? pair : pair.slice(0, eq);
   const name = rawName.trim();
   const value = eq < 0 ? '' : pair.slice(eq + 1);
-  const sessionLike =
-    /^(?:__Secure-)?better-auth\.dont_remember$/.test(name) ||
-    /session_(token|data)(\.\d+)?$/.test(name);
-  if (!sessionLike) return null;
+  // 50 F: folded/comma-joined Set-Cookie. A proxy/header folder
+  // can join several cookies into ONE header line; Node's
+  // getSetCookie() does not split a folded line back apart, so
+  // classifying only the first cookie silently dropped a
+  // session segment after the comma (`foo=bar; Path=/,
+  // session_token=rotated`, or dont_remember=false first, which
+  // returned early below) while agents that split folded
+  // headers stored it — the 48/49 F jar divergence in folded
+  // form. BA emits one Set-Cookie header per cookie, never a
+  // folded line. A comma inside a non-session Expires value
+  // (`Expires=Wed, 21 Oct ...`) is not a session segment and
+  // stays ignored, as does a folded pair of non-session cookies.
+  for (const segment of sc.split(',').slice(1)) {
+    const segPair = segment.split(';')[0].trim();
+    const segEq = segPair.indexOf('=');
+    const segName = (segEq < 0 ? segPair : segPair.slice(0, segEq)).trim();
+    if (sessionLikeName(segName)) {
+      throw new Error(
+        `response returned folded/comma-joined ${segName} cookie (session segment after a comma in one Set-Cookie line); refusing proof`,
+      );
+    }
+  }
+  if (!sessionLikeName(name)) return null;
   if (eq <= 0 || rawName !== name) {
     throw new Error(
       `response returned non-canonical ${name} cookie (whitespace/bare name a browser still honours); refusing proof`,
@@ -1038,16 +1068,24 @@ const revokeNote = (proven: boolean): string =>
 function revocableCookies(setCookie: string[]): string[] {
   const pairs = new Set<string>();
   for (const sc of setCookie) {
-    const pair = sc.split(';')[0].trim();
-    const eq = pair.indexOf('=');
-    if (eq <= 0 || eq === pair.length - 1) continue;
-    // 49 F: a whitespace-name mint (`session_token =value`) is a
-    // live session a browser stores under the trimmed name; it
-    // must self-revoke like a canonical mint, replayed in the
-    // canonical pair form a browser would send. A bare name is
-    // an empty-value clearing entry — nothing to revoke.
-    const name = pair.slice(0, eq).trim();
-    if (/session_token$/.test(name)) pairs.add(`${name}=${pair.slice(eq + 1)}`);
+    // 50 F: scan every comma segment, not just the first cookie
+    // in the line — a folded mint (`foo=bar; Path=/,
+    // session_token=value`) is a live session too and must
+    // self-revoke; classifying by the first segment orphaned it.
+    // The whole-line pair stays a candidate too (47 F comma-in-
+    // value mint revokes under its verbatim pair).
+    for (const segment of [sc, ...sc.split(',')]) {
+      const pair = segment.split(';')[0].trim();
+      const eq = pair.indexOf('=');
+      if (eq <= 0 || eq === pair.length - 1) continue;
+      // 49 F: a whitespace-name mint (`session_token =value`) is a
+      // live session a browser stores under the trimmed name; it
+      // must self-revoke like a canonical mint, replayed in the
+      // canonical pair form a browser would send. A bare name is
+      // an empty-value clearing entry — nothing to revoke.
+      const name = pair.slice(0, eq).trim();
+      if (/session_token$/.test(name)) pairs.add(`${name}=${pair.slice(eq + 1)}`);
+    }
   }
   return [...pairs];
 }

@@ -182,6 +182,34 @@ describe('rejectProofRow conditional claim', () => {
   });
 });
 
+describe('submitProofRow whole-op (Packet50-E)', () => {
+  it('invoice FOR UPDATE, amount rounded once, amountText for audit', async () => {
+    const proofRow = {
+      id: 'proof-1', invoiceId: 'inv-1', tenantId: 't1', methodId: 'm1',
+      amount: '250.01', transactionId: 'TXN9', senderNumber: null,
+      screenshotUrl: null, note: null, status: 'PENDING', reviewedBy: null,
+      reviewedAt: null, rejectionReason: null, createdAt: NOW, updatedAt: NOW,
+    };
+    const { tx, calls } = fakeTx([
+      [{ id: 'inv-1', tenantId: 't1', status: 'OPEN', number: 'INV-1' }],
+      [{ id: 'm1', isActive: true, visibility: 'PUBLIC' }],
+      [],
+      [proofRow],
+      [{ id: 'm1', name: 'bKash', type: 'BKASH' }],
+    ]);
+    const result = await submitProofRow(tx, 't1', {
+      invoiceId: 'inv-1', methodId: 'm1', amount: 250.005,
+      transactionId: ' TXN9 ',
+    });
+    expect(calls[0].text).toContain('FOR UPDATE');
+    // Stored bind and audit amountText are the same exact text.
+    expect(calls[3].params).toContain('250.01');
+    expect(result.amountText).toBe('250.01');
+    expect(result.invoiceNumber).toBe('INV-1');
+    expect(String(result.proof.amount)).toBe('250.01');
+  });
+});
+
 describe('submitProofRow validation order', () => {
   it('foreign invoice is 400 before method checks', async () => {
     const { tx, calls } = fakeTx([

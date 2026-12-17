@@ -79,6 +79,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/addresses/addresses.service.ts',
       'apps/backend/src/attributes/attributes.module.ts',
       'apps/backend/src/attributes/attributes.service.ts',
+      'apps/backend/src/backup/backup.module.ts',
+      'apps/backend/src/backup/backup.service.ts',
       'apps/backend/src/block-settings/block-settings.module.ts',
       'apps/backend/src/block-settings/block-settings.service.ts',
       'apps/backend/src/brands/brands.module.ts',
@@ -87,6 +89,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/campaigns/campaigns.service.ts',
       'apps/backend/src/categories/categories.module.ts',
       'apps/backend/src/categories/categories.service.ts',
+      'apps/backend/src/channel-entities/channel-entities.module.ts',
+      'apps/backend/src/channel-entities/channel-entities.service.ts',
       'apps/backend/src/checkout-leads/checkout-leads.module.ts',
       'apps/backend/src/checkout-leads/checkout-leads.service.ts',
       'apps/backend/src/cms-pages/cms-pages.module.ts',
@@ -99,6 +103,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/coupons/coupons.service.ts',
       'apps/backend/src/customers/customers.module.ts',
       'apps/backend/src/customers/customers.service.ts',
+      'apps/backend/src/dashboard/dashboard.module.ts',
+      'apps/backend/src/dashboard/dashboard.service.ts',
       'apps/backend/src/delivery-areas/delivery-areas.controller.ts',
       'apps/backend/src/delivery-areas/delivery-areas.module.ts',
       'apps/backend/src/departments/departments.module.ts',
@@ -115,6 +121,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/expense-categories/expense-categories.service.ts',
       'apps/backend/src/expenses/expenses.module.ts',
       'apps/backend/src/expenses/expenses.service.ts',
+      'apps/backend/src/feed/feed.module.ts',
+      'apps/backend/src/feed/feed.service.ts',
       'apps/backend/src/financial-periods/financial-periods.module.ts',
       'apps/backend/src/financial-periods/financial-periods.service.ts',
       'apps/backend/src/hr-attendance/hr-attendance.module.ts',
@@ -168,6 +176,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/sales-channel/sales-channel.module.ts',
       'apps/backend/src/sales-channel/sales-channel.service.ts',
       'apps/backend/src/sales-channel/source-platforms.service.ts',
+      'apps/backend/src/scanner/scanner.module.ts',
+      'apps/backend/src/scanner/scanner.service.ts',
       'apps/backend/src/search/search.module.ts',
       'apps/backend/src/search/search.service.ts',
       'apps/backend/src/shipment/shipment.module.ts',
@@ -186,6 +196,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/tags/tags.service.ts',
       'apps/backend/src/tasks/tasks.module.ts',
       'apps/backend/src/tasks/tasks.service.ts',
+      'apps/backend/src/users/users.module.ts',
+      'apps/backend/src/users/users.service.ts',
       'apps/backend/src/warehouses/warehouses.module.ts',
       'apps/backend/src/warehouses/warehouses.service.ts',
     ]);
@@ -233,7 +245,7 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('240 per-closure companions present OFF in surfaces (packet49-G appended)', () => {
+  it('258 per-closure companions present OFF in surfaces (packet50-G appended)', () => {
     // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
     // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
     // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.
@@ -246,7 +258,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(240);
+      expect(distinct.size).toBe(258);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

@@ -568,3 +568,35 @@ func TestMultiPartResumeSkipsDeliveredParts(t *testing.T) {
 		t.Errorf("part records = %+v", final.Send)
 	}
 }
+
+// Packet50-D: an exhausted row (attempts >= 5) must not
+// reach a provider on a stray/duplicate job — sweep
+// alert-only binds the claim too, no second budget.
+func TestExhaustedRowNeverSendsOnStrayJob(t *testing.T) {
+	graph := &countingServer{}
+	srv := httptest.NewServer(graph.handler())
+	defer srv.Close()
+	h := newHarness(t, srv.URL, srv.URL)
+	convID := h.seedConversation(t, "tenant-1", domain.ChannelMessenger, h.now.Add(-time.Hour))
+	msg, _, err := h.store.CreateMessage(context.Background(), &domain.Message{
+		TenantID: "tenant-1", ConversationID: convID,
+		Direction: domain.DirectionOutbound, Body: "reply",
+		Status: domain.StatusQueued, CreatedAt: h.now,
+		Attempts: store.SendMaxAttempts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := h.job("tenant-1", msg.ID) // fresh job, attempt reset
+	if got := h.worker.Process(context.Background(), job); got != OutcomeExhausted {
+		t.Fatalf("outcome = %s, want exhausted", got)
+	}
+	if graph.count() != 0 {
+		t.Error("exhausted message reached provider")
+	}
+	if state := h.messageState(t, "tenant-1", convID, msg.ID); state.Status != domain.StatusQueued ||
+		state.Attempts != store.SendMaxAttempts {
+		t.Errorf("exhausted message = %s attempts %d, want QUEUED/%d",
+			state.Status, state.Attempts, store.SendMaxAttempts)
+	}
+}

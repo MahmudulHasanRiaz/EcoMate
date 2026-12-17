@@ -23,6 +23,10 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
+import {
+  AttendanceDeviceCredentialPresenceDrizzleRepository,
+  selectAttendanceDeviceCredentialPresence,
+} from './attendance-device-credential-presence-drizzle.repository';
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
@@ -75,6 +79,7 @@ type IngestCounters = {
 export class AttendanceDevicesService {
   private readonly probeTimeoutMs = 3000;
   private readonly drizzleCrud?: AttendanceDevicesDrizzleRepository;
+  private readonly drizzleCredentialPresence?: AttendanceDeviceCredentialPresenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -95,6 +100,9 @@ export class AttendanceDevicesService {
   ) {
     this.drizzleCrud = database
       ? new AttendanceDevicesDrizzleRepository(database)
+      : undefined;
+    this.drizzleCredentialPresence = database
+      ? new AttendanceDeviceCredentialPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -150,6 +158,22 @@ export class AttendanceDevicesService {
       );
     }
     return { repository: this.drizzleCrud, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet50-C 'attendance-devices.credential-presence'
+   * (flag OFF, fail-to-Prisma): create/update/delete device
+   * legs only, taking precedence over 'attendance-devices.crud'
+   * for them — credential write-only on create, presence
+   * boolean in SQL, stored value never selected (delete no
+   * longer returns it). Context-less / flags-unwired stays
+   * Prisma; enabled-but-unwired throws (selector).
+   */
+  private drizzleCredentialPresenceSel() {
+    return selectAttendanceDeviceCredentialPresence(
+      this.drizzleCredentialPresence,
+      this.flags,
+    );
   }
 
   async listDevices() {
@@ -214,6 +238,25 @@ export class AttendanceDevicesService {
         dto.credentialsEncrypted,
       );
     }
+    const presence = this.drizzleCredentialPresenceSel();
+    if (presence) {
+      return presence.repository.createDevice(presence.tenantId, {
+        name: data.name,
+        deviceType: data.deviceType,
+        vendor: data.vendor as string | undefined,
+        identifier: data.identifier as string | undefined,
+        location: data.location as string | undefined,
+        connectionMethod: data.connectionMethod as string,
+        host: data.host as string | undefined,
+        port: data.port as number | undefined,
+        enabled: data.enabled as boolean | undefined,
+        syncStatus: data.syncStatus as string,
+        credentialsEncrypted: data.credentialsEncrypted as
+          | string
+          | undefined,
+        createdById: data.createdById as string | undefined,
+      });
+    }
     const drizzle = this.drizzle();
     const created = drizzle
       ? await drizzle.repository.createDevice(drizzle.tenantId, {
@@ -236,6 +279,23 @@ export class AttendanceDevicesService {
   }
 
   async updateDevice(id: string, dto: Record<string, any>) {
+    const presence = this.drizzleCredentialPresenceSel();
+    if (presence) {
+      const {
+        syncStatus: _omitStatus,
+        credentialsEncrypted: _omitCreds,
+        ...rest
+      } = dto as any;
+      const updated = await presence.repository.updateDevice(
+        presence.tenantId,
+        id,
+        rest,
+      );
+      if (!updated) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      return updated;
+    }
     const drizzle = this.drizzle();
     if (drizzle) {
       const {
@@ -274,6 +334,17 @@ export class AttendanceDevicesService {
   }
 
   async deleteDevice(id: string) {
+    const presence = this.drizzleCredentialPresenceSel();
+    if (presence) {
+      const deleted = await presence.repository.deleteDevice(
+        presence.tenantId,
+        id,
+      );
+      if (!deleted) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      return deleted;
+    }
     const drizzle = this.drizzle();
     if (drizzle) {
       const deleted = await drizzle.repository.deleteDevice(

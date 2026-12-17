@@ -45,6 +45,11 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   DashboardDrizzleRepository,
   selectDashboardReads,
 } from './dashboard-drizzle.repository';
@@ -66,7 +71,7 @@ import {
   fetchResponseTimeStats,
   type ResponseTimeStats,
 } from '../inbox/response-time-stats';
-import { requireTenantId } from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 export type { ResponseTimeStats } from '../inbox/response-time-stats';
 
@@ -131,6 +136,9 @@ export class DashboardService {
     // Drizzle read path (packet12-A, 'dashboard.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new DashboardDrizzleRepository(database)
@@ -720,12 +728,25 @@ export class DashboardService {
     try {
       const d = this.drizzleRead();
       if (d) return d.repository.pendingRefunds(d.tenantId);
-      return this.prisma.refund.findMany({
-        where: { status: 'pending' },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-        include: { order: { select: { displayId: true } } },
-      });
+      // Packet50-G shadow (OFF): pure read compare, hashed diffs.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = () =>
+        this.prisma.refund.findMany({
+          where: { status: 'pending' },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          include: { order: { select: { displayId: true } } },
+        });
+      return (
+        shadowReadOrNull(
+          this.shadow,
+          'dashboard.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.pendingRefunds(tenantId) : null,
+        ) ?? prismaRead()
+      );
     } catch (error) {
       this.logger.error(
         `getPendingRefunds failed: ${(error as Error).message}`,
@@ -765,12 +786,24 @@ export class DashboardService {
     try {
       const d = this.drizzleRead();
       if (d) return d.repository.pendingPayments(d.tenantId);
-      return this.prisma.payment.findMany({
-        where: { status: 'PENDING' },
-        take: 10,
-        orderBy: { createdAt: 'desc' },
-        include: { order: { select: { displayId: true } } },
-      });
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = () =>
+        this.prisma.payment.findMany({
+          where: { status: 'PENDING' },
+          take: 10,
+          orderBy: { createdAt: 'desc' },
+          include: { order: { select: { displayId: true } } },
+        });
+      return (
+        shadowReadOrNull(
+          this.shadow,
+          'dashboard.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.pendingPayments(tenantId) : null,
+        ) ?? prismaRead()
+      );
     } catch (error) {
       this.logger.error(
         `getPendingPayments failed: ${(error as Error).message}`,
@@ -1273,20 +1306,30 @@ export class DashboardService {
   async getActivityLog() {
     try {
       const d = this.drizzleRead();
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = () =>
+        this.prisma.order.findMany({
+          where: { trashedAt: null },
+          take: 20,
+          orderBy: { updatedAt: 'desc' },
+          select: {
+            id: true,
+            displayId: true,
+            status: { select: { name: true } },
+            updatedAt: true,
+            customer: { select: { name: true } },
+          },
+        });
       const activities: any[] = d
         ? await d.repository.activityLog(d.tenantId)
-        : await this.prisma.order.findMany({
-            where: { trashedAt: null },
-            take: 20,
-            orderBy: { updatedAt: 'desc' },
-            select: {
-              id: true,
-              displayId: true,
-              status: { select: { name: true } },
-              updatedAt: true,
-              customer: { select: { name: true } },
-            },
-          });
+        : await (shadowReadOrNull(
+            this.shadow,
+            'dashboard.reads',
+            tenantId,
+            prismaRead,
+            repo && tenantId ? () => repo.activityLog(tenantId) : null,
+          ) ?? prismaRead());
       return activities.map((a) => ({
         id: a.id,
         displayId: a.displayId,
