@@ -17,8 +17,11 @@ import { DiscountsDrizzleRepository } from './discounts-drizzle.repository';
 import {
   DiscountsEvaluateDrizzleRepository,
   evaluateForCartInTx,
+  type EvaluateCartExactResult,
+  type EvaluateCartInput,
   type EvaluateTx,
 } from './discounts-evaluate-drizzle.repository';
+import { exactSubtotal } from './discount-evaluation-exact';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 
@@ -152,26 +155,47 @@ export class DiscountsService {
 
   /**
    * SQL InTx leaf joining a converted caller's TenantTx
-   * (packet25-A; future orders.create whole-tx). Entitlement gate
+   * (packet25-A; future orders.create whole-tx). Packet26-A:
+   * exact-money STRING amounts (fixed 2dp, rounding-once HALF_UP,
+   * reconciling lines/byDiscount/total) — the packet25-D §4
+   * contract; item prices may be exact strings. Entitlement gate
    * identical to evaluateForCart; tenant-predicated cap lock inside
    * the leaf. Caller closure must require 'discounts.evaluate'.
    */
   async evaluateForCartDrizzle(
     tx: EvaluateTx,
     tenantId: string,
-    dto: EvaluateDiscountsDto,
+    dto: EvaluateCartInput,
     now = new Date(),
     opts: {
       couponCode?: string;
       customerKey?: { userId?: string; phone?: string };
     } = {},
-  ) {
+  ): Promise<EvaluateCartExactResult> {
     if (!this.canUseCampaigns()) {
-      const subtotal = dto.items.reduce(
-        (sum, i) => sum + i.unitPrice * i.quantity + (i.addonAmount ?? 0),
-        0,
-      );
-      return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+      return {
+        subtotal: exactSubtotal(
+          dto.items.map((i) => ({
+            productId: i.productId,
+            categoryIds: [],
+            quantity: i.quantity,
+            unitPrice:
+              typeof i.unitPrice === 'number'
+                ? String(i.unitPrice)
+                : i.unitPrice,
+            addonAmount:
+              i.addonAmount === undefined
+                ? '0'
+                : typeof i.addonAmount === 'number'
+                  ? String(i.addonAmount)
+                  : i.addonAmount,
+          })),
+        ),
+        autoDiscount: '0.00',
+        lines: [],
+        byDiscount: [],
+        skipped: [],
+      };
     }
     return evaluateForCartInTx(tx, tenantId, dto, now, opts);
   }

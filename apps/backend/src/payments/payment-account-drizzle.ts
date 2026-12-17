@@ -1,0 +1,295 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  COD_ALIASES,
+  ELIGIBLE_ACCOUNT_RULE,
+  SURFACE_FLAG,
+  SURFACE_LABEL,
+  gatewayKey,
+  type ConfiguredGateway,
+  type EligibleAccount,
+  type GatewaySurface,
+} from './payment-account';
+
+/**
+ * Packet26-C — SQL InTx leaf twins of the payment-account.ts
+ * gateway / asset-account READ helpers, JOINING the caller's
+ * TenantTx (never opens its own tx, never splits the owning
+ * exactly-once closure across pools). Prerequisite leaf for
+ * 'orders.create' (PACKET-25-D design leg 19: staff partial
+ * advance reads PaymentGateway + asset-account eligibility
+ * inside the order tx); no closure key of its own and no live
+ * caller yet — the owning closure's flag governs it, so flag
+ * OFF is byte-identical Prisma today (packet25-B address-sync
+ * precedent). POS sale-create's private gateway twins
+ * (pos-sale-drizzle.repository gateway/resolveGatewayAccountId)
+ * can dedupe onto these at integration.
+ *
+ * Scope: every READ helper in payment-account.ts —
+ * findConfiguredGateway, requireConfiguredGateway,
+ * assertEligibleAssetAccount, resolvePaymentAccountId,
+ * normalizeAccountId, resolveConfiguredGatewayCode,
+ * resolveGatewayAccountId, assertGatewayUsableOnSurface.
+ * ensureGatewaySettlementAccount is a WRITE helper (account
+ * create + gateway mapping) and deliberately NOT here; it
+ * stays Prisma until its owning write closure converts.
+ *
+ * Parity: same inputs, same return shapes (ConfiguredGateway /
+ * EligibleAccount select order), same exception types and
+ * messages, same resolution order (exact → case-insensitive →
+ * normalized code/name → COD alias), shared gatewayKey /
+ * COD_ALIASES / surface maps imported from payment-account.ts
+ * so the two paths cannot drift. The Prisma helpers'
+ * unit-test-double convention (missing delegate → null / raw
+ * passthrough) has NO SQL twin: a TenantTx always has query,
+ * so the leaf always really reads — pinned, not a divergence
+ * in production (production always has the delegate).
+ *
+ * Tenant isolation is defence-in-depth: every query carries
+ * an explicit tenant_id = $1 predicate (the Prisma helpers
+ * filter by code/id only and rely on RLS alone), so another
+ * tenant's gateway code / account id reads as not-configured /
+ * not-found here. Case-insensitive lookups use
+ * lower(code) = lower($2) with ORDER BY id LIMIT 1 — Prisma's
+ * mode:'insensitive' findFirst has no specified order when
+ * several codes differ only by case; id order is the pinned
+ * stabilisation (POS twin precedent). The normalized scan
+ * (resolveConfiguredGatewayCode) reads the tenant's gateway
+ * code/name/type/paymentOptionType list in id order; Prisma
+ * findMany order was unspecified, first-match ties now
+ * resolve deterministically by id.
+ *
+ * No Decimal column is read; no money arithmetic. Values are
+ * bound parameters only — gateway codes / account ids never
+ * reach SQL text.
+ */
+
+/** Caller TenantTx surface the leaf needs (structural, never a
+ *  pool/session accessor; CustomerAddressTx precedent). */
+export type PaymentAccountTx = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+const GATEWAY_COLS =
+  'g.id, g.code, g.name, g.enabled, g.type, ' +
+  'g."accountId" AS "accountId", ' +
+  'g."showOnStorefront" AS "showOnStorefront", ' +
+  'g."showOnAdmin" AS "showOnAdmin", g."showOnPos" AS "showOnPos"';
+
+function mapGateway(row: Record<string, unknown>): ConfiguredGateway {
+  return {
+    id: row.id as string,
+    code: row.code as string,
+    name: row.name as string,
+    enabled: row.enabled as boolean,
+    type: row.type as string,
+    accountId: (row.accountId as string | null) ?? null,
+    showOnStorefront: row.showOnStorefront as boolean,
+    showOnAdmin: row.showOnAdmin as boolean,
+    showOnPos: row.showOnPos as boolean,
+  };
+}
+
+/** findConfiguredGateway twin: exact-code lookup, null when the
+ *  gateway is not configured for this tenant. */
+export async function findConfiguredGatewayInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  gatewayCode: string,
+): Promise<ConfiguredGateway | null> {
+  const rows = await tx.query(
+    `SELECT ${GATEWAY_COLS} FROM "PaymentGateway" AS g ` +
+      `WHERE g.tenant_id = $1 AND g.code = $2 LIMIT 1`,
+    [tenantId, gatewayCode],
+  );
+  return rows[0] ? mapGateway(rows[0]) : null;
+}
+
+/** requireConfiguredGateway twin: blank code and unknown code
+ *  are the same 400s, byte-identical messages. */
+export async function requireConfiguredGatewayInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  gatewayCode: string,
+): Promise<ConfiguredGateway> {
+  if (!gatewayCode || !String(gatewayCode).trim()) {
+    throw new BadRequestException('Payment gateway is required');
+  }
+  const gateway = await findConfiguredGatewayInTx(tx, tenantId, gatewayCode);
+  if (!gateway) {
+    throw new BadRequestException(
+      `Unknown payment gateway "${gatewayCode}". Configure it in Settings → Payment Gateways.`,
+    );
+  }
+  return gateway;
+}
+
+/** assertEligibleAssetAccount twin: throws unless `accountId`
+ *  is this tenant's eligible asset leaf. Returns the account. */
+export async function assertEligibleAssetAccountInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  accountId: string,
+  label = 'Account',
+): Promise<EligibleAccount> {
+  const rows = await tx.query(
+    `SELECT a.id, a.code, a.name, a.type::text AS type, ` +
+      `a."isGroup" AS "isGroup", a."isActive" AS "isActive" ` +
+      `FROM "Account" AS a WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
+    [tenantId, accountId],
+  );
+  const account = rows[0]
+    ? {
+        id: rows[0].id as string,
+        code: rows[0].code as string,
+        name: rows[0].name as string,
+        type: rows[0].type as string,
+        isGroup: rows[0].isGroup as boolean,
+        isActive: rows[0].isActive as boolean,
+      }
+    : null;
+  if (!account) {
+    throw new NotFoundException(`${label} ${accountId} not found`);
+  }
+  if (
+    account.type !== 'asset' ||
+    account.isGroup !== false ||
+    account.isActive !== true
+  ) {
+    throw new BadRequestException(
+      `${label} "${account.name}" is not ${ELIGIBLE_ACCOUNT_RULE}`,
+    );
+  }
+  return account;
+}
+
+/** normalizeAccountId twin: undefined → undefined, null/'' →
+ *  null, string → validated eligible account id. */
+export async function normalizeAccountIdInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  value: unknown,
+  label = 'Account',
+): Promise<string | null | undefined> {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string') {
+    throw new BadRequestException(`${label} must be an account id`);
+  }
+  await assertEligibleAssetAccountInTx(tx, tenantId, value, label);
+  return value;
+}
+
+/** resolvePaymentAccountId twin: client-supplied eligible
+ *  account wins (ineligible = 400/404, never silently
+ *  replaced); otherwise the gateway's mapped account. */
+export async function resolvePaymentAccountIdInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  opts: { accountId?: string | null; gatewayAccountId?: string | null },
+): Promise<string | null> {
+  if (opts.accountId) {
+    await assertEligibleAssetAccountInTx(tx, tenantId, opts.accountId);
+    return opts.accountId;
+  }
+  return opts.gatewayAccountId ?? null;
+}
+
+/** resolveConfiguredGatewayCode twin: exact → case-insensitive
+ *  exact → normalized code/name → COD alias → null. */
+export async function resolveConfiguredGatewayCodeInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  raw: string,
+): Promise<string | null> {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+
+  const exact = await findConfiguredGatewayInTx(tx, tenantId, value);
+  if (exact) return exact.code;
+
+  const ci = await tx.query(
+    `SELECT g.code FROM "PaymentGateway" AS g ` +
+      `WHERE g.tenant_id = $1 AND lower(g.code) = lower($2) ` +
+      `ORDER BY g.id ASC LIMIT 1`,
+    [tenantId, value],
+  );
+  if (ci[0]?.code) return ci[0].code as string;
+
+  const all = await tx.query(
+    `SELECT g.code, g.name, g.type, ` +
+      `g."paymentOptionType"::text AS "paymentOptionType" ` +
+      `FROM "PaymentGateway" AS g WHERE g.tenant_id = $1 ` +
+      `ORDER BY g.id ASC`,
+    [tenantId],
+  );
+  const key = gatewayKey(value);
+  if (key) {
+    const normalized = all.find(
+      (g) =>
+        gatewayKey(g.code as string) === key ||
+        gatewayKey(g.name as string) === key,
+    );
+    if (normalized?.code) return normalized.code as string;
+
+    if (COD_ALIASES.has(key)) {
+      const cod =
+        all.find((g) => g.paymentOptionType === 'CASH_ON_DELIVERY') ??
+        all.find((g) => g.type === 'cash');
+      if (cod?.code) return cod.code as string;
+    }
+  }
+  return null;
+}
+
+/** resolveGatewayAccountId twin: exact code first, then the
+ *  case-insensitive legacy-casing fallback. */
+export async function resolveGatewayAccountIdInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  gatewayCode: string,
+): Promise<string | null> {
+  const exact = await findConfiguredGatewayInTx(tx, tenantId, gatewayCode);
+  if (exact) return exact.accountId;
+  if (!gatewayCode) return null;
+  const legacy = await tx.query(
+    `SELECT g."accountId" AS "accountId" FROM "PaymentGateway" AS g ` +
+      `WHERE g.tenant_id = $1 AND lower(g.code) = lower($2) ` +
+      `ORDER BY g.id ASC LIMIT 1`,
+    [tenantId, gatewayCode],
+  );
+  return (legacy[0]?.accountId as string | null) ?? null;
+}
+
+/** assertGatewayUsableOnSurface twin: unknown legacy codes
+ *  pass; disabled / surface-hidden gateways are the same 400s. */
+export async function assertGatewayUsableOnSurfaceInTx(
+  tx: PaymentAccountTx,
+  tenantId: string,
+  gatewayCode: string,
+  surface: GatewaySurface,
+): Promise<void> {
+  let gateway = await findConfiguredGatewayInTx(tx, tenantId, gatewayCode);
+  if (!gateway) {
+    const ci = await tx.query(
+      `SELECT ${GATEWAY_COLS} FROM "PaymentGateway" AS g ` +
+        `WHERE g.tenant_id = $1 AND lower(g.code) = lower($2) ` +
+        `ORDER BY g.id ASC LIMIT 1`,
+      [tenantId, gatewayCode],
+    );
+    gateway = ci[0] ? mapGateway(ci[0]) : null;
+  }
+  if (!gateway) return;
+  if (gateway.enabled === false) {
+    throw new BadRequestException(
+      `Payment gateway "${gateway.name}" is disabled.`,
+    );
+  }
+  if (gateway[SURFACE_FLAG[surface]] === false) {
+    throw new BadRequestException(
+      `Payment gateway "${gateway.name}" is not available on ${SURFACE_LABEL[surface]}.`,
+    );
+  }
+}

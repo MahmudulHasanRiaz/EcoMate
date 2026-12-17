@@ -21,6 +21,9 @@ export interface StockEngineDecision {
 export class StockRouterService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // Packet26-C: SQL InTx twin isInventoryManagementEnabledInTx
+  // (stock-read-drizzle.ts, orders.create leg 23 leaf, no key,
+  // no live caller, flag OFF = this Prisma form).
   async isInventoryManagementEnabled(
     tx?: Prisma.TransactionClient,
   ): Promise<boolean> {

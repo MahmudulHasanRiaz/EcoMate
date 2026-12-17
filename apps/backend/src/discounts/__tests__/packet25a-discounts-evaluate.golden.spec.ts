@@ -16,6 +16,10 @@ import { bootGoldenDb, type GoldenDb } from '../../../test/golden/embedded-pg';
  * zero-diff evaluate results (subtotal/autoDiscount/lines/
  * byDiscount/skipped incl. cap + first-order + coupon-present
  * reasons, category subtree, variant narrowing, sale exclusion).
+ * Packet26-A: InTx leaf amounts are exact fixed-2dp strings;
+ * norm() maps them to numbers for the zero-diff compare against
+ * the Prisma float shape (seed amounts are whole taka, so no
+ * divergence here — the 2.14-vs-2.13 pin is packet26a golden).
  * PINNED hardenings (asserted, not zero-diff): tenant-predicated
  * ORDER BY id FOR UPDATE cap lock (Prisma lock has no tenant
  * predicate; live Prisma coupon lock untouched), rules read
@@ -108,7 +112,10 @@ const pools: Pool[] = [];
 /** Strip tenant suffix (-a/-b) from ids for zero-diff compare. */
 function norm(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(norm);
-  if (typeof value === 'string') return value.replace(/-[ab]$/, '');
+  if (typeof value === 'string') {
+    if (/^-?\d+\.\d{2}$/.test(value)) return Number(value);
+    return value.replace(/-[ab]$/, '');
+  }
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, norm(v)]),

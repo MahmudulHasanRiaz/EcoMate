@@ -1886,6 +1886,9 @@ export class StockService {
     await this.cache.invalidateByPrefix('product:');
   }
 
+  // Packet26-C: SQL InTx twin hasExistingPhysicalReservationInTx
+  // (stock-read-drizzle.ts, orders.create leg 23 leaf, no key,
+  // no live caller, flag OFF = this Prisma form).
   async hasExistingPhysicalReservation(
     orderId: string,
     orderItemId?: string,

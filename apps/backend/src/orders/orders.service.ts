@@ -43,6 +43,10 @@ import {
 } from '../common/finance/return-impact';
 import { buildOrderAttributionSnapshot } from './order-attribution-snapshot';
 import {
+  precomputeOrderCreateTracking,
+  type PrecomputedOrderTracking,
+} from './order-tracking-precompute';
+import {
   guestCheckoutFieldError,
   guestPaymentError,
 } from './guest-checkout-validation';
@@ -137,6 +141,11 @@ import {
   selectOrdersWrites,
   type OrderListPlan,
 } from './orders-drizzle.repository';
+import {
+  OrdersCreateDrizzleRepository,
+  selectOrdersCreate,
+} from './orders-create-drizzle.repository';
+import type { TrackingCaptureInput } from '../tracking/tracking-capture-drizzle.repository';
 
 // Order-status transition rules live in one place — the runtime gate and the
 // seed share the same map (see order-transitions.ts for the Partial rule).
@@ -512,9 +521,13 @@ export class OrdersService {
     this.drizzleReads = database
       ? new OrdersDrizzleRepository(database)
       : undefined;
+    this.drizzleCreate = database
+      ? new OrdersCreateDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: OrdersDrizzleRepository;
+  private readonly drizzleCreate?: OrdersCreateDrizzleRepository;
 
   /**
    * Dual-path read selection (packet10, products pattern):
@@ -588,6 +601,16 @@ export class OrdersService {
    */
   private drizzleHarder(key: 'orders.update' | 'orders.status-transition') {
     return selectOrdersHarder(this.flags, this.drizzleReads, key);
+  }
+
+  /**
+   * Packet26-D 'orders.create' owning closure (flag OFF;
+   * registry requires discounts.evaluate + tracking.capture).
+   * Selection at the $transaction boundary only — pre/post-tx
+   * logic stays shared; flag OFF is the Prisma tx byte-identical.
+   */
+  private drizzleCreateSelection() {
+    return selectOrdersCreate(this.flags, this.drizzleCreate);
   }
 
   /**
@@ -771,6 +794,9 @@ export class OrdersService {
    * "Available: 0" and blocked (or silently skipped) lines that were in
    * stock somewhere.
    */
+  // Packet26-C: SQL InTx twin physicalAvailabilityByWarehouseInTx
+  // (stock/stock-read-drizzle.ts, orders.create leg 23 leaf, no
+  // key, no live caller, flag OFF = this Prisma form).
   private async physicalAvailabilityByWarehouse(
     tx: Prisma.TransactionClient,
     productId: string,
@@ -2676,7 +2702,99 @@ export class OrdersService {
     // is created and the caller is told what was cleared.
     if (canonical.warnings.length > 0) warnings.push(...canonical.warnings);
 
-    const order = await this.prisma.$transaction(async (tx) => {
+    // Packet26-B: tracking eligibility/config/ctx precomputed BEFORE
+    // the tx and passed into firePurchaseInstant/fireOrderPlacedEvent
+    // (packet25-D §4C) so the in-tx capture leg makes no
+    // outside-the-tx Prisma reads — prerequisite for the future
+    // orders.create whole-tx SQL closure. Eligibility preserves the
+    // pinned always-eligible quirk (uncommitted order invisible to
+    // the gate); see order-tracking-precompute.ts. BR-24 skipped
+    // external orders precompute nothing, as they read nothing before.
+    const precomputedTracking =
+      isExternalIngest && internal?.skipPurchaseTracking === true
+        ? undefined
+        : await precomputeOrderCreateTracking(
+            {
+              buildConfigSnapshot: () =>
+                this.trackingSettings.buildConfigSnapshot(),
+              getTrackingContext: (ctxId) =>
+                this.trackingContext.getByCtxId(ctxId),
+            },
+            { trackingSessionId: dto.trackingSessionId },
+          );
+
+    // Packet26-D: 'orders.create' whole-tx SQL closure (flag OFF
+    // default = Prisma tx below, byte-identical). The repository
+    // receives copies of every mutable collector/dto item so price
+    // mutations and shortfall notes never leak across the seam.
+    const drizzleCreate = this.drizzleCreateSelection();
+    const order = drizzleCreate
+      ? ((await drizzleCreate.repository.createOrder(drizzleCreate.tenantId, {
+          dto: { ...dto, items: dto.items.map((i) => ({ ...i })) },
+          initialStatus: { id: initialStatus.id, name: initialStatus.name },
+          bornTerminal,
+          isStaffCreate,
+          isCustomer,
+          isExternalIngest,
+          userId,
+          userEmail: user?.email ?? null,
+          orderActor: isCustomer ? user : null,
+          linkedCustomer,
+          canonical: {
+            channel: canonical.channel,
+            channelEntity: canonical.channelEntity,
+            sourceSlug: canonical.sourceSlug,
+            acquisitionType: canonical.acquisitionType,
+          },
+          resolvedOfficeNotes,
+          preloadedPurchaseSettings,
+          internal: internal
+            ? {
+                ...internal,
+                externalPaymentStatus:
+                  internal.externalPaymentStatus ?? undefined,
+              }
+            : undefined,
+          clientIp,
+          userAgent,
+          allowStockShortfall,
+          stockShortfalls: [...stockShortfalls],
+          shortfallItemIndexes: dto.items
+            .map((item, index) => (shortfallItems.has(item) ? index : -1))
+            .filter((index) => index >= 0),
+          ingestFlags: [...ingestFlags],
+          ingestNotes: [...ingestNotes],
+          deps: {
+            evaluateDiscounts: this.discountsService
+              ? (tx, tenantId, evalDto, now, opts) =>
+                  this.discountsService!.evaluateForCartDrizzle(
+                    tx,
+                    tenantId,
+                    evalDto,
+                    now,
+                    opts,
+                  )
+              : undefined,
+            assertCustomizationEnabled: () =>
+              this.customizationService.assertEnabled(),
+            resolveCustomization: (params) =>
+              this.customizationService.resolveSelection(params as never),
+            resolveStockDecision: (mode, op, imEnabled, sync) =>
+              this.stockRouter.resolve(mode, op, imEnabled, sync),
+            buildPurchaseCapture: (orderWithItems) =>
+              this.purchaseCaptureInput(
+                orderWithItems,
+                preloadedPurchaseSettings,
+                precomputedTracking,
+              ),
+            buildOrderPlacedCapture: (orderWithItems) =>
+              this.orderPlacedCaptureInput(
+                orderWithItems,
+                precomputedTracking,
+              ),
+          },
+        })) as any)
+      : await this.prisma.$transaction(async (tx) => {
       // Initial-status transition row is written by the DB trigger on
       // order INSERT; stamp who created it (staff / customer / system).
       await setTransitionActorContext(tx, {
@@ -4253,6 +4371,7 @@ export class OrdersService {
             orderWithItems as any,
             tx,
             preloadedPurchaseSettings,
+            precomputedTracking,
           );
         }
         // OrderPlaced fires at receipt ONLY when no instant Purchase fired —
@@ -4267,7 +4386,11 @@ export class OrdersService {
             'validated') === 'instant';
         if (!instantFired && !skipExternalTracking) {
           try {
-            await this.fireOrderPlacedEvent(orderWithItems as any, tx);
+            await this.fireOrderPlacedEvent(
+              orderWithItems as any,
+              tx,
+              precomputedTracking,
+            );
           } catch (err) {
             this.logger.error(
               `Failed to capture OrderPlaced snapshot for order ${created.id}:`,
@@ -9315,7 +9438,29 @@ export class OrdersService {
     order: any,
     tx?: Prisma.TransactionClient,
     preloadedSettings: Record<string, string> = {},
+    precomputed?: PrecomputedOrderTracking,
   ) {
+    const input = await this.purchaseCaptureInput(
+      order,
+      preloadedSettings,
+      precomputed,
+    );
+    if (input) await this.trackingCapture.capture(input, tx);
+  }
+
+  /**
+   * Instant-Purchase capture input (mode + eligibility gates,
+   * canonical payload); null = do not fire. Shared by the Prisma
+   * tx (firePurchaseInstant) and the packet26-D orders.create
+   * SQL tx (captureTrackingInTx on the repository tx). With the
+   * packet26-B precomputed bundle this makes no DB reads; a
+   * captured config failure throws at this in-tx point.
+   */
+  private async purchaseCaptureInput(
+    order: any,
+    preloadedSettings: Record<string, string> = {},
+    precomputed?: PrecomputedOrderTracking,
+  ): Promise<TrackingCaptureInput | null> {
     const settingMap = preloadedSettings;
     const metaInstant =
       (settingMap['tracking_meta_purchase_mode'] || 'validated') === 'instant';
@@ -9323,21 +9468,42 @@ export class OrdersService {
       (settingMap['tracking_tiktok_purchase_mode'] || 'validated') ===
       'instant';
 
-    if (!metaInstant && !tiktokInstant) return;
+    if (!metaInstant && !tiktokInstant) return null;
 
-    // Check order source eligibility before capturing
-    const eligibility = await this.eligibilityGate.checkOrderEvent(
-      'Purchase',
-      order.id,
-    );
+    // Check order source eligibility before capturing. Create path
+    // passes the pre-tx bundle (packet26-B, pinned always-eligible
+    // quirk); post-commit callers (external-store) keep the live
+    // gate read against the committed order.
+    const eligibility =
+      precomputed?.purchaseEligibility ??
+      (await this.eligibilityGate.checkOrderEvent('Purchase', order.id));
     if (!eligibility.eligible) {
       this.logger.log(
         `Skipping instant Purchase for order ${order.id}: ${eligibility.reason}`,
       );
-      return;
+      return null;
     }
 
-    await this.buildAndSendPurchaseEvent(order, 'instant', tx);
+    const eventTimeSec = order.createdAt
+      ? Math.floor(new Date(order.createdAt).getTime() / 1000)
+      : Math.floor(Date.now() / 1000);
+    const base = await this.buildCanonicalOrderTrackingData(order, {
+      eventTimeSec,
+      precomputed,
+    });
+    return {
+      eventId: `purchase_${order.id}`,
+      eventType: 'Purchase',
+      orderId: base.orderIdColumn,
+      ctxId: base.ctxId,
+      eventTime: base.eventTime,
+      actionSource: base.actionSource,
+      payload: {
+        triggerMode: 'instant',
+        ...base.payload,
+      } as never,
+      configSnapshot: base.configSnapshot as never,
+    };
   }
 
   /**
@@ -9481,7 +9647,11 @@ export class OrdersService {
    */
   private async buildCanonicalOrderTrackingData(
     order: any,
-    opts: { eventTimeSec: number },
+    opts: {
+      eventTimeSec: number;
+      /** Packet26-B create-path bundle; absent = live reads (unchanged). */
+      precomputed?: PrecomputedOrderTracking;
+    },
   ): Promise<{
     businessOrderId: string;
     orderIdColumn: string;
@@ -9589,7 +9759,16 @@ export class OrdersService {
 
     const actionSource = resolveActionSource(order);
 
-    const configSnapshot = await this.trackingSettings.buildConfigSnapshot();
+    // Packet26-B: create path consumes the pre-tx config snapshot;
+    // a captured build failure rethrows HERE (the in-tx point where
+    // it threw before) so instant Purchase still rolls the order
+    // back and OrderPlaced still swallows it. Other callers read live.
+    if (opts.precomputed && opts.precomputed.configError !== null) {
+      throw opts.precomputed.configError;
+    }
+    const configSnapshot =
+      opts.precomputed?.configSnapshot ??
+      (await this.trackingSettings.buildConfigSnapshot());
 
     // orderId = human-readable displayId (Meta custom_data.order_id) for
     // business-order identification; event_id = purchase_{internal UUID} for
@@ -9626,9 +9805,12 @@ export class OrdersService {
     }
     if (order.trackingSessionId) {
       try {
-        const ctx = await this.trackingContext.getByCtxId(
-          order.trackingSessionId,
-        );
+        // Packet26-B: create path uses the pre-tx frozen ctx row
+        // (null = absent/failed precompute, no in-tx retry); other
+        // callers keep the live lookup.
+        const ctx = opts.precomputed
+          ? opts.precomputed.trackingContext
+          : await this.trackingContext.getByCtxId(order.trackingSessionId);
         if (ctx) {
           const identifiers = (ctx.identifiers ??
             {}) as unknown as StoredIdentifiers;
@@ -9701,6 +9883,7 @@ export class OrdersService {
     order: any,
     mode: 'instant' | 'validated',
     tx?: Prisma.TransactionClient,
+    precomputed?: PrecomputedOrderTracking,
   ): Promise<
     { status: 'CAPTURED' | 'DEDUPED'; snapshotId?: string } | undefined
   > {
@@ -9714,6 +9897,7 @@ export class OrdersService {
       : Math.floor(Date.now() / 1000);
     const base = await this.buildCanonicalOrderTrackingData(order, {
       eventTimeSec,
+      precomputed,
     });
     return this.trackingCapture.capture(
       {
@@ -9811,47 +9995,60 @@ export class OrdersService {
   private async fireOrderPlacedEvent(
     order: any,
     tx?: Prisma.TransactionClient,
+    precomputed?: PrecomputedOrderTracking,
   ): Promise<void> {
     try {
-      // Check order source eligibility before capturing
-      const eligibility = await this.eligibilityGate.checkOrderEvent(
-        'OrderPlaced',
-        order.id,
-      );
-      if (!eligibility.eligible) {
-        this.logger.log(
-          `Skipping OrderPlaced for order ${order.id}: ${eligibility.reason}`,
-        );
-        return;
-      }
-
-      const base = await this.buildCanonicalOrderTrackingData(order, {
-        eventTimeSec: order.createdAt
-          ? Math.floor(new Date(order.createdAt).getTime() / 1000)
-          : Math.floor(Date.now() / 1000),
-      });
-      await this.trackingCapture.capture(
-        {
-          eventId: `order_placed_${order.id}`,
-          eventType: 'OrderPlaced',
-          orderId: base.orderIdColumn,
-          ctxId: base.ctxId,
-          eventTime: base.eventTime,
-          actionSource: base.actionSource,
-          payload: {
-            lifecycleStage: 'placed',
-            ...base.payload,
-          },
-          configSnapshot: base.configSnapshot as any,
-        },
-        tx,
-      );
+      const input = await this.orderPlacedCaptureInput(order, precomputed);
+      if (input) await this.trackingCapture.capture(input, tx);
     } catch (err) {
       this.logger.error(
         `Failed to capture OrderPlaced event for order ${order?.id}:`,
         err,
       );
     }
+  }
+
+  /**
+   * OrderPlaced capture input; null = do not fire. Shared by the
+   * Prisma tx (fireOrderPlacedEvent, catch-isolated there) and
+   * the packet26-D orders.create SQL tx (savepoint-isolated in
+   * the repository). With the precomputed bundle: no DB reads.
+   */
+  private async orderPlacedCaptureInput(
+    order: any,
+    precomputed?: PrecomputedOrderTracking,
+  ): Promise<TrackingCaptureInput | null> {
+    // Check order source eligibility before capturing. Create
+    // path passes the pre-tx bundle (packet26-B pinned quirk).
+    const eligibility =
+      precomputed?.orderPlacedEligibility ??
+      (await this.eligibilityGate.checkOrderEvent('OrderPlaced', order.id));
+    if (!eligibility.eligible) {
+      this.logger.log(
+        `Skipping OrderPlaced for order ${order.id}: ${eligibility.reason}`,
+      );
+      return null;
+    }
+
+    const base = await this.buildCanonicalOrderTrackingData(order, {
+      eventTimeSec: order.createdAt
+        ? Math.floor(new Date(order.createdAt).getTime() / 1000)
+        : Math.floor(Date.now() / 1000),
+      precomputed,
+    });
+    return {
+      eventId: `order_placed_${order.id}`,
+      eventType: 'OrderPlaced',
+      orderId: base.orderIdColumn,
+      ctxId: base.ctxId,
+      eventTime: base.eventTime,
+      actionSource: base.actionSource,
+      payload: {
+        lifecycleStage: 'placed',
+        ...base.payload,
+      } as never,
+      configSnapshot: base.configSnapshot as never,
+    };
   }
 
   private async fireRefundEvent(order: any, tx?: Prisma.TransactionClient) {

@@ -1270,7 +1270,7 @@ export const CLOSURE_REGISTRY = {
     owner: 'drizzle-migration',
     packetId: 'packet25',
     description:
-      'discounts.evaluate SQL InTx leaf (packet25, evaluateForCart standalone + caller-tx leaf, tenant-predicated cap lock) served by Drizzle instead of Prisma.',
+      'discounts.evaluate SQL InTx leaf (packet25 standalone + caller-tx leaf, tenant-predicated cap lock; packet26 exact-money bignumber engine, string amounts InTx, rounding-once HALF_UP — pinned standalone divergence 50% of 4.27 -> 2.14 vs Prisma float 2.13) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the discounts.evaluate Prisma path at L3.',
   },
   'tracking.capture': {
@@ -1279,6 +1279,14 @@ export const CLOSURE_REGISTRY = {
     description:
       'tracking.capture SQL InTx leaf (packet25, capture standalone + caller-tx exactly-once eventId ledger) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the tracking.capture Prisma path at L3.',
+  },
+  'orders.create': {
+    owner: 'drizzle-migration',
+    packetId: 'packet26',
+    description:
+      'orders.create exactly-once owning closure (packet26, whole-tx, exact-money, tenant-predicated coupon lock, savepoint shortfall/OrderPlaced legs) served by Drizzle instead of Prisma.',
+    requires: ['discounts.evaluate', 'tracking.capture'],
+    expiry: 'Remove with the orders.create Prisma path at L3.',
   },
 } as const satisfies Record<string, ClosureDefinition>;
 

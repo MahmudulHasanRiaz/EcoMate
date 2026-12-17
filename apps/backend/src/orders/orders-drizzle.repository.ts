@@ -307,7 +307,11 @@ export function selectOrdersWrites(
 /**
  * Packet24-A REFUSAL — 'orders.create' owning closure NOT
  * converted (assessed, unsafe to split, no flag proposed for
- * registry until prerequisites land). create() is 2,231 lines
+ * registry until prerequisites land). LANDED packet26-D:
+ * orders-create-drizzle.repository.ts (whole-tx, flag OFF,
+ * registry requires discounts.evaluate + tracking.capture);
+ * the census below is the historical record it was built from.
+ * create() is 2,231 lines
  * (orders.service.ts:2108-4338); its exactly-once tx is
  * 1,608 lines (:2679-4286) with 33 direct tx.* sites over 17
  * models (order+items nested create, payment, coupon+
@@ -321,7 +325,11 @@ export function selectOrdersWrites(
  *  1. DiscountsService.evaluateForCart(dto, tx) (:3261) —
  *     SQL InTx leaf LANDED packet25-A ('discounts.evaluate',
  *     evaluateForCartDrizzle/evaluateForCartInTx, tenant-
- *     predicated lock, rules read in-tx); orders.create must
+ *     predicated lock, rules read in-tx); packet26-A made it
+ *     exact-money (bignumber, STRING amounts fixed 2dp,
+ *     rounding-once HALF_UP per line, lines/byDiscount/total
+ *     reconciling; standalone pinned divergence 50% of 4.27
+ *     -> 2.14 vs Prisma float 2.13). orders.create must
  *     require that closure and call the leaf on its TenantTx.
  *  2. CustomerAddressService.syncFromOrder(tx) (:4192) —
  *     SQL InTx leaf LANDED packet25-B
@@ -331,19 +339,25 @@ export function selectOrdersWrites(
  *  3. TrackingCaptureService.capture(payload, tx) via
  *     firePurchaseInstant/fireOrderPlacedEvent (:4248/:4266)
  *     — capture ledger SQL InTx leaf LANDED packet25-C
- *     ('tracking.capture', captureTrackingInTx); BUT the
- *     wrappers still read eligibilityGate.checkOrderEvent +
- *     trackingSettings.buildConfigSnapshot +
- *     trackingContext.getByCtxId via Prisma outside the tx
- *     (uncommitted order reads not-found => always eligible:
- *     quirk any conversion must preserve/pin via precompute-
- *     before-tx, packet25-D design §4C — not yet done).
+ *     ('tracking.capture', captureTrackingInTx); wrapper
+ *     eligibility/config/ctx reads LANDED packet26-B as
+ *     precompute-before-tx + pass-in (order-tracking-
+ *     precompute.ts, packet25-D §4C): create() precomputes the
+ *     bundle, firePurchaseInstant/fireOrderPlacedEvent consume
+ *     it with no outside-the-tx Prisma reads, always-eligible
+ *     quirk (uncommitted order invisible to the gate) pinned
+ *     verbatim, config failure rethrown at the in-tx point.
  * Stock legs ARE unblocked by packet23 leaf
  * (operateManagedInTx, reserveAllocatedInTx in
- * stock-write-drizzle.repository.ts) except
- * hasExistingPhysicalReservation + stockRouter
- * isInventoryManagementEnabled(tx) reads (trivial SQL, but
- * stock-module files). Catch-and-continue shortfall legs
+ * stock-write-drizzle.repository.ts) + packet26-C stock-read
+ * leaves (isInventoryManagementEnabledInTx,
+ * hasExistingPhysicalReservationInTx,
+ * physicalAvailabilityByWarehouseInTx in
+ * stock/stock-read-drizzle.ts) + packet26-C gateway leaves
+ * (find/requireConfiguredGatewayInTx,
+ * resolvePaymentAccountIdInTx + asset reads in
+ * payments/payment-account-drizzle.ts) — legs 19/23 SQL gaps
+ * closed, no keys, no live callers, flag OFF. Catch-and-continue shortfall legs
  * (allowStockShortfall, :4025/:4123) need SAVEPOINT-per-leg
  * on the Drizzle path (packet23 staff-event precedent).
  * Pre-tx autocommit writes (findOrCreateCustomer,
@@ -357,14 +371,15 @@ export function selectOrdersWrites(
  * amounts are float round2 numbers (50% of 4.27 -> 2.13, exact
  * HALF_UP 2.14), so exact-money (DEC-13) orders.create cannot
  * consume it — design §4/§8 refuse-on-number-amounts; leaf C
- * wrapper eligibility/config precompute not done; gateway-
- * helper + stock-read SQL gaps (design legs 19/23) unowned.
- * Prerequisites now: exact-money discount engine/leaf amounts,
- * tracking wrapper precompute, then orders.create
- * whole-tx conversion under proposed key 'orders.create'
- * with embedded-PG golden: zero-diff vs Prisma shape,
- * tenant isolation, parallel creates (counter uniqueness,
- * stock race, coupon/discount cap race), rollback
+ * wrapper precompute landed packet26-B (above). Gateway-
+ * helper + stock-read SQL gaps (design legs 19/23) LANDED
+ * packet26-C (leaves above).
+ * Prerequisites landed packet26-A/B/C (exact discount amounts,
+ * tracking precompute, gateway/stock-read leaves); packet26-D
+ * converted the whole tx under key 'orders.create' with
+ * embedded-PG golden (packet26d-orders-create.golden.spec.ts):
+ * zero-diff vs Prisma shape, tenant isolation, parallel creates
+ * (counter uniqueness, stock race, coupon cap race), rollback
  * (no burned displayId, no partial stock/coupon/tracking).
  */
 

@@ -8,7 +8,10 @@ import { DiscountsService } from '../discounts.service';
  * Prisma tx client (order creation) stays Prisma even flag-ON
  * (never split pools); evaluateForCartDrizzle joins a caller
  * TenantTx with tenant-predicated deterministic cap lock.
- * Golden embedded-PG proof: packet25a-discounts-evaluate.golden.
+ * Packet26-A: exact-money engine — InTx amounts are fixed-2dp
+ * STRINGS, standalone keeps number shape with pinned divergence
+ * (50% of 4.27 -> 2.14 exact vs 2.13 Prisma float).
+ * Golden embedded-PG proof: packet25a + packet26a goldens.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
@@ -137,7 +140,12 @@ describe('packet25-A discounts.evaluate leaf', () => {
       { query }, TENANT_ID, cart as never, new Date(),
       { customerKey: { userId: 'u1', phone: '+8801' } },
     );
-    expect(res.autoDiscount).toBe(20);
+    expect(res).toEqual({
+      subtotal: '200.00', autoDiscount: '20.00',
+      lines: [{ productId: 'p1', discountId: 'd1', discountTitle: 'Campaign', amount: '20.00' }],
+      byDiscount: [{ discountId: 'd1', discountTitle: 'Campaign', amount: '20.00' }],
+      skipped: [],
+    });
     const lock = calls.find((c) => c.text.includes('FOR UPDATE'));
     expect(lock?.text).toContain('d.tenant_id = $1');
     expect(lock?.text).toContain('ORDER BY d.id FOR UPDATE');
@@ -163,7 +171,7 @@ describe('packet25-A discounts.evaluate leaf', () => {
       { query }, TENANT_ID, cart as never, new Date(),
       { customerKey: { userId: 'u1' } },
     );
-    expect(res.autoDiscount).toBe(0);
+    expect(res.autoDiscount).toBe('0.00');
     expect(res.skipped).toEqual([
       { discountId: 'd1', discountTitle: 'Campaign', reason: 'usage-cap-reached' },
     ]);
@@ -179,5 +187,33 @@ describe('packet25-A discounts.evaluate leaf', () => {
     await expect(inTenant(() => svc.evaluateForCart(cart as never))).rejects.toThrow(
       'discounts.evaluate" is enabled but DatabaseService is not wired',
     );
+  });
+  it('packet26 pinned divergence: 50% of 4.27 standalone 2.14 (number) vs Prisma 2.13', async () => {
+    const half = { ...ruleRow, value: '50.00', maxUses: null, maxUsesPerCustomer: null, firstOrderOnly: false };
+    const { database } = makeDatabase((text) =>
+      text.includes('isActive') ? [half] : []);
+    const svc = makeService(makePrisma(), database, enabled());
+    const res = await inTenant(() =>
+      svc.evaluateForCart({ items: [{ productId: 'p1', quantity: 1, unitPrice: 4.27 }] } as never));
+    expect(res.autoDiscount).toBe(2.14);
+    expect(res.subtotal).toBe(4.27);
+  });
+
+  it('packet26 InTx exact strings: string unitPrice in, 2.14 out; non-finite rejected', async () => {
+    const half = { ...ruleRow, value: '50.00', maxUses: null, maxUsesPerCustomer: null, firstOrderOnly: false };
+    const { database, query } = makeDatabase((text) =>
+      text.includes('isActive') ? [half] : []);
+    const svc = makeService(makePrisma(), database, enabled());
+    const res = await svc.evaluateForCartDrizzle(
+      { query }, TENANT_ID,
+      { items: [{ productId: 'p1', quantity: 1, unitPrice: '4.27' }] },
+      new Date(), { customerKey: { userId: 'u1' } },
+    );
+    expect(res.autoDiscount).toBe('2.14');
+    expect(res.byDiscount[0].amount).toBe('2.14');
+    await expect(svc.evaluateForCartDrizzle(
+      { query }, TENANT_ID,
+      { items: [{ productId: 'p1', quantity: 1, unitPrice: Number.NaN }] },
+    )).rejects.toThrow('non-finite');
   });
 });

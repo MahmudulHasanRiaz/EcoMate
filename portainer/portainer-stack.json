@@ -3237,6 +3237,16 @@
       "default": "",
       "label": "Tenant-cohort allowlist for tracking.capture (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_TRACKING_CAPTURE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag orders.create (packet26, empty = off/fail-to-Prisma; requires discounts.evaluate + tracking.capture)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_CREATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for orders.create (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ORDERS_CREATE_TENANTS"
     }
   ]
 }

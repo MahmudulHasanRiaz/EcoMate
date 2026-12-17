@@ -1,14 +1,16 @@
+import { money } from '../common/finance/money';
 import type { DatabaseService } from '../database/database.service';
+import type { CategoryNode } from './discount-evaluation';
 import {
-  evaluateDiscounts,
-  isOnSalePrice,
-  type CategoryNode,
-  type DiscountLine,
-  type DiscountRule,
-} from './discount-evaluation';
+  evaluateDiscountsExact,
+  exactSubtotal,
+  isOnSalePriceExact,
+  type ExactDiscountLine,
+  type ExactDiscountRule,
+} from './discount-evaluation-exact';
 
 /**
- * Packet25-A SQL InTx leaf for DiscountsService.evaluateForCart
+ * Packet25-A SQL InTx leaf, packet26-A exact-money engine: for DiscountsService.evaluateForCart
  * (dual-path, flag OFF, closure 'discounts.evaluate').
  *
  * Why a leaf, not a whole closure flip of order creation: packet24-A
@@ -41,10 +43,21 @@ import {
  *   over withTenant RLS. Cross-tenant rows count/match nothing.
  * - Rules ORDER BY "createdAt" ASC, id ASC (Prisma tie order was
  *   unspecified; id only breaks ties).
- * - Decimal columns bind/read ::text then Number(), exactly the
- *   Prisma toRule conversion; the shared engine's float round2 is
- *   unchanged on both paths (no exact-money divergence introduced
- *   or hidden — engine money conversion is its own decision).
+ * - Packet26-A exact money (DEC-13): Decimal columns read ::text
+ *   and stay exact strings into evaluateDiscountsExact
+ *   (bignumber, rounding-once HALF_UP 2dp per line — contract in
+ *   discount-evaluation-exact.ts). The InTx leaf returns STRING
+ *   amounts (subtotal/autoDiscount/lines/byDiscount, fixed 2dp,
+ *   reconciling to the poisha) — the packet25-D §4 contract a
+ *   converted orders.create requires; number amounts are refused
+ *   there. Cart item prices may arrive as exact strings (orders
+ *   path) or DTO numbers (public endpoint: String(n) conversion,
+ *   non-finite rejected, POS precedent). The standalone public
+ *   form keeps its number-shaped response (Number(exactString))
+ *   so storefront consumers are untouched, with the PINNED
+ *   divergence vs the Prisma float path: 50% of 4.27 -> 2.14
+ *   exact HALF_UP vs 2.13 float round2. Flag OFF = Prisma float
+ *   path byte-identical.
  * - TIMESTAMP(3) schedule bounds compare via
  *   ($n::timestamptz AT TIME ZONE 'UTC'); startsAt/endsAt read back
  *   AT TIME ZONE 'UTC'.
@@ -63,8 +76,9 @@ export interface EvaluateCartItem {
   productId: string;
   variantId?: string;
   quantity: number;
-  unitPrice: number;
-  addonAmount?: number;
+  /** Exact decimal string (orders path) or DTO number (public cart). */
+  unitPrice: number | string;
+  addonAmount?: number | string;
 }
 export interface EvaluateCartInput {
   items: EvaluateCartItem[];
@@ -74,6 +88,7 @@ export interface EvaluateCartOptions {
   couponCode?: string;
   customerKey?: { userId?: string; phone?: string };
 }
+/** Standalone public-cart shape: numbers (Number(exactString)). */
 export interface EvaluateCartResult {
   subtotal: number;
   autoDiscount: number;
@@ -82,28 +97,63 @@ export interface EvaluateCartResult {
   skipped: { discountId: string; discountTitle: string; reason: string }[];
 }
 
+/**
+ * InTx leaf shape for a converted orders.create (packet25-D §4):
+ * every amount an exact fixed-2dp string, lines/byDiscount/total
+ * reconciling to the poisha (rounding-once contract in
+ * discount-evaluation-exact.ts).
+ */
+export interface EvaluateCartExactResult {
+  subtotal: string;
+  autoDiscount: string;
+  lines: { productId: string; discountId: string; discountTitle: string; amount: string }[];
+  byDiscount: { discountId: string; discountTitle: string; amount: string }[];
+  skipped: { discountId: string; discountTitle: string; reason: string }[];
+}
+
+/** DTO number -> exact string (String(n)); string validated exact. */
+function exactAmount(v: number | string): string {
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) {
+      throw new TypeError(`evaluate: non-finite amount ${String(v)}`);
+    }
+    return String(v);
+  }
+  return money(v).toString();
+}
+const exactLines = (items: EvaluateCartItem[]): ExactDiscountLine[] =>
+  items.map((i) => ({
+    productId: i.productId,
+    variantId: i.variantId ?? null,
+    categoryIds: [],
+    quantity: i.quantity,
+    unitPrice: exactAmount(i.unitPrice),
+    addonAmount: exactAmount(i.addonAmount ?? 0),
+  }));
+
+
 const MONEY_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'money',
 } as const;
 
-const numOrNull = (v: unknown): number | null =>
-  v === null || v === undefined ? null : Number(v);
+const strOrNull = (v: unknown): string | null =>
+  v === null || v === undefined ? null : money(String(v)).toString();
 
-function toRule(row: Row): DiscountRule {
+function toRule(row: Row): ExactDiscountRule {
   return {
     id: row.id as string,
     title: row.title as string,
-    scope: row.scope as DiscountRule['scope'],
+    scope: row.scope as ExactDiscountRule['scope'],
     categoryIds: (row.categoryIds as string[] | null) ?? [],
     productIds: (row.productIds as string[] | null) ?? [],
     variantIds: (row.variantIds as string[] | null) ?? [],
-    type: row.type as DiscountRule['type'],
-    value: Number(row.value),
-    minOrderAmount: numOrNull(row.minOrderAmount),
+    type: row.type as ExactDiscountRule['type'],
+    value: money(String(row.value)).toString(),
+    minOrderAmount: strOrNull(row.minOrderAmount),
     minQuantity: (row.minQuantity as number | null) ?? null,
     excludeSaleItems: (row.excludeSaleItems as boolean) ?? false,
-    maxDiscountAmount: numOrNull(row.maxDiscountAmount),
+    maxDiscountAmount: strOrNull(row.maxDiscountAmount),
     combineWithCoupon: (row.combineWithCoupon as boolean) ?? true,
     maxUses: (row.maxUses as number | null) ?? null,
     maxUsesPerCustomer: (row.maxUsesPerCustomer as number | null) ?? null,
@@ -120,7 +170,7 @@ export async function findActiveRulesInTx(
   tx: EvaluateTx,
   tenantId: string,
   now: Date,
-): Promise<DiscountRule[]> {
+): Promise<ExactDiscountRule[]> {
   const rows = await tx.query(
     `SELECT d.id, d.title, d.scope, d."categoryIds", d."productIds", ` +
       `d."variantIds", d.type, d.value::text AS value, ` +
@@ -150,14 +200,16 @@ export async function evaluateForCartInTx(
   dto: EvaluateCartInput,
   now = new Date(),
   opts: EvaluateCartOptions = {},
-): Promise<EvaluateCartResult> {
+): Promise<EvaluateCartExactResult> {
   let rules = await findActiveRulesInTx(tx, tenantId, now);
   if (rules.length === 0 || dto.items.length === 0) {
-    const subtotal = dto.items.reduce(
-      (s, i) => s + i.unitPrice * i.quantity + (i.addonAmount ?? 0),
-      0,
-    );
-    return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+    return {
+      subtotal: exactSubtotal(exactLines(dto.items)),
+      autoDiscount: '0.00',
+      lines: [],
+      byDiscount: [],
+      skipped: [],
+    };
   }
   const couponPresent = !!(dto.couponCode ?? opts.couponCode);
   const customerKey = opts.customerKey;
@@ -179,7 +231,7 @@ export async function evaluateForCartInTx(
       [tenantId, gated.map((r) => r.id)],
     );
   }
-  const serviceSkipped: EvaluateCartResult['skipped'] = [];
+  const serviceSkipped: EvaluateCartExactResult['skipped'] = [];
   if (gated.length > 0) {
     const totalCapIds = gated.filter((r) => r.maxUses !== null).map((r) => r.id);
     const perCustomerIds = gated
@@ -231,7 +283,7 @@ export async function evaluateForCartInTx(
     const perCustomerById = new Map(
       perCustomerRows.map((r) => [r.discountId as string, Number(r.n)]),
     );
-    const kept: DiscountRule[] = [];
+    const kept: ExactDiscountRule[] = [];
     for (const rule of rules) {
       let dropReason: string | null = null;
       if (rule.maxUses !== null && (totalById.get(rule.id) ?? 0) >= rule.maxUses) {
@@ -318,7 +370,7 @@ export async function evaluateForCartInTx(
     }
   }
   const variantById = new Map(variants.map((v) => [v.id as string, v]));
-  const lines: DiscountLine[] = dto.items.map((i) => {
+  const lines: ExactDiscountLine[] = dto.items.map((i) => {
     const product = productById.get(i.productId);
     const variant =
       i.variantId && variantById.get(i.variantId)?.productId === i.productId
@@ -329,29 +381,25 @@ export async function evaluateForCartInTx(
       variantId: variant ? (variant.id as string) : null,
       categoryIds: catsByProduct.get(i.productId) ?? [],
       quantity: i.quantity,
-      unitPrice: i.unitPrice,
-      addonAmount: i.addonAmount ?? 0,
+      unitPrice: exactAmount(i.unitPrice),
+      addonAmount: exactAmount(i.addonAmount ?? 0),
       isOnSale: product
-        ? isOnSalePrice(
+        ? isOnSalePriceExact(
             variant
               ? {
-                  salePrice: numOrNull(variant.salePrice),
-                  price: numOrNull(variant.price),
+                  salePrice: strOrNull(variant.salePrice),
+                  price: strOrNull(variant.price),
                 }
               : null,
             {
-              salePrice: numOrNull(product.salePrice),
-              basePrice: numOrNull(product.basePrice),
+              salePrice: strOrNull(product.salePrice),
+              basePrice: strOrNull(product.basePrice),
             },
           )
         : false,
     };
   });
-  const subtotal = lines.reduce(
-    (s, l) => s + l.unitPrice * l.quantity + (l.addonAmount ?? 0),
-    0,
-  );
-  const result = evaluateDiscounts(
+  const result = evaluateDiscountsExact(
     rules,
     lines,
     categories as unknown as CategoryNode[],
@@ -359,7 +407,7 @@ export async function evaluateForCartInTx(
     { couponPresent },
   );
   return {
-    subtotal,
+    subtotal: exactSubtotal(lines),
     autoDiscount: result.totalDiscount,
     lines: result.lines,
     byDiscount: result.byDiscount,
@@ -370,17 +418,32 @@ export async function evaluateForCartInTx(
 export class DiscountsEvaluateDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
-  /** Standalone public-cart form: one withTenant money tx. */
+  /**
+   * Standalone public-cart form: one withTenant money tx. Keeps
+   * the number-shaped public response; values are the exact
+   * engine's rounded strings as numbers (pinned 2.14-vs-2.13
+   * divergence, header).
+   */
   async evaluateForCart(
     tenantId: string,
     dto: EvaluateCartInput,
     now = new Date(),
     opts: EvaluateCartOptions = {},
   ): Promise<EvaluateCartResult> {
-    return this.database.withTenant(
+    const exact = await this.database.withTenant(
       tenantId,
       (tx) => evaluateForCartInTx(tx, tenantId, dto, now, opts),
       MONEY_OPTIONS,
     );
+    return {
+      subtotal: Number(exact.subtotal),
+      autoDiscount: Number(exact.autoDiscount),
+      lines: exact.lines.map((l) => ({ ...l, amount: Number(l.amount) })),
+      byDiscount: exact.byDiscount.map((b) => ({
+        ...b,
+        amount: Number(b.amount),
+      })),
+      skipped: exact.skipped,
+    };
   }
 }
