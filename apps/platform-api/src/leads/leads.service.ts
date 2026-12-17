@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -98,7 +99,33 @@ export function isLeadOverdue(
 const LEAD_DETAIL_INCLUDE = {
   convertedTenant: { select: { id: true, name: true, slug: true } },
   assignedTo: { select: { id: true, name: true, email: true } },
+  // Claim holder (D5): id + name ONLY (operator name, no email).
+  claimedBy: { select: { id: true, name: true } },
 } as const;
+
+/**
+ * Claim lock window (D5): a claim lives 90s, the console heartbeats
+ * every ~30s while the lead is open in work mode. Expiry is the truth
+ * — release-on-close is only an optimisation, so a crashed tab or a
+ * lost beacon frees the lead within this window, never wedges it.
+ */
+export const LEAD_CLAIM_TTL_SECONDS = 90;
+
+export interface LeadClaimRequestView {
+  id: string;
+  requestedById: string;
+  requestedByName: string;
+  createdAt: Date | string;
+}
+
+/** A claim is live only while unexpired; an expired claim is no claim. */
+export function isLeadClaimActive(
+  lead: { claimedById?: string | null; claimExpiresAt?: Date | string | null },
+  now: Date = new Date(),
+): boolean {
+  if (!lead.claimedById || !lead.claimExpiresAt) return false;
+  return new Date(lead.claimExpiresAt).getTime() > now.getTime();
+}
 
 export interface LeadRequestMeta {
   ip?: string;
@@ -132,6 +159,145 @@ export class LeadsService {
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  /**
+   * Expired claims are presented as no claim: the row keeps the stale
+   * holder until the next claim overwrites it, but list/detail must
+   * never show a holder whose window already ended.
+   */
+  private presentLead<T extends Record<string, any>>(lead: T): T {
+    if (lead && lead.claimedById && !isLeadClaimActive(lead)) {
+      return {
+        ...lead,
+        claimedById: null,
+        claimedBy: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+      };
+    }
+    return lead;
+  }
+
+  /**
+   * The server-side mutation guard (D5): a mutation's conditional
+   * UPDATE only matches when the lead is unclaimed, the claim expired,
+   * or the caller IS the holder. A second operator calling the API
+   * directly gets 409 — the lock is never UI-only. No actor (should
+   * not happen behind the roles guard) matches only unclaimed/expired.
+   */
+  private claimGuardWhere(actorId?: string) {
+    const or: any[] = [
+      { claimedById: null },
+      { claimExpiresAt: null },
+      { claimExpiresAt: { lt: new Date() } },
+    ];
+    if (actorId) or.push({ claimedById: actorId });
+    return { OR: or };
+  }
+
+  private isRecordNotFound(err: unknown): boolean {
+    return (
+      typeof err === 'object' &&
+      err !== null &&
+      (err as { code?: string }).code === 'P2025'
+    );
+  }
+
+  /** Current live holder (id + name only), or null when unclaimed/expired. */
+  private async liveClaim(id: string) {
+    const lead = await this.prisma.lead.findUnique({
+      where: { id },
+      select: {
+        claimedById: true,
+        claimedAt: true,
+        claimExpiresAt: true,
+        claimedBy: { select: { id: true, name: true } },
+      },
+    });
+    if (!lead) return { exists: false as const, claim: null };
+    if (!isLeadClaimActive(lead)) return { exists: true as const, claim: null };
+    return {
+      exists: true as const,
+      claim: {
+        claimedById: lead.claimedById,
+        holderName: lead.claimedBy?.name ?? null,
+        claimedAt: lead.claimedAt,
+        claimExpiresAt: lead.claimExpiresAt,
+      },
+    };
+  }
+
+  /** 409 naming the holder (operator name only, no other PII). */
+  private async throwClaimConflict(id: string): Promise<never> {
+    const { exists, claim } = await this.liveClaim(id);
+    if (!exists) throw new NotFoundException('Lead not found');
+    const holderName = claim?.holderName ?? 'Another operator';
+    throw new ConflictException({
+      message: `${holderName} is working on this lead.`,
+      code: 'LEAD_CLAIMED',
+      claim,
+    });
+  }
+
+  /**
+   * Run a lead mutation under the claim guard: the conditional UPDATE
+   * is the enforcement (never read-then-write). Zero matched rows
+   * surfaces as P2025 from Prisma's extended-where update; that is
+   * either a missing lead (404) or another operator's live claim (409).
+   */
+  private async guardedLeadUpdate(
+    id: string,
+    actorId: string | undefined,
+    data: Record<string, any>,
+  ) {
+    try {
+      const updated = await this.prisma.lead.update({
+        where: { id, ...this.claimGuardWhere(actorId) } as any,
+        data,
+        include: LEAD_DETAIL_INCLUDE,
+      });
+      return this.presentLead(updated);
+    } catch (err) {
+      if (this.isRecordNotFound(err)) await this.throwClaimConflict(id);
+      throw err;
+    }
+  }
+
+  /** Pending Notify requests for the current holder of a lead. */
+  private async pendingClaimRequests(
+    leadId: string,
+    holderId: string,
+  ): Promise<LeadClaimRequestView[]> {
+    const rows = await this.prisma.leadClaimRequest.findMany({
+      where: { leadId, holderId, acknowledgedAt: null },
+      include: { requestedBy: { select: { id: true, name: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map((row: any) => ({
+      id: row.id,
+      requestedById: row.requestedById,
+      requestedByName: row.requestedBy?.name ?? 'Another operator',
+      createdAt: row.createdAt,
+    }));
+  }
+
+  /** Claim ended: every pending Notify for the lead is acknowledged. */
+  private async acknowledgeClaimRequests(
+    client: any,
+    leadId: string,
+  ): Promise<void> {
+    await client.leadClaimRequest.updateMany({
+      where: { leadId, acknowledgedAt: null },
+      data: { acknowledgedAt: new Date() },
+    });
+  }
+
+  private requireActor(actorId?: string): string {
+    if (!actorId) {
+      throw new ForbiddenException('An operator session is required');
+    }
+    return actorId;
+  }
 
   private leadsReadsEnabled(): boolean {
     return !!(this.platformDb && this.closureFlags?.isEnabled('leads.reads'));
@@ -321,7 +487,7 @@ export class LeadsService {
           }),
       );
       return {
-        data,
+        data: data.map((lead: any) => this.presentLead(lead)),
         meta: {
           page,
           limit,
@@ -347,7 +513,7 @@ export class LeadsService {
     ]);
 
     return {
-      data,
+      data: data.map((lead: any) => this.presentLead(lead)),
       meta: {
         page,
         limit,
@@ -450,14 +616,254 @@ export class LeadsService {
         (tx) => detailLead(tx, id),
       );
       if (!lead) throw new NotFoundException('Lead not found');
-      return lead;
+      return this.presentLead(lead);
     }
     const lead = await this.prisma.lead.findUnique({
       where: { id },
       include: LEAD_DETAIL_INCLUDE,
     });
     if (!lead) throw new NotFoundException('Lead not found');
-    return lead;
+    return this.presentLead(lead);
+  }
+
+  /**
+   * Claim the lead for work (D5). ONE atomic conditional UPDATE —
+   * never read-then-write: it matches only when unclaimed, expired,
+   * or already held by the caller (re-claim = heartbeat, claimedAt
+   * kept). Zero rows = another operator holds it → 409 with the
+   * holder's name. The prev-holder CTE feeds the audit row only; the
+   * WHERE clause is the authoritative guard. Claim is audited when
+   * the holder actually changes; heartbeat/re-claim never audits.
+   */
+  async claim(id: string, actorId?: string) {
+    const me = this.requireActor(actorId);
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        claimedById: string;
+        claimedAt: Date;
+        claimExpiresAt: Date;
+        prevClaimedById: string | null;
+      }>
+    >`
+      WITH prev AS (
+        SELECT "claimedById" AS "prevClaimedById" FROM "Lead" WHERE "id" = ${id}
+      )
+      UPDATE "Lead" SET
+        "claimedById" = ${me},
+        "claimedAt" = CASE
+          WHEN "Lead"."claimedById" = ${me}
+            AND "Lead"."claimExpiresAt" > now()
+          THEN "Lead"."claimedAt" ELSE now() END,
+        "claimExpiresAt" = now() + (${LEAD_CLAIM_TTL_SECONDS} * interval '1 second'),
+        "updatedAt" = now()
+      FROM prev
+      WHERE "Lead"."id" = ${id}
+        AND ("Lead"."claimedById" IS NULL
+          OR "Lead"."claimExpiresAt" IS NULL
+          OR "Lead"."claimExpiresAt" < now()
+          OR "Lead"."claimedById" = ${me})
+      RETURNING "Lead"."claimedById", "Lead"."claimedAt",
+        "Lead"."claimExpiresAt", prev."prevClaimedById"`;
+    if (rows.length === 0) await this.throwClaimConflict(id);
+    const row = rows[0];
+    if (row.prevClaimedById !== me) {
+      await this.audit.record({
+        actorId: me,
+        action: 'lead.claimed',
+        entity: 'Lead',
+        entityId: id,
+        before: { claimedById: row.prevClaimedById ?? null },
+        after: { claimedById: me },
+      });
+    }
+    const holder = await this.prisma.platformUser.findUnique({
+      where: { id: me },
+      select: { name: true },
+    });
+    return {
+      claimedById: me,
+      holderName: holder?.name ?? null,
+      claimedAt: row.claimedAt,
+      claimExpiresAt: row.claimExpiresAt,
+      isHolder: true,
+      pendingRequests: await this.pendingClaimRequests(id, me),
+    };
+  }
+
+  /**
+   * Heartbeat: extend the caller's live claim by the full window.
+   * Holder-only conditional UPDATE — a non-holder (or a holder whose
+   * claim was force-opened / expired and retaken) gets 409 naming the
+   * current holder, which is how the console learns the claim is lost.
+   * The response carries pending Notify requests so the holder sees
+   * them while working. Never audited.
+   */
+  async claimHeartbeat(id: string, actorId?: string) {
+    const me = this.requireActor(actorId);
+    const rows = await this.prisma.$queryRaw<
+      Array<{ claimedAt: Date; claimExpiresAt: Date }>
+    >`
+      UPDATE "Lead" SET
+        "claimExpiresAt" = now() + (${LEAD_CLAIM_TTL_SECONDS} * interval '1 second'),
+        "updatedAt" = now()
+      WHERE "id" = ${id}
+        AND "claimedById" = ${me}
+        AND "claimExpiresAt" > now()
+      RETURNING "claimedAt", "claimExpiresAt"`;
+    if (rows.length === 0) await this.throwClaimConflict(id);
+    const holder = await this.prisma.platformUser.findUnique({
+      where: { id: me },
+      select: { name: true },
+    });
+    return {
+      claimedById: me,
+      holderName: holder?.name ?? null,
+      claimedAt: rows[0].claimedAt,
+      claimExpiresAt: rows[0].claimExpiresAt,
+      isHolder: true,
+      pendingRequests: await this.pendingClaimRequests(id, me),
+    };
+  }
+
+  /**
+   * Release the caller's claim (best effort on close/navigate-away;
+   * expiry is the backstop). Idempotent: releasing a claim you do not
+   * hold is a no-op, not an error — a stale tab must never 409 on its
+   * way out. Pending Notify requests are acknowledged: the lead is
+   * free for the requester to claim.
+   */
+  async releaseClaim(id: string, actorId?: string) {
+    const me = this.requireActor(actorId);
+    const result = await this.prisma.lead.updateMany({
+      where: { id, claimedById: me },
+      data: { claimedById: null, claimedAt: null, claimExpiresAt: null },
+    });
+    if (result.count > 0) {
+      await this.acknowledgeClaimRequests(this.prisma, id);
+    }
+    return { released: result.count > 0 };
+  }
+
+  /**
+   * Force-open (SUPERADMIN only): take the claim from the current
+   * holder. The previous holder learns on their next heartbeat (409 →
+   * claim-lost banner). Audit is written IN the same transaction via
+   * the tx client — fail-closed (D1): if the audit row cannot be
+   * written, the force-open rolls back. AuditService.record swallows
+   * errors by design and must NOT be used here.
+   */
+  async forceOpenClaim(id: string, actorId?: string, actorRole?: string) {
+    const me = this.requireActor(actorId);
+    if (actorRole !== 'SUPERADMIN') {
+      throw new ForbiddenException(
+        'Only a superadmin can force-open a claimed lead',
+      );
+    }
+    return this.prisma.$transaction(async (tx: any) => {
+      const locked = await tx.$queryRaw<
+        Array<{ claimedById: string | null }>
+      >`SELECT "claimedById" FROM "Lead" WHERE "id" = ${id} FOR UPDATE`;
+      if (locked.length === 0) throw new NotFoundException('Lead not found');
+      const prevClaimedById = locked[0].claimedById ?? null;
+      const rows = await tx.$queryRaw<
+        Array<{ claimedAt: Date; claimExpiresAt: Date }>
+      >`
+        UPDATE "Lead" SET
+          "claimedById" = ${me},
+          "claimedAt" = now(),
+          "claimExpiresAt" = now() + (${LEAD_CLAIM_TTL_SECONDS} * interval '1 second'),
+          "updatedAt" = now()
+        WHERE "id" = ${id}
+        RETURNING "claimedAt", "claimExpiresAt"`;
+      await tx.auditLog.create({
+        data: {
+          actorType: 'PLATFORM',
+          actorId: me,
+          action: 'lead.claim.force_open',
+          entity: 'Lead',
+          entityId: id,
+          before: { claimedById: prevClaimedById },
+          after: { claimedById: me },
+        },
+      });
+      await this.acknowledgeClaimRequests(tx, id);
+      const holder = await tx.platformUser.findUnique({
+        where: { id: me },
+        select: { name: true },
+      });
+      return {
+        claimedById: me,
+        holderName: holder?.name ?? null,
+        claimedAt: rows[0].claimedAt,
+        claimExpiresAt: rows[0].claimExpiresAt,
+        isHolder: true,
+        pendingRequests: [] as LeadClaimRequestView[],
+      };
+    });
+  }
+
+  /**
+   * Claim status for the detail view: who holds it (name only), until
+   * when, whether the caller is the holder, and — for the holder —
+   * pending Notify requests. This is the holder-visibility surface
+   * for Notify (no general console notification system exists).
+   */
+  async claimStatus(id: string, actorId?: string) {
+    const { exists, claim } = await this.liveClaim(id);
+    if (!exists) throw new NotFoundException('Lead not found');
+    const isHolder = !!claim && !!actorId && claim.claimedById === actorId;
+    return {
+      claimedById: claim?.claimedById ?? null,
+      holderName: claim?.holderName ?? null,
+      claimedAt: claim?.claimedAt ?? null,
+      claimExpiresAt: claim?.claimExpiresAt ?? null,
+      isHolder,
+      pendingRequests:
+        isHolder && actorId
+          ? await this.pendingClaimRequests(id, actorId)
+          : [],
+    };
+  }
+
+  /**
+   * Notify (D5): ask the current holder for the lead. Persists a
+   * LeadClaimRequest the holder sees via claim status / heartbeat;
+   * in-console only, no email/SMS. Deduped per requester+holder while
+   * pending, so repeated taps do not spam the holder.
+   */
+  async requestClaim(id: string, actorId?: string) {
+    const me = this.requireActor(actorId);
+    const { exists, claim } = await this.liveClaim(id);
+    if (!exists) throw new NotFoundException('Lead not found');
+    if (!claim) {
+      throw new ConflictException({
+        message: 'This lead is not claimed — you can claim it directly.',
+        code: 'LEAD_NOT_CLAIMED',
+        claim: null,
+      });
+    }
+    if (claim.claimedById === me) {
+      throw new BadRequestException('You already hold this lead');
+    }
+    const existing = await this.prisma.leadClaimRequest.findFirst({
+      where: {
+        leadId: id,
+        requestedById: me,
+        holderId: claim.claimedById,
+        acknowledgedAt: null,
+      },
+    });
+    const request =
+      existing ??
+      (await this.prisma.leadClaimRequest.create({
+        data: { leadId: id, requestedById: me, holderId: claim.claimedById },
+      }));
+    return {
+      requested: true,
+      requestId: request.id,
+      holderName: claim.holderName,
+      claimExpiresAt: claim.claimExpiresAt,
+    };
   }
 
   async updateStatus(
@@ -467,10 +873,18 @@ export class LeadsService {
   ) {
     const lead = await this.prisma.lead.findUnique({ where: { id } });
     if (!lead) throw new NotFoundException('Lead not found');
-    const updated = await this.prisma.lead.update({
-      where: { id },
-      data: { status: dto.status },
+    // Terminal status ends the work: release the claim in the same
+    // conditional UPDATE (D5).
+    const terminal = (LEAD_TERMINAL_STATUSES as readonly string[]).includes(
+      dto.status,
+    );
+    const updated = await this.guardedLeadUpdate(id, actorId, {
+      status: dto.status,
+      ...(terminal
+        ? { claimedById: null, claimedAt: null, claimExpiresAt: null }
+        : {}),
     });
+    if (terminal) await this.acknowledgeClaimRequests(this.prisma, id);
     await this.audit.record({
       actorId,
       action: 'lead.status.update',
@@ -535,10 +949,8 @@ export class LeadsService {
         );
       }
     }
-    const updated = await this.prisma.lead.update({
-      where: { id },
-      data: { assignedToId },
-      include: LEAD_DETAIL_INCLUDE,
+    const updated = await this.guardedLeadUpdate(id, actorId, {
+      assignedToId,
     });
     await this.audit.record({
       actorId,
@@ -569,10 +981,8 @@ export class LeadsService {
         throw new BadRequestException('followUpAt must be a valid date');
       }
     }
-    const updated = await this.prisma.lead.update({
-      where: { id },
-      data: { followUpAt },
-      include: LEAD_DETAIL_INCLUDE,
+    const updated = await this.guardedLeadUpdate(id, actorId, {
+      followUpAt,
     });
     const stamp = (value: Date | string | null | undefined) =>
       value ? new Date(value).toISOString() : null;
@@ -598,10 +1008,8 @@ export class LeadsService {
     const internalNotes = dto.internalNotes?.trim()
       ? dto.internalNotes.trim()
       : null;
-    const updated = await this.prisma.lead.update({
-      where: { id },
-      data: { internalNotes },
-      include: LEAD_DETAIL_INCLUDE,
+    const updated = await this.guardedLeadUpdate(id, actorId, {
+      internalNotes,
     });
     await this.audit.record({
       actorId,
@@ -622,34 +1030,85 @@ export class LeadsService {
    * a lead converts at most once (409 on a second convert).
    */
   async convert(id: string, dto: ConvertLeadDto, actorId?: string) {
-    const lead = await this.prisma.lead.findUnique({ where: { id } });
-    if (!lead) throw new NotFoundException('Lead not found');
-    if (lead.convertedTenantId) {
-      throw new ConflictException(
-        'This lead was already converted to a tenant',
-      );
-    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },
       select: { id: true, name: true, slug: true },
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
-    const updated = await this.prisma.lead.update({
-      where: { id },
-      data: { convertedTenantId: tenant.id, status: 'WON' },
-      include: {
-        convertedTenant: { select: { id: true, name: true, slug: true } },
-      },
+    // One transaction, row locked (D5): the lock holds the claim
+    // through the conversion so expiry cannot hand the lead to
+    // another operator mid-convert, and the conditional UPDATE
+    // (convertedTenantId IS NULL) is the final safety even if claim
+    // logic is bypassed — a second convert matches zero rows and
+    // 409s, never double-converts. WON is terminal: the claim is
+    // released in the same UPDATE. Audit in-tx, fail-closed.
+    return this.prisma.$transaction(async (tx: any) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          status: string;
+          convertedTenantId: string | null;
+          claimedById: string | null;
+          claimExpiresAt: Date | null;
+        }>
+      >`SELECT "status", "convertedTenantId", "claimedById", "claimExpiresAt"
+        FROM "Lead" WHERE "id" = ${id} FOR UPDATE`;
+      if (locked.length === 0) throw new NotFoundException('Lead not found');
+      const lead = locked[0];
+      if (lead.convertedTenantId) {
+        throw new ConflictException({
+          message: 'This lead was already converted to a tenant',
+          code: 'LEAD_ALREADY_CONVERTED',
+        });
+      }
+      if (isLeadClaimActive(lead) && lead.claimedById !== (actorId ?? null)) {
+        const holder = await tx.platformUser.findUnique({
+          where: { id: lead.claimedById },
+          select: { name: true },
+        });
+        throw new ConflictException({
+          message: `${holder?.name ?? 'Another operator'} is working on this lead.`,
+          code: 'LEAD_CLAIMED',
+          claim: {
+            claimedById: lead.claimedById,
+            holderName: holder?.name ?? null,
+            claimExpiresAt: lead.claimExpiresAt,
+          },
+        });
+      }
+      const updatedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        UPDATE "Lead" SET
+          "convertedTenantId" = ${tenant.id},
+          "status" = 'WON',
+          "claimedById" = NULL,
+          "claimedAt" = NULL,
+          "claimExpiresAt" = NULL,
+          "updatedAt" = now()
+        WHERE "id" = ${id} AND "convertedTenantId" IS NULL
+        RETURNING "id"`;
+      if (updatedRows.length === 0) {
+        throw new ConflictException({
+          message: 'This lead was already converted to a tenant',
+          code: 'LEAD_ALREADY_CONVERTED',
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          actorType: 'PLATFORM',
+          actorId: actorId ?? null,
+          tenantId: tenant.id,
+          action: 'lead.converted',
+          entity: 'Lead',
+          entityId: id,
+          before: { status: lead.status, convertedTenantId: null },
+          after: { status: 'WON', convertedTenantId: tenant.id },
+        },
+      });
+      await this.acknowledgeClaimRequests(tx, id);
+      const updated = await tx.lead.findUnique({
+        where: { id },
+        include: LEAD_DETAIL_INCLUDE,
+      });
+      return this.presentLead(updated);
     });
-    await this.audit.record({
-      actorId,
-      action: 'lead.converted',
-      entity: 'Lead',
-      entityId: id,
-      tenantId: tenant.id,
-      before: { status: lead.status, convertedTenantId: null },
-      after: { status: 'WON', convertedTenantId: tenant.id },
-    });
-    return updated;
   }
 }

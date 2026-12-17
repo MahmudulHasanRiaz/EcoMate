@@ -259,6 +259,11 @@ model PlatformUser {
   mediaUploads   MediaAsset[]          @relation("MediaUploadedBy")
   /// Leads assigned to this operator (Batch 2, item 12).
   assignedLeads  Lead[]                @relation("LeadAssignedTo")
+  /// Leads this operator currently holds the claim lock on (D5).
+  claimedLeads   Lead[]                @relation("LeadClaimedBy")
+  /// Claim requests this operator sent / received as holder (D5 Notify).
+  leadClaimRequestsSent     LeadClaimRequest[] @relation("LeadClaimRequestedBy")
+  leadClaimRequestsReceived LeadClaimRequest[] @relation("LeadClaimRequestHolder")
   /// Pricing engine (2A): configs/rate cards/basket entries this
   /// operator created or approved. Two-person rule: approver must differ
   /// from creator (enforced in CommercialConfigService, not here).
@@ -1503,6 +1508,17 @@ model Lead {
   /// LeadConvertedTenant / convertedFromLeads).
   assignedToId  String?
   assignedTo    PlatformUser? @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  /// Claim lock (D5, Boss 2026-12-17): the operator currently working
+  /// this lead. Another operator cannot mutate it while the claim is
+  /// live (claimExpiresAt > now) — enforced server-side by conditional
+  /// UPDATEs in LeadsService, never by UI alone. Expiry is the truth:
+  /// release-on-close is only an optimisation, a crashed tab frees the
+  /// lead within the 90s claim window. SetNull on operator delete.
+  claimedById   String?
+  claimedBy     PlatformUser? @relation("LeadClaimedBy", fields: [claimedById], references: [id], onDelete: SetNull)
+  claimedAt     DateTime?
+  claimExpiresAt DateTime?
+  claimRequests LeadClaimRequest[]
   /// When the next follow-up is due. Overdue = followUpAt < now AND
   /// status NOT IN (WON, CLOSED, LOST) — see LeadsService.buildWhere.
   followUpAt    DateTime?
@@ -1529,6 +1545,31 @@ model Lead {
   @@index([convertedTenantId])
   @@index([assignedToId])
   @@index([followUpAt])
+  @@index([claimedById])
+  @@index([claimExpiresAt])
+}
+
+/// Notify (D5): a second operator asks the claim holder for the lead.
+/// Minimal persisted in-console notification — the platform console has
+/// no general notification system, so this record + the claim-status /
+/// heartbeat responses are how the holder sees the request. Rows are
+/// acknowledged when the claim ends (release / force-open / convert /
+/// terminal status); pending = acknowledgedAt IS NULL for the current
+/// holder. No email/SMS.
+model LeadClaimRequest {
+  id             String        @id @default(uuid())
+  leadId         String
+  lead           Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  requestedById  String
+  requestedBy    PlatformUser  @relation("LeadClaimRequestedBy", fields: [requestedById], references: [id], onDelete: Cascade)
+  /// Holder at request time (snapshot; SetNull if that operator is deleted).
+  holderId       String?
+  holder         PlatformUser? @relation("LeadClaimRequestHolder", fields: [holderId], references: [id], onDelete: SetNull)
+  acknowledgedAt DateTime?
+  createdAt      DateTime      @default(now())
+
+  @@index([leadId, acknowledgedAt, createdAt])
+  @@index([holderId, acknowledgedAt])
 }
 
 /// One ad-platform dispatch for a lead (CMS batch 2, item 21): a durable

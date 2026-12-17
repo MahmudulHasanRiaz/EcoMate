@@ -115,6 +115,73 @@ export class LeadsController {
     );
   }
 
+  /**
+   * Claim lock (D5): claim on work-mode entry, heartbeat while open,
+   * release on close, Notify (claim-request) for the second operator,
+   * SUPERADMIN force-open. Same triage roles as mutations; claim
+   * status is a read. Enforcement is server-side in LeadsService —
+   * every mutation 409s for a non-holder.
+   */
+  @Get(':id/claim')
+  @Roles(...READ_ROLES)
+  claimStatus(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.claimStatus(id, user?.id);
+  }
+
+  @Post(':id/claim')
+  @HttpCode(200)
+  @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
+  claim(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.claim(id, user?.id);
+  }
+
+  @Post(':id/claim/heartbeat')
+  @HttpCode(200)
+  @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
+  claimHeartbeat(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.claimHeartbeat(id, user?.id);
+  }
+
+  @Post(':id/claim/release')
+  @HttpCode(200)
+  @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
+  releaseClaim(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.releaseClaim(id, user?.id);
+  }
+
+  @Post(':id/claim/force-open')
+  @HttpCode(200)
+  @Roles('SUPERADMIN')
+  forceOpenClaim(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.forceOpenClaim(id, user?.id, user?.role);
+  }
+
+  /** Notify: ask the current holder for the lead (in-console only). */
+  @Post(':id/claim-request')
+  @HttpCode(200)
+  @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
+  requestClaim(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: PlatformRequestUser,
+  ) {
+    return this.leads.requestClaim(id, user?.id);
+  }
+
   @Patch(':id/status')
   @Roles('SUPERADMIN', 'BILLING', 'SUPPORT')
   updateStatus(

@@ -126,7 +126,12 @@ describe('LeadsService — assign', () => {
     );
     expect(prisma.lead.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'lead-1' },
+        // Claim guard (D5): conditional UPDATE also requires
+        // unclaimed / expired / held-by-caller.
+        where: expect.objectContaining({
+          id: 'lead-1',
+          OR: expect.arrayContaining([{ claimedById: 'user-1' }]),
+        }),
         data: { assignedToId: OPERATOR_ID },
         include: expect.objectContaining({
           assignedTo: { select: { id: true, name: true, email: true } },

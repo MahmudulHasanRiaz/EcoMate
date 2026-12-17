@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isLeadClaimActive,
   isLeadOverdue,
   leadContactLabel,
+  leadHolderInitials,
   LEAD_STATUSES,
   LEAD_TRIAGE_STATUSES,
   leadStatusLabel,
@@ -110,5 +112,32 @@ describe('isLeadOverdue', () => {
     expect(
       isLeadOverdue({ status: 'NEW', followUpAt: 'not-a-date' }, now),
     ).toBe(false);
+  });
+});
+
+describe('lead claim lock (D5)', () => {
+  const now = new Date('2026-12-17T10:00:00.000Z');
+
+  it('is active only with a holder and an unexpired window', () => {
+    expect(
+      isLeadClaimActive(
+        { claimedById: 'op-1', claimExpiresAt: '2026-12-17T10:01:00.000Z' },
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      isLeadClaimActive(
+        { claimedById: 'op-1', claimExpiresAt: '2026-12-17T09:59:00.000Z' },
+        now,
+      ),
+    ).toBe(false);
+    expect(isLeadClaimActive({ claimedById: null, claimExpiresAt: null }, now)).toBe(false);
+    expect(isLeadClaimActive({}, now)).toBe(false);
+  });
+
+  it('builds holder initials from the operator name', () => {
+    expect(leadHolderInitials('Operator A')).toBe('OA');
+    expect(leadHolderInitials('Boss')).toBe('B');
+    expect(leadHolderInitials('  ')).toBe('?');
   });
 });
