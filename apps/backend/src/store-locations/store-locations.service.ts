@@ -10,6 +10,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { StoreLocationsDrizzleRepository } from './store-locations-drizzle.repository';
@@ -41,7 +42,8 @@ export class StoreLocationsService {
    * (+cohort), gated by DRIZZLE_DATABASE_ENABLED master. Else Prisma.
    * Cohort uses context tenant when present; requireTenantId() only
    * once Drizzle selected. Enabled-but-unwired throws; Drizzle errors
-   * surface. Writes stay Prisma. Registry/env land in integration
+   * surface. Writes: 'store-locations.writes' (drizzleWrite below).
+   * Registry/env land in integration
    * packet (not edited here); defaults off.
    * @Public caveat: public reads rely on tenant-context middleware
    * (domain resolution, as brands/cms-pages); flag-on + no context
@@ -58,6 +60,40 @@ export class StoreLocationsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "store-locations.reads" is enabled but DatabaseService ' +
+          'is not wired into StoreLocationsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-E, designations pattern):
+   * 'store-locations.writes' via DRIZZLE_CLOSURES / cohort, gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry entry + env companions land in
+   * the packet17 integration packet (not touched here; the
+   * ClosureKey cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits before tenant context is touched.
+   */
+  private drizzleWrite(): {
+    repository: StoreLocationsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'store-locations.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "store-locations.writes" is enabled but DatabaseService ' +
           'is not wired into StoreLocationsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -109,12 +145,31 @@ export class StoreLocationsService {
   }
 
   async create(dto: CreateStoreLocationDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, this.toData(dto));
+    }
     return this.prisma.storeLocation.create({
       data: this.toData(dto),
     });
   }
 
   async update(id: string, dto: UpdateStoreLocationDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          this.toData(dto),
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Store location not found');
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.storeLocation.findFirst({
       where: { id },
     });
@@ -133,6 +188,18 @@ export class StoreLocationsService {
    * `{ message }` shape as the CMS delete.
    */
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Store location not found');
+        }
+        throw err;
+      }
+      return { message: 'Store location deleted' };
+    }
     const existing = await this.prisma.storeLocation.findFirst({
       where: { id },
     });

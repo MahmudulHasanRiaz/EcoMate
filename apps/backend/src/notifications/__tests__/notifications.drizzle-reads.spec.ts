@@ -146,6 +146,12 @@ const REGISTERED = {
       'Notifications module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the notifications Prisma read path at L3.',
   },
+  'notifications.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'notifications module write closures (packet17-G) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the notifications Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

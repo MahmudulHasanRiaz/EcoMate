@@ -1,4 +1,9 @@
-import { ForbiddenException, Global, Module, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Global,
+  Module,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AddressesModule } from '../addresses.module';
@@ -78,7 +83,9 @@ function makePrisma() {
       findFirst: jest.fn().mockResolvedValue({ id: 'prisma-row' }),
       count: jest.fn().mockResolvedValue(1),
       create: jest.fn().mockImplementation(({ data }) => data),
-      update: jest.fn().mockImplementation(({ where, data }) => ({ ...where, ...data })),
+      update: jest
+        .fn()
+        .mockImplementation(({ where, data }) => ({ ...where, ...data })),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       delete: jest.fn().mockResolvedValue({ id: 'addr-1' }),
     },
@@ -101,9 +108,13 @@ function makeDatabase(rows: unknown[] = [rawRow]) {
 const REGISTERED = {
   'addresses.reads': {
     owner: 'drizzle-migration',
-    description:
-      'Addresses read closures served by Drizzle instead of Prisma.',
+    description: 'Addresses read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the addresses Prisma read path at L3.',
+  },
+  'addresses.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet17-F write closure (off in read tests).',
+    expiry: 'Remove with the addresses Prisma write path at L3.',
   },
 };
 
@@ -281,9 +292,7 @@ describe('AddressesService closure-flag read selection', () => {
     });
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('FROM "Address"');
-    expect(sql).toContain(
-      'WHERE tenant_id = $1 AND "userId" = $2 AND id = $3',
-    );
+    expect(sql).toContain('WHERE tenant_id = $1 AND "userId" = $2 AND id = $3');
     expect(params).toEqual([TENANT_ID, USER_ID, 'addr-1']);
     expect(result).toEqual(expectedRow);
     expect(Object.keys(result)).toEqual(ROW_KEYS);

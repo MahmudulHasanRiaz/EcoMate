@@ -9,12 +9,15 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle read path ('categories.reads' via
+ * closure-flag-gated Drizzle paths ('categories.reads' +
+ * packet17-D 'categories.writes' via
  * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_CATEGORIES_READS, gated by the
  * DRIZZLE_DATABASE_ENABLED master switch). Safe while flags are off:
  * DatabaseService construction never connects — the pg pool is
  * created lazily on the first withTenant call, which only happens
- * when the closure is enabled. 'categories.reads' is registered in
+ * when a closure is enabled. The
+ * 'categories.writes' registry entry + DRIZZLE_CLOSURE_CATEGORIES_WRITES(+_TENANTS)
+ * companions land in the packet17 integration packet; defaults off. 'categories.reads' is registered in
  * closure-flags.registry.ts with its env companions in
  * docker-compose.yml, .env.example, apps/backend/.env.example and
  * portainer/portainer-stack.json (change-completeness rule);
@@ -23,6 +26,11 @@ import { ClosureFlagsModule } from '../database/flags';
 @Module({
   imports: [DatabaseModule, ClosureFlagsModule],
   controllers: [CategoriesController],
-  providers: [CategoriesService, MediaService, MediaResolverService, StorageService],
+  providers: [
+    CategoriesService,
+    MediaService,
+    MediaResolverService,
+    StorageService,
+  ],
 })
 export class CategoriesModule {}

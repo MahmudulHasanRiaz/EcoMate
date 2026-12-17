@@ -166,9 +166,11 @@ function makePrisma() {
         .mockResolvedValue([{ id: 'cat-1', name: 'Footwear' }]),
     },
     productVariant: {
-      findMany: jest.fn().mockResolvedValue([
-        { id: 'var-1', sku: 'SKU-1', product: { name: 'Shoe' } },
-      ]),
+      findMany: jest
+        .fn()
+        .mockResolvedValue([
+          { id: 'var-1', sku: 'SKU-1', product: { name: 'Shoe' } },
+        ]),
     },
     mediaFolder: {
       findMany: jest.fn().mockResolvedValue([{ path: 'products/summer' }]),
@@ -202,6 +204,11 @@ const REGISTERED = {
     description:
       'Media module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the media Prisma read path at L3.',
+  },
+  'media.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet17-F write closure (off in read tests).',
+    expiry: 'Remove with the media Prisma write path at L3.',
   },
 };
 
@@ -704,12 +711,42 @@ describe('MediaService closure-flag read selection', () => {
   it('packet11-D enabled: getAttachments flips, tenant-predicated, exact details', async () => {
     const prisma = makePrisma();
     const attachments = [
-      { ...rawAttachmentRow, id: 'att-1', entityType: 'product', entityId: 'prod-1' },
-      { ...rawAttachmentRow, id: 'att-2', entityType: 'combo', entityId: 'combo-1' },
-      { ...rawAttachmentRow, id: 'att-3', entityType: 'category', entityId: 'cat-1' },
-      { ...rawAttachmentRow, id: 'att-4', entityType: 'variant', entityId: 'var-1' },
-      { ...rawAttachmentRow, id: 'att-5', entityType: 'storefront', entityId: 'hero' },
-      { ...rawAttachmentRow, id: 'att-6', entityType: 'product', entityId: 'gone' },
+      {
+        ...rawAttachmentRow,
+        id: 'att-1',
+        entityType: 'product',
+        entityId: 'prod-1',
+      },
+      {
+        ...rawAttachmentRow,
+        id: 'att-2',
+        entityType: 'combo',
+        entityId: 'combo-1',
+      },
+      {
+        ...rawAttachmentRow,
+        id: 'att-3',
+        entityType: 'category',
+        entityId: 'cat-1',
+      },
+      {
+        ...rawAttachmentRow,
+        id: 'att-4',
+        entityType: 'variant',
+        entityId: 'var-1',
+      },
+      {
+        ...rawAttachmentRow,
+        id: 'att-5',
+        entityType: 'storefront',
+        entityId: 'hero',
+      },
+      {
+        ...rawAttachmentRow,
+        id: 'att-6',
+        entityType: 'product',
+        entityId: 'gone',
+      },
     ];
     const { database, withTenant, query } = makeDatabase([
       [{ id: 'media-1' }],
@@ -727,7 +764,11 @@ describe('MediaService closure-flag read selection', () => {
       { entityType: 'combo', entityId: 'combo-1', entityName: 'Set' },
       { entityType: 'category', entityId: 'cat-1', entityName: 'Footwear' },
       { entityType: 'variant', entityId: 'var-1', entityName: 'Shoe (SKU-1)' },
-      { entityType: 'storefront', entityId: 'hero', entityName: 'Storefront · hero' },
+      {
+        entityType: 'storefront',
+        entityId: 'hero',
+        entityName: 'Storefront · hero',
+      },
       { entityType: 'product', entityId: 'gone', entityName: 'gone' },
     ]);
     expect(withTenant).toHaveBeenCalledTimes(1);
@@ -746,7 +787,11 @@ describe('MediaService closure-flag read selection', () => {
   it('packet11-D enabled: getAttachments missing media = identical 404; empty sets skip entity queries', async () => {
     const prisma = makePrisma();
     const missing = makeDatabase([[]]);
-    const svcMissing = makeService(prisma, missing.database, listEnabledFlags());
+    const svcMissing = makeService(
+      prisma,
+      missing.database,
+      listEnabledFlags(),
+    );
     await expect(
       inTenant(() => svcMissing.getAttachments('nope')),
     ).rejects.toBeInstanceOf(NotFoundException);
@@ -813,7 +858,11 @@ describe('MediaService closure-flag read selection', () => {
     const tree = await inTenant(() => service.listFolders());
     expect(tree.rootFileCount).toBe(1);
     expect(tree.folders).toContainEqual(
-      expect.objectContaining({ path: 'custom/nested', fileCount: 1, totalCount: 1 }),
+      expect.objectContaining({
+        path: 'custom/nested',
+        fileCount: 1,
+        totalCount: 1,
+      }),
     );
     expect(tree.folders).toContainEqual(
       expect.objectContaining({ path: 'custom', fileCount: 0, totalCount: 1 }),
@@ -861,7 +910,9 @@ describe('MediaService closure-flag read selection', () => {
       listEnabledFlags(),
     );
 
-    const flipped = await inTenant(() => resolver.resolve(['/u/a.jpg', '/u/a.jpg', '']));
+    const flipped = await inTenant(() =>
+      resolver.resolve(['/u/a.jpg', '/u/a.jpg', '']),
+    );
     expect(flipped['/u/a.jpg'].derivativeManifest).toEqual({
       small: '/u/a-drizzle.webp',
     });
@@ -888,9 +939,9 @@ describe('MediaService closure-flag read selection', () => {
       undefined,
       listEnabledFlags(),
     );
-    await expect(inTenant(() => miswired.resolve(['/u/a.jpg']))).rejects.toThrow(
-      /not wired for MediaResolverService/,
-    );
+    await expect(
+      inTenant(() => miswired.resolve(['/u/a.jpg'])),
+    ).rejects.toThrow(/not wired for MediaResolverService/);
   });
 
   describe('module wiring', () => {

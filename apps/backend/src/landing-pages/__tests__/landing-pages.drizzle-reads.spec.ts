@@ -159,6 +159,12 @@ const REGISTERED = {
       'Landing pages module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the landing-pages Prisma read path at L3.',
   },
+  'landing-pages.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'landing-pages module write closures (packet17-G) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the landing-pages Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

@@ -13,15 +13,13 @@ import { UpdateLeaveTypeDto } from './dto/update-leave-type.dto';
 import { CreateLeaveRequestDto } from './dto/create-leave-request.dto';
 import { DecideLeaveRequestDto } from './dto/decide-leave-request.dto';
 import { loadProfileDisplays } from '../common/identity/profile-display';
-import {
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { HrLeaveDrizzleRepository } from './hr-leave-drizzle.repository';
 
@@ -94,7 +92,59 @@ export class HrLeaveService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-F, designations pattern):
+   * 'hr-leave.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_HR_LEAVE_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry entry + env companions land
+   * in the packet17 integration packet (coordinator-owned; the
+   * ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma. Flags-unwired
+   * short-circuits before tenant context is touched.
+   * leaveBalances/leaveCalendar stay Prisma (reads, own closure).
+   */
+  private drizzleWrite(): {
+    repository: HrLeaveDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('hr-leave.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-leave.writes" is enabled but DatabaseService ' +
+          'is not wired into HrLeaveModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async createType(dto: CreateLeaveTypeDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.createType(drizzle.tenantId, {
+          name: dto.name,
+          code: dto.code,
+          daysPerYear: dto.daysPerYear,
+          isPaid: dto.isPaid ?? true,
+          isActive: dto.isActive ?? true,
+        });
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2002') {
+          throw new ConflictException(
+            'Leave type with this name or code already exists',
+          );
+        }
+        throw err;
+      }
+    }
     const byName = await this.prisma.leaveType.findFirst({
       where: { name: dto.name },
     });
@@ -142,6 +192,19 @@ export class HrLeaveService {
   }
 
   async updateType(id: string, dto: UpdateLeaveTypeDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.updateType(drizzle.tenantId, id, dto);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2002') {
+          throw new ConflictException(
+            'Leave type with this name or code already exists',
+          );
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.leaveType.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Leave type not found');
 
@@ -150,18 +213,14 @@ export class HrLeaveService {
         where: { name: dto.name },
       });
       if (byName)
-        throw new ConflictException(
-          'Leave type with this name already exists',
-        );
+        throw new ConflictException('Leave type with this name already exists');
     }
     if (dto.code !== undefined && dto.code !== existing.code) {
       const byCode = await this.prisma.leaveType.findFirst({
         where: { code: dto.code },
       });
       if (byCode)
-        throw new ConflictException(
-          'Leave type with this code already exists',
-        );
+        throw new ConflictException('Leave type with this code already exists');
     }
 
     try {
@@ -170,7 +229,9 @@ export class HrLeaveService {
         data: {
           ...(dto.name !== undefined ? { name: dto.name } : {}),
           ...(dto.code !== undefined ? { code: dto.code } : {}),
-          ...(dto.daysPerYear !== undefined ? { daysPerYear: dto.daysPerYear } : {}),
+          ...(dto.daysPerYear !== undefined
+            ? { daysPerYear: dto.daysPerYear }
+            : {}),
           ...(dto.isPaid !== undefined ? { isPaid: dto.isPaid } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
         },
@@ -186,6 +247,20 @@ export class HrLeaveService {
   }
 
   async deleteType(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.deleteType(drizzle.tenantId, id);
+        return { success: true, id };
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2003') {
+          throw new ConflictException(
+            'Cannot delete leave type that has requests',
+          );
+        }
+        throw err;
+      }
+    }
     const existing = await this.prisma.leaveType.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Leave type not found');
 
@@ -195,9 +270,7 @@ export class HrLeaveService {
       where: { typeId: id },
     });
     if (requestCount > 0)
-      throw new ConflictException(
-        'Cannot delete leave type that has requests',
-      );
+      throw new ConflictException('Cannot delete leave type that has requests');
 
     try {
       await this.prisma.leaveType.delete({ where: { id } });
@@ -248,6 +321,20 @@ export class HrLeaveService {
   }
 
   async createRequest(dto: CreateLeaveRequestDto, actorId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const startDate = new Date(dto.startDate);
+      const endDate = new Date(dto.endDate);
+      return drizzle.repository.createRequest(drizzle.tenantId, {
+        employeeId: dto.employeeId,
+        typeId: dto.typeId,
+        startDate,
+        endDate,
+        days: dto.days ?? this.computeDays(startDate, endDate),
+        reason: dto.reason,
+        actorId,
+      });
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
@@ -341,7 +428,9 @@ export class HrLeaveService {
   ) {
     const displays = await loadProfileDisplays(
       this.prisma,
-      data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+      data
+        .map((r: any) => r.employee?.betterAuthUserId)
+        .filter(Boolean) as string[],
     );
     return {
       data: data.map((r: any) => ({
@@ -370,11 +459,29 @@ export class HrLeaveService {
     return req;
   }
 
-  async approveRequest(id: string, dto: DecideLeaveRequestDto, actorId?: string) {
+  async approveRequest(
+    id: string,
+    dto: DecideLeaveRequestDto,
+    actorId?: string,
+  ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.approveRequest(
+        drizzle.tenantId,
+        id,
+        dto.decisionNote,
+        actorId,
+      );
+    }
     const req = await this.loadPending(id);
     // Re-check overlap at decision time — a race could otherwise allow two
     // requests for the same range to both be approved.
-    await this.assertNoOverlap(req.employeeId, req.startDate, req.endDate, req.id);
+    await this.assertNoOverlap(
+      req.employeeId,
+      req.startDate,
+      req.endDate,
+      req.id,
+    );
     return this.prisma.leaveRequest.update({
       where: { id },
       data: {
@@ -386,9 +493,22 @@ export class HrLeaveService {
     });
   }
 
-  async rejectRequest(id: string, dto: DecideLeaveRequestDto, actorId?: string) {
+  async rejectRequest(
+    id: string,
+    dto: DecideLeaveRequestDto,
+    actorId?: string,
+  ) {
     if (!dto.decisionNote || !dto.decisionNote.trim()) {
       throw new BadRequestException('decisionNote is required to reject');
+    }
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.rejectRequest(
+        drizzle.tenantId,
+        id,
+        dto.decisionNote,
+        actorId,
+      );
     }
     const req = await this.loadPending(id);
     return this.prisma.leaveRequest.update({
@@ -403,6 +523,10 @@ export class HrLeaveService {
   }
 
   async cancelRequest(id: string, actorId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.cancelRequest(drizzle.tenantId, id);
+    }
     const req = await this.prisma.leaveRequest.findFirst({ where: { id } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (req.status !== 'pending' && req.status !== 'approved') {
@@ -467,11 +591,13 @@ export class HrLeaveService {
     return result;
   }
 
-  async leaveCalendar(filter: {
-    employeeId?: string;
-    year?: number;
-    month?: number;
-  } = {}) {
+  async leaveCalendar(
+    filter: {
+      employeeId?: string;
+      year?: number;
+      month?: number;
+    } = {},
+  ) {
     const where: Prisma.LeaveRequestWhereInput = { status: 'approved' };
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.year !== undefined) {

@@ -1,18 +1,27 @@
+import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for notifications (packet5, dual-path flag-off,
- * coupons pattern). Covers ONLY the pure admin reads:
- * findAllSettings + findAllLogs.
+ * Drizzle path for notifications (packet5 reads; packet17-G writes,
+ * dual-path flag-off, coupons/designations pattern). Reads
+ * ('notifications.reads'): findAllSettings + findAllLogs. Writes
+ * ('notifications.writes'): createSetting upsert + updateSetting +
+ * removeSetting, each ONE read-write withTenant tx; the Prisma
+ * findFirst existence checks fold into the write's RETURNING
+ * row-count (0 rows = P2025, service maps to its NotFound).
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - createSetting (upsert), updateSetting, removeSetting: writes.
- *   Their findFirst existence checks stay Prisma too — unlike
- *   coupons update/remove there is no flipped findOne for them to
- *   inherit, and this batch adds no single-setting read.
- * - sendNotification: dispatch + NotificationLog create (write),
- *   including its setting lookup. Never split across pools.
+ * EXCLUSION — pinned Prisma: sendNotification (dispatch +
+ * NotificationLog create, incl. its setting lookup). Exactly-once
+ * dispatch surface; never split across pools.
+ *
+ * Write semantics matched to Prisma: id app-generated (uuid()
+ * client-side); createdAt = updatedAt = (now() AT TIME ZONE 'UTC')
+ * on insert, updatedAt bumped on update/upsert-update leg incl.
+ * empty-data updates; undefined fields stripped (upsert provided-
+ * only CASE legs, defaults enabled=true/config='{}' on insert);
+ * config binds JSON text ::jsonb (null = SQL NULL = Prisma DbNull);
+ * unique (tenant_id,channel,type) race 23505 rethrown as P2002.
  *
  * PII — NotificationLog rows carry recipient (email/phone), subject,
  * content and metadata (performedBy). This read returns EXACTLY the
@@ -170,6 +179,38 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowUniqueAsP2002(err: unknown): never {
+  if ((err as { code?: string })?.code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (NotificationSetting tenant/channel/type)',
+      err,
+    );
+  }
+  throw err;
+}
+
+export interface NotificationSettingWriteInput {
+  channel?: string;
+  type?: string;
+  enabled?: boolean;
+  config?: Record<string, unknown> | null;
+}
+
 export class NotificationsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -266,6 +307,130 @@ export class NotificationsDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * createSetting leg: INSERT ... ON CONFLICT (tenant_id, channel,
+   * type) DO UPDATE with provided-only enabled/config legs (settings
+   * upsert precedent) + explicit tenant WHERE on the update leg.
+   */
+  async upsertSetting(
+    tenantId: string,
+    input: Required<Pick<NotificationSettingWriteInput, 'channel' | 'type'>> &
+      NotificationSettingWriteInput,
+  ): Promise<NotificationSettingRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `INSERT INTO "NotificationSetting" AS ns ` +
+            `(tenant_id, id, channel, type, enabled, config, ` +
+            `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, ` +
+            `CASE WHEN $5::boolean THEN $6::boolean ELSE true END, ` +
+            `CASE WHEN $7::boolean THEN $8::jsonb ELSE '{}'::jsonb END, ` +
+            `${NOW_UTC}, ${NOW_UTC}) ` +
+            `ON CONFLICT (tenant_id, channel, type) DO UPDATE SET ` +
+            `enabled = CASE WHEN $5::boolean THEN EXCLUDED.enabled ` +
+            `ELSE ns.enabled END, ` +
+            `config = CASE WHEN $7::boolean THEN EXCLUDED.config ` +
+            `ELSE ns.config END, "updatedAt" = ${NOW_UTC} ` +
+            `WHERE ns.tenant_id = $1 RETURNING ${SETTING_COLUMNS}`,
+          [
+            tenantId,
+            randomUUID(),
+            input.channel,
+            input.type,
+            input.enabled !== undefined,
+            input.enabled ?? null,
+            input.config !== undefined,
+            input.config == null ? null : JSON.stringify(input.config),
+          ],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2002', 'NotificationSetting upsert conflict');
+        }
+        return mapNotificationSettingRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** updateSetting leg: provided fields only, updatedAt always bumps. */
+  async updateSetting(
+    tenantId: string,
+    id: string,
+    input: NotificationSettingWriteInput,
+  ): Promise<NotificationSettingRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const fields: Array<[keyof NotificationSettingWriteInput, string]> = [
+          ['channel', 'channel'],
+          ['type', 'type'],
+          ['enabled', 'enabled'],
+        ];
+        for (const [key, column] of fields) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        if (input.config !== undefined) {
+          params.push(
+            input.config === null ? null : JSON.stringify(input.config),
+          );
+          sets.push(`config = $${params.length}::jsonb`);
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "NotificationSetting" AS ns SET ${sets.join(', ')} ` +
+              `WHERE ns.tenant_id = $1 AND ns.id = $2 ` +
+              `RETURNING ${SETTING_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (NotificationSetting)',
+            );
+          }
+          return mapNotificationSettingRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowUniqueAsP2002(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** removeSetting leg: DELETE ... RETURNING the Prisma-shaped row. */
+  async removeSetting(
+    tenantId: string,
+    id: string,
+  ): Promise<NotificationSettingRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "NotificationSetting" AS ns ` +
+            `WHERE ns.tenant_id = $1 AND ns.id = $2 ` +
+            `RETURNING ${SETTING_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to delete not found (NotificationSetting)',
+          );
+        }
+        return mapNotificationSettingRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

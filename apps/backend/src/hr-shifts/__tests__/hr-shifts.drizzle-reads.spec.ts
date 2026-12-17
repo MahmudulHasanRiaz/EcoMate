@@ -120,7 +120,9 @@ function makePrisma() {
   };
 }
 
-function makeDatabase(responses: Record<string, unknown>[][] = [[rawPresetRow], []]) {
+function makeDatabase(
+  responses: Record<string, unknown>[][] = [[rawPresetRow], []],
+) {
   const queue = [...responses];
   const query = jest.fn(async (_text: string, _params?: unknown[]) =>
     queue.length > 1 ? queue.shift()! : queue[0],
@@ -141,6 +143,11 @@ const REGISTERED = {
     description:
       'HR shifts module preset read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the hr-shifts Prisma read path at L3.',
+  },
+  'hr-shifts.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet17-F write closure (off in read tests).',
+    expiry: 'Remove with the hr-shifts Prisma write path at L3.',
   },
 };
 
@@ -390,7 +397,10 @@ describe('Drizzle getPreset', () => {
     expect(assignSql).toContain(`("effectiveFrom" AT TIME ZONE 'UTC')`);
     expect(assignParams).toEqual([TENANT_ID, 'preset-1']);
 
-    expect(result).toEqual({ ...rawPresetRow, assignments: [rawAssignmentRow] });
+    expect(result).toEqual({
+      ...rawPresetRow,
+      assignments: [rawAssignmentRow],
+    });
     expect(Object.keys(result.assignments[0])).toEqual(
       Object.keys(rawAssignmentRow),
     );

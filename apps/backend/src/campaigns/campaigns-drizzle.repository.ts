@@ -1,14 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for campaigns (packet5, dual-path flag-off,
- * coupons pattern). Covers ONLY the pure admin reads:
- * findAllTemplates, findTemplate, findAll, findOne.
+ * Drizzle path for campaigns (packet5 reads; packet17-G writes,
+ * dual-path flag-off, coupons/designations pattern). Reads
+ * ('campaigns.reads'): findAllTemplates, findTemplate, findAll,
+ * findOne. Writes ('campaigns.writes'): template + campaign
+ * create/update/remove, each ONE read-write withTenant tx folding
+ * the Prisma existence/template checks in (missing template ->
+ * NotFound 'Template not found'; missing campaign -> P2025,
+ * service maps to 'Campaign not found'; non-draft remove ->
+ * BadRequest, same messages/order as Prisma).
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - createTemplate/updateTemplate/removeTemplate, create/update/
- *   remove: writes.
- * - sendCampaign/sendTest: the send path. It reads the campaign +
+ * EXCLUSION — pinned Prisma: sendCampaign/sendTest: the send path. It reads the campaign +
  *   template, flips status, enqueues per-recipient mail and writes
  *   sent/failed totals — a write/send flow, never a read closure.
  *   Unlike coupons update/remove (which inherit the flipped findOne
@@ -70,9 +75,19 @@ import type { DatabaseService } from '../database/database.service';
  * tenant filter in the query itself — it relies on RLS alone; the
  * explicit predicates here only narrow to the same rows.
  *
+ * Write semantics matched to Prisma: id app-generated;
+ * createdAt=updatedAt=(now() AT TIME ZONE 'UTC'), updatedAt bumped
+ * on update incl. empty-data; undefined stripped; variables/
+ * recipients/segmentFilter null-or-undefined -> column defaults
+ * on create (service ?? undefined) and stripped on update;
+ * JSONB binds JSON text ::jsonb; scheduledAt binds ISO text via
+ * ($n::timestamptz AT TIME ZONE 'UTC'); template name unique race
+ * 23505 -> P2002, FK 23503 -> P2003. Campaign status/totals/sentAt
+ * are never written by CRUD (send path owns them, pinned).
+ *
  * Failure contract: errors surface to the caller. There is no
  * silent fallback to Prisma on a Drizzle error — flipping the
- * 'campaigns.reads' closure flag off is the rollback. Selection
+ * closure flag off is the rollback. Selection
  * lives in CampaignsService via ClosureFlagsService; this
  * repository is flag-agnostic.
  */
@@ -256,6 +271,50 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505/23503 -> Prisma P2002/P2003; anything else rethrows. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (EmailTemplate)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (campaigns)', err);
+  }
+  throw err;
+}
+
+export interface TemplateWriteInput {
+  name?: string;
+  subject?: string;
+  body?: string;
+  variables?: unknown;
+  isActive?: boolean;
+}
+
+export interface CampaignWriteInput {
+  name?: string;
+  subject?: string;
+  templateId?: string | null;
+  content?: string | null;
+  recipients?: unknown;
+  segmentFilter?: unknown;
+  scheduledAt?: Date | string | null;
+}
+
 export class CampaignsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -405,6 +464,276 @@ export class CampaignsDrizzleRepository {
         return rows.length > 0 ? mapCampaignDetailRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** createTemplate leg. */
+  async createTemplate(
+    tenantId: string,
+    input: TemplateWriteInput & { name: string; subject: string; body: string },
+  ): Promise<EmailTemplateRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "EmailTemplate" AS t ` +
+              `(tenant_id, id, name, subject, body, variables, ` +
+              `"isActive", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, ` +
+              `${NOW_UTC}, ${NOW_UTC}) RETURNING ${TEMPLATE_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              input.subject,
+              input.body,
+              JSON.stringify(input.variables ?? []),
+              input.isActive ?? true,
+            ],
+          );
+          return mapEmailTemplateRow(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** updateTemplate leg: existence via RETURNING count (P2025). */
+  async updateTemplate(
+    tenantId: string,
+    id: string,
+    input: TemplateWriteInput,
+  ): Promise<EmailTemplateRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const scalar: Array<[keyof TemplateWriteInput, string]> = [
+          ['name', 'name'],
+          ['subject', 'subject'],
+          ['body', 'body'],
+          ['isActive', '"isActive"'],
+        ];
+        for (const [key, column] of scalar) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        if (input.variables != null) {
+          params.push(JSON.stringify(input.variables));
+          sets.push(`variables = $${params.length}::jsonb`);
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "EmailTemplate" AS t SET ${sets.join(', ')} ` +
+              `WHERE t.tenant_id = $1 AND t.id = $2 ` +
+              `RETURNING ${TEMPLATE_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to update not found (EmailTemplate)');
+          }
+          return mapEmailTemplateRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** removeTemplate leg (campaigns SET NULL via FK, as Prisma). */
+  async removeTemplate(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `DELETE FROM "EmailTemplate" AS t ` +
+              `WHERE t.tenant_id = $1 AND t.id = $2 RETURNING t.id`,
+            [tenantId, id],
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to delete not found (EmailTemplate)');
+          }
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** In-tx template existence (Prisma prismaFindTemplate parity). */
+  private async assertTemplate(
+    tx: { query: (sql: string, params?: unknown[]) => Promise<unknown[]> },
+    tenantId: string,
+    templateId: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT t.id FROM "EmailTemplate" t ` +
+        `WHERE t.tenant_id = $1 AND t.id = $2 LIMIT 1`,
+      [tenantId, templateId],
+    );
+    if (rows.length === 0) throw new NotFoundException('Template not found');
+  }
+
+  /** create campaign leg: template check + INSERT in one tx. */
+  async createCampaign(
+    tenantId: string,
+    input: CampaignWriteInput & { name: string; subject: string },
+  ): Promise<EmailCampaignRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        if (input.templateId) {
+          await this.assertTemplate(tx, tenantId, input.templateId);
+        }
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "EmailCampaign" AS c ` +
+              `(tenant_id, id, name, subject, "templateId", content, ` +
+              `recipients, "segmentFilter", "scheduledAt", "sentAt", ` +
+              `status, "totalSent", "totalFailed", "createdBy", ` +
+              `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, ` +
+              `$6, $7::jsonb, $8::jsonb, ` +
+              `($9::timestamptz AT TIME ZONE 'UTC'), NULL, 'draft', ` +
+              `0, 0, NULL, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${CAMPAIGN_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              input.subject,
+              input.templateId ?? null,
+              input.content ?? null,
+              JSON.stringify(input.recipients ?? []),
+              JSON.stringify(input.segmentFilter ?? {}),
+              input.scheduledAt == null
+                ? null
+                : new Date(input.scheduledAt).toISOString(),
+            ],
+          );
+          return mapEmailCampaignRow(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update campaign leg: existence (P2025) -> template check ->
+   * provided-fields UPDATE. recipients/segmentFilter set only when
+   * truthy (service { set } semantics); scheduledAt null clears.
+   */
+  async updateCampaign(
+    tenantId: string,
+    id: string,
+    input: CampaignWriteInput,
+  ): Promise<EmailCampaignRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT c.id FROM "EmailCampaign" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (EmailCampaign)');
+        }
+        if (input.templateId) {
+          await this.assertTemplate(tx, tenantId, input.templateId);
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const scalar: Array<[keyof CampaignWriteInput, string]> = [
+          ['name', 'name'],
+          ['subject', 'subject'],
+          ['templateId', '"templateId"'],
+          ['content', 'content'],
+        ];
+        for (const [key, column] of scalar) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        if (input.recipients) {
+          params.push(JSON.stringify(input.recipients));
+          sets.push(`recipients = $${params.length}::jsonb`);
+        }
+        if (input.segmentFilter) {
+          params.push(JSON.stringify(input.segmentFilter));
+          sets.push(`"segmentFilter" = $${params.length}::jsonb`);
+        }
+        if (input.scheduledAt !== undefined) {
+          params.push(
+            input.scheduledAt === null
+              ? null
+              : new Date(input.scheduledAt).toISOString(),
+          );
+          sets.push(
+            `"scheduledAt" = ($${params.length}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "EmailCampaign" AS c SET ${sets.join(', ')} ` +
+              `WHERE c.tenant_id = $1 AND c.id = $2 ` +
+              `RETURNING ${CAMPAIGN_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to update not found (EmailCampaign)');
+          }
+          return mapEmailCampaignRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove campaign leg: draft-only guard + DELETE in one tx. */
+  async removeCampaign(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT c.status AS status FROM "EmailCampaign" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (EmailCampaign)');
+        }
+        if (current[0].status !== 'draft') {
+          throw new BadRequestException('Only draft campaigns can be deleted');
+        }
+        const rows = await tx.query(
+          `DELETE FROM "EmailCampaign" AS c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (EmailCampaign)');
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

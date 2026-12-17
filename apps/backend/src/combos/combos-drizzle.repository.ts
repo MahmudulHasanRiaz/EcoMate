@@ -1,22 +1,29 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
- * Drizzle read path for combos (packet12-B, dual-path flag-off,
- * pos pattern). READ-ONLY cluster ONLY — 5 Prisma sites:
- * findAll list+count (2), findAllCursor list+count (2), findOne
- * deep detail include (1).
+ * Drizzle path for combos (packet12-B reads; packet17-G writes,
+ * dual-path flag-off, pos/designations pattern). Reads
+ * ('combos.reads'): findAll/findAllCursor list+count, findOne.
+ * Writes ('combos.writes'): combo create (+nested items, one tx),
+ * combo update, item replace (delete+insert, one tx), media-image
+ * follow-up update, combo delete; slug/existence guard reads fold
+ * under the same closure. Service statement order is preserved
+ * exactly (slug guard -> stock validation -> write; update ->
+ * validate -> replace items) so error precedence matches Prisma.
  *
- * EXCLUSIONS — stay on Prisma: every write and every read inside
- * a write closure (validateComboItems product/variant/physical
- * stock guard reads, create/update slug + existence guards,
- * remove findFirstOrThrow). No stock/money writes; combo pricing
- * (basePrice/salePrice/item price/product+variant price) is a
- * Decimal read pinned ::text -> Prisma.Decimal exact, never
- * float. managedStockQuantity in the detail select is the
- * existing read shape only.
+ * EXCLUSIONS — pinned Prisma: validateComboItems stock-guard
+ * reads (stock surface) and MediaService sync/detach (external
+ * download + media-attachment writes; never atomic with the combo
+ * row on the Prisma path either). Money: basePrice/salePrice/item
+ * price are Decimal(10,2) pass-through only — bound as exact
+ * decimal text, returned ::text -> Prisma.Decimal, NO arithmetic
+ * anywhere in this closure. Stock columns (stock/reservedStock/
+ * manageStock/warehouseId) are never written: insert defaults,
+ * update whitelist excludes them.
  *
  * SQL-first: parameterized pure SQL on tx.query, tenant_id = $1
  * explicit on every query/join/EXISTS plus withTenant RLS GUC.
@@ -178,6 +185,76 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+// Create-return product select (Prisma create include; no `type`,
+// unlike the list include).
+const PRODUCT_CREATE: Col[] = [
+  ['id'],
+  ['name'],
+  ['slug'],
+  ['images'],
+  ['basePrice', undefined, 'dec'],
+];
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505/23503 -> Prisma P2002/P2003; anything else rethrows. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (Combo)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (Combo)', err);
+  }
+  throw err;
+}
+
+export interface ComboItemWriteInput {
+  productId: string;
+  variantId?: string | null;
+  quantity: number;
+  price?: number | null;
+}
+
+export interface ComboWriteInput {
+  name?: string;
+  slug?: string;
+  description?: string | null;
+  shortDesc?: string | null;
+  basePrice?: number;
+  salePrice?: number | null;
+  image?: string | null;
+  images?: unknown;
+  categoryId?: string | null;
+  tags?: unknown;
+  seoMeta?: unknown;
+  isFeatured?: boolean;
+  isActive?: boolean;
+  startDate?: Date | string | null;
+  endDate?: Date | string | null;
+  items?: ComboItemWriteInput[];
+}
+
+/** Exact decimal text for a DTO number (no arithmetic, see header). */
+const decParam = (v: number | null | undefined): string | null =>
+  v === null || v === undefined ? null : String(v);
+const jsonParam = (v: unknown): string | null =>
+  v === null || v === undefined ? null : JSON.stringify(v);
+const dateParam = (v: Date | string | null | undefined): string | null =>
+  v === null || v === undefined ? null : new Date(v).toISOString();
+
 // Coordinator registers 'combos.reads' in the shared registry/env
 // (packet12 integration); the cast keeps this worker slice
 // compiling until then. Unknown keys fail-to-Prisma in production
@@ -194,6 +271,25 @@ export function selectCombosReads(
   if (!repository) {
     throw new Error(
       'Closure "combos.reads" is enabled but DatabaseService is not ' +
+        'wired into CombosModule; refusing to silently fall back ' +
+        'to Prisma',
+    );
+  }
+  return { repository, tenantId: requireTenantId() };
+}
+
+const WRITES_CLOSURE_KEY = 'combos.writes' as ClosureKey;
+
+export function selectCombosWrites(
+  flags: ClosureFlagsService | undefined,
+  repository: CombosDrizzleRepository | undefined,
+): { repository: CombosDrizzleRepository; tenantId: string } | null {
+  if (!flags) return null;
+  const tenantId = getTenantContext()?.tenantId;
+  if (!flags.isClosureEnabled(WRITES_CLOSURE_KEY, tenantId)) return null;
+  if (!repository) {
+    throw new Error(
+      'Closure "combos.writes" is enabled but DatabaseService is not ' +
         'wired into CombosModule; refusing to silently fall back ' +
         'to Prisma',
     );
@@ -477,6 +573,306 @@ export class CombosDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** Write-guard read: existence + slug/image fields the service needs. */
+  async findWriteBasics(tenantId: string, id: string) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT c.id AS id, c.slug AS slug, c.image AS image, ` +
+            `c.images AS images FROM "Combo" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        return rows.length > 0
+          ? (rows[0] as {
+              id: string;
+              slug: string;
+              image: string | null;
+              images: unknown;
+            })
+          : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** Write-guard read: slug held by another combo in this tenant? */
+  async slugExists(
+    tenantId: string,
+    slug: string,
+    excludeId?: string,
+  ): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT c.id FROM "Combo" c WHERE c.tenant_id = $1 ` +
+            `AND c.slug = $2 AND ($3::text IS NULL OR c.id <> $3) LIMIT 1`,
+          [tenantId, slug, excludeId ?? null],
+        );
+        return rows.length > 0;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  private async insertItems(
+    tx: { query: (sql: string, params?: unknown[]) => Promise<Row[]> },
+    tenantId: string,
+    comboId: string,
+    items: ComboItemWriteInput[],
+  ): Promise<void> {
+    for (const item of items) {
+      await tx.query(
+        `INSERT INTO "ComboItem" (tenant_id, id, "comboId", ` +
+          `"productId", "variantId", quantity, price, "createdAt") ` +
+          `VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, ${NOW_UTC})`,
+        [
+          tenantId,
+          randomUUID(),
+          comboId,
+          item.productId,
+          item.variantId ?? null,
+          item.quantity,
+          decParam(item.price),
+        ],
+      );
+    }
+  }
+
+  /**
+   * create leg: combo + nested items in ONE tx (Prisma nested
+   * create is likewise one statement tree), returning the Prisma
+   * create include shape (category full, items product/variant
+   * selects). Stock columns take insert defaults, never written.
+   */
+  async createCombo(
+    tenantId: string,
+    input: ComboWriteInput & { name: string; slug: string; basePrice: number },
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const comboId = randomUUID();
+        try {
+          await tx.query(
+            `INSERT INTO "Combo" (tenant_id, id, name, slug, ` +
+              `description, "shortDesc", "basePrice", "salePrice", ` +
+              `image, images, "categoryId", tags, "seoMeta", ` +
+              `"isFeatured", "isActive", "manageStock", stock, ` +
+              `"startDate", "endDate", "createdAt", "updatedAt", ` +
+              `"reservedStock", "warehouseId") VALUES ($1, $2, $3, ` +
+              `$4, $5, $6, $7::numeric, $8::numeric, $9, $10::jsonb, ` +
+              `$11, $12::jsonb, $13::jsonb, $14, $15, false, 0, ` +
+              `($16::timestamptz AT TIME ZONE 'UTC'), ` +
+              `($17::timestamptz AT TIME ZONE 'UTC'), ${NOW_UTC}, ` +
+              `${NOW_UTC}, 0, NULL)`,
+            [
+              tenantId,
+              comboId,
+              input.name,
+              input.slug,
+              input.description ?? null,
+              input.shortDesc ?? null,
+              decParam(input.basePrice),
+              decParam(input.salePrice),
+              input.image ?? null,
+              jsonParam(input.images ?? []),
+              input.categoryId ?? null,
+              // Prisma create: tags/seoMeta undefined -> DB defaults
+              // ([] / {}), explicit null -> SQL NULL.
+              input.tags === undefined ? '[]' : jsonParam(input.tags),
+              input.seoMeta === undefined ? '{}' : jsonParam(input.seoMeta),
+              input.isFeatured ?? false,
+              input.isActive ?? true,
+              dateParam(input.startDate),
+              dateParam(input.endDate),
+            ],
+          );
+          await this.insertItems(tx, tenantId, comboId, input.items ?? []);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+        const rows = await tx.query(
+          `SELECT ${cols('c', COMBO)}, ${cols('cat', CATEGORY, 'cat__')} ` +
+            `FROM "Combo" c LEFT JOIN "Category" cat ` +
+            `ON cat.id = c."categoryId" AND cat.tenant_id = $1 ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, comboId],
+        );
+        const itemRows = await tx.query(
+          `SELECT ${cols('ci', ITEM)}, ${cols('p', PRODUCT_CREATE, 'p__')}, ` +
+            `${cols('v', VARIANT_LIST, 'v__')} FROM "ComboItem" ci ` +
+            `LEFT JOIN "Product" p ON p.id = ci."productId" ` +
+            `AND p.tenant_id = $1 LEFT JOIN "ProductVariant" v ` +
+            `ON v.id = ci."variantId" AND v.tenant_id = $1 ` +
+            `WHERE ci.tenant_id = $1 AND ci."comboId" = $2 ` +
+            `ORDER BY ci."createdAt" ASC, ci.id ASC`,
+          [tenantId, comboId],
+        );
+        return {
+          ...mapRow(rows[0], COMBO),
+          category:
+            rows[0]['cat__id'] == null
+              ? null
+              : mapRow(rows[0], CATEGORY, 'cat__'),
+          items: itemRows.map((r) => ({
+            ...mapRow(r, ITEM),
+            product:
+              r['p__id'] == null ? null : mapRow(r, PRODUCT_CREATE, 'p__'),
+            variant:
+              r['v__id'] == null ? null : mapRow(r, VARIANT_LIST, 'v__'),
+          })),
+        };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update leg: whitelisted provided fields only (stock columns
+   * unreachable), updatedAt bumps. Existence was guarded by the
+   * service read; 0 rows (concurrent delete) -> P2025.
+   */
+  async updateCombo(
+    tenantId: string,
+    id: string,
+    input: ComboWriteInput,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const bind = (v: unknown) => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        const scalar: Array<[keyof ComboWriteInput, string]> = [
+          ['name', 'name'],
+          ['slug', 'slug'],
+          ['description', 'description'],
+          ['shortDesc', '"shortDesc"'],
+          ['image', 'image'],
+          ['categoryId', '"categoryId"'],
+          ['isFeatured', '"isFeatured"'],
+          ['isActive', '"isActive"'],
+        ];
+        for (const [key, column] of scalar) {
+          if (input[key] !== undefined)
+            sets.push(`${column} = ${bind(input[key])}`);
+        }
+        if (input.basePrice !== undefined)
+          sets.push(`"basePrice" = ${bind(decParam(input.basePrice))}::numeric`);
+        if (input.salePrice !== undefined)
+          sets.push(`"salePrice" = ${bind(decParam(input.salePrice))}::numeric`);
+        const jsonFields: Array<[keyof ComboWriteInput, string]> = [
+          ['images', 'images'],
+          ['tags', 'tags'],
+          ['seoMeta', '"seoMeta"'],
+        ];
+        for (const [key, column] of jsonFields) {
+          if (input[key] !== undefined)
+            sets.push(`${column} = ${bind(jsonParam(input[key]))}::jsonb`);
+        }
+        if (input.startDate !== undefined)
+          sets.push(
+            `"startDate" = (${bind(dateParam(input.startDate))}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        if (input.endDate !== undefined)
+          sets.push(
+            `"endDate" = (${bind(dateParam(input.endDate))}::timestamptz AT TIME ZONE 'UTC')`,
+          );
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "Combo" AS c SET ${sets.join(', ')} ` +
+              `WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to update not found (Combo)');
+          }
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Item replace leg: delete + insert in ONE tx (Prisma: two statements). */
+  async replaceItems(
+    tenantId: string,
+    comboId: string,
+    items: ComboItemWriteInput[],
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          await tx.query(
+            `DELETE FROM "ComboItem" WHERE tenant_id = $1 AND "comboId" = $2`,
+            [tenantId, comboId],
+          );
+          await this.insertItems(tx, tenantId, comboId, items);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Media follow-up leg: featured/gallery URLs after syncEntityImages. */
+  async updateComboImages(
+    tenantId: string,
+    id: string,
+    image: string | null,
+    images: unknown,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "Combo" AS c SET image = $3, images = $4::jsonb, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id`,
+          [tenantId, id, image, jsonParam(images)],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Combo)');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove leg: DELETE; FK block (orders) 23503 -> P2003 for service map. */
+  async removeCombo(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `DELETE FROM "Combo" AS c WHERE c.tenant_id = $1 ` +
+              `AND c.id = $2 RETURNING c.id`,
+            [tenantId, id],
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to delete not found (Combo)');
+          }
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

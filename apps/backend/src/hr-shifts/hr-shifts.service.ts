@@ -8,15 +8,13 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { HrShiftsDrizzleRepository } from './hr-shifts-drizzle.repository';
 import {
@@ -102,6 +100,36 @@ export class ShiftService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-F, designations pattern):
+   * 'hr-shifts.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_HR_SHIFTS_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry + env companions land in the
+   * packet17 integration packet (coordinator-owned; ClosureKey
+   * cast goes away then). getRotation/resolveFor stay Prisma.
+   */
+  private drizzleWrite(): {
+    repository: HrShiftsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('hr-shifts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-shifts.writes" is enabled but DatabaseService ' +
+          'is not wired into HrShiftsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   // ── Presets ──────────────────────────────────────────────────────────
 
   /**
@@ -172,6 +200,24 @@ export class ShiftService {
       dto.endTime,
       dto.breakMinutes,
     );
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.createPreset(drizzle.tenantId, {
+          name: dto.name,
+          code: dto.code,
+          startTime: dto.startTime,
+          endTime: dto.endTime,
+          graceMinutes: dto.graceMinutes,
+          breakMinutes: dto.breakMinutes,
+          standardMinutes,
+          overnight: detectOvernight(dto.startTime, dto.endTime),
+          notes: dto.notes ?? null,
+        });
+      } catch (err) {
+        throw this.translateUnique(err, dto.name, dto.code);
+      }
+    }
     try {
       return await this.prisma.shiftPreset.create({
         data: {
@@ -192,6 +238,34 @@ export class ShiftService {
   }
 
   async updatePreset(id: string, dto: UpdateShiftPresetDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.updatePreset(
+          drizzle.tenantId,
+          id,
+          dto,
+          (existing) => {
+            const startTime = dto.startTime ?? existing.startTime;
+            const endTime = dto.endTime ?? existing.endTime;
+            const breakMinutes = dto.breakMinutes ?? existing.breakMinutes;
+            return {
+              startTime,
+              endTime,
+              breakMinutes,
+              standardMinutes: this.computeStandardMinutes(
+                startTime,
+                endTime,
+                breakMinutes,
+              ),
+              overnight: detectOvernight(startTime, endTime),
+            };
+          },
+        );
+      } catch (err) {
+        throw this.translateUnique(err, dto.name, undefined);
+      }
+    }
     const existing = await this.prisma.shiftPreset.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Shift preset not found');
 
@@ -234,6 +308,10 @@ export class ShiftService {
    * deactivating it would silently strip shifts from employees mid-week.
    */
   async deactivatePreset(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.deactivatePreset(drizzle.tenantId, id);
+    }
     const active = await this.prisma.shiftAssignment.count({
       where: { shiftPresetId: id, effectiveTo: null },
     });
@@ -258,6 +336,26 @@ export class ShiftService {
   async findOrCreateCustomPreset(dto: FindOrCreateCustomPresetDto) {
     const graceMinutes = dto.graceMinutes ?? 10;
     const breakMinutes = dto.breakMinutes ?? 60;
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const name =
+        dto.name?.trim() || `Custom (${dto.startTime}–${dto.endTime})`;
+      const baseCode = `CUSTOM_${dto.startTime.replace(':', '')}_${dto.endTime.replace(':', '')}`;
+      return drizzle.repository.findOrCreateCustomPreset(
+        drizzle.tenantId,
+        {
+          startTime: dto.startTime,
+          endTime: dto.endTime,
+          graceMinutes,
+          breakMinutes,
+          name,
+          baseCode,
+          overnight: detectOvernight(dto.startTime, dto.endTime),
+        },
+        () =>
+          this.computeStandardMinutes(dto.startTime, dto.endTime, breakMinutes),
+      );
+    }
     const existing = await this.prisma.shiftPreset.findFirst({
       where: {
         startTime: dto.startTime,
@@ -302,8 +400,9 @@ export class ShiftService {
 
   private translateUnique(err: unknown, name?: string, code?: string) {
     if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === 'P2002'
+      (err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002') ||
+      (err as { code?: string } | null)?.code === 'P2002'
     ) {
       return new ConflictException(
         'A shift preset with that name or code already exists',
@@ -336,10 +435,17 @@ export class ShiftService {
     for (const r of rows) {
       byDay[r.dayOfWeek] = {
         dayOfWeek: r.dayOfWeek,
-        shift: { id: r.shiftPreset.id, name: r.shiftPreset.name, code: r.shiftPreset.code },
+        shift: {
+          id: r.shiftPreset.id,
+          name: r.shiftPreset.name,
+          code: r.shiftPreset.code,
+        },
       };
     }
-    return { employeeId, rotation: Object.values(byDay).sort((a, b) => a.dayOfWeek - b.dayOfWeek) };
+    return {
+      employeeId,
+      rotation: Object.values(byDay).sort((a, b) => a.dayOfWeek - b.dayOfWeek),
+    };
   }
 
   /**
@@ -353,6 +459,16 @@ export class ShiftService {
     shiftPresetId: string,
     actorId?: string | null,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setRotationDay(
+        drizzle.tenantId,
+        employeeId,
+        dayOfWeek,
+        shiftPresetId,
+        actorId,
+      );
+    }
     await this.ensureEmployee(employeeId);
     const preset = await this.prisma.shiftPreset.findFirst({
       where: { id: shiftPresetId },
@@ -420,6 +536,15 @@ export class ShiftService {
     dayOfWeek: number,
     actorId?: string | null,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.clearRotationDay(
+        drizzle.tenantId,
+        employeeId,
+        dayOfWeek,
+        actorId,
+      );
+    }
     await this.ensureEmployee(employeeId);
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
@@ -454,6 +579,15 @@ export class ShiftService {
     rotations: { dayOfWeek: number; shiftPresetId?: string | null }[],
     actorId?: string | null,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.bulkSetRotation(
+        drizzle.tenantId,
+        employeeId,
+        rotations,
+        actorId,
+      );
+    }
     await this.ensureEmployee(employeeId);
     const now = new Date();
 
@@ -522,7 +656,9 @@ export class ShiftService {
           data: {
             employeeId,
             field: 'shift',
-            oldValue: open ? `${open.dayOfWeek}:${open.shiftPreset.name}` : null,
+            oldValue: open
+              ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+              : null,
             newValue: `${dayOfWeek}:${preset.name}`,
             effectiveFrom: now,
             changedById: actorId ?? null,

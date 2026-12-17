@@ -97,6 +97,12 @@ const REGISTERED = {
       'Block-settings getSettings read leg served by Drizzle instead of Prisma.',
     expiry: 'Remove with the block-settings Prisma read path at L3.',
   },
+  'block-settings.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'block-settings module write closures (packet17-G) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the block-settings Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

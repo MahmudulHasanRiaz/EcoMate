@@ -6,12 +6,15 @@ import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
- * closure-flag-gated Drizzle read path ('brands.reads' via
+ * closure-flag-gated Drizzle paths ('brands.reads' +
+ * packet17-D 'brands.writes' via
  * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_BRANDS_READS, gated by the
  * DRIZZLE_DATABASE_ENABLED master switch). Safe while flags are off:
  * DatabaseService construction never connects — the pg pool is
  * created lazily on the first withTenant call, which only happens
- * when the closure is enabled.
+ * when a closure is enabled. The
+ * 'brands.writes' registry entry + DRIZZLE_CLOSURE_BRANDS_WRITES(+_TENANTS)
+ * companions land in the packet17 integration packet; defaults off.
  * 'brands.reads' is registered in closure-flags.registry.ts
  * with DRIZZLE_CLOSURE_BRANDS_READS(+_TENANTS) companions in
  * docker-compose.yml, .env.example, apps/backend/.env.example and

@@ -1,14 +1,17 @@
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
-import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { AddressesDrizzleRepository } from './addresses-drizzle.repository';
 import { CreateAddressDto } from './dto/create-address.dto';
@@ -83,6 +86,35 @@ export class AddressesService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-F, designations pattern):
+   * 'addresses.writes' via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_ADDRESSES_WRITES
+   * (+ cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry + env
+   * companions land in the packet17 integration packet
+   * (coordinator-owned; ClosureKey cast goes away then).
+   */
+  private drizzleWrite(): {
+    repository: AddressesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('addresses.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "addresses.writes" is enabled but DatabaseService ' +
+          'is not wired into AddressesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async findAll(userId: string) {
     const drizzle = this.drizzleRead();
     if (drizzle) {
@@ -106,6 +138,10 @@ export class AddressesService {
   }
 
   async create(userId: string, dto: CreateAddressDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, userId, dto);
+    }
     const count = await this.prisma.address.count({ where: { userId } });
     const isDefault = dto.isDefault ?? count === 0;
     if (isDefault) {
@@ -120,6 +156,10 @@ export class AddressesService {
   }
 
   async update(userId: string, id: string, dto: UpdateAddressDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.update(drizzle.tenantId, userId, id, dto);
+    }
     await this.findOne(userId, id);
     if (dto.isDefault) {
       await this.prisma.address.updateMany({
@@ -134,12 +174,21 @@ export class AddressesService {
   }
 
   async remove(userId: string, id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.remove(drizzle.tenantId, userId, id);
+      return { message: 'Address deleted' };
+    }
     await this.findOne(userId, id);
     await this.prisma.address.delete({ where: { id } });
     return { message: 'Address deleted' };
   }
 
   async setDefault(userId: string, id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setDefault(drizzle.tenantId, userId, id);
+    }
     await this.findOne(userId, id);
     await this.prisma.address.updateMany({
       where: { userId },

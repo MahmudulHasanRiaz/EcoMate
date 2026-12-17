@@ -612,6 +612,126 @@ export const CLOSURE_REGISTRY = {
       'size-charts module writes closures (packet16, writes only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the size-charts Prisma write path at L3.',
   },
+  'categories.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'categories module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the categories Prisma write path at L3.',
+  },
+  'brands.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'brands module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the brands Prisma write path at L3.',
+  },
+  'attributes.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'attributes module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the attributes Prisma write path at L3.',
+  },
+  'suppliers.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'suppliers module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the suppliers Prisma write path at L3.',
+  },
+  'reviews.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'reviews module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the reviews Prisma write path at L3.',
+  },
+  'shipping.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'shipping module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the shipping Prisma write path at L3.',
+  },
+  'store-locations.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'store-locations module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the store-locations Prisma write path at L3.',
+  },
+  'cms-pages.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'cms-pages module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the cms-pages Prisma write path at L3.',
+  },
+  'job-postings.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'job-postings module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the job-postings Prisma write path at L3.',
+  },
+  'access-presets.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'access-presets module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the access-presets Prisma write path at L3.',
+  },
+  'hr-leave.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'hr-leave module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-leave Prisma write path at L3.',
+  },
+  'hr-shifts.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'hr-shifts module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-shifts Prisma write path at L3.',
+  },
+  'hr-schedule.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'hr-schedule module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-schedule Prisma write path at L3.',
+  },
+  'addresses.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'addresses module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the addresses Prisma write path at L3.',
+  },
+  'media.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'media module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the media Prisma write path at L3.',
+  },
+  'notifications.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'notifications module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the notifications Prisma write path at L3.',
+  },
+  'block-settings.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'block-settings module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the block-settings Prisma write path at L3.',
+  },
+  'landing-pages.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'landing-pages module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the landing-pages Prisma write path at L3.',
+  },
+  'campaigns.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'campaigns module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the campaigns Prisma write path at L3.',
+  },
+  'combos.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'combos module writes closures (packet17, writes only) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the combos Prisma write path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

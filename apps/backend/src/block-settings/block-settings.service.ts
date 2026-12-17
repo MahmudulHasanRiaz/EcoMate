@@ -5,6 +5,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { BlockSettingsDto } from './dto/block-settings.dto';
 import {
@@ -114,8 +115,10 @@ export class BlockSettingsService {
    * serving Prisma would mask it, and a Drizzle error likewise
    * surfaces instead of falling back. The one deliberate fall-through
    * is a missing row (see getSettings), which is a null result, not
-   * an error. updateSettings' upsert stays on Prisma; its internal
-   * getSettings() read leg follows this same selection.
+   * an error. Writes have their own closure
+   * ('block-settings.writes', drizzleWrite below): with writes on,
+   * a missing row is created by the Drizzle leg and updateSettings
+   * merges+upserts in one tx; with writes off both stay Prisma.
    *
    * 'block-settings.reads' is registered in
    * closure-flags.registry.ts with env companions by the coordinator
@@ -139,6 +142,37 @@ export class BlockSettingsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-G, designations pattern):
+   * 'block-settings.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_BLOCK_SETTINGS_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma. Registry entry
+   * + env companions land in the packet17 integration packet.
+   */
+  private drizzleWrite(): {
+    repository: BlockSettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'block-settings.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "block-settings.writes" is enabled but DatabaseService ' +
+          'is not wired into BlockSettingsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async getSettings() {
     const drizzle = this.drizzleRead();
     if (drizzle) {
@@ -152,11 +186,38 @@ export class BlockSettingsService {
           row.data,
         ) as typeof DEFAULT_SETTINGS;
       }
+      // Missing row + writes closure on: create defaults through
+      // the Drizzle leg (one tx, conflict-safe) and merge identically.
+      const write = this.drizzleWrite();
+      if (write) {
+        const created = await write.repository.createSingletonIfMissing(
+          write.tenantId,
+          DEFAULT_SETTINGS,
+        );
+        return this.deepMerge(
+          JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+          created.data,
+        ) as typeof DEFAULT_SETTINGS;
+      }
       // Missing row: fall through to the untouched Prisma path below,
       // whose findFirst + create-with-defaults is the ONLY creation
       // route. The Drizzle leg never inserts, so first-read creation
       // (payload, tenant fill, concurrent-create race) keeps its
       // exact pre-existing semantics — see the repository header.
+    }
+    const writeOnly = this.drizzleWrite();
+    if (writeOnly) {
+      // Reads off, writes on: create-if-missing returns the existing
+      // row untouched or inserts defaults — same payload the Prisma
+      // findFirst+create below would serve, one tx.
+      const row = await writeOnly.repository.createSingletonIfMissing(
+        writeOnly.tenantId,
+        DEFAULT_SETTINGS,
+      );
+      return this.deepMerge(
+        JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+        row.data,
+      ) as typeof DEFAULT_SETTINGS;
     }
     let settings = await this.prisma.blockSettings.findFirst({
       where: { id: 'singleton' },
@@ -175,6 +236,25 @@ export class BlockSettingsService {
   }
 
   async updateSettings(data: BlockSettingsDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const row = await drizzle.repository.updateSettings(
+        drizzle.tenantId,
+        (stored) => {
+          // Identical merge chain to the Prisma leg:
+          // deepMerge(deepMerge(defaults, stored ?? {}), dto).
+          // Missing row: Prisma getSettings creates defaults first,
+          // so stored = defaults there; merging defaults over
+          // defaults is identity, hence {} here.
+          const current = this.deepMerge(
+            JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+            stored ?? {},
+          );
+          return this.deepMerge(current, data);
+        },
+      );
+      return row.data as typeof DEFAULT_SETTINGS;
+    }
     const current = await this.getSettings();
     const merged = this.deepMerge(current, data);
 

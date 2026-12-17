@@ -104,6 +104,12 @@ const REGISTERED = {
       'Access presets module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the access-presets Prisma read path at L3.',
   },
+  // packet17-E: known but never enabled here — writes stay Prisma.
+  'access-presets.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

@@ -20,6 +20,11 @@ const REGISTERED = {
     description: 'Hr-schedule read closures served by Drizzle.',
     expiry: 'Remove with the Prisma read path at L3.',
   },
+  'hr-schedule.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet17-F write closure (off in read tests).',
+    expiry: 'Remove with the hr-schedule Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>) {
@@ -65,7 +70,7 @@ function makeDatabase(rowSets: Record<string, unknown>[][]) {
   return { database: { withTenant }, withTenant, query };
 }
 
-const inTenant = <T,>(fn: () => Promise<T>) =>
+const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('HrScheduleService closure-flag selection', () => {
@@ -105,11 +110,10 @@ describe('HrScheduleService closure-flag selection', () => {
       note: 'Friday off',
     });
     expect(prisma.employee.findFirst).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledWith(
-      TENANT_ID,
-      expect.any(Function),
-      { accessMode: 'read-only', operationClass: 'read' },
-    );
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
+      accessMode: 'read-only',
+      operationClass: 'read',
+    });
     const [sql, params] = query.mock.calls[1] as unknown as [string, unknown[]];
     expect(sql).toContain('tenant_id = $1');
     expect(sql).toContain('"effectiveTo" IS NULL');

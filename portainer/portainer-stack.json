@@ -1,8 +1,8 @@
 {
   "version": "2",
   "name": "ecomate",
-  "description": "EcoMate SaaS Platform — multi-tenant single deployment (platform API + console + landing + tenant backend/storefront/admin/POS + Caddy edge)",
-  "note": "SaaS stack — create from the EcoMate repo at ref feat/saas-multitenant (until the branch merges to main). First deploy in the Portainer UI until green; only then wire the deploy-saas.yml webhook. GHCR images are private: register a GHCR registry (PAT with read:packages) in Portainer first. Never delete the license-data volume (holds APP_ENCRYPTION_KEY). Staging and production are two stacks from this same template, differing only in env.",
+  "description": "EcoMate SaaS Platform \u2014 multi-tenant single deployment (platform API + console + landing + tenant backend/storefront/admin/POS + Caddy edge)",
+  "note": "SaaS stack \u2014 create from the EcoMate repo at ref feat/saas-multitenant (until the branch merges to main). First deploy in the Portainer UI until green; only then wire the deploy-saas.yml webhook. GHCR images are private: register a GHCR registry (PAT with read:packages) in Portainer first. Never delete the license-data volume (holds APP_ENCRYPTION_KEY). Staging and production are two stacks from this same template, differing only in env.",
   "repository": {
     "stackfile": "docker-compose.yml",
     "url": "https://github.com/MahmudulHasanRiaz/EcoMate"
@@ -10,17 +10,17 @@
   "env": [
     {
       "default": "",
-      "label": "Legacy client domain (single-tenant fallback for URL defaults — SaaS uses SAAS_PRIMARY_DOMAIN; keep set until compose stops deriving URLs from it)",
+      "label": "Legacy client domain (single-tenant fallback for URL defaults \u2014 SaaS uses SAAS_PRIMARY_DOMAIN; keep set until compose stops deriving URLs from it)",
       "name": "CLIENT_DOMAIN"
     },
     {
       "default": "mahmudulhasanriaz",
-      "label": "⭐ GitHub Username/Org (for Docker Registry images)",
+      "label": "\u2b50 GitHub Username/Org (for Docker Registry images)",
       "name": "DOCKER_REGISTRY_OWNER"
     },
     {
       "default": "ecomate.bd",
-      "label": "⭐ Primary SaaS domain (tenant canonical host: {slug}.<this>)",
+      "label": "\u2b50 Primary SaaS domain (tenant canonical host: {slug}.<this>)",
       "name": "SAAS_PRIMARY_DOMAIN"
     },
     {
@@ -55,12 +55,12 @@
     },
     {
       "default": "",
-      "label": "Landing host (Caddy; empty = www.ecomate.bd — set explicitly for staging)",
+      "label": "Landing host (Caddy; empty = www.ecomate.bd \u2014 set explicitly for staging)",
       "name": "PLATFORM_LANDING_HOST"
     },
     {
       "default": "",
-      "label": "Platform console host (Caddy; empty = console.em.commercians.com — set explicitly for staging)",
+      "label": "Platform console host (Caddy; empty = console.em.commercians.com \u2014 set explicitly for staging)",
       "name": "PLATFORM_ADMIN_HOST"
     },
     {
@@ -70,12 +70,12 @@
     },
     {
       "default": "",
-      "label": "Platform API host (Caddy; empty = api.em.commercians.com — set explicitly for staging)",
+      "label": "Platform API host (Caddy; empty = api.em.commercians.com \u2014 set explicitly for staging)",
       "name": "PLATFORM_API_HOST"
     },
     {
       "default": "",
-      "label": "Public API base URL (REQUIRED, https) — webhook callback base: provider webhooks register as {this}/api/webhooks/stores/<provider>/<storeId>. Registration fails loudly when unset. Set explicitly per environment (staging uses its own API host).",
+      "label": "Public API base URL (REQUIRED, https) \u2014 webhook callback base: provider webhooks register as {this}/api/webhooks/stores/<provider>/<storeId>. Registration fails loudly when unset. Set explicitly per environment (staging uses its own API host).",
       "name": "PUBLIC_API_BASE_URL"
     },
     {
@@ -85,12 +85,12 @@
     },
     {
       "default": "",
-      "label": "⭐ Platform JWT secret (strong random string; openssl rand -hex 64)",
+      "label": "\u2b50 Platform JWT secret (strong random string; openssl rand -hex 64)",
       "name": "PLATFORM_JWT_SECRET"
     },
     {
       "default": "",
-      "label": "⭐ Platform JWT refresh secret (different from PLATFORM_JWT_SECRET)",
+      "label": "\u2b50 Platform JWT refresh secret (different from PLATFORM_JWT_SECRET)",
       "name": "PLATFORM_JWT_REFRESH_SECRET"
     },
     {
@@ -130,22 +130,22 @@
     },
     {
       "default": "",
-      "label": "⭐ Internal service secret — backend↔platform auth + TLS ask fallback (openssl rand -hex 64; same value everywhere)",
+      "label": "\u2b50 Internal service secret \u2014 backend\u2194platform auth + TLS ask fallback (openssl rand -hex 64; same value everywhere)",
       "name": "INTERNAL_SERVICE_SECRET"
     },
     {
       "default": "",
-      "label": "Caddy on-demand TLS ask token (optional — falls back to INTERNAL_SERVICE_SECRET; set a distinct value for least privilege)",
+      "label": "Caddy on-demand TLS ask token (optional \u2014 falls back to INTERNAL_SERVICE_SECRET; set a distinct value for least privilege)",
       "name": "TLS_ASK_TOKEN"
     },
     {
       "default": "",
-      "label": "⭐ First platform superadmin email (seed, first deploy only)",
+      "label": "\u2b50 First platform superadmin email (seed, first deploy only)",
       "name": "PLATFORM_ADMIN_EMAIL"
     },
     {
       "default": "",
-      "label": "⭐ First platform superadmin password (seed, min 12 chars)",
+      "label": "\u2b50 First platform superadmin password (seed, min 12 chars)",
       "name": "PLATFORM_ADMIN_PASSWORD"
     },
     {
@@ -160,12 +160,12 @@
     },
     {
       "default": "",
-      "label": "Public landing origin for verification emails (empty = https://www.ecomate.bd — set explicitly for staging)",
+      "label": "Public landing origin for verification emails (empty = https://www.ecomate.bd \u2014 set explicitly for staging)",
       "name": "PLATFORM_LANDING_URL"
     },
     {
       "default": "",
-      "label": "Platform console origin for invite emails (empty = https://console.em.commercians.com — set explicitly for staging)",
+      "label": "Platform console origin for invite emails (empty = https://console.em.commercians.com \u2014 set explicitly for staging)",
       "name": "PLATFORM_ADMIN_URL"
     },
     {
@@ -190,7 +190,7 @@
     },
     {
       "default": "",
-      "label": "⭐ SMTP host (signup verification fails closed in production without it)",
+      "label": "\u2b50 SMTP host (signup verification fails closed in production without it)",
       "name": "SMTP_HOST"
     },
     {
@@ -215,7 +215,7 @@
     },
     {
       "default": "",
-      "label": "SMS gateway provider (mimsms / bulksmsbd / ummahhostbd / automas — empty = console setting)",
+      "label": "SMS gateway provider (mimsms / bulksmsbd / ummahhostbd / automas \u2014 empty = console setting)",
       "name": "SMS_PROVIDER"
     },
     {
@@ -255,7 +255,7 @@
     },
     {
       "default": "",
-      "label": "⭐ Cloudflare Turnstile secret key (production signup fails closed without it)",
+      "label": "\u2b50 Cloudflare Turnstile secret key (production signup fails closed without it)",
       "name": "TURNSTILE_SECRET_KEY"
     },
     {
@@ -270,7 +270,7 @@
     },
     {
       "default": "true",
-      "label": "Billing lifecycle jobs enabled? (trial expiry, renewal invoices, grace/suspend — single instance only)",
+      "label": "Billing lifecycle jobs enabled? (trial expiry, renewal invoices, grace/suspend \u2014 single instance only)",
       "name": "BILLING_JOBS_ENABLED"
     },
     {
@@ -310,7 +310,7 @@
     },
     {
       "default": "",
-      "label": "Media library public base URL (empty = compose default https://api.em.commercians.com; the origin written into content URLs — set explicitly for staging)",
+      "label": "Media library public base URL (empty = compose default https://api.em.commercians.com; the origin written into content URLs \u2014 set explicitly for staging)",
       "name": "MEDIA_PUBLIC_BASE_URL"
     },
     {
@@ -330,12 +330,12 @@
     },
     {
       "default": "900",
-      "label": "One-time tenant impersonation link lifetime (60–3600 seconds)",
+      "label": "One-time tenant impersonation link lifetime (60\u20133600 seconds)",
       "name": "IMPERSONATION_TTL_SECONDS"
     },
     {
       "default": "300",
-      "label": "Central-redirect OAuth: one-time social-handoff code lifetime (60–900 seconds)",
+      "label": "Central-redirect OAuth: one-time social-handoff code lifetime (60\u2013900 seconds)",
       "name": "SOCIAL_HANDOFF_TTL_SECONDS"
     },
     {
@@ -355,12 +355,12 @@
     },
     {
       "default": "",
-      "label": "⭐ JWT Secret (strong random string)",
+      "label": "\u2b50 JWT Secret (strong random string)",
       "name": "JWT_SECRET"
     },
     {
       "default": "",
-      "label": "⭐ JWT Refresh Secret (different from JWT_SECRET)",
+      "label": "\u2b50 JWT Refresh Secret (different from JWT_SECRET)",
       "name": "JWT_REFRESH_SECRET"
     },
     {
@@ -375,7 +375,7 @@
     },
     {
       "default": "",
-      "label": "⭐ Better-Auth Secret",
+      "label": "\u2b50 Better-Auth Secret",
       "name": "BETTER_AUTH_SECRET"
     },
     {
@@ -385,27 +385,27 @@
     },
     {
       "default": "",
-      "label": "Internal service secret (optional — same value on backend + storefront exempts internal calls from rate limiting, and authenticates POST /api/entitlements/refresh)",
+      "label": "Internal service secret (optional \u2014 same value on backend + storefront exempts internal calls from rate limiting, and authenticates POST /api/entitlements/refresh)",
       "name": "INTERNAL_SHARED_SECRET"
     },
     {
       "default": "",
-      "label": "⭐ App encryption key — 64 hex chars (openssl rand -hex 32; empty = generated once on the license-data/app-data volume and reused on every boot; set explicitly so a volume loss doesn't brick encrypted data)",
+      "label": "\u2b50 App encryption key \u2014 64 hex chars (openssl rand -hex 32; empty = generated once on the license-data/app-data volume and reused on every boot; set explicitly so a volume loss doesn't brick encrypted data)",
       "name": "APP_ENCRYPTION_KEY"
     },
     {
       "default": "",
-      "label": "Storefront revalidation secret (optional — enables POST /api/revalidate on-demand cache invalidation; empty = endpoint disabled)",
+      "label": "Storefront revalidation secret (optional \u2014 enables POST /api/revalidate on-demand cache invalidation; empty = endpoint disabled)",
       "name": "REVALIDATION_SECRET"
     },
     {
       "default": "",
-      "label": "Cloudflare API token for the Purge all cache button (optional — Zone:Cache Purge on this tenant's zone only; empty = Cloudflare layer reports 'not configured')",
+      "label": "Cloudflare API token for the Purge all cache button (optional \u2014 Zone:Cache Purge on this tenant's zone only; empty = Cloudflare layer reports 'not configured')",
       "name": "CLOUDFLARE_API_TOKEN"
     },
     {
       "default": "",
-      "label": "Cloudflare Zone ID for this tenant's domain (optional — comma-separated if several zones; empty = Cloudflare layer reports 'not configured')",
+      "label": "Cloudflare Zone ID for this tenant's domain (optional \u2014 comma-separated if several zones; empty = Cloudflare layer reports 'not configured')",
       "name": "CLOUDFLARE_ZONE_ID"
     },
     {
@@ -440,7 +440,7 @@
     },
     {
       "default": "",
-      "label": "⭐ PostgreSQL Password (strong password)",
+      "label": "\u2b50 PostgreSQL Password (strong password)",
       "name": "POSTGRES_PASSWORD"
     },
     {
@@ -640,7 +640,7 @@
     },
     {
       "default": "true",
-      "label": "Tracking retention sweep enabled? (true/false — false keeps raw tracking data)",
+      "label": "Tracking retention sweep enabled? (true/false \u2014 false keeps raw tracking data)",
       "name": "RETENTION_ENABLED"
     },
     {
@@ -815,7 +815,7 @@
     },
     {
       "default": "false",
-      "label": "Phase 9 master kill-switch: third-party stores (all OFF at launch; explicit 'false' required — code defaults ON)",
+      "label": "Phase 9 master kill-switch: third-party stores (all OFF at launch; explicit 'false' required \u2014 code defaults ON)",
       "name": "THIRD_PARTY_STORES_ENABLED"
     },
     {
@@ -880,37 +880,37 @@
     },
     {
       "default": "",
-      "label": "Tenant base domain for impersonation/social handoff URLs (https://<slug>.<domain>). The platform's live domain config (registry domains.primaryDomain) wins; this is the fallback — staging must set staging.faah.net. Leave empty for the safe 503 tenant_primary_domain_unconfigured when neither is configured",
+      "label": "Tenant base domain for impersonation/social handoff URLs (https://<slug>.<domain>). The platform's live domain config (registry domains.primaryDomain) wins; this is the fallback \u2014 staging must set staging.faah.net. Leave empty for the safe 503 tenant_primary_domain_unconfigured when neither is configured",
       "name": "AUTH_TENANT_PRIMARY_DOMAIN"
     },
     {
       "default": "",
-      "label": "Social login (login round 3): Google OAuth client id — empty = Google button never renders",
+      "label": "Social login (login round 3): Google OAuth client id \u2014 empty = Google button never renders",
       "name": "AUTH_GOOGLE_ID"
     },
     {
       "default": "",
-      "label": "Social login (login round 3): Google OAuth client secret — both id + secret must be set",
+      "label": "Social login (login round 3): Google OAuth client secret \u2014 both id + secret must be set",
       "name": "AUTH_GOOGLE_SECRET"
     },
     {
       "default": "",
-      "label": "Social login (login round 3): GitHub OAuth client id — empty = GitHub button never renders",
+      "label": "Social login (login round 3): GitHub OAuth client id \u2014 empty = GitHub button never renders",
       "name": "AUTH_GITHUB_ID"
     },
     {
       "default": "",
-      "label": "Social login (login round 3): GitHub OAuth client secret — both id + secret must be set",
+      "label": "Social login (login round 3): GitHub OAuth client secret \u2014 both id + secret must be set",
       "name": "AUTH_GITHUB_SECRET"
     },
     {
       "default": "",
-      "label": "Social login (login round 3): Facebook OAuth client id — empty = Facebook button never renders",
+      "label": "Social login (login round 3): Facebook OAuth client id \u2014 empty = Facebook button never renders",
       "name": "AUTH_FACEBOOK_ID"
     },
     {
       "default": "",
-      "label": "Social login (login round 3): Facebook OAuth client secret — both id + secret must be set",
+      "label": "Social login (login round 3): Facebook OAuth client secret \u2014 both id + secret must be set",
       "name": "AUTH_FACEBOOK_SECRET"
     },
     {
@@ -1792,6 +1792,206 @@
       "default": "",
       "label": "Tenant-cohort allowlist for size-charts.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_SIZE_CHARTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for categories.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CATEGORIES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for categories.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CATEGORIES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for brands.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_BRANDS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for brands.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BRANDS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for attributes.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ATTRIBUTES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for attributes.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ATTRIBUTES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for suppliers.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SUPPLIERS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for suppliers.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SUPPLIERS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for reviews.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_REVIEWS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for reviews.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_REVIEWS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for shipping.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_SHIPPING_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for shipping.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_SHIPPING_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for store-locations.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_STORE_LOCATIONS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for store-locations.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_STORE_LOCATIONS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for cms-pages.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CMS_PAGES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for cms-pages.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CMS_PAGES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for job-postings.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_JOB_POSTINGS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for job-postings.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_JOB_POSTINGS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for access-presets.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ACCESS_PRESETS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for access-presets.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ACCESS_PRESETS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for hr-leave.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_HR_LEAVE_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-leave.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_LEAVE_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for hr-shifts.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_HR_SHIFTS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-shifts.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_SHIFTS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for hr-schedule.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_HR_SCHEDULE_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for hr-schedule.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_HR_SCHEDULE_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for addresses.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_ADDRESSES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for addresses.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_ADDRESSES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for media.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_MEDIA_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for media.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_MEDIA_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for notifications.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_NOTIFICATIONS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for notifications.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_NOTIFICATIONS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for block-settings.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_BLOCK_SETTINGS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for block-settings.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_BLOCK_SETTINGS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for landing-pages.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_LANDING_PAGES_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for landing-pages.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_LANDING_PAGES_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for campaigns.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_CAMPAIGNS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for campaigns.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_CAMPAIGNS_WRITES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag override for combos.writes (empty = off, fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COMBOS_WRITES"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for combos.writes (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COMBOS_WRITES_TENANTS"
     }
   ]
 }

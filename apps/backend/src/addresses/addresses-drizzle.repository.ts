@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -5,11 +7,9 @@ import type { DatabaseService } from '../database/database.service';
  * notifications pattern). Covers ONLY the user-scoped reads:
  * findAll (list) + findOne.
  *
- * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - create / update / remove / setDefault: writes (incl. their
- *   count/updateMany). update/remove/setDefault only inherit the
- *   flipped findOne existence check, exactly as coupons
- *   update/remove do; the write itself never splits across pools.
+ * Writes (packet17-F, 'addresses.writes'): create/update/
+ * remove/setDefault, each one read-write withTenant tx (see
+ * write section below). PII is never logged on either path.
  *
  * Tenant scoping (verified in prisma/schema.prisma + migrations):
  * Address is NOT a global/user-only table — it carries
@@ -132,6 +132,40 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+type TxQuery = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+/** Prisma-shaped coded error (P2003/P2025 parity; no PII values). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505->P2002, 23503->P2003; anything else rethrows raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (Address)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (Address)', err);
+  }
+  throw err;
+}
+
 export class AddressesDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -183,6 +217,213 @@ export class AddressesDrizzleRepository {
         return rows.length > 0 ? mapAddressRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet17-F, 'addresses.writes') ────────────────────
+  // create/update/remove/setDefault, each ONE read-write
+  // withTenant tx folding the Prisma path's count/findOne/
+  // updateMany legs in (designations.writes pattern) — the
+  // isDefault clear-then-set sequence is atomic here where
+  // Prisma ran it as separate statements. PII: bound parameters
+  // only, nothing logs row contents or values, error messages
+  // carry no field values. id app-generated; createdAt=
+  // updatedAt=(now() AT TIME ZONE 'UTC') on insert, updatedAt
+  // bumped on every update incl. isDefault clears (@updatedAt
+  // client-side) and empty-data updates. Undefined update
+  // fields stripped (Prisma ignores them); explicit null binds
+  // NULL. Races carry Prisma codes (23503->P2003 unknown
+  // userId FK, RETURNING 0 rows->P2025).
+
+  async create(
+    tenantId: string,
+    userId: string,
+    dto: {
+      label: string;
+      fullName: string;
+      phoneNumber: string;
+      street: string;
+      city: string;
+      state?: string;
+      zipCode?: string;
+      country?: string;
+      isDefault?: boolean;
+    },
+  ): Promise<AddressRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "Address" ` +
+            `WHERE tenant_id = $1 AND "userId" = $2`,
+          [tenantId, userId],
+        );
+        const isDefault = dto.isDefault ?? counts[0].count === 0;
+        if (isDefault) {
+          await tx.query(
+            `UPDATE "Address" SET "isDefault" = false, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE tenant_id = $1 AND "userId" = $2`,
+            [tenantId, userId],
+          );
+        }
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "Address" ` +
+              `(tenant_id, id, "userId", label, "fullName", ` +
+              `"phoneNumber", street, city, state, "zipCode", country, ` +
+              `"isDefault", "createdAt", "updatedAt", "customerProfileId") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, ` +
+              `$12, ${NOW_UTC}, ${NOW_UTC}, NULL) ` +
+              `RETURNING ${ADDRESS_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              userId,
+              dto.label,
+              dto.fullName,
+              dto.phoneNumber,
+              dto.street,
+              dto.city,
+              dto.state ?? null,
+              dto.zipCode ?? null,
+              dto.country ?? 'Bangladesh',
+              isDefault,
+            ],
+          );
+          return mapAddressRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  private async assertOwnTx(
+    tx: TxQuery,
+    tenantId: string,
+    userId: string,
+    id: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT id FROM "Address" ` +
+        `WHERE tenant_id = $1 AND "userId" = $2 AND id = $3 LIMIT 1`,
+      [tenantId, userId, id],
+    );
+    if (rows.length === 0) throw new NotFoundException('Address not found');
+  }
+
+  async update(
+    tenantId: string,
+    userId: string,
+    id: string,
+    dto: {
+      label?: string;
+      fullName?: string;
+      phoneNumber?: string;
+      street?: string;
+      city?: string;
+      state?: string;
+      zipCode?: string;
+      country?: string;
+      isDefault?: boolean;
+    },
+  ): Promise<AddressRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertOwnTx(tx, tenantId, userId, id);
+        if (dto.isDefault) {
+          await tx.query(
+            `UPDATE "Address" SET "isDefault" = false, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE tenant_id = $1 AND "userId" = $2 AND id <> $3`,
+            [tenantId, userId, id],
+          );
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, userId, id];
+        const fields: Array<[keyof typeof dto, string]> = [
+          ['label', 'label'],
+          ['fullName', '"fullName"'],
+          ['phoneNumber', '"phoneNumber"'],
+          ['street', 'street'],
+          ['city', 'city'],
+          ['state', 'state'],
+          ['zipCode', '"zipCode"'],
+          ['country', 'country'],
+          ['isDefault', '"isDefault"'],
+        ];
+        for (const [key, column] of fields) {
+          if (dto[key] !== undefined) {
+            params.push(dto[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        const rows = await tx.query(
+          `UPDATE "Address" SET ${sets.join(', ')} ` +
+            `WHERE tenant_id = $1 AND "userId" = $2 AND id = $3 ` +
+            `RETURNING ${ADDRESS_COLUMNS}`,
+          params,
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Address)');
+        }
+        return mapAddressRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async remove(tenantId: string, userId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertOwnTx(tx, tenantId, userId, id);
+        const rows = await tx.query(
+          `DELETE FROM "Address" ` +
+            `WHERE tenant_id = $1 AND "userId" = $2 AND id = $3 ` +
+            `RETURNING id`,
+          [tenantId, userId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Address)');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async setDefault(
+    tenantId: string,
+    userId: string,
+    id: string,
+  ): Promise<AddressRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertOwnTx(tx, tenantId, userId, id);
+        await tx.query(
+          `UPDATE "Address" SET "isDefault" = false, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE tenant_id = $1 AND "userId" = $2`,
+          [tenantId, userId],
+        );
+        const rows = await tx.query(
+          `UPDATE "Address" SET "isDefault" = true, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE tenant_id = $1 AND "userId" = $2 AND id = $3 ` +
+            `RETURNING ${ADDRESS_COLUMNS}`,
+          [tenantId, userId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Address)');
+        }
+        return mapAddressRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

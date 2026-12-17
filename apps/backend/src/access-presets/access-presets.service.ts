@@ -12,6 +12,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AccessPresetsDrizzleRepository } from './access-presets-drizzle.repository';
@@ -52,10 +53,8 @@ export class AccessPresetsService {
    * else — flags unwired, default off, master off, cohort mismatch —
    * is the Prisma path. Rollback is flipping the closure flag off.
    *
-   * Scope is the pure reads ONLY (findAll/findOne). create/update/
-   * remove writes stay on Prisma (update/remove only inherit the
-   * flipped findOne existence/isSystem read; never atomic with it
-   * before either). See access-presets-drizzle.repository.ts header.
+   * Writes have their own closure ('access-presets.writes',
+   * drizzleWrite below). See repository header.
    *
    * The cohort check uses the tenant from request context when one
    * is present (cohort configured + no tenant = off, per closure-flag
@@ -81,6 +80,40 @@ export class AccessPresetsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "access-presets.reads" is enabled but DatabaseService ' +
+          'is not wired into AccessPresetsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-E, designations pattern):
+   * 'access-presets.writes' via DRIZZLE_CLOSURES / cohort, gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry entry + env companions land in
+   * the packet17 integration packet (not touched here; the
+   * ClosureKey cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits before tenant context is touched.
+   */
+  private drizzleWrite(): {
+    repository: AccessPresetsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'access-presets.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "access-presets.writes" is enabled but DatabaseService ' +
           'is not wired into AccessPresetsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -143,6 +176,18 @@ export class AccessPresetsService {
   }
 
   async create(dto: CreateAccessPresetDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(
+        drizzle.tenantId,
+        {
+          name: dto.name,
+          description: dto.description,
+          permissions: dto.permissions,
+        },
+        () => this.permissionsService.assertKnownKeys(dto.permissions),
+      );
+    }
     const existing = await this.prisma.accessPreset.findFirst({
       where: { name: dto.name },
     });
@@ -164,6 +209,26 @@ export class AccessPresetsService {
   }
 
   async update(id: string, dto: UpdateAccessPresetDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          { ...dto },
+          () => {
+            if (dto.permissions) {
+              this.permissionsService.assertKnownKeys(dto.permissions);
+            }
+          },
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Access preset not found');
+        }
+        throw err;
+      }
+    }
     const current = await this.findOne(id);
 
     if (dto.name) {
@@ -194,6 +259,18 @@ export class AccessPresetsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Access preset not found');
+        }
+        throw err;
+      }
+      return { message: 'Deleted' };
+    }
     const preset = await this.findOne(id);
 
     if (preset.isSystem) {

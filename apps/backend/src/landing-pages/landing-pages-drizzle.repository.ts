@@ -1,8 +1,20 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for landing pages (packet6, dual-path flag-off,
- * tags/cms-pages pattern).
+ * Drizzle path for landing pages (packet6 reads; packet17-G
+ * writes, dual-path flag-off, tags/cms-pages/designations
+ * pattern). Writes ('landing-pages.writes'): create/update/
+ * publish/unpublish/remove, each ONE read-write withTenant tx.
+ * The custom-code entitlement gate stays in the service; for
+ * update/publish it is invoked as a guard callback on the
+ * in-tx existing pageType, so the check and write cannot split.
+ * Write semantics matched to Prisma: id app-generated; insert
+ * defaults isActive=false/isDraft=true/publishedAt=null;
+ * createdAt=updatedAt=(now() AT TIME ZONE 'UTC'), updatedAt bumped
+ * on every update incl. empty-data; undefined fields stripped;
+ * JSONB binds JSON text ::jsonb (null = SQL NULL); slug unique
+ * race 23505 -> P2002, missing/other-tenant id -> P2025.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -235,6 +247,48 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowUniqueAsP2002(err: unknown): never {
+  if ((err as { code?: string })?.code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (LandingPage tenant/slug)',
+      err,
+    );
+  }
+  throw err;
+}
+
+const jsonParam = (v: unknown): string | null =>
+  v === null || v === undefined ? null : JSON.stringify(v);
+
+export interface LandingPageWriteInput {
+  title?: string;
+  slug?: string;
+  pageType?: string;
+  templateId?: string | null;
+  sections?: unknown;
+  customHtml?: string | null;
+  customCss?: string | null;
+  customJs?: string | null;
+  productIds?: unknown;
+  comboIds?: unknown;
+  trackingJson?: unknown;
+}
+
 export class LandingPagesDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -394,6 +448,203 @@ export class LandingPagesDrizzleRepository {
         return rows.length > 0 ? mapLandingPagePublicRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** create leg: INSERT with Prisma defaults, RETURNING full row. */
+  async create(
+    tenantId: string,
+    input: LandingPageWriteInput & { title: string; slug: string },
+  ): Promise<LandingPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "LandingPage" AS lp ` +
+              `(tenant_id, id, title, slug, "pageType", "templateId", ` +
+              `sections, "customHtml", "customCss", "customJs", ` +
+              `"productIds", "comboIds", "trackingJson", "isActive", ` +
+              `"isDraft", "publishedAt", "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, ` +
+              `$11::jsonb, $12::jsonb, $13::jsonb, false, true, NULL, ` +
+              `${NOW_UTC}, ${NOW_UTC}) RETURNING ${LANDING_PAGE_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.title,
+              input.slug,
+              input.pageType ?? 'template',
+              input.templateId ?? null,
+              jsonParam(input.sections ?? []),
+              input.customHtml ?? null,
+              input.customCss ?? null,
+              input.customJs ?? null,
+              jsonParam(input.productIds ?? []),
+              jsonParam(input.comboIds ?? []),
+              jsonParam(input.trackingJson ?? {}),
+            ],
+          );
+          return mapLandingPageRow(rows[0]);
+        } catch (err) {
+          rethrowUniqueAsP2002(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update leg: in-tx existence (P2025) + entitlement guard on the
+   * resulting pageType (service callback, may throw Forbidden ->
+   * tx rolls back) -> provided-fields UPDATE, updatedAt bumps.
+   * `fields` is the service-built Prisma data object (sections
+   * null already excluded there).
+   */
+  async update(
+    tenantId: string,
+    id: string,
+    fields: LandingPageWriteInput,
+    guard: (resultingPageType: string) => void,
+  ): Promise<LandingPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT lp."pageType" AS "pageType" FROM "LandingPage" lp ` +
+            `WHERE lp.tenant_id = $1 AND lp.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (LandingPage)');
+        }
+        guard(fields.pageType ?? (current[0].pageType as string));
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const scalar: Array<[keyof LandingPageWriteInput, string]> = [
+          ['title', 'title'],
+          ['slug', 'slug'],
+          ['pageType', '"pageType"'],
+          ['templateId', '"templateId"'],
+          ['customHtml', '"customHtml"'],
+          ['customCss', '"customCss"'],
+          ['customJs', '"customJs"'],
+        ];
+        for (const [key, column] of scalar) {
+          if (fields[key] !== undefined) {
+            params.push(fields[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        const jsonFields: Array<[keyof LandingPageWriteInput, string]> = [
+          ['sections', 'sections'],
+          ['productIds', '"productIds"'],
+          ['comboIds', '"comboIds"'],
+          ['trackingJson', '"trackingJson"'],
+        ];
+        for (const [key, column] of jsonFields) {
+          if (fields[key] !== undefined) {
+            params.push(jsonParam(fields[key]));
+            sets.push(`${column} = $${params.length}::jsonb`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "LandingPage" AS lp SET ${sets.join(', ')} ` +
+              `WHERE lp.tenant_id = $1 AND lp.id = $2 ` +
+              `RETURNING ${LANDING_PAGE_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (LandingPage)',
+            );
+          }
+          return mapLandingPageRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowUniqueAsP2002(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** publish leg: existence + guard(pageType) + state flip in one tx. */
+  async publish(
+    tenantId: string,
+    id: string,
+    guard: (pageType: string) => void,
+  ): Promise<LandingPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT lp."pageType" AS "pageType" FROM "LandingPage" lp ` +
+            `WHERE lp.tenant_id = $1 AND lp.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (LandingPage)');
+        }
+        guard(current[0].pageType as string);
+        const rows = await tx.query(
+          `UPDATE "LandingPage" AS lp SET "isActive" = true, ` +
+            `"isDraft" = false, "publishedAt" = ${NOW_UTC}, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE lp.tenant_id = $1 AND lp.id = $2 ` +
+            `RETURNING ${LANDING_PAGE_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (LandingPage)');
+        }
+        return mapLandingPageRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** unpublish leg: isActive=false only (isDraft untouched, as Prisma). */
+  async unpublish(tenantId: string, id: string): Promise<LandingPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "LandingPage" AS lp SET "isActive" = false, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE lp.tenant_id = $1 AND lp.id = $2 ` +
+            `RETURNING ${LANDING_PAGE_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (LandingPage)');
+        }
+        return mapLandingPageRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove leg: DELETE ... RETURNING the Prisma-shaped row. */
+  async remove(tenantId: string, id: string): Promise<LandingPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "LandingPage" AS lp ` +
+            `WHERE lp.tenant_id = $1 AND lp.id = $2 ` +
+            `RETURNING ${LANDING_PAGE_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (LandingPage)');
+        }
+        return mapLandingPageRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

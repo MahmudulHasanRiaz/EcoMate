@@ -76,6 +76,12 @@ const REGISTERED = {
     description: 'Store-locations reads served by Drizzle instead of Prisma.',
     expiry: 'Remove with the store-locations Prisma read path at L3.',
   },
+  // packet17-E: known but never enabled here — writes stay Prisma.
+  'store-locations.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 function makeFlags(env: Record<string, string>): ClosureFlagsService {
   return new ClosureFlagsService({

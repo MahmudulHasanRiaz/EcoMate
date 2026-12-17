@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
@@ -6,10 +8,20 @@ import type { DatabaseService } from '../database/database.service';
  * brands/employees pattern). Covers findAll + findOne; packet14-E
  * adds getPayments + getPayment (same payment/invoice Decimal
  * passthrough findOne already serves — no money computation, no
- * settlement). create/update/remove/createPayment stay on Prisma
- * (update/remove only inherit the flipped findOne existence /
- * _count check — they were never atomic with it on the Prisma path
- * either).
+ * settlement). Writes (packet17-D): 'suppliers.writes' covers
+ * create/update/remove ONLY — each ONE read-write withTenant tx
+ * folding slug/existence/_count pre-checks into the write tx.
+ * createPayment is MONEY (balance/totalPaid increment/decrement,
+ * invoice sequence, journal) and stays pinned on Prisma; the
+ * Decimal columns totalPurchases/totalPaid/balance are never SET
+ * here (DTO carries no money field; INSERT relies on DB defaults,
+ * RETURNING maps them through the same Prisma.Decimal passthrough
+ * as reads). 23505 -> P2002 raw (no service catch); 23503
+ * (payments FK RESTRICT on delete) -> P2003 raw; missing/
+ * other-tenant update/remove -> P2025, service maps to NotFound.
+ * id app-generated; createdAt=updatedAt=(now() AT TIME ZONE
+ * 'UTC'); updatedAt bumped on update incl. empty-data; undefined
+ * stripped, explicit null binds NULL.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -291,6 +303,56 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (Supplier tenant/slug)',
+      err,
+    );
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (Supplier)', err);
+  }
+  throw err;
+}
+
+/** CRUD fields only — money columns deliberately absent (header). */
+export interface SupplierWriteInput {
+  name?: string;
+  slug?: string;
+  contactPerson?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  city?: string | null;
+  country?: string;
+  taxId?: string | null;
+  paymentTerms?: string | null;
+  notes?: string | null;
+  isActive?: boolean;
+}
+
+export type CreateSupplierInput = SupplierWriteInput & {
+  name: string;
+  slug: string;
+};
+
 export class SuppliersDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -435,41 +497,66 @@ export class SuppliersDrizzleRepository {
    * (service throws identical 404). Payment order createdAt desc +
    * id DESC tiebreaker; invoices id ASC (findOne precedent).
    */
-  async getPayments(tenantId: string, supplierId: string, page: number, perPage: number) {
-    return this.database.withTenant(tenantId, async (tx) => {
-      const supplierRows = await tx.query(
-        `SELECT id FROM "Supplier" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
-        [tenantId, supplierId]);
-      if (supplierRows.length === 0) return null;
-      const paymentRows = await tx.query(
-        `SELECT ${PAYMENT_COLUMNS} FROM "SupplierPayment" ` +
-          `WHERE tenant_id = $1 AND "supplierId" = $2 ` +
-          `ORDER BY "createdAt" DESC, id DESC LIMIT $3 OFFSET $4`,
-        [tenantId, supplierId, perPage, (page - 1) * perPage]);
-      const countRows = await tx.query(
-        `SELECT count(*)::text AS total FROM "SupplierPayment" ` +
-          `WHERE tenant_id = $1 AND "supplierId" = $2`,
-        [tenantId, supplierId]);
-      const total = Number(countRows[0]?.total ?? 0);
-      const invoicesByPayment = new Map<string, SupplierPaymentInvoiceRow[]>();
-      if (paymentRows.length > 0) {
-        const invoiceRows = await tx.query(
-          `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
-            `WHERE tenant_id = $1 AND "paymentId" = ANY($2) ORDER BY id ASC`,
-          [tenantId, paymentRows.map((row) => row.id as string)]);
-        for (const invoiceRow of invoiceRows) {
-          const invoice = mapSupplierPaymentInvoiceRow(invoiceRow);
-          const list = invoicesByPayment.get(invoice.paymentId);
-          if (list) list.push(invoice);
-          else invoicesByPayment.set(invoice.paymentId, [invoice]);
+  async getPayments(
+    tenantId: string,
+    supplierId: string,
+    page: number,
+    perPage: number,
+  ) {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const supplierRows = await tx.query(
+          `SELECT id FROM "Supplier" WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, supplierId],
+        );
+        if (supplierRows.length === 0) return null;
+        const paymentRows = await tx.query(
+          `SELECT ${PAYMENT_COLUMNS} FROM "SupplierPayment" ` +
+            `WHERE tenant_id = $1 AND "supplierId" = $2 ` +
+            `ORDER BY "createdAt" DESC, id DESC LIMIT $3 OFFSET $4`,
+          [tenantId, supplierId, perPage, (page - 1) * perPage],
+        );
+        const countRows = await tx.query(
+          `SELECT count(*)::text AS total FROM "SupplierPayment" ` +
+            `WHERE tenant_id = $1 AND "supplierId" = $2`,
+          [tenantId, supplierId],
+        );
+        const total = Number(countRows[0]?.total ?? 0);
+        const invoicesByPayment = new Map<
+          string,
+          SupplierPaymentInvoiceRow[]
+        >();
+        if (paymentRows.length > 0) {
+          const invoiceRows = await tx.query(
+            `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
+              `WHERE tenant_id = $1 AND "paymentId" = ANY($2) ORDER BY id ASC`,
+            [tenantId, paymentRows.map((row) => row.id as string)],
+          );
+          for (const invoiceRow of invoiceRows) {
+            const invoice = mapSupplierPaymentInvoiceRow(invoiceRow);
+            const list = invoicesByPayment.get(invoice.paymentId);
+            if (list) list.push(invoice);
+            else invoicesByPayment.set(invoice.paymentId, [invoice]);
+          }
         }
-      }
-      return {
-        data: paymentRows.map((row) =>
-          mapSupplierPaymentRow(row, invoicesByPayment.get(row.id as string) ?? [])),
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    }, READ_OPTIONS);
+        return {
+          data: paymentRows.map((row) =>
+            mapSupplierPaymentRow(
+              row,
+              invoicesByPayment.get(row.id as string) ?? [],
+            ),
+          ),
+          meta: {
+            total,
+            page,
+            perPage,
+            totalPages: Math.ceil(total / perPage),
+          },
+        };
+      },
+      READ_OPTIONS,
+    );
   }
 
   /**
@@ -478,34 +565,216 @@ export class SuppliersDrizzleRepository {
    * invoices then supplier, as Prisma returns.
    */
   async getPayment(tenantId: string, paymentId: string) {
-    return this.database.withTenant(tenantId, async (tx) => {
-      const rows = await tx.query(
-        `SELECT p.tenant_id AS "tenantId", p.id, p."supplierId", ` +
-          `p.amount::text AS amount, ` +
-          `(p."paidAt" AT TIME ZONE 'UTC') AS "paidAt", ` +
-          `p."paymentMethod", p."accountId", p.reference, p.notes, ` +
-          `p."journalEntryId", p."reversalJournalEntryId", ` +
-          `(p."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
-          `s.id AS "supplier__id", s.name AS "supplier__name", ` +
-          `s.slug AS "supplier__slug" ` +
-          `FROM "SupplierPayment" p ` +
-          `JOIN "Supplier" s ON s.id = p."supplierId" AND s.tenant_id = $1 ` +
-          `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
-        [tenantId, paymentId]);
-      if (rows.length === 0) return null;
-      const invoiceRows = await tx.query(
-        `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
-          `WHERE tenant_id = $1 AND "paymentId" = $2 ORDER BY id ASC`,
-        [tenantId, paymentId]);
-      const row = rows[0];
-      return {
-        ...mapSupplierPaymentRow(row, invoiceRows.map(mapSupplierPaymentInvoiceRow)),
-        supplier: {
-          id: row['supplier__id'] as string,
-          name: row['supplier__name'] as string,
-          slug: row['supplier__slug'] as string,
-        },
-      };
-    }, READ_OPTIONS);
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT p.tenant_id AS "tenantId", p.id, p."supplierId", ` +
+            `p.amount::text AS amount, ` +
+            `(p."paidAt" AT TIME ZONE 'UTC') AS "paidAt", ` +
+            `p."paymentMethod", p."accountId", p.reference, p.notes, ` +
+            `p."journalEntryId", p."reversalJournalEntryId", ` +
+            `(p."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
+            `s.id AS "supplier__id", s.name AS "supplier__name", ` +
+            `s.slug AS "supplier__slug" ` +
+            `FROM "SupplierPayment" p ` +
+            `JOIN "Supplier" s ON s.id = p."supplierId" AND s.tenant_id = $1 ` +
+            `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+          [tenantId, paymentId],
+        );
+        if (rows.length === 0) return null;
+        const invoiceRows = await tx.query(
+          `SELECT ${INVOICE_COLUMNS} FROM "SupplierPaymentInvoice" ` +
+            `WHERE tenant_id = $1 AND "paymentId" = $2 ORDER BY id ASC`,
+          [tenantId, paymentId],
+        );
+        const row = rows[0];
+        return {
+          ...mapSupplierPaymentRow(
+            row,
+            invoiceRows.map(mapSupplierPaymentInvoiceRow),
+          ),
+          supplier: {
+            id: row['supplier__id'] as string,
+            name: row['supplier__name'] as string,
+            slug: row['supplier__slug'] as string,
+          },
+        };
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /** create leg: slug pre-check + INSERT (money defaults), one tx. */
+  async create(
+    tenantId: string,
+    input: CreateSupplierInput,
+  ): Promise<SupplierRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT s.id FROM "Supplier" s ` +
+            `WHERE s.tenant_id = $1 AND s.slug = $2 LIMIT 1`,
+          [tenantId, input.slug],
+        );
+        if (existing.length > 0) {
+          throw new ConflictException('Supplier with this slug already exists');
+        }
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "Supplier" AS s ` +
+              `(tenant_id, id, name, slug, "contactPerson", email, ` +
+              `phone, address, city, country, "taxId", ` +
+              `"paymentTerms", notes, "isActive", "createdAt", ` +
+              `"updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` +
+              `$11, $12, $13, $14, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${SUPPLIER_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              input.slug,
+              input.contactPerson ?? null,
+              input.email ?? null,
+              input.phone ?? null,
+              input.address ?? null,
+              input.city ?? null,
+              input.country ?? 'Bangladesh',
+              input.taxId ?? null,
+              input.paymentTerms ?? null,
+              input.notes ?? null,
+              input.isActive ?? true,
+            ],
+          );
+          return mapSupplierRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** update leg: existence (P2025) -> slug conflict -> UPDATE. */
+  async update(
+    tenantId: string,
+    id: string,
+    input: SupplierWriteInput,
+  ): Promise<SupplierRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT s.id FROM "Supplier" s ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Supplier)');
+        }
+        if (input.slug) {
+          const existing = await tx.query(
+            `SELECT s.id FROM "Supplier" s ` +
+              `WHERE s.tenant_id = $1 AND s.slug = $2 LIMIT 1`,
+            [tenantId, input.slug],
+          );
+          if (existing.length > 0 && existing[0].id !== id) {
+            throw new ConflictException(
+              'Supplier with this slug already exists',
+            );
+          }
+        }
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const fields: Array<[keyof SupplierWriteInput, string]> = [
+          ['name', 'name'],
+          ['slug', 'slug'],
+          ['contactPerson', '"contactPerson"'],
+          ['email', 'email'],
+          ['phone', 'phone'],
+          ['address', 'address'],
+          ['city', 'city'],
+          ['country', 'country'],
+          ['taxId', '"taxId"'],
+          ['paymentTerms', '"paymentTerms"'],
+          ['notes', 'notes'],
+          ['isActive', '"isActive"'],
+        ];
+        for (const [key, column] of fields) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "Supplier" AS s SET ${sets.join(', ')} ` +
+              `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+              `RETURNING ${SUPPLIER_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to update not found (Supplier)');
+          }
+          return mapSupplierRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * remove leg: existence (P2025) -> purchase count guard (exact
+   * message) -> DELETE ... RETURNING row, one tx. A supplier with
+   * payments but no purchases hits the FK RESTRICT -> P2003 raw,
+   * as on Prisma.
+   */
+  async remove(tenantId: string, id: string): Promise<SupplierRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT s.id FROM "Supplier" s ` +
+            `WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Supplier)');
+        }
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "Purchase" p ` +
+            `WHERE p.tenant_id = $1 AND p."supplierId" = $2`,
+          [tenantId, id],
+        );
+        if (counts[0].count > 0) {
+          throw new ConflictException(
+            `Cannot delete supplier with ${counts[0].count} associated ` +
+              `purchase(s). Remove purchase associations first.`,
+          );
+        }
+        try {
+          const rows = await tx.query(
+            `DELETE FROM "Supplier" AS s ` +
+              `WHERE s.tenant_id = $1 AND s.id = $2 ` +
+              `RETURNING ${SUPPLIER_COLUMNS}`,
+            [tenantId, id],
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to delete not found (Supplier)');
+          }
+          return mapSupplierRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
   }
 }

@@ -181,6 +181,12 @@ const REGISTERED = {
       'Campaigns module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the campaigns Prisma read path at L3.',
   },
+  'campaigns.writes': {
+    owner: 'drizzle-migration',
+    description:
+      'campaigns module write closures (packet17-G) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the campaigns Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

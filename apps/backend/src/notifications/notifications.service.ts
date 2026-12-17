@@ -10,6 +10,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { NotificationsDrizzleRepository } from './notifications-drizzle.repository';
 import { EmailQueueService } from '../queue/email-queue/email-queue.service';
@@ -51,9 +52,9 @@ export class NotificationsService {
    * — is the Prisma path. Rollback is flipping the closure flag off.
    *
    * Scope is the pure admin reads ONLY (findAllSettings/
-   * findAllLogs). createSetting (upsert), updateSetting,
-   * removeSetting and sendNotification (dispatch + log create) stay
-   * on Prisma. See notifications-drizzle.repository.ts header.
+   * findAllLogs). Settings writes have their own closure
+   * ('notifications.writes', drizzleWrite below); sendNotification
+   * (dispatch + log create) stays pinned Prisma either way.
    *
    * The cohort check uses the tenant from request context when one
    * is present (cohort configured + no tenant = off, per
@@ -86,7 +87,44 @@ export class NotificationsService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-G, designations pattern):
+   * 'notifications.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_NOTIFICATIONS_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma. Registry entry
+   * + env companions land in the packet17 integration packet (cast
+   * goes away then); until registered production warns + fails to
+   * Prisma. sendNotification never follows this selection.
+   */
+  private drizzleWrite(): {
+    repository: NotificationsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'notifications.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "notifications.writes" is enabled but DatabaseService ' +
+          'is not wired into NotificationsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async createSetting(dto: CreateNotificationSettingDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.upsertSetting(drizzle.tenantId, dto);
+    }
     return this.prisma.notificationSetting.upsert({
       where: { tenantId_channel_type: tenantCompound({
          channel: dto.channel, type: dto.type ,
@@ -105,6 +143,21 @@ export class NotificationsService {
   }
 
   async updateSetting(id: string, dto: UpdateNotificationSettingDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.updateSetting(
+          drizzle.tenantId,
+          id,
+          dto,
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Notification setting not found');
+        }
+        throw err;
+      }
+    }
     const setting = await this.prisma.notificationSetting.findFirst({
       where: { id },
     });
@@ -113,6 +166,17 @@ export class NotificationsService {
   }
 
   async removeSetting(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.removeSetting(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Notification setting not found');
+        }
+        throw err;
+      }
+    }
     const setting = await this.prisma.notificationSetting.findFirst({
       where: { id },
     });

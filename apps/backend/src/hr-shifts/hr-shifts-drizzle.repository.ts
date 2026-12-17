@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -7,13 +9,12 @@ import type { DatabaseService } from '../database/database.service';
  * assignments exactly as Prisma's `include` returns them today
  * (list: { id, employeeId } select; detail: full assignment rows).
  *
+ * Writes (packet17-F, 'hr-shifts.writes'): preset CRUD +
+ * findOrCreateCustomPreset + setRotationDay/clearRotationDay/
+ * bulkSetRotation (quickAssignPreset delegates to bulk), each one
+ * read-write withTenant tx (see write section below).
+ *
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
- * - createPreset / updatePreset / deactivatePreset /
- *   findOrCreateCustomPreset: writes; their internal existence /
- *   uniqueness / active-assignment-count checks stay Prisma too.
- * - setRotationDay / clearRotationDay / bulkSetRotation /
- *   quickAssignPreset: assignment mutations in Prisma transactions.
- *   Never split across pools.
  * - getRotation (assignments read list): NOT a clean read closure
  *   under this batch's rules — its ensureEmployee existence check
  *   is an internal check that stays Prisma, so flipping only the
@@ -207,6 +208,58 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+type TxQuery = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+/** PRESET_COLUMNS with the write alias p (INSERT/UPDATE RETURNING). */
+const PRESET_RETURNING = [
+  'p.tenant_id AS "tenantId"',
+  'p.id',
+  'p.name',
+  'p.code',
+  'p."startTime"',
+  'p."endTime"',
+  'p."graceMinutes"',
+  'p."breakMinutes"',
+  'p."standardMinutes"',
+  'p.overnight',
+  'p."isActive"',
+  'p.notes',
+  `(p."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `(p."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
+].join(', ');
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505->P2002, 23503->P2003; anything else rethrows raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (ShiftPreset)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (hr-shifts)', err);
+  }
+  throw err;
+}
+
 export class HrShiftsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -311,6 +364,532 @@ export class HrShiftsDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet17-F, 'hr-shifts.writes') ────────────────────
+  // Preset CRUD + rotation mutations, each ONE read-write
+  // withTenant tx folding the Prisma path's pre-checks in
+  // (designations.writes pattern): check order, messages and
+  // return shapes unchanged. Derived standardMinutes/overnight
+  // stay computed by the service (single source); where the
+  // derivation needs the existing row or must not run before a
+  // find-or-create hit, the service passes a pure callback the
+  // repository invokes inside the tx at the Prisma path's point.
+  // Pre-check outcomes throw identical Nest exceptions; races
+  // carry Prisma codes (23505->P2002, 23503->P2003, RETURNING
+  // 0 rows->P2025). id app-generated; createdAt=updatedAt=
+  // (now() AT TIME ZONE 'UTC') on insert, updatedAt bumped on
+  // update (@updatedAt client-side). effectiveFrom/effectiveTo
+  // use the tx now() — one instant for the whole rotation
+  // change, as the Prisma path's single `now` Date.
+
+  async createPreset(
+    tenantId: string,
+    input: {
+      name: string;
+      code: string;
+      startTime: string;
+      endTime: string;
+      graceMinutes: number;
+      breakMinutes: number;
+      standardMinutes: number;
+      overnight: boolean;
+      notes: string | null;
+    },
+  ): Promise<ShiftPresetRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "ShiftPreset" AS p ` +
+              `(tenant_id, id, name, code, "startTime", "endTime", ` +
+              `"graceMinutes", "breakMinutes", "standardMinutes", ` +
+              `overnight, "isActive", notes, "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` +
+              `true, $11, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${PRESET_RETURNING}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              input.code,
+              input.startTime,
+              input.endTime,
+              input.graceMinutes,
+              input.breakMinutes,
+              input.standardMinutes,
+              input.overnight,
+              input.notes,
+            ],
+          );
+          return mapShiftPresetRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async updatePreset(
+    tenantId: string,
+    id: string,
+    dto: {
+      name?: string;
+      graceMinutes?: number;
+      isActive?: boolean;
+      notes?: string;
+    },
+    derive: (existing: ShiftPresetRow) => {
+      startTime: string;
+      endTime: string;
+      breakMinutes: number;
+      standardMinutes: number;
+      overnight: boolean;
+    },
+  ): Promise<ShiftPresetRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT ${PRESET_COLUMNS} FROM "ShiftPreset" ` +
+            `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw new NotFoundException('Shift preset not found');
+        }
+        const derived = derive(mapShiftPresetRow(current[0]));
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const bind = (value: unknown): string => {
+          params.push(value);
+          return `$${params.length}`;
+        };
+        if (dto.name !== undefined) sets.push(`name = ${bind(dto.name)}`);
+        sets.push(`"startTime" = ${bind(derived.startTime)}`);
+        sets.push(`"endTime" = ${bind(derived.endTime)}`);
+        sets.push(`"breakMinutes" = ${bind(derived.breakMinutes)}`);
+        sets.push(`"standardMinutes" = ${bind(derived.standardMinutes)}`);
+        sets.push(`overnight = ${bind(derived.overnight)}`);
+        if (dto.graceMinutes !== undefined) {
+          sets.push(`"graceMinutes" = ${bind(dto.graceMinutes)}`);
+        }
+        if (dto.isActive !== undefined) {
+          sets.push(`"isActive" = ${bind(dto.isActive)}`);
+        }
+        if (dto.notes !== undefined) sets.push(`notes = ${bind(dto.notes)}`);
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "ShiftPreset" AS p SET ${sets.join(', ')} ` +
+              `WHERE p.tenant_id = $1 AND p.id = $2 ` +
+              `RETURNING ${PRESET_RETURNING}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (ShiftPreset)',
+            );
+          }
+          return mapShiftPresetRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async deactivatePreset(
+    tenantId: string,
+    id: string,
+  ): Promise<ShiftPresetRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "ShiftAssignment" a ` +
+            `WHERE a.tenant_id = $1 AND a."shiftPresetId" = $2 ` +
+            `AND a."effectiveTo" IS NULL`,
+          [tenantId, id],
+        );
+        const active = counts[0].count;
+        if (active > 0) {
+          throw new BadRequestException(
+            `Cannot remove this preset — ${active} employee rotation${
+              active === 1 ? '' : 's'
+            } still use${active === 1 ? 's' : ''} it. Reassign those first.`,
+          );
+        }
+        // No existence pre-check on the Prisma path: a missing id
+        // surfaces as raw P2025 there, and coded P2025 here.
+        const rows = await tx.query(
+          `UPDATE "ShiftPreset" AS p SET "isActive" = false, ` +
+            `"updatedAt" = ${NOW_UTC} ` +
+            `WHERE p.tenant_id = $1 AND p.id = $2 ` +
+            `RETURNING ${PRESET_RETURNING}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (ShiftPreset)');
+        }
+        return mapShiftPresetRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async findOrCreateCustomPreset(
+    tenantId: string,
+    input: {
+      startTime: string;
+      endTime: string;
+      graceMinutes: number;
+      breakMinutes: number;
+      name: string;
+      baseCode: string;
+      overnight: boolean;
+    },
+    makeStandardMinutes: () => number,
+  ): Promise<ShiftPresetRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT ${PRESET_COLUMNS} FROM "ShiftPreset" ` +
+            `WHERE tenant_id = $1 AND "startTime" = $2 ` +
+            `AND "endTime" = $3 AND "graceMinutes" = $4 ` +
+            `AND "breakMinutes" = $5 AND "isActive" = true ` +
+            `ORDER BY id ASC LIMIT 1`,
+          [
+            tenantId,
+            input.startTime,
+            input.endTime,
+            input.graceMinutes,
+            input.breakMinutes,
+          ],
+        );
+        if (existing.length > 0) return mapShiftPresetRow(existing[0]);
+
+        let code = input.baseCode;
+        let counter = 1;
+        for (;;) {
+          const clash = await tx.query(
+            `SELECT p.id FROM "ShiftPreset" p ` +
+              `WHERE p.tenant_id = $1 AND p.code = $2 LIMIT 1`,
+            [tenantId, code],
+          );
+          if (clash.length === 0) break;
+          code = `${input.baseCode}_${counter++}`;
+        }
+
+        const standardMinutes = makeStandardMinutes();
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "ShiftPreset" AS p ` +
+              `(tenant_id, id, name, code, "startTime", "endTime", ` +
+              `"graceMinutes", "breakMinutes", "standardMinutes", ` +
+              `overnight, "isActive", notes, "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ` +
+              `true, $11, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${PRESET_RETURNING}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              code,
+              input.startTime,
+              input.endTime,
+              input.graceMinutes,
+              input.breakMinutes,
+              standardMinutes,
+              input.overnight,
+              'Auto-created custom shift for staff scheduling',
+            ],
+          );
+          return mapShiftPresetRow(rows[0]);
+        } catch (err) {
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  private async ensureEmployeeTx(
+    tx: TxQuery,
+    tenantId: string,
+    employeeId: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT e.id FROM "Employee" e ` +
+        `WHERE e.tenant_id = $1 AND e.id = $2 LIMIT 1`,
+      [tenantId, employeeId],
+    );
+    if (rows.length === 0) throw new NotFoundException('Employee not found');
+  }
+
+  /** Open assignment for one weekday + its preset name, or null. */
+  private async openAssignmentTx(
+    tx: TxQuery,
+    tenantId: string,
+    employeeId: string,
+    dayOfWeek: number,
+  ): Promise<{ id: string; shiftPresetId: string; presetName: string } | null> {
+    const rows = await tx.query(
+      `SELECT a.id, a."shiftPresetId", p.name AS "presetName" ` +
+        `FROM "ShiftAssignment" a ` +
+        `LEFT JOIN "ShiftPreset" p ON p.id = a."shiftPresetId" ` +
+        `AND p.tenant_id = $1 ` +
+        `WHERE a.tenant_id = $1 AND a."employeeId" = $2 ` +
+        `AND a."dayOfWeek" = $3 AND a."effectiveTo" IS NULL ` +
+        `ORDER BY a.id ASC LIMIT 1`,
+      [tenantId, employeeId, dayOfWeek],
+    );
+    if (rows.length === 0) return null;
+    return {
+      id: rows[0].id as string,
+      shiftPresetId: rows[0].shiftPresetId as string,
+      presetName: rows[0].presetName as string,
+    };
+  }
+
+  private async closeAssignmentTx(
+    tx: TxQuery,
+    tenantId: string,
+    assignmentId: string,
+  ): Promise<void> {
+    await tx.query(
+      `UPDATE "ShiftAssignment" SET "effectiveTo" = ${NOW_UTC}, ` +
+        `"updatedAt" = ${NOW_UTC} ` +
+        `WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, assignmentId],
+    );
+  }
+
+  private async openAssignmentRowTx(
+    tx: TxQuery,
+    tenantId: string,
+    employeeId: string,
+    shiftPresetId: string,
+    dayOfWeek: number,
+    actorId?: string | null,
+  ): Promise<void> {
+    try {
+      await tx.query(
+        `INSERT INTO "ShiftAssignment" ` +
+          `(tenant_id, id, "employeeId", "shiftPresetId", "dayOfWeek", ` +
+          `"effectiveFrom", "effectiveTo", "createdById", ` +
+          `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, ` +
+          `${NOW_UTC}, NULL, $6, ${NOW_UTC}, ${NOW_UTC})`,
+        [
+          tenantId,
+          randomUUID(),
+          employeeId,
+          shiftPresetId,
+          dayOfWeek,
+          actorId ?? null,
+        ],
+      );
+    } catch (err) {
+      rethrowMapped(err);
+    }
+  }
+
+  private async historyTx(
+    tx: TxQuery,
+    tenantId: string,
+    employeeId: string,
+    oldValue: string | null,
+    newValue: string | null,
+    actorId?: string | null,
+  ): Promise<void> {
+    try {
+      await tx.query(
+        `INSERT INTO "EmploymentHistory" ` +
+          `(tenant_id, id, "employeeId", field, "oldValue", "newValue", ` +
+          `"effectiveFrom", "changedById", "createdAt") ` +
+          `VALUES ($1, $2, $3, 'shift'::"EmploymentHistoryField", ` +
+          `$4, $5, ${NOW_UTC}, $6, ${NOW_UTC})`,
+        [
+          tenantId,
+          randomUUID(),
+          employeeId,
+          oldValue,
+          newValue,
+          actorId ?? null,
+        ],
+      );
+    } catch (err) {
+      rethrowMapped(err);
+    }
+  }
+
+  async setRotationDay(
+    tenantId: string,
+    employeeId: string,
+    dayOfWeek: number,
+    shiftPresetId: string,
+    actorId?: string | null,
+  ): Promise<{
+    employeeId: string;
+    dayOfWeek: number;
+    shiftPresetId: string;
+    changed: boolean;
+  }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.ensureEmployeeTx(tx, tenantId, employeeId);
+        const preset = await tx.query(
+          `SELECT p.name, p."isActive" FROM "ShiftPreset" p ` +
+            `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+          [tenantId, shiftPresetId],
+        );
+        if (preset.length === 0) {
+          throw new NotFoundException('Shift preset not found');
+        }
+        if (!preset[0].isActive) {
+          throw new BadRequestException(
+            'That shift preset is retired and cannot be assigned',
+          );
+        }
+        const open = await this.openAssignmentTx(
+          tx,
+          tenantId,
+          employeeId,
+          dayOfWeek,
+        );
+        if (open?.shiftPresetId === shiftPresetId) {
+          return { employeeId, dayOfWeek, shiftPresetId, changed: false };
+        }
+        if (open) await this.closeAssignmentTx(tx, tenantId, open.id);
+        await this.openAssignmentRowTx(
+          tx,
+          tenantId,
+          employeeId,
+          shiftPresetId,
+          dayOfWeek,
+          actorId,
+        );
+        await this.historyTx(
+          tx,
+          tenantId,
+          employeeId,
+          open ? `${dayOfWeek}:${open.presetName}` : null,
+          `${dayOfWeek}:${preset[0].name as string}`,
+          actorId,
+        );
+        return { employeeId, dayOfWeek, shiftPresetId, changed: true };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async clearRotationDay(
+    tenantId: string,
+    employeeId: string,
+    dayOfWeek: number,
+    actorId?: string | null,
+  ): Promise<{ employeeId: string; dayOfWeek: number; changed: boolean }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.ensureEmployeeTx(tx, tenantId, employeeId);
+        const open = await this.openAssignmentTx(
+          tx,
+          tenantId,
+          employeeId,
+          dayOfWeek,
+        );
+        if (!open) return { employeeId, dayOfWeek, changed: false };
+        await this.closeAssignmentTx(tx, tenantId, open.id);
+        await this.historyTx(
+          tx,
+          tenantId,
+          employeeId,
+          `${dayOfWeek}:${open.presetName}`,
+          null,
+          actorId,
+        );
+        return { employeeId, dayOfWeek, changed: true };
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async bulkSetRotation(
+    tenantId: string,
+    employeeId: string,
+    rotations: { dayOfWeek: number; shiftPresetId?: string | null }[],
+    actorId?: string | null,
+  ): Promise<{ employeeId: string; changedCount: number; total: number }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.ensureEmployeeTx(tx, tenantId, employeeId);
+        let changedCount = 0;
+        for (const item of rotations) {
+          const { dayOfWeek, shiftPresetId } = item;
+          const open = await this.openAssignmentTx(
+            tx,
+            tenantId,
+            employeeId,
+            dayOfWeek,
+          );
+          if (!shiftPresetId) {
+            if (open) {
+              await this.closeAssignmentTx(tx, tenantId, open.id);
+              await this.historyTx(
+                tx,
+                tenantId,
+                employeeId,
+                `${dayOfWeek}:${open.presetName}`,
+                null,
+                actorId,
+              );
+              changedCount++;
+            }
+            continue;
+          }
+          if (open?.shiftPresetId === shiftPresetId) continue;
+          const preset = await tx.query(
+            `SELECT p.name, p."isActive" FROM "ShiftPreset" p ` +
+              `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+            [tenantId, shiftPresetId],
+          );
+          if (preset.length === 0 || !preset[0].isActive) {
+            throw new BadRequestException(
+              `Shift preset ${shiftPresetId} is invalid or retired`,
+            );
+          }
+          if (open) await this.closeAssignmentTx(tx, tenantId, open.id);
+          await this.openAssignmentRowTx(
+            tx,
+            tenantId,
+            employeeId,
+            shiftPresetId,
+            dayOfWeek,
+            actorId,
+          );
+          await this.historyTx(
+            tx,
+            tenantId,
+            employeeId,
+            open ? `${dayOfWeek}:${open.presetName}` : null,
+            `${dayOfWeek}:${preset[0].name as string}`,
+            actorId,
+          );
+          changedCount++;
+        }
+        return { employeeId, changedCount, total: rotations.length };
+      },
+      WRITE_OPTIONS,
     );
   }
 }

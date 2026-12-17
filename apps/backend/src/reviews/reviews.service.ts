@@ -11,7 +11,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ReviewsDrizzleRepository } from './reviews-drizzle.repository';
 
@@ -67,9 +71,9 @@ export class ReviewsService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes (create/approve/remove,
-   * including their existence checks) stay on Prisma: they are write
-   * closures, never split across paths.
+   * surfaces instead of falling back. Writes have their own closure
+   * ('reviews.writes', drizzleWrite below), existence checks folded
+   * into the write tx; bridge notify stays in this service.
    */
   private drizzleRead(): {
     repository: ReviewsDrizzleRepository;
@@ -82,6 +86,38 @@ export class ReviewsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "reviews.reads" is enabled but DatabaseService ' +
+          'is not wired into ReviewsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-D, designations pattern):
+   * 'reviews.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_REVIEWS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet17 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: ReviewsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('reviews.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "reviews.writes" is enabled but DatabaseService ' +
           'is not wired into ReviewsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -210,6 +246,20 @@ export class ReviewsService {
         'Please enter a valid Bangladeshi mobile number.',
       );
     }
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(
+        drizzle.tenantId,
+        {
+          productId: dto.productId,
+          customerName: dto.customerName || 'Verified Buyer',
+          rating,
+          text: dto.text,
+          mobile,
+        },
+        dto.customerName || undefined,
+      );
+    }
     const product = await this.prisma.product.findFirst({
       where: { id: dto.productId },
     });
@@ -239,6 +289,12 @@ export class ReviewsService {
   }
 
   async approve(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const updated = await drizzle.repository.approve(drizzle.tenantId, id);
+      notifyBridgeReview(this.moduleRef, id);
+      return updated;
+    }
     const review = await this.prisma.review.findFirst({ where: { id } });
     if (!review) throw new NotFoundException('Review not found');
     const updated = await this.prisma.review.update({
@@ -267,6 +323,16 @@ export class ReviewsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      // Notify ordering parity: 404 before notify (exists leg),
+      // rejected verdict before the row disappears, delete re-checks.
+      if (!(await drizzle.repository.exists(drizzle.tenantId, id))) {
+        throw new NotFoundException('Review not found');
+      }
+      notifyBridgeReview(this.moduleRef, id, 'rejected');
+      return drizzle.repository.remove(drizzle.tenantId, id);
+    }
     const review = await this.prisma.review.findFirst({ where: { id } });
     if (!review) throw new NotFoundException('Review not found');
     // Bridge stores get the rejected verdict before the row disappears.

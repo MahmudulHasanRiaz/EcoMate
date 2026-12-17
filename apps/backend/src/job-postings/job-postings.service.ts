@@ -13,6 +13,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { JobPostingsDrizzleRepository } from './job-postings-drizzle.repository';
@@ -92,11 +93,9 @@ export class JobPostingsService {
    * else — flags unwired, default off, master off, cohort mismatch —
    * is the Prisma path. Rollback is flipping the closure flag off.
    *
-   * Scope is the pure reads ONLY (listPublic/findPublicBySlug/
-   * listAdmin/findAdmin). create/update writes stay on Prisma (incl.
-   * their department/designation existence checks and unique-slug
-   * probe); job applications live in their own module, untouched.
-   * See job-postings-drizzle.repository.ts header.
+   * Writes have their own closure ('job-postings.writes',
+   * drizzleWrite below); job applications live in their own module,
+   * untouched. See job-postings-drizzle.repository.ts header.
    *
    * PUBLIC-ROUTE CAVEAT (brands precedent): listPublic/
    * findPublicBySlug serve the @Public() /jobs routes, which on the
@@ -134,6 +133,40 @@ export class JobPostingsService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "job-postings.reads" is enabled but DatabaseService ' +
+          'is not wired into JobPostingsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-E, designations pattern):
+   * 'job-postings.writes' via DRIZZLE_CLOSURES / cohort, gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry entry + env companions land in
+   * the packet17 integration packet (not touched here; the
+   * ClosureKey cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits before tenant context is touched.
+   */
+  private drizzleWrite(): {
+    repository: JobPostingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'job-postings.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "job-postings.writes" is enabled but DatabaseService ' +
           'is not wired into JobPostingsModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -277,74 +310,91 @@ export class JobPostingsService {
 
   async create(dto: CreateJobPostingDto, createdById?: string) {
     assertCareersFeature(this.featureFlags);
-    await this.assertDepartmentAndDesignation(dto.departmentId, dto.designationId);
-    if (
-      dto.salaryMin !== undefined &&
-      dto.salaryMax !== undefined &&
-      dto.salaryMax < dto.salaryMin
-    ) {
-      throw new BadRequestException('salaryMax must not be less than salaryMin');
+    const validateSalary = () => {
+      if (
+        dto.salaryMin !== undefined &&
+        dto.salaryMax !== undefined &&
+        dto.salaryMax < dto.salaryMin
+      ) {
+        throw new BadRequestException(
+          'salaryMax must not be less than salaryMin',
+        );
+      }
+    };
+    const data = {
+      title: dto.title,
+      departmentId: dto.departmentId ?? null,
+      designationId: dto.designationId ?? null,
+      location: dto.location,
+      employmentType: dto.employmentType ?? 'Full-time',
+      salaryMin: dto.salaryMin ?? null,
+      salaryMax: dto.salaryMax ?? null,
+      salaryDisplay: dto.salaryDisplay ?? null,
+      description: dto.description,
+      requirements: dto.requirements ?? null,
+      responsibilities: dto.responsibilities ?? null,
+      benefits: (dto.benefits ?? null) as unknown as Prisma.InputJsonValue,
+      deadline: dto.deadline ? new Date(dto.deadline) : null,
+      status: dto.status ?? 'DRAFT',
+      sortOrder: dto.sortOrder ?? 0,
+      createdById: createdById ?? null,
+    };
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(
+        drizzle.tenantId,
+        data,
+        slugify(dto.title),
+        validateSalary,
+      );
     }
-
+    await this.assertDepartmentAndDesignation(
+      dto.departmentId,
+      dto.designationId,
+    );
+    validateSalary();
     const slug = await this.uniqueSlug(slugify(dto.title));
     return this.prisma.jobPosting.create({
-      data: {
-        slug,
-        title: dto.title,
-        departmentId: dto.departmentId ?? null,
-        designationId: dto.designationId ?? null,
-        location: dto.location,
-        employmentType: dto.employmentType ?? 'Full-time',
-        salaryMin: dto.salaryMin ?? null,
-        salaryMax: dto.salaryMax ?? null,
-        salaryDisplay: dto.salaryDisplay ?? null,
-        description: dto.description,
-        requirements: dto.requirements ?? null,
-        responsibilities: dto.responsibilities ?? null,
-        benefits: (dto.benefits ?? null) as unknown as Prisma.InputJsonValue,
-        deadline: dto.deadline ? new Date(dto.deadline) : null,
-        status: dto.status ?? 'DRAFT',
-        sortOrder: dto.sortOrder ?? 0,
-        createdById: createdById ?? null,
-      },
+      data: { slug, ...data },
       include: POSTING_INCLUDE,
     });
   }
 
   async update(id: string, dto: UpdateJobPostingDto) {
     assertCareersFeature(this.featureFlags);
-    const existing = await this.prisma.jobPosting.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Job posting not found');
-    await this.assertDepartmentAndDesignation(
-      dto.departmentId ?? undefined,
-      dto.designationId ?? undefined,
-    );
-    const salaryMin = dto.salaryMin ?? existing.salaryMin;
-    const salaryMax = dto.salaryMax ?? existing.salaryMax;
-    if (
-      salaryMin !== null &&
-      salaryMax !== null &&
-      salaryMin !== undefined &&
-      salaryMax !== undefined &&
-      salaryMax < salaryMin
-    ) {
-      throw new BadRequestException('salaryMax must not be less than salaryMin');
-    }
+    const validateSalary = (existing: {
+      salaryMin: number | null;
+      salaryMax: number | null;
+    }) => {
+      const salaryMin = dto.salaryMin ?? existing.salaryMin;
+      const salaryMax = dto.salaryMax ?? existing.salaryMax;
+      if (
+        salaryMin !== null &&
+        salaryMax !== null &&
+        salaryMin !== undefined &&
+        salaryMax !== undefined &&
+        salaryMax < salaryMin
+      ) {
+        throw new BadRequestException(
+          'salaryMax must not be less than salaryMin',
+        );
+      }
+    };
 
     const data: Record<string, unknown> = {};
     if (dto.title !== undefined) data.title = dto.title;
     if (dto.departmentId !== undefined) data.departmentId = dto.departmentId;
     if (dto.designationId !== undefined) data.designationId = dto.designationId;
     if (dto.location !== undefined) data.location = dto.location;
-    if (dto.employmentType !== undefined) data.employmentType = dto.employmentType;
+    if (dto.employmentType !== undefined)
+      data.employmentType = dto.employmentType;
     if (dto.salaryMin !== undefined) data.salaryMin = dto.salaryMin;
     if (dto.salaryMax !== undefined) data.salaryMax = dto.salaryMax;
     if (dto.salaryDisplay !== undefined) data.salaryDisplay = dto.salaryDisplay;
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.requirements !== undefined) data.requirements = dto.requirements;
-    if (dto.responsibilities !== undefined) data.responsibilities = dto.responsibilities;
+    if (dto.responsibilities !== undefined)
+      data.responsibilities = dto.responsibilities;
     if (dto.benefits !== undefined) {
       data.benefits = dto.benefits as unknown as Prisma.InputJsonValue;
     }
@@ -353,6 +403,33 @@ export class JobPostingsService {
     }
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          data,
+          validateSalary,
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Job posting not found');
+        }
+        throw err;
+      }
+    }
+
+    const existing = await this.prisma.jobPosting.findFirst({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('Job posting not found');
+    await this.assertDepartmentAndDesignation(
+      dto.departmentId ?? undefined,
+      dto.designationId ?? undefined,
+    );
+    validateSalary(existing);
 
     return this.prisma.jobPosting.update({
       where: { id },

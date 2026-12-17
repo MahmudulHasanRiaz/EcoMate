@@ -1,8 +1,17 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
  * Drizzle read path for CMS pages (packet3, dual-path flag-off,
- * brands pattern).
+ * brands pattern). Writes (packet17-E, 'cms-pages.writes'):
+ * create/update/remove, one read-write withTenant tx each, slug
+ * pre-checks folded in (same Conflict message); unique races on
+ * (tenant_id,slug)/(tenant_id,templateKey) surface P2002 exactly as
+ * the unhandled Prisma error did; missing/other-tenant P2025
+ * (service -> 404). ensureTemplatePages (onModuleInit, no tenant
+ * context) stays pinned to Prisma. config binds ::jsonb,
+ * effectiveDate ISO ::timestamptz UTC.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -137,9 +146,7 @@ export function mapCmsPageRow(row: Record<string, unknown>): CmsPageRow {
   };
 }
 
-function mapCmsPagePublicRow(
-  row: Record<string, unknown>,
-): CmsPagePublicRow {
+function mapCmsPagePublicRow(row: Record<string, unknown>): CmsPagePublicRow {
   return {
     id: row.id as string,
     slug: row.slug as string,
@@ -149,9 +156,7 @@ function mapCmsPagePublicRow(
   };
 }
 
-function mapCmsPageFooterRow(
-  row: Record<string, unknown>,
-): CmsPageFooterRow {
+function mapCmsPageFooterRow(row: Record<string, unknown>): CmsPageFooterRow {
   return {
     id: row.id as string,
     slug: row.slug as string,
@@ -164,6 +169,153 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_FIELDS: readonly WriteField[] = [
+  ['slug', 'slug'],
+  ['title', 'title'],
+  ['content', 'content'],
+  ['isActive', '"isActive"'],
+  ['showInFooter', '"showInFooter"'],
+  ['sortOrder', '"sortOrder"'],
+  ['type', 'type'],
+  ['templateKey', '"templateKey"'],
+  ['config', 'config', 'json'],
+  ['metaDescription', '"metaDescription"'],
+  ['ogImage', '"ogImage"'],
+  ['effectiveDate', '"effectiveDate"', 'date'],
+  ['version', 'version'],
+];
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity, packet16 pattern). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505 -> P2002, 23503 -> P2003; anything else rethrows raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+type WriteKind = 'plain' | 'json' | 'date' | 'decimal';
+type WriteField = readonly [key: string, column: string, kind?: WriteKind];
+
+/**
+ * Bind one provided (non-undefined) value. Dates bind ISO text cast
+ * ::timestamptz AT TIME ZONE 'UTC' (stored TIMESTAMP(3) is Prisma
+ * wall-time-as-UTC; a bare Date bind would shift by session TZ).
+ * JSON binds text ::jsonb (node-pg would send JS arrays as PG arrays);
+ * null binds SQL NULL (DbNull, as Prisma null on a Json? field).
+ * Decimal binds exact text ::numeric, never a float.
+ */
+function bindValue(
+  params: unknown[],
+  value: unknown,
+  kind: WriteKind = 'plain',
+): string {
+  if (kind === 'date') {
+    params.push(
+      value === null
+        ? null
+        : value instanceof Date
+          ? value.toISOString()
+          : new Date(value as string).toISOString(),
+    );
+    return `($${params.length}::timestamptz AT TIME ZONE 'UTC')`;
+  }
+  if (kind === 'json') {
+    params.push(value === null ? null : JSON.stringify(value));
+    return `$${params.length}::jsonb`;
+  }
+  if (kind === 'decimal') {
+    if (value === null) {
+      params.push(null);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new Error('amount must be finite');
+      params.push(String(value));
+    } else {
+      // Prisma.Decimal / exact string: toString is the exact decimal text.
+      params.push(String(value));
+    }
+    return `$${params.length}::numeric`;
+  }
+  params.push(value);
+  return `$${params.length}`;
+}
+
+/**
+ * INSERT from provided fields only: undefined keys are omitted so DB
+ * defaults apply exactly as Prisma @default; explicit null binds NULL.
+ * id is app-generated (Prisma @default(uuid()) is client-side);
+ * createdAt = updatedAt = tx now (UTC wall time).
+ */
+function buildInsert(
+  table: string,
+  alias: string,
+  columns: string,
+  tenantId: string,
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [tenantId, randomUUID()];
+  const cols = ['tenant_id', 'id'];
+  const vals = ['$1', '$2'];
+  for (const [key, column, kind] of fields) {
+    if (data[key] !== undefined) {
+      cols.push(column);
+      vals.push(bindValue(params, data[key], kind));
+    }
+  }
+  cols.push('"createdAt"', '"updatedAt"');
+  vals.push(NOW_UTC, NOW_UTC);
+  return {
+    sql:
+      `INSERT INTO "${table}" AS ${alias} (${cols.join(', ')}) ` +
+      `VALUES (${vals.join(', ')}) RETURNING ${columns}`,
+    params,
+  };
+}
+
+/** UPDATE provided fields only; updatedAt always bumps (Prisma @updatedAt). */
+function buildUpdate(
+  table: string,
+  alias: string,
+  columns: string,
+  tenantId: string,
+  id: string,
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [tenantId, id];
+  const sets: string[] = [];
+  for (const [key, column, kind] of fields) {
+    if (data[key] !== undefined) {
+      sets.push(`${column} = ${bindValue(params, data[key], kind)}`);
+    }
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  return {
+    sql:
+      `UPDATE "${table}" AS ${alias} SET ${sets.join(', ')} ` +
+      `WHERE ${alias}.tenant_id = $1 AND ${alias}.id = $2 ` +
+      `RETURNING ${columns}`,
+    params,
+  };
+}
 
 export class CmsPagesDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -265,10 +417,7 @@ export class CmsPagesDrizzleRepository {
    * returned here and rejected there, exactly as on the Prisma path.
    * (tenant_id, slug) is unique, so LIMIT 1 loses nothing.
    */
-  async findBySlug(
-    tenantId: string,
-    slug: string,
-  ): Promise<CmsPageRow | null> {
+  async findBySlug(tenantId: string, slug: string): Promise<CmsPageRow | null> {
     return this.database.withTenant(
       tenantId,
       async (tx) => {
@@ -280,6 +429,109 @@ export class CmsPagesDrizzleRepository {
         return rows.length > 0 ? mapCmsPageRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ---- Writes (packet17-E, 'cms-pages.writes') ----
+
+  async create(
+    tenantId: string,
+    data: Record<string, unknown>,
+  ): Promise<CmsPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT c.id FROM "CmsPage" c ` +
+            `WHERE c.tenant_id = $1 AND c.slug = $2 LIMIT 1`,
+          [tenantId, data.slug],
+        );
+        if (existing.length > 0) {
+          throw new ConflictException('Slug already exists');
+        }
+        const { sql, params } = buildInsert(
+          'CmsPage',
+          'c',
+          CMS_PAGE_COLUMNS,
+          tenantId,
+          data,
+          WRITE_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          return mapCmsPageRow(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async update(
+    tenantId: string,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<CmsPageRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT c.id, c.slug FROM "CmsPage" c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (CmsPage)');
+        }
+        if (data.slug && data.slug !== current[0].slug) {
+          const existing = await tx.query(
+            `SELECT c.id FROM "CmsPage" c ` +
+              `WHERE c.tenant_id = $1 AND c.slug = $2 LIMIT 1`,
+            [tenantId, data.slug],
+          );
+          if (existing.length > 0) {
+            throw new ConflictException('Slug already exists');
+          }
+        }
+        const { sql, params } = buildUpdate(
+          'CmsPage',
+          'c',
+          CMS_PAGE_COLUMNS,
+          tenantId,
+          id,
+          data,
+          WRITE_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to update not found (CmsPage)');
+          }
+          return mapCmsPageRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async remove(tenantId: string, id: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "CmsPage" AS c ` +
+            `WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (CmsPage)');
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

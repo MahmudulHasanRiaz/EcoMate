@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -5,11 +7,14 @@ import type { DatabaseService } from '../database/database.service';
  * coupons pattern). Covers ONLY the pure reads: listPublic,
  * findPublicBySlug, listAdmin, findAdmin.
  *
- * Writes stay on Prisma: create/update (incl. their department/
- * designation existence checks and the unique-slug probe) are write
- * closures, never split across pools. Job applications (apply/list)
- * live in the job-applications module and are untouched by this
- * batch; the admin _count.applications below is a read-only count.
+ * Writes (packet17-E, 'job-postings.writes'): create/update (no
+ * delete route exists), one read-write withTenant tx each, folding
+ * department/designation existence (tenant-scoped, same 404s),
+ * unique-slug probe and include read-back in; salary/feature checks
+ * stay in the service (salary via pure callback at the Prisma-order
+ * point). Slug race -> P2002, FK race -> P2003, missing/other-tenant
+ * update -> P2025 (service -> 404). Job applications live in their
+ * own module, untouched; _count.applications is read-only.
  *
  * PUBLIC-ROUTE CAVEAT (brands precedent): listPublic/findPublicBySlug
  * serve the @Public() /jobs routes. On the Prisma path they carry no
@@ -219,9 +224,7 @@ function toRelation(
 }
 
 /** Map one raw joined row to the exact Prisma JobPosting shape. */
-export function mapJobPostingRow(
-  row: Record<string, unknown>,
-): JobPostingRow {
+export function mapJobPostingRow(row: Record<string, unknown>): JobPostingRow {
   return {
     tenantId: row.tenantId as string,
     id: row.id as string,
@@ -271,6 +274,157 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_FIELDS: readonly WriteField[] = [
+  ['slug', 'slug'],
+  ['title', 'title'],
+  ['departmentId', '"departmentId"'],
+  ['designationId', '"designationId"'],
+  ['location', 'location'],
+  ['employmentType', '"employmentType"'],
+  ['salaryMin', '"salaryMin"'],
+  ['salaryMax', '"salaryMax"'],
+  ['salaryDisplay', '"salaryDisplay"'],
+  ['description', 'description'],
+  ['requirements', 'requirements'],
+  ['responsibilities', 'responsibilities'],
+  ['benefits', 'benefits', 'json'],
+  ['deadline', 'deadline', 'date'],
+  ['status', 'status'],
+  ['sortOrder', '"sortOrder"'],
+  ['createdById', '"createdById"'],
+];
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity, packet16 pattern). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505 -> P2002, 23503 -> P2003; anything else rethrows raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+type WriteKind = 'plain' | 'json' | 'date' | 'decimal';
+type WriteField = readonly [key: string, column: string, kind?: WriteKind];
+
+/**
+ * Bind one provided (non-undefined) value. Dates bind ISO text cast
+ * ::timestamptz AT TIME ZONE 'UTC' (stored TIMESTAMP(3) is Prisma
+ * wall-time-as-UTC; a bare Date bind would shift by session TZ).
+ * JSON binds text ::jsonb (node-pg would send JS arrays as PG arrays);
+ * null binds SQL NULL (DbNull, as Prisma null on a Json? field).
+ * Decimal binds exact text ::numeric, never a float.
+ */
+function bindValue(
+  params: unknown[],
+  value: unknown,
+  kind: WriteKind = 'plain',
+): string {
+  if (kind === 'date') {
+    params.push(
+      value === null
+        ? null
+        : value instanceof Date
+          ? value.toISOString()
+          : new Date(value as string).toISOString(),
+    );
+    return `($${params.length}::timestamptz AT TIME ZONE 'UTC')`;
+  }
+  if (kind === 'json') {
+    params.push(value === null ? null : JSON.stringify(value));
+    return `$${params.length}::jsonb`;
+  }
+  if (kind === 'decimal') {
+    if (value === null) {
+      params.push(null);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new Error('amount must be finite');
+      params.push(String(value));
+    } else {
+      // Prisma.Decimal / exact string: toString is the exact decimal text.
+      params.push(String(value));
+    }
+    return `$${params.length}::numeric`;
+  }
+  params.push(value);
+  return `$${params.length}`;
+}
+
+/**
+ * INSERT from provided fields only: undefined keys are omitted so DB
+ * defaults apply exactly as Prisma @default; explicit null binds NULL.
+ * id is app-generated (Prisma @default(uuid()) is client-side);
+ * createdAt = updatedAt = tx now (UTC wall time).
+ */
+function buildInsert(
+  table: string,
+  alias: string,
+  columns: string,
+  tenantId: string,
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [tenantId, randomUUID()];
+  const cols = ['tenant_id', 'id'];
+  const vals = ['$1', '$2'];
+  for (const [key, column, kind] of fields) {
+    if (data[key] !== undefined) {
+      cols.push(column);
+      vals.push(bindValue(params, data[key], kind));
+    }
+  }
+  cols.push('"createdAt"', '"updatedAt"');
+  vals.push(NOW_UTC, NOW_UTC);
+  return {
+    sql:
+      `INSERT INTO "${table}" AS ${alias} (${cols.join(', ')}) ` +
+      `VALUES (${vals.join(', ')}) RETURNING ${columns}`,
+    params,
+  };
+}
+
+/** UPDATE provided fields only; updatedAt always bumps (Prisma @updatedAt). */
+function buildUpdate(
+  table: string,
+  alias: string,
+  columns: string,
+  tenantId: string,
+  id: string,
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [tenantId, id];
+  const sets: string[] = [];
+  for (const [key, column, kind] of fields) {
+    if (data[key] !== undefined) {
+      sets.push(`${column} = ${bindValue(params, data[key], kind)}`);
+    }
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  return {
+    sql:
+      `UPDATE "${table}" AS ${alias} SET ${sets.join(', ')} ` +
+      `WHERE ${alias}.tenant_id = $1 AND ${alias}.id = $2 ` +
+      `RETURNING ${columns}`,
+    params,
+  };
+}
+
 export class JobPostingsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -307,10 +461,7 @@ export class JobPostingsDrizzleRepository {
       async (tx) => {
         // $1 is always the tenant id; further params append in order.
         const params: unknown[] = [tenantId];
-        const conditions = [
-          'jp.tenant_id = $1',
-          `jp.status = 'PUBLISHED'`,
-        ];
+        const conditions = ['jp.tenant_id = $1', `jp.status = 'PUBLISHED'`];
         params.push(query.now.toISOString());
         conditions.push(
           `(jp.deadline IS NULL OR jp.deadline > ($${params.length}::timestamptz AT TIME ZONE 'UTC'))`,
@@ -321,9 +472,7 @@ export class JobPostingsDrizzleRepository {
         }
         if (query.location) {
           params.push(escapeLikeContains(query.location));
-          conditions.push(
-            `jp.location ILIKE $${params.length} ESCAPE '\\'`,
-          );
+          conditions.push(`jp.location ILIKE $${params.length} ESCAPE '\\'`);
         }
         if (query.department) {
           // Resolve by id OR slug within the tenant, exactly like
@@ -482,6 +631,155 @@ export class JobPostingsDrizzleRepository {
         return rows.length > 0 ? mapJobPostingAdminRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ---- Writes (packet17-E, 'job-postings.writes') ----
+
+  private async assertDepartmentAndDesignation(
+    tx: {
+      query: (t: string, p?: unknown[]) => Promise<Record<string, unknown>[]>;
+    },
+    tenantId: string,
+    departmentId?: string | null,
+    designationId?: string | null,
+  ): Promise<void> {
+    if (departmentId) {
+      const rows = await tx.query(
+        `SELECT d.id FROM "Department" d ` +
+          `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
+        [tenantId, departmentId],
+      );
+      if (rows.length === 0) {
+        throw new NotFoundException('Department not found');
+      }
+    }
+    if (designationId) {
+      const rows = await tx.query(
+        `SELECT des.id FROM "Designation" des ` +
+          `WHERE des.tenant_id = $1 AND des.id = $2 LIMIT 1`,
+        [tenantId, designationId],
+      );
+      if (rows.length === 0) {
+        throw new NotFoundException('Designation not found');
+      }
+    }
+  }
+
+  /** Include read-back in the write tx (Prisma include: POSTING_INCLUDE). */
+  private async findWithIncludes(
+    tx: {
+      query: (t: string, p?: unknown[]) => Promise<Record<string, unknown>[]>;
+    },
+    tenantId: string,
+    id: string,
+  ): Promise<JobPostingRow> {
+    const rows = await tx.query(
+      `SELECT ${POSTING_COLUMNS} FROM "JobPosting" jp ${POSTING_JOINS} ` +
+        `WHERE jp.tenant_id = $1 AND jp.id = $2 LIMIT 1`,
+      [tenantId, id],
+    );
+    return mapJobPostingRow(rows[0]);
+  }
+
+  async create(
+    tenantId: string,
+    data: Record<string, unknown>,
+    baseSlug: string,
+    validate: () => void,
+  ): Promise<JobPostingRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertDepartmentAndDesignation(
+          tx,
+          tenantId,
+          data.departmentId as string | null,
+          data.designationId as string | null,
+        );
+        validate();
+        let slug = baseSlug;
+        let n = 2;
+        for (;;) {
+          const taken = await tx.query(
+            `SELECT jp.id FROM "JobPosting" jp ` +
+              `WHERE jp.tenant_id = $1 AND jp.slug = $2 LIMIT 1`,
+            [tenantId, slug],
+          );
+          if (taken.length === 0) break;
+          slug = `${baseSlug}-${n++}`;
+        }
+        const { sql, params } = buildInsert(
+          'JobPosting',
+          'jp',
+          'jp.id',
+          tenantId,
+          { ...data, slug },
+          WRITE_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          return await this.findWithIncludes(
+            tx,
+            tenantId,
+            rows[0].id as string,
+          );
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async update(
+    tenantId: string,
+    id: string,
+    data: Record<string, unknown>,
+    validate: (existing: JobPostingRow) => void,
+  ): Promise<JobPostingRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT ${POSTING_COLUMNS} FROM "JobPosting" jp ${POSTING_JOINS} ` +
+            `WHERE jp.tenant_id = $1 AND jp.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (JobPosting)');
+        }
+        await this.assertDepartmentAndDesignation(
+          tx,
+          tenantId,
+          data.departmentId as string | null | undefined,
+          data.designationId as string | null | undefined,
+        );
+        validate(mapJobPostingRow(current[0]));
+        const { sql, params } = buildUpdate(
+          'JobPosting',
+          'jp',
+          'jp.id',
+          tenantId,
+          id,
+          data,
+          WRITE_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (JobPosting)',
+            );
+          }
+          return await this.findWithIncludes(tx, tenantId, id);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
     );
   }
 }

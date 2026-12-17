@@ -118,6 +118,12 @@ const REGISTERED = {
       'CMS pages module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the cms-pages Prisma read path at L3.',
   },
+  // packet17-E: known but never enabled here — writes stay Prisma.
+  'cms-pages.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

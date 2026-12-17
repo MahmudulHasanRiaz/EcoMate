@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
 
@@ -5,8 +7,18 @@ import type { DatabaseService } from '../database/database.service';
  * Drizzle read path for shipping (packet3, dual-path flag-off,
  * brands pattern). Covers the four list reads only:
  * findAllOptions / findActiveOptions / findAllZoneGroups /
- * findActiveZoneGroups. Writes (and the findFirst existence checks
- * inside update/delete, checkDistrictOverlap) stay on Prisma.
+ * findActiveZoneGroups. Writes (packet17-E, 'shipping.writes'):
+ * option + zone-group create/update/delete, each ONE read-write
+ * withTenant tx folding the Prisma path's existence / order-count /
+ * district-overlap pre-checks into the write tx (removes only the
+ * check/write race window; outcomes/messages unchanged). Amount is
+ * config Decimal(10,2), bound as exact text ::numeric (DTO number
+ * via String(), never float arithmetic) and returned as
+ * Prisma.Decimal, same as the read path. No unique/FK on either
+ * table (Order.selectedShippingOptionId is a plain column, no FK);
+ * missing/other-tenant update/delete throws P2025, service maps to
+ * its NotFoundException. notifyBridgeConfigChanged stays in the
+ * service, after the tx commits.
  *
  * Tenant scoping — VERIFIED, both tables are tenant-scoped, neither
  * is global: prisma/schema.prisma ShippingOption and
@@ -183,6 +195,152 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const OPTION_FIELDS: readonly WriteField[] = [
+  ['name', 'name'],
+  ['amount', 'amount', 'decimal'],
+  ['isActive', '"isActive"'],
+  ['sortOrder', '"sortOrder"'],
+];
+
+const ZONE_GROUP_FIELDS: readonly WriteField[] = [
+  ['label', 'label'],
+  ['type', 'type'],
+  ['amount', 'amount', 'decimal'],
+  ['districts', 'districts', 'json'],
+  ['isActive', '"isActive"'],
+];
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity, packet16 pattern). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505 -> P2002, 23503 -> P2003; anything else rethrows raw. */
+function rethrowPgAsPrisma(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505')
+    throw codedError('P2002', 'Unique constraint failed', err);
+  if (code === '23503')
+    throw codedError('P2003', 'Foreign key constraint failed', err);
+  throw err;
+}
+
+type WriteKind = 'plain' | 'json' | 'date' | 'decimal';
+type WriteField = readonly [key: string, column: string, kind?: WriteKind];
+
+/**
+ * Bind one provided (non-undefined) value. Dates bind ISO text cast
+ * ::timestamptz AT TIME ZONE 'UTC' (stored TIMESTAMP(3) is Prisma
+ * wall-time-as-UTC; a bare Date bind would shift by session TZ).
+ * JSON binds text ::jsonb (node-pg would send JS arrays as PG arrays);
+ * null binds SQL NULL (DbNull, as Prisma null on a Json? field).
+ * Decimal binds exact text ::numeric, never a float.
+ */
+function bindValue(
+  params: unknown[],
+  value: unknown,
+  kind: WriteKind = 'plain',
+): string {
+  if (kind === 'date') {
+    params.push(
+      value === null
+        ? null
+        : value instanceof Date
+          ? value.toISOString()
+          : new Date(value as string).toISOString(),
+    );
+    return `($${params.length}::timestamptz AT TIME ZONE 'UTC')`;
+  }
+  if (kind === 'json') {
+    params.push(value === null ? null : JSON.stringify(value));
+    return `$${params.length}::jsonb`;
+  }
+  if (kind === 'decimal') {
+    if (value === null) {
+      params.push(null);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new Error('amount must be finite');
+      params.push(String(value));
+    } else {
+      // Prisma.Decimal / exact string: toString is the exact decimal text.
+      params.push(String(value));
+    }
+    return `$${params.length}::numeric`;
+  }
+  params.push(value);
+  return `$${params.length}`;
+}
+
+/**
+ * INSERT from provided fields only: undefined keys are omitted so DB
+ * defaults apply exactly as Prisma @default; explicit null binds NULL.
+ * id is app-generated (Prisma @default(uuid()) is client-side);
+ * createdAt = updatedAt = tx now (UTC wall time).
+ */
+function buildInsert(
+  table: string,
+  alias: string,
+  columns: string,
+  tenantId: string,
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [tenantId, randomUUID()];
+  const cols = ['tenant_id', 'id'];
+  const vals = ['$1', '$2'];
+  for (const [key, column, kind] of fields) {
+    if (data[key] !== undefined) {
+      cols.push(column);
+      vals.push(bindValue(params, data[key], kind));
+    }
+  }
+  cols.push('"createdAt"', '"updatedAt"');
+  vals.push(NOW_UTC, NOW_UTC);
+  return {
+    sql:
+      `INSERT INTO "${table}" AS ${alias} (${cols.join(', ')}) ` +
+      `VALUES (${vals.join(', ')}) RETURNING ${columns}`,
+    params,
+  };
+}
+
+/** UPDATE provided fields only; updatedAt always bumps (Prisma @updatedAt). */
+function buildUpdate(
+  table: string,
+  alias: string,
+  columns: string,
+  tenantId: string,
+  id: string,
+  data: Record<string, unknown>,
+  fields: readonly WriteField[],
+): { sql: string; params: unknown[] } {
+  const params: unknown[] = [tenantId, id];
+  const sets: string[] = [];
+  for (const [key, column, kind] of fields) {
+    if (data[key] !== undefined) {
+      sets.push(`${column} = ${bindValue(params, data[key], kind)}`);
+    }
+  }
+  sets.push(`"updatedAt" = ${NOW_UTC}`);
+  return {
+    sql:
+      `UPDATE "${table}" AS ${alias} SET ${sets.join(', ')} ` +
+      `WHERE ${alias}.tenant_id = $1 AND ${alias}.id = $2 ` +
+      `RETURNING ${columns}`,
+    params,
+  };
+}
+
 export class ShippingDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -259,9 +417,7 @@ export class ShippingDrizzleRepository {
     );
   }
 
-  async findAllZoneGroups(
-    tenantId: string,
-  ): Promise<ShippingZoneGroupRow[]> {
+  async findAllZoneGroups(tenantId: string): Promise<ShippingZoneGroupRow[]> {
     return this.findZoneGroups(tenantId, false);
   }
 
@@ -269,5 +425,271 @@ export class ShippingDrizzleRepository {
     tenantId: string,
   ): Promise<ShippingZoneGroupRow[]> {
     return this.findZoneGroups(tenantId, true);
+  }
+
+  // ---- Writes (packet17-E, 'shipping.writes') ----
+
+  async createOption(
+    tenantId: string,
+    data: Record<string, unknown>,
+  ): Promise<ShippingOptionRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const { sql, params } = buildInsert(
+          'ShippingOption',
+          'o',
+          OPTION_COLUMNS,
+          tenantId,
+          data,
+          OPTION_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          return mapShippingOptionRow(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async updateOption(
+    tenantId: string,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<ShippingOptionRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT o.id FROM "ShippingOption" o ` +
+            `WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (ShippingOption)',
+          );
+        }
+        const { sql, params } = buildUpdate(
+          'ShippingOption',
+          'o',
+          OPTION_COLUMNS,
+          tenantId,
+          id,
+          data,
+          OPTION_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (ShippingOption)',
+            );
+          }
+          return mapShippingOptionRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** Existence -> tenant-scoped order count -> DELETE RETURNING row. */
+  async deleteOption(tenantId: string, id: string): Promise<ShippingOptionRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT o.id FROM "ShippingOption" o ` +
+            `WHERE o.tenant_id = $1 AND o.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to delete not found (ShippingOption)',
+          );
+        }
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "Order" ord ` +
+            `WHERE ord.tenant_id = $1 AND ord."selectedShippingOptionId" = $2`,
+          [tenantId, id],
+        );
+        if (counts[0].count > 0) {
+          throw new ConflictException(
+            'Cannot delete: shipping option is in use by active orders',
+          );
+        }
+        const rows = await tx.query(
+          `DELETE FROM "ShippingOption" AS o ` +
+            `WHERE o.tenant_id = $1 AND o.id = $2 ` +
+            `RETURNING ${OPTION_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to delete not found (ShippingOption)',
+          );
+        }
+        return mapShippingOptionRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** District-overlap probe, same message as the Prisma service check. */
+  private async checkDistrictOverlap(
+    tx: {
+      query: (t: string, p?: unknown[]) => Promise<Record<string, unknown>[]>;
+    },
+    tenantId: string,
+    districts: string[],
+    excludeId?: string,
+  ): Promise<void> {
+    if (!districts.length) return;
+    const params: unknown[] = [tenantId];
+    let where = 'z.tenant_id = $1';
+    if (excludeId) {
+      params.push(excludeId);
+      where += ` AND z.id <> $${params.length}`;
+    }
+    const existing = await tx.query(
+      `SELECT z.id, z.label, z.districts FROM "ShippingZoneGroup" z WHERE ${where}`,
+      params,
+    );
+    for (const group of existing) {
+      const groupDistricts = group.districts as string[];
+      const overlap = districts.filter((d) => groupDistricts.includes(d));
+      if (overlap.length > 0) {
+        throw new ConflictException(
+          `Districts [${overlap.join(', ')}] already assigned to zone "${(group.label as string) || group.id}"`,
+        );
+      }
+    }
+  }
+
+  async createZoneGroup(
+    tenantId: string,
+    data: Record<string, unknown>,
+  ): Promise<ShippingZoneGroupRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.checkDistrictOverlap(
+          tx,
+          tenantId,
+          data.districts as string[],
+        );
+        const { sql, params } = buildInsert(
+          'ShippingZoneGroup',
+          'z',
+          ZONE_GROUP_COLUMNS,
+          tenantId,
+          data,
+          ZONE_GROUP_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          return mapShippingZoneGroupRow(rows[0]);
+        } catch (err) {
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Existence -> overlap (when districts provided) -> resolve()
+   * (pure service logic: type/amount resolution + BadRequest, in the
+   * Prisma check order) -> UPDATE.
+   */
+  async updateZoneGroup(
+    tenantId: string,
+    id: string,
+    dto: Record<string, unknown>,
+    resolve: (existing: ShippingZoneGroupRow) => Record<string, unknown>,
+  ): Promise<ShippingZoneGroupRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT ${ZONE_GROUP_COLUMNS} FROM "ShippingZoneGroup" z ` +
+            `WHERE z.tenant_id = $1 AND z.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to update not found (ShippingZoneGroup)',
+          );
+        }
+        if (dto.districts) {
+          await this.checkDistrictOverlap(
+            tx,
+            tenantId,
+            dto.districts as string[],
+            id,
+          );
+        }
+        const data = resolve(mapShippingZoneGroupRow(current[0]));
+        const { sql, params } = buildUpdate(
+          'ShippingZoneGroup',
+          'z',
+          ZONE_GROUP_COLUMNS,
+          tenantId,
+          id,
+          data,
+          ZONE_GROUP_FIELDS,
+        );
+        try {
+          const rows = await tx.query(sql, params);
+          if (rows.length === 0) {
+            throw codedError(
+              'P2025',
+              'Record to update not found (ShippingZoneGroup)',
+            );
+          }
+          return mapShippingZoneGroupRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowPgAsPrisma(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async deleteZoneGroup(
+    tenantId: string,
+    id: string,
+  ): Promise<ShippingZoneGroupRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "ShippingZoneGroup" AS z ` +
+            `WHERE z.tenant_id = $1 AND z.id = $2 ` +
+            `RETURNING ${ZONE_GROUP_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError(
+            'P2025',
+            'Record to delete not found (ShippingZoneGroup)',
+          );
+        }
+        return mapShippingZoneGroupRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
   }
 }

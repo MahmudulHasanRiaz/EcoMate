@@ -184,6 +184,11 @@ const REGISTERED = {
       'HR leave module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the hr-leave Prisma read path at L3.',
   },
+  'hr-leave.writes': {
+    owner: 'drizzle-migration',
+    description: 'packet17-F write closure (off in read tests).',
+    expiry: 'Remove with the hr-leave Prisma write path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

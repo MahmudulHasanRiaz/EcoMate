@@ -12,6 +12,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { HrScheduleDrizzleRepository } from './hr-schedule-drizzle.repository';
@@ -63,6 +64,35 @@ export class HrScheduleService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-F, designations pattern):
+   * 'hr-schedule.writes' via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_HR_SCHEDULE_WRITES
+   * (+ cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry + env
+   * companions land in the packet17 integration packet
+   * (coordinator-owned; ClosureKey cast goes away then).
+   */
+  private drizzleWrite(): {
+    repository: HrScheduleDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('hr-schedule.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-schedule.writes" is enabled but DatabaseService ' +
+          'is not wired into HrScheduleModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   private async ensureEmployee(employeeId: string) {
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
@@ -102,6 +132,19 @@ export class HrScheduleService {
     dto: SetScheduleDto,
     actorId?: string | null,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setSchedule(
+        drizzle.tenantId,
+        employeeId,
+        dto.note,
+        actorId,
+        () => {
+          this.validateDays(dto.days);
+          return [...new Set(dto.days)].sort((a, b) => a - b);
+        },
+      );
+    }
     await this.ensureEmployee(employeeId);
     this.validateDays(dto.days);
     const newDays = [...new Set(dto.days)].sort((a, b) => a - b);
@@ -210,9 +253,7 @@ export class HrScheduleService {
     }
     for (const day of days) {
       if (!Number.isInteger(day) || day < 0 || day > 6) {
-        throw new BadRequestException(
-          'days must be integers between 0 and 6',
-        );
+        throw new BadRequestException('days must be integers between 0 and 6');
       }
     }
     if (new Set(days).size !== days.length) {

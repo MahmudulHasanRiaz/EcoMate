@@ -8,10 +8,7 @@ import { Test } from '@nestjs/testing';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AttributesModule } from '../attributes.module';
-import {
-  attribute,
-  attributeValue,
-} from '../../database/schema/attribute';
+import { attribute, attributeValue } from '../../database/schema/attribute';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import { CLOSURE_FLAGS, ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -129,6 +126,12 @@ const REGISTERED = {
     description:
       'Attributes module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the attributes Prisma read path at L3.',
+  },
+  // packet17-D: known but never enabled here — writes stay Prisma.
+  'attributes.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
   },
 };
 
@@ -255,9 +258,9 @@ describe('AttributesService closure-flag read selection', () => {
     await expect(inTenant(() => service.findAll())).resolves.toEqual([
       { id: 'prisma-row' },
     ]);
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -278,9 +281,9 @@ describe('AttributesService closure-flag read selection', () => {
       database as never,
       flags,
     );
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ id: 'prisma-row' });
     expect(warnings.some((w) => w.includes('attributes.reads'))).toBe(false);
     expect(withTenant).not.toHaveBeenCalled();
   });
@@ -312,10 +315,7 @@ describe('AttributesService closure-flag read selection', () => {
   it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase();
-    const service = new AttributesService(
-      prisma as never,
-      database as never,
-    );
+    const service = new AttributesService(prisma as never, database as never);
     await expect(service.findOne('attr-color')).resolves.toEqual({
       id: 'prisma-row',
     });
@@ -338,9 +338,9 @@ describe('AttributesService closure-flag read selection', () => {
       database as never,
       makeFlags({ DRIZZLE_CLOSURES: 'attributes.reads' }),
     );
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -352,9 +352,9 @@ describe('AttributesService closure-flag read selection', () => {
       database as never,
       makeFlags({ DRIZZLE_CLOSURE_ATTRIBUTES_READS: 'true' }),
     );
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -442,10 +442,7 @@ describe('AttributesService closure-flag read selection', () => {
 
   it('override true (no list entry): findOne parent + values, Prisma untouched', async () => {
     const prisma = makePrisma();
-    const { database, query } = makeDatabase([
-      [colorRow],
-      [redRow, blueRow],
-    ]);
+    const { database, query } = makeDatabase([[colorRow], [redRow, blueRow]]);
     const service = new AttributesService(
       prisma as never,
       database as never,
@@ -463,9 +460,7 @@ describe('AttributesService closure-flag read selection', () => {
     expect(parentParams).toEqual([TENANT_ID, 'attr-color']);
     const [valueSql, valueParams] = query.mock.calls[1];
     expect(valueSql).toContain('FROM "AttributeValue"');
-    expect(valueSql).toContain(
-      'WHERE tenant_id = $1 AND "attributeId" = $2',
-    );
+    expect(valueSql).toContain('WHERE tenant_id = $1 AND "attributeId" = $2');
     expect(valueSql).toContain('ORDER BY "sortOrder" ASC, id ASC');
     expect(valueParams).toEqual([TENANT_ID, 'attr-color']);
 
@@ -486,9 +481,9 @@ describe('AttributesService closure-flag read selection', () => {
         DRIZZLE_CLOSURE_ATTRIBUTES_READS: 'false',
       }),
     );
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -504,9 +499,9 @@ describe('AttributesService closure-flag read selection', () => {
         DRIZZLE_CLOSURE_ATTRIBUTES_READS_TENANTS: `${OTHER_TENANT_ID},${TENANT_ID}`,
       }),
     );
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { ...colorRow, values: [redRow, blueRow] },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ ...colorRow, values: [redRow, blueRow] });
     expect(withTenant).toHaveBeenCalledTimes(1);
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
@@ -523,9 +518,9 @@ describe('AttributesService closure-flag read selection', () => {
         DRIZZLE_CLOSURE_ATTRIBUTES_READS_TENANTS: OTHER_TENANT_ID,
       }),
     );
-    await expect(inTenant(() => service.findOne('attr-color'))).resolves.toEqual(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('attr-color')),
+    ).resolves.toEqual({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 

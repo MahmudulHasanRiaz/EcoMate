@@ -1,12 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 
 /**
  * Drizzle read path for hr-schedule (packet15-D, dual-path
  * flag-off, tags pattern). Pure reads only: getSchedule
  * (employee existence + open WeeklyOff rows) and getHistory
- * (existence + EmploymentHistory page/count). setSchedule stays
- * on Prisma pinned, including its ensureEmployee load and the
- * $transaction — a write closure must never split across pools.
+ * (existence + EmploymentHistory page/count). Writes
+ * (packet17-F, 'hr-schedule.writes'): setSchedule, one
+ * read-write withTenant tx (see write section below).
  *
  * Shape/PII pinned, no widening: WeeklyOff selects exactly the
  * Prisma select { dayOfWeek, note }; EmploymentHistory exactly
@@ -56,6 +58,29 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+/** pg 23505->P2002, 23503->P2003; anything else rethrows raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505' || code === '23503') {
+    const mapped = new Error(
+      code === '23505'
+        ? 'Unique constraint failed (hr-schedule)'
+        : 'Foreign key constraint failed (hr-schedule)',
+    ) as Error & { code: string; cause?: unknown };
+    mapped.code = code === '23505' ? 'P2002' : 'P2003';
+    mapped.cause = err;
+    throw mapped;
+  }
+  throw err;
+}
 
 export class HrScheduleDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -155,6 +180,101 @@ export class HrScheduleDrizzleRepository {
         };
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet17-F, 'hr-schedule.writes') ──────────────────
+  // setSchedule as ONE read-write withTenant tx folding
+  // ensureEmployee in (designations.writes pattern). Validation
+  // stays in the service (single source) via a pure callback
+  // invoked after the employee check, preserving the Prisma
+  // path's error order (missing employee 404 before invalid
+  // days 400). Behaviour preserved exactly, including the quirk
+  // that re-setting the SAME days closes the open rows without
+  // recreating them or writing history, and clearing all days
+  // writes no history. effectiveFrom/effectiveTo use tx now()
+  // (one instant, as the Prisma path's single `now`); WeeklyOff
+  // updatedAt bumped on close (@updatedAt client-side).
+
+  async setSchedule(
+    tenantId: string,
+    employeeId: string,
+    note: string | undefined,
+    actorId: string | null | undefined,
+    prepare: () => number[],
+  ): Promise<{ days: number[] }> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        if (!(await this.employeeExists(tx, tenantId, employeeId))) {
+          throw new NotFoundException('Employee not found');
+        }
+        const newDays = prepare();
+        const open = await tx.query(
+          `SELECT "dayOfWeek" FROM "WeeklyOff" ` +
+            `WHERE tenant_id = $1 AND "employeeId" = $2 ` +
+            `AND "effectiveTo" IS NULL`,
+          [tenantId, employeeId],
+        );
+        const oldDays = [
+          ...new Set(open.map((r) => r.dayOfWeek as number)),
+        ].sort((a, b) => a - b);
+
+        if (open.length > 0) {
+          await tx.query(
+            `UPDATE "WeeklyOff" SET "effectiveTo" = ${NOW_UTC}, ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE tenant_id = $1 AND "employeeId" = $2 ` +
+              `AND "effectiveTo" IS NULL`,
+            [tenantId, employeeId],
+          );
+        }
+
+        if (
+          newDays.length > 0 &&
+          JSON.stringify(oldDays) !== JSON.stringify(newDays)
+        ) {
+          try {
+            for (const day of newDays) {
+              await tx.query(
+                `INSERT INTO "WeeklyOff" ` +
+                  `(tenant_id, id, "employeeId", "dayOfWeek", ` +
+                  `"effectiveFrom", "effectiveTo", "createdById", note, ` +
+                  `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, ` +
+                  `${NOW_UTC}, NULL, $5, $6, ${NOW_UTC}, ${NOW_UTC})`,
+                [
+                  tenantId,
+                  randomUUID(),
+                  employeeId,
+                  day,
+                  actorId ?? null,
+                  note ?? null,
+                ],
+              );
+            }
+            await tx.query(
+              `INSERT INTO "EmploymentHistory" ` +
+                `(tenant_id, id, "employeeId", field, "oldValue", ` +
+                `"newValue", "effectiveFrom", "changedById", "createdAt") ` +
+                `VALUES ($1, $2, $3, 'weekly_off'::"EmploymentHistoryField", ` +
+                `$4, $5, ${NOW_UTC}, $6, ${NOW_UTC})`,
+              [
+                tenantId,
+                randomUUID(),
+                employeeId,
+                JSON.stringify(oldDays),
+                JSON.stringify(newDays),
+                actorId ?? null,
+              ],
+            );
+          } catch (err) {
+            rethrowMapped(err);
+          }
+        }
+
+        return { days: newDays };
+      },
+      WRITE_OPTIONS,
     );
   }
 }

@@ -12,11 +12,12 @@ import { MediaResolverService } from '../media/media-resolver.service';
 import { CacheService } from '../cache/cache.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CategoriesDrizzleRepository } from './categories-drizzle.repository';
 
 @Injectable()
@@ -36,7 +37,8 @@ export class CategoriesService {
     private readonly mediaResolver: MediaResolverService,
     private readonly cache: CacheService,
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
-    @Optional() @Inject(CLOSURE_FLAGS)
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
   ) {
     this.drizzleReads = database
@@ -69,9 +71,11 @@ export class CategoriesService {
    * a flip or rollback should invalidate that prefix). Media
    * enrichment likewise stays outside the DB read on both paths.
    *
-   * Writes stay on Prisma, including their existence/slug/parent/
-   * ancestor pre-check reads: those belong to the write closure and
-   * must not split from it (§3.6 conversion unit = tx/call closure).
+   * Writes have their own closure ('categories.writes',
+   * drizzleWrite below), including their existence/slug/parent/
+   * ancestor pre-check reads (§3.6 conversion unit = tx/call
+   * closure). Cache/media side effects stay in this service,
+   * outside the write tx, in Prisma-path order on both paths.
    */
   private drizzleRead(): {
     repository: CategoriesDrizzleRepository;
@@ -91,12 +95,45 @@ export class CategoriesService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-D, designations pattern):
+   * 'categories.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CATEGORIES_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet17 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: CategoriesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('categories.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "categories.writes" is enabled but DatabaseService ' +
+          'is not wired into CategoriesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   private async enrichWithDerivatives(categories: any[]) {
-    const urls = [...new Set(categories.map(c => c.image).filter(Boolean))];
+    const urls = [...new Set(categories.map((c) => c.image).filter(Boolean))];
     if (urls.length === 0) return;
     const derived = await this.mediaResolver.resolve(urls);
     for (const c of categories) {
-      c._mediaMeta = c.image && derived[c.image] ? { [c.image]: derived[c.image] } : {};
+      c._mediaMeta =
+        c.image && derived[c.image] ? { [c.image]: derived[c.image] } : {};
     }
   }
 
@@ -160,7 +197,8 @@ export class CategoriesService {
     const data = drizzle
       ? await drizzle.repository.findAll(drizzle.tenantId, filter.isActive)
       : await this.prisma.category.findMany({
-          where: filter.isActive !== undefined ? { isActive: filter.isActive } : {},
+          where:
+            filter.isActive !== undefined ? { isActive: filter.isActive } : {},
           include: {
             children: { where: { isActive: true } },
             _count: { select: { productCategories: true } },
@@ -190,6 +228,26 @@ export class CategoriesService {
   }
 
   async create(dto: CreateCategoryDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const created = await drizzle.repository.create(drizzle.tenantId, dto);
+      await this.cache.invalidateByPrefix('categories:');
+      if (dto.image) {
+        const [resolved] = await this.media.syncEntityImages(
+          'category',
+          created.id,
+          [dto.image],
+        );
+        if (resolved && resolved !== dto.image) {
+          return drizzle.repository.updateImage(
+            drizzle.tenantId,
+            created.id,
+            resolved,
+          );
+        }
+      }
+      return created;
+    }
     const existing = await this.prisma.category.findFirst({
       where: { slug: dto.slug },
     });
@@ -222,6 +280,28 @@ export class CategoriesService {
   }
 
   async update(id: string, dto: UpdateCategoryDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      let updated;
+      try {
+        updated = await drizzle.repository.update(drizzle.tenantId, id, dto);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Category not found');
+        }
+        throw err;
+      }
+      await this.cache.invalidateByPrefix('categories:');
+      if (dto.image !== undefined) {
+        const urls = dto.image ? [dto.image] : [];
+        const synced = await this.media.syncEntityImages('category', id, urls);
+        const next = synced[0] ?? null;
+        if (next !== updated.image) {
+          return drizzle.repository.updateImage(drizzle.tenantId, id, next);
+        }
+      }
+      return updated;
+    }
     const cat = await this.prisma.category.findFirst({ where: { id } });
     if (!cat) throw new NotFoundException('Category not found');
 
@@ -278,6 +358,24 @@ export class CategoriesService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      // Detach ordering parity: 404 before detach (exists leg),
+      // detach before delete, delete tx re-checks (P2025 -> 404).
+      if (!(await drizzle.repository.exists(drizzle.tenantId, id))) {
+        throw new NotFoundException('Category not found');
+      }
+      await this.media.detachAll('category', id);
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Category not found');
+        }
+        throw err;
+      }
+      return { message: 'Category deleted' };
+    }
     const cat = await this.prisma.category.findFirst({ where: { id } });
     if (!cat) throw new NotFoundException('Category not found');
 

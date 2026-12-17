@@ -11,6 +11,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CampaignsDrizzleRepository } from './campaigns-drizzle.repository';
@@ -54,12 +55,12 @@ export class CampaignsService {
    * the closure flag off.
    *
    * Scope is the pure admin reads ONLY (findAllTemplates/
-   * findTemplate/findAll/findOne). create/update/remove for both
-   * templates and campaigns and sendCampaign/sendTest stay on
-   * Prisma — including their internal existence/content reads
+   * findTemplate/findAll/findOne). Template/campaign CRUD writes
+   * have their own closure ('campaigns.writes', drizzleWrite
+   * below). sendCampaign/sendTest stay pinned Prisma — including
+   * their internal existence/content reads
    * (prismaFindTemplate/prismaFindOne below), so a send never reads
-   * through the closure and writes through Prisma. See
-   * campaigns-drizzle.repository.ts header.
+   * through a closure and writes through Prisma.
    *
    * The cohort check uses the tenant from request context when one
    * is present (cohort configured + no tenant = off, per closure-flag
@@ -92,6 +93,46 @@ export class CampaignsService {
   }
 
   /**
+   * Dual-path write selection (packet17-G, designations pattern):
+   * 'campaigns.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CAMPAIGNS_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma. Registry entry
+   * + env companions land in the packet17 integration packet.
+   * sendCampaign/sendTest never follow this selection.
+   */
+  private drizzleWrite(): {
+    repository: CampaignsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('campaigns.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "campaigns.writes" is enabled but DatabaseService ' +
+          'is not wired into CampaignsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  private async writeOr404<T>(fn: () => Promise<T>, what: string): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'P2025') {
+        throw new NotFoundException(`${what} not found`);
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Prisma existence/content read for the write/send paths ONLY.
    * Deliberately not the dual-path findTemplate: update/remove/
    * create/send must stay wholly on Prisma even when
@@ -116,6 +157,10 @@ export class CampaignsService {
   }
 
   async createTemplate(dto: CreateTemplateDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createTemplate(drizzle.tenantId, dto);
+    }
     return this.prisma.emailTemplate.create({
       data: {
         name: dto.name,
@@ -149,6 +194,13 @@ export class CampaignsService {
   }
 
   async updateTemplate(id: string, dto: UpdateTemplateDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404(
+        () => drizzle.repository.updateTemplate(drizzle.tenantId, id, dto),
+        'Template',
+      );
+    }
     await this.prismaFindTemplate(id);
     const { variables, ...rest } = dto;
     return this.prisma.emailTemplate.update({
@@ -161,11 +213,22 @@ export class CampaignsService {
   }
 
   async removeTemplate(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404(
+        () => drizzle.repository.removeTemplate(drizzle.tenantId, id),
+        'Template',
+      );
+    }
     await this.prismaFindTemplate(id);
     await this.prisma.emailTemplate.delete({ where: { id } });
   }
 
   async create(dto: CreateCampaignDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createCampaign(drizzle.tenantId, dto);
+    }
     if (dto.templateId) {
       await this.prismaFindTemplate(dto.templateId);
     }
@@ -225,6 +288,13 @@ export class CampaignsService {
   }
 
   async update(id: string, dto: UpdateCampaignDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404(
+        () => drizzle.repository.updateCampaign(drizzle.tenantId, id, dto),
+        'Campaign',
+      );
+    }
     await this.prismaFindOne(id);
     if (dto.templateId) {
       await this.prismaFindTemplate(dto.templateId);
@@ -242,6 +312,13 @@ export class CampaignsService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404(
+        () => drizzle.repository.removeCampaign(drizzle.tenantId, id),
+        'Campaign',
+      );
+    }
     const campaign = await this.prismaFindOne(id);
     if (campaign.status !== 'draft') {
       throw new BadRequestException('Only draft campaigns can be deleted');

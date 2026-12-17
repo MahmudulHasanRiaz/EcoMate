@@ -130,6 +130,12 @@ const REGISTERED = {
       'Shipping module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the shipping Prisma read path at L3.',
   },
+  // packet17-E: known but never enabled here — writes stay Prisma.
+  'shipping.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

@@ -1,13 +1,29 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import type {
   AdminReviewRow,
   LatestReviewRow,
   PublicReviewRow,
   ReviewProductSummary,
+  ReviewRow,
 } from '../database/schema/review';
 
 /**
- * Drizzle read path for reviews (T2-prep dual-path, flag-off).
+ * Drizzle path for reviews (dual-path, flag-off). Reads:
+ * 'reviews.reads'. Writes (packet17-D): 'reviews.writes' —
+ * create/approve/remove, each ONE read-write withTenant tx folding
+ * Prisma pre-checks into the write tx. Bridge notify is an
+ * external side effect and stays in the service: after approve,
+ * before remove's delete (preceded by a read-only exists() leg so
+ * a missing id 404s before any notify; remove re-checks in-tx).
+ * No money/stock/exactly-once surface; mobile is a plain CRUD
+ * field written exactly as Prisma wrote it, never logged/selected
+ * beyond the full-row RETURNING the Prisma write returned.
+ * 23503 (product FK race) -> P2003 raw; missing/other-tenant
+ * approve -> NotFound (service message); remove race -> P2025
+ * raw, the Prisma delete shape. No updatedAt column. id
+ * app-generated; created_at=(now() AT TIME ZONE 'UTC').
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -146,6 +162,48 @@ export function mapLatestReviewRow(
   return { ...mapPublicReviewRow(row), product: mapProduct(row) };
 }
 
+/** Full-row mapper for write RETURNING (Prisma create/update/delete). */
+export function mapReviewRow(row: Record<string, unknown>): ReviewRow {
+  return {
+    tenantId: row.tenantId as string,
+    id: row.id as string,
+    productId: row.productId as string,
+    customerName: row.customerName as string,
+    rating: row.rating as number | null,
+    text: row.text as string | null,
+    mobile: row.mobile as string | null,
+    approved: row.approved as boolean,
+    createdAt: toDate(row.createdAt),
+  };
+}
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+export interface CreateReviewInput {
+  productId: string;
+  customerName: string;
+  rating: number | null;
+  text?: string;
+  mobile: string;
+}
+
 export class ReviewsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -266,6 +324,134 @@ export class ReviewsDrizzleRepository {
         return rows.map(mapLatestReviewRow);
       },
       { accessMode: 'read-only', operationClass: 'read' },
+    );
+  }
+
+  /** Existence leg for the service's notify ordering (see header). */
+  async exists(tenantId: string, id: string): Promise<boolean> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT r.id FROM "reviews" r ` +
+            `WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        return rows.length > 0;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * create leg: product existence -> duplicate (mobile OR, when
+   * provided, customerName) -> INSERT approved=false, one tx.
+   * Rating/mobile validation stays in the service before selection,
+   * identical on both paths.
+   */
+  async create(
+    tenantId: string,
+    input: CreateReviewInput,
+    duplicateCustomerName?: string,
+  ): Promise<ReviewRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const product = await tx.query(
+          `SELECT p.id FROM "Product" p ` +
+            `WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1`,
+          [tenantId, input.productId],
+        );
+        if (product.length === 0) {
+          throw new NotFoundException('Product not found');
+        }
+        const params: unknown[] = [tenantId, input.productId, input.mobile];
+        let duplicateWhere = `r.tenant_id = $1 AND r."productId" = $2 AND r.mobile = $3`;
+        if (duplicateCustomerName) {
+          params.push(duplicateCustomerName);
+          duplicateWhere =
+            `r.tenant_id = $1 AND r."productId" = $2 AND ` +
+            `(r.mobile = $3 OR r."customerName" = $4)`;
+        }
+        const existing = await tx.query(
+          `SELECT r.id FROM "reviews" r WHERE ${duplicateWhere} LIMIT 1`,
+          params,
+        );
+        if (existing.length > 0) {
+          throw new BadRequestException(
+            'You have already reviewed this product',
+          );
+        }
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "reviews" AS r ` +
+              `(tenant_id, id, "productId", "customerName", rating, ` +
+              `text, mobile, approved, created_at) ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, $7, false, ${NOW_UTC}) ` +
+              `RETURNING ${ADMIN_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.productId,
+              input.customerName,
+              input.rating,
+              input.text ?? null,
+              input.mobile,
+            ],
+          );
+          return mapReviewRow(rows[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === '23503') {
+            throw codedError(
+              'P2003',
+              'Foreign key constraint failed (Review productId)',
+              err,
+            );
+          }
+          throw err;
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** approve leg: existence -> UPDATE approved=true, one tx. */
+  async approve(tenantId: string, id: string): Promise<ReviewRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `UPDATE "reviews" AS r SET approved = true ` +
+            `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+            `RETURNING ${ADMIN_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw new NotFoundException('Review not found');
+        }
+        return mapReviewRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /** remove leg: DELETE ... RETURNING row; P2025 raw parity. */
+  async remove(tenantId: string, id: string): Promise<ReviewRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `DELETE FROM "reviews" AS r ` +
+            `WHERE r.tenant_id = $1 AND r.id = $2 ` +
+            `RETURNING ${ADMIN_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Review)');
+        }
+        return mapReviewRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

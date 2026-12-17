@@ -20,6 +20,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
+  type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { LandingPagesDrizzleRepository } from './landing-pages-drizzle.repository';
@@ -118,10 +119,10 @@ export class LandingPagesService {
    * globally until the public routes are proven to always arrive
    * host-resolved.
    *
-   * Only list/findById/findBySlug/findPublishedBySlug flip. Writes
-   * (create/update/publish/unpublish/remove) AND their internal
-   * existence/type checks stay on Prisma untouched (cms-pages
-   * precedent) — see findByIdPrisma.
+   * Only list/findById/findBySlug/findPublishedBySlug flip here.
+   * Writes have their own closure ('landing-pages.writes',
+   * drizzleWrite below); with writes off they stay Prisma whole
+   * (findByIdPrisma).
    *
    * 'landing-pages.reads' registration in closure-flags.registry.ts
    * with env companions lands in the integration packet; defaults
@@ -161,12 +162,53 @@ export class LandingPagesService {
   }
 
   private handlePrismaError(e: unknown, slug?: string): never {
-    if (e instanceof Prisma.PrismaClientKnownRequestError) {
-      if (e.code === 'P2002') {
-        throw new ConflictException(`Slug "${slug}" is already in use`);
-      }
+    // Coded P2002 from the Drizzle leg maps identically to Prisma's.
+    if (
+      (e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002') ||
+      (e as { code?: string } | null)?.code === 'P2002'
+    ) {
+      throw new ConflictException(`Slug "${slug}" is already in use`);
     }
     throw e;
+  }
+
+  /**
+   * Dual-path write selection (packet17-G, designations pattern):
+   * 'landing-pages.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_LANDING_PAGES_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma. Registry entry
+   * + env companions land in the packet17 integration packet.
+   */
+  private drizzleWrite(): {
+    repository: LandingPagesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'landing-pages.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "landing-pages.writes" is enabled but DatabaseService ' +
+          'is not wired into LandingPagesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  private mapWriteError(e: unknown, slug?: string): never {
+    if ((e as { code?: string } | null)?.code === 'P2025') {
+      throw new NotFoundException('Landing page not found');
+    }
+    this.handlePrismaError(e, slug);
   }
 
   private validateSlug(slug: string): void {
@@ -289,7 +331,23 @@ export class LandingPagesService {
       );
     }
     this.validateSlug(dto.slug);
+    const drizzle = this.drizzleWrite();
     try {
+      if (drizzle) {
+        return await drizzle.repository.create(drizzle.tenantId, {
+          title: dto.title,
+          slug: dto.slug,
+          pageType: dto.pageType || 'template',
+          templateId: dto.templateId,
+          sections: dto.sections || [],
+          customHtml: dto.customHtml,
+          customCss: dto.customCss,
+          customJs: dto.customJs,
+          productIds: dto.productIds || [],
+          comboIds: dto.comboIds || [],
+          trackingJson: dto.trackingJson || {},
+        });
+      }
       return await this.prisma.landingPage.create({
         data: {
           title: dto.title,
@@ -313,6 +371,49 @@ export class LandingPagesService {
   async update(id: string, dto: UpdateLandingPageDto) {
     // Fail fast on oversize/misshapen payloads before any DB read or write.
     assertValidCustomCode(dto);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          {
+            ...(dto.title !== undefined && { title: dto.title }),
+            ...(dto.slug !== undefined && { slug: dto.slug }),
+            ...(dto.pageType !== undefined && { pageType: dto.pageType }),
+            ...(dto.templateId !== undefined && {
+              templateId: dto.templateId,
+            }),
+            ...(dto.sections != null && { sections: dto.sections }),
+            ...(dto.customHtml !== undefined && {
+              customHtml: dto.customHtml,
+            }),
+            ...(dto.customCss !== undefined && { customCss: dto.customCss }),
+            ...(dto.customJs !== undefined && { customJs: dto.customJs }),
+            ...(dto.productIds !== undefined && {
+              productIds: dto.productIds,
+            }),
+            ...(dto.comboIds !== undefined && { comboIds: dto.comboIds }),
+            ...(dto.trackingJson !== undefined && {
+              trackingJson: dto.trackingJson,
+            }),
+          },
+          // Prisma check order inside the tx: 404 (repo) ->
+          // entitlement -> title/slug validation -> write.
+          (resultingPageType) => {
+            this.assertCustomCodeAllowed(resultingPageType);
+            if (dto.title !== undefined && !dto.title.trim()) {
+              throw new BadRequestException('Page title must not be empty');
+            }
+            if (dto.slug !== undefined) {
+              this.validateSlug(dto.slug);
+            }
+          },
+        );
+      } catch (e) {
+        this.mapWriteError(e, dto.slug);
+      }
+    }
     const existing = await this.findByIdPrisma(id);
     // Resulting type decides: saving a custom page needs the micro
     // flag; switching it to template mode is always allowed.
@@ -350,6 +451,16 @@ export class LandingPagesService {
   }
 
   async publish(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.publish(drizzle.tenantId, id, (t) =>
+          this.assertCustomCodeAllowed(t),
+        );
+      } catch (e) {
+        this.mapWriteError(e);
+      }
+    }
     const page = await this.findByIdPrisma(id);
     this.assertCustomCodeAllowed(page.pageType);
     return this.prisma.landingPage.update({
@@ -359,6 +470,14 @@ export class LandingPagesService {
   }
 
   async unpublish(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.unpublish(drizzle.tenantId, id);
+      } catch (e) {
+        this.mapWriteError(e);
+      }
+    }
     await this.findByIdPrisma(id);
     return this.prisma.landingPage.update({
       where: { id },
@@ -367,6 +486,14 @@ export class LandingPagesService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (e) {
+        this.mapWriteError(e);
+      }
+    }
     await this.findByIdPrisma(id);
     return this.prisma.landingPage.delete({ where: { id } });
   }

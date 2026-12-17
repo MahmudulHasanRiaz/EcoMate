@@ -9,11 +9,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AttributesDrizzleRepository } from './attributes-drizzle.repository';
 import {
   CreateAttributeDto,
@@ -100,7 +101,8 @@ export class AttributesService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
-    @Optional() @Inject(CLOSURE_FLAGS)
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
     this.drizzleReads = database
@@ -124,10 +126,9 @@ export class AttributesService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes stay on Prisma; unlike
-   * designations, update/remove/addValue do their own Prisma
-   * existence checks (they never called findOne), so nothing else
-   * inherits the flipped read.
+   * surfaces instead of falling back. Writes have their own closure
+   * ('attributes.writes', drizzleWrite below) with their existence
+   * checks folded into the write tx.
    */
   private drizzleRead(): {
     repository: AttributesDrizzleRepository;
@@ -140,6 +141,38 @@ export class AttributesService {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "attributes.reads" is enabled but DatabaseService ' +
+          'is not wired into AttributesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-D, designations pattern):
+   * 'attributes.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_ATTRIBUTES_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet17 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: AttributesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('attributes.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "attributes.writes" is enabled but DatabaseService ' +
           'is not wired into AttributesModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -171,11 +204,6 @@ export class AttributesService {
   }
 
   async create(dto: CreateAttributeDto) {
-    const existing = await this.prisma.attribute.findFirst({
-      where: { name: dto.name },
-    });
-    if (existing) throw new ConflictException('Attribute already exists');
-
     // Dedupe DTO values (first wins): AttributeValue is unique on
     // (tenantId, attributeId, value), so a repeated value in one
     // createMany would fail the whole create with P2002.
@@ -185,21 +213,30 @@ export class AttributesService {
       seen.add(v.value);
       return true;
     });
+    const resolvedValues = values.map((v) => ({
+      value: v.value,
+      hexCode: v.hexCode || nameToHex(v.value),
+      sortOrder: v.sortOrder ?? 0,
+    }));
 
+    const drizzle = this.drizzleWrite();
     try {
+      if (drizzle) {
+        return await drizzle.repository.create(
+          drizzle.tenantId,
+          dto.name,
+          resolvedValues,
+        );
+      }
+      const existing = await this.prisma.attribute.findFirst({
+        where: { name: dto.name },
+      });
+      if (existing) throw new ConflictException('Attribute already exists');
       return await this.prisma.attribute.create({
         data: {
           name: dto.name,
           values: values.length
-            ? {
-                createMany: {
-                  data: values.map((v) => ({
-                    value: v.value,
-                    hexCode: v.hexCode || nameToHex(v.value),
-                    sortOrder: v.sortOrder ?? 0,
-                  })),
-                },
-              }
+            ? { createMany: { data: resolvedValues } }
             : undefined,
         },
         include: { values: true },
@@ -214,33 +251,58 @@ export class AttributesService {
   }
 
   async update(id: string, dto: UpdateAttributeDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.update(drizzle.tenantId, id, dto);
+    }
     const attr = await this.prisma.attribute.findFirst({ where: { id } });
     if (!attr) throw new NotFoundException('Attribute not found');
-    if (dto.swatchFit !== undefined && !['cover', 'contain'].includes(dto.swatchFit)) {
+    if (
+      dto.swatchFit !== undefined &&
+      !['cover', 'contain'].includes(dto.swatchFit)
+    ) {
       throw new BadRequestException('swatchFit must be cover or contain');
     }
     return this.prisma.attribute.update({ where: { id }, data: dto });
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.remove(drizzle.tenantId, id);
+      return { message: 'Attribute deleted' };
+    }
     await this.prisma.attribute.delete({ where: { id } });
     return { message: 'Attribute deleted' };
   }
 
   async addValue(attributeId: string, dto: CreateAttributeValueDto) {
-    const attr = await this.prisma.attribute.findFirst({
-      where: { id: attributeId },
-      select: { id: true },
-    });
-    if (!attr) throw new NotFoundException('Attribute not found');
-
-    const existing = await this.prisma.attributeValue.findFirst({
-      where: { attributeId, value: dto.value },
-    });
-    if (existing)
-      throw new ConflictException('Value already exists for this attribute');
-
+    const drizzle = this.drizzleWrite();
     try {
+      if (drizzle) {
+        return await drizzle.repository.addValue(
+          drizzle.tenantId,
+          attributeId,
+          {
+            value: dto.value,
+            hexCode: dto.hexCode || nameToHex(dto.value),
+            image: dto.image || null,
+            sortOrder: dto.sortOrder ?? 0,
+          },
+        );
+      }
+      const attr = await this.prisma.attribute.findFirst({
+        where: { id: attributeId },
+        select: { id: true },
+      });
+      if (!attr) throw new NotFoundException('Attribute not found');
+
+      const existing = await this.prisma.attributeValue.findFirst({
+        where: { attributeId, value: dto.value },
+      });
+      if (existing)
+        throw new ConflictException('Value already exists for this attribute');
+
       return await this.prisma.attributeValue.create({
         data: {
           value: dto.value,
@@ -261,6 +323,13 @@ export class AttributesService {
   }
 
   async updateValue(valueId: string, dto: UpdateAttributeValueDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateValue(drizzle.tenantId, valueId, {
+        ...(dto.hexCode !== undefined ? { hexCode: dto.hexCode } : {}),
+        ...(dto.image !== undefined ? { image: dto.image || null } : {}),
+      });
+    }
     const existing = await this.prisma.attributeValue.findFirst({
       where: { id: valueId },
     });
@@ -275,6 +344,11 @@ export class AttributesService {
   }
 
   async removeValue(valueId: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.removeValue(drizzle.tenantId, valueId);
+      return { message: 'Value deleted' };
+    }
     await this.prisma.attributeValue.delete({ where: { id: valueId } });
     return { message: 'Value deleted' };
   }

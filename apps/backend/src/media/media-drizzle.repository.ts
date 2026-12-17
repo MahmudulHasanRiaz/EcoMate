@@ -1,4 +1,9 @@
-import { BadRequestException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import {
   BUILTIN_CATEGORY_IDS,
@@ -27,9 +32,11 @@ import {
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma pinned:
  * - Uploads/ingest (ingestFromUrl/ingestFromMulter/resolveUrlsToMedia/
  *   syncAttachments/syncEntityImages and their dedupe/existence
- *   checks), updateMeta/moveMedia/renameMedia/remove/bulkRemove,
- *   attach/detach/detachAll, folder writes, reprocess/backfill/
- *   recoverStuck/migrateOrphans: writes and/or storage/queue work.
+ *   checks), renameMedia/remove/bulkRemove (storage/queue),
+ *   reprocess/backfill/recoverStuck/migrateOrphans: storage/
+ *   queue work, PINNED to Prisma. Metadata CRUD writes
+ *   (updateMeta/attach/detach/detachAll/folder writes/moveMedia)
+ *   are the packet17-F 'media.writes' closure below.
  *   Their internal media findFirst checks stay Prisma too — a write
  *   closure must never split across pools. (rename/move re-read via
  *   detailForOperator AFTER their Prisma write commits, as today;
@@ -261,6 +268,59 @@ const READ_OPTIONS = {
   accessMode: 'read-only',
   operationClass: 'read',
 } as const;
+
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+type TxQuery = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+/** MediaAttachment scalars, unprefixed (plain SELECT) + a-prefixed. */
+const ATTACHMENT_COLUMNS = [
+  'tenant_id AS "tenantId"',
+  'id',
+  '"mediaId"',
+  '"entityType"',
+  '"entityId"',
+  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+].join(', ');
+
+const ATTACHMENT_RETURNING = [
+  'a.tenant_id AS "tenantId"',
+  'a.id',
+  'a."mediaId"',
+  'a."entityType"',
+  'a."entityId"',
+  `(a."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+].join(', ');
+
+/** Prisma-shaped coded error (P2002/P2003/P2025 parity). */
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+/** pg 23505->P2002, 23503->P2003; anything else rethrows raw. */
+function rethrowMapped(err: unknown): never {
+  const code = (err as { code?: string })?.code;
+  if (code === '23505') {
+    throw codedError('P2002', 'Unique constraint failed (media)', err);
+  }
+  if (code === '23503') {
+    throw codedError('P2003', 'Foreign key constraint failed (media)', err);
+  }
+  throw err;
+}
 
 export class MediaDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
@@ -665,6 +725,322 @@ export class MediaDrizzleRepository {
         }));
       },
       READ_OPTIONS,
+    );
+  }
+
+  // ── Writes (packet17-F, 'media.writes') ────────────────────────
+  // METADATA CRUD ONLY: updateMeta, attach/detach/detachAll,
+  // createFolder/renameFolder/deleteFolder, moveMedia (logical
+  // folder column). Each ONE read-write withTenant tx folding
+  // the Prisma path's findFirst checks in (designations.writes
+  // pattern); messages/shapes unchanged. File/storage/queue
+  // side-effect closures stay PINNED to Prisma: remove/
+  // bulkRemove/renameMedia (storage delete/rename + derivative
+  // queue), ingest*/resolveUrlsToMedia/sync*/migrateOrphans/
+  // backfill*/reprocess*/recoverStuck.
+  //
+  // Media/MediaFolder updatedAt is @default(now()), NOT
+  // @updatedAt: Prisma updates do not bump it, so neither do
+  // these (derivative cache-busting reads updatedAt — bumping
+  // would change behaviour). Folder rename is atomic in one tx
+  // where Prisma ran sequential updateMany/upsert/delete legs
+  // (partial rename on failure); outcomes on success identical,
+  // failure now rolls back instead of half-renaming — no file
+  // URL ever changes either way. Prefix matches use
+  // starts_with() (literal) instead of Prisma's LIKE-based
+  // startsWith, as in the read path: a folder containing `_`
+  // can no longer wildcard-match a sibling.
+  // Races carry Prisma codes (23505->P2002, 23503->P2003,
+  // RETURNING 0 rows->P2025).
+
+  private async assertMediaTx(
+    tx: TxQuery,
+    tenantId: string,
+    id: string,
+  ): Promise<void> {
+    const rows = await tx.query(
+      `SELECT m.id FROM "Media" m ` +
+        `WHERE m.tenant_id = $1 AND m.id = $2 LIMIT 1`,
+      [tenantId, id],
+    );
+    if (rows.length === 0) throw new NotFoundException('Media not found');
+  }
+
+  async updateMeta(
+    tenantId: string,
+    id: string,
+    alt: string | undefined,
+  ): Promise<MediaRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT m.alt FROM "Media" m ` +
+            `WHERE m.tenant_id = $1 AND m.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw new NotFoundException('Media not found');
+        }
+        const rows = await tx.query(
+          `UPDATE "Media" AS m SET alt = $3 ` +
+            `WHERE m.tenant_id = $1 AND m.id = $2 ` +
+            `RETURNING ${MEDIA_COLUMNS}`,
+          [tenantId, id, alt ?? (current[0].alt as string | null)],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Media)');
+        }
+        return mapMediaRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async attach(
+    tenantId: string,
+    mediaId: string,
+    entityType: string,
+    entityId: string,
+  ): Promise<MediaAttachmentRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertMediaTx(tx, tenantId, mediaId);
+        try {
+          const inserted = await tx.query(
+            `INSERT INTO "MediaAttachment" AS a ` +
+              `(tenant_id, id, "mediaId", "entityType", "entityId", ` +
+              `"createdAt") VALUES ($1, $2, $3, $4, $5, ${NOW_UTC}) ` +
+              `ON CONFLICT ("mediaId", "entityType", "entityId") ` +
+              `DO NOTHING RETURNING ${ATTACHMENT_RETURNING}`,
+            [tenantId, randomUUID(), mediaId, entityType, entityId],
+          );
+          if (inserted.length > 0) {
+            return mapMediaAttachmentRow(inserted[0]);
+          }
+          // Prisma upsert update:{} returns the existing row.
+          const existing = await tx.query(
+            `SELECT ${ATTACHMENT_COLUMNS} FROM "MediaAttachment" ` +
+              `WHERE tenant_id = $1 AND "mediaId" = $2 ` +
+              `AND "entityType" = $3 AND "entityId" = $4 LIMIT 1`,
+            [tenantId, mediaId, entityType, entityId],
+          );
+          if (existing.length === 0) {
+            // Conflict row belongs to another tenant (corrupt FK):
+            // invisible under RLS on Prisma too, which surfaces
+            // P2002 from the unique index.
+            throw codedError(
+              'P2002',
+              'Unique constraint failed (MediaAttachment)',
+            );
+          }
+          return mapMediaAttachmentRow(existing[0]);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2002') throw err;
+          rethrowMapped(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async detach(
+    tenantId: string,
+    mediaId: string,
+    entityType: string,
+    entityId: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertMediaTx(tx, tenantId, mediaId);
+        await tx.query(
+          `DELETE FROM "MediaAttachment" ` +
+            `WHERE tenant_id = $1 AND "mediaId" = $2 ` +
+            `AND "entityType" = $3 AND "entityId" = $4`,
+          [tenantId, mediaId, entityType, entityId],
+        );
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async detachAll(
+    tenantId: string,
+    entityType: string,
+    entityId: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await tx.query(
+          `DELETE FROM "MediaAttachment" ` +
+            `WHERE tenant_id = $1 AND "entityType" = $2 ` +
+            `AND "entityId" = $3`,
+          [tenantId, entityType, entityId],
+        );
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async createFolder(tenantId: string, path: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT f.id FROM "MediaFolder" f ` +
+            `WHERE f.tenant_id = $1 AND f.path = $2 LIMIT 1`,
+          [tenantId, path],
+        );
+        const mediaInFolder = await tx.query(
+          `SELECT m.id FROM "Media" m ` +
+            `WHERE m.tenant_id = $1 AND m.folder = $2 LIMIT 1`,
+          [tenantId, path],
+        );
+        if (
+          existing.length > 0 ||
+          mediaInFolder.length > 0 ||
+          BUILTIN_CATEGORY_IDS.has(path)
+        ) {
+          throw new ConflictException(`Folder "${path}" already exists`);
+        }
+        const parts = path.split('/');
+        for (let i = 1; i <= parts.length; i++) {
+          const ancestor = parts.slice(0, i).join('/');
+          if (BUILTIN_CATEGORY_IDS.has(ancestor)) continue;
+          await tx.query(
+            `INSERT INTO "MediaFolder" ` +
+              `(tenant_id, id, path, "createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `ON CONFLICT (tenant_id, path) DO NOTHING`,
+            [tenantId, randomUUID(), ancestor],
+          );
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async renameFolder(
+    tenantId: string,
+    from: string,
+    to: string,
+  ): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const sourceRow = await tx.query(
+          `SELECT f.id FROM "MediaFolder" f ` +
+            `WHERE f.tenant_id = $1 AND f.path = $2 LIMIT 1`,
+          [tenantId, from],
+        );
+        const sourceMedia = await tx.query(
+          `SELECT m.id FROM "Media" m ` +
+            `WHERE m.tenant_id = $1 AND (m.folder = $2 ` +
+            `OR starts_with(m.folder, $3)) LIMIT 1`,
+          [tenantId, from, `${from}/`],
+        );
+        if (sourceRow.length === 0 && sourceMedia.length === 0) {
+          throw new NotFoundException('Folder not found');
+        }
+        const targetRow = await tx.query(
+          `SELECT f.id FROM "MediaFolder" f ` +
+            `WHERE f.tenant_id = $1 AND f.path = $2 LIMIT 1`,
+          [tenantId, to],
+        );
+        const targetMedia = await tx.query(
+          `SELECT m.id FROM "Media" m ` +
+            `WHERE m.tenant_id = $1 AND m.folder = $2 LIMIT 1`,
+          [tenantId, to],
+        );
+        if (targetRow.length > 0 || targetMedia.length > 0) {
+          throw new ConflictException(`Folder "${to}" already exists`);
+        }
+        // Re-point media folder values (suffix preserved).
+        await tx.query(
+          `UPDATE "Media" SET folder = $3 || substr(folder, length($2) + 1) ` +
+            `WHERE tenant_id = $1 AND (folder = $2 ` +
+            `OR starts_with(folder, $4))`,
+          [tenantId, from, to, `${from}/`],
+        );
+        // Folder rows: Prisma upserted each next path then deleted
+        // the old row, so a pre-existing next-path row survives
+        // and the old row goes. Delete those first, rename rest.
+        await tx.query(
+          `DELETE FROM "MediaFolder" f ` +
+            `WHERE f.tenant_id = $1 AND (f.path = $2 ` +
+            `OR starts_with(f.path, $4)) AND EXISTS (` +
+            `SELECT 1 FROM "MediaFolder" t WHERE t.tenant_id = $1 ` +
+            `AND t.path = $3 || substr(f.path, length($2) + 1))`,
+          [tenantId, from, to, `${from}/`],
+        );
+        await tx.query(
+          `UPDATE "MediaFolder" SET path = $3 || substr(path, length($2) + 1) ` +
+            `WHERE tenant_id = $1 AND (path = $2 ` +
+            `OR starts_with(path, $4))`,
+          [tenantId, from, to, `${from}/`],
+        );
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async deleteFolder(tenantId: string, path: string): Promise<void> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const mediaInSubtree = await tx.query(
+          `SELECT m.id FROM "Media" m ` +
+            `WHERE m.tenant_id = $1 AND (m.folder = $2 ` +
+            `OR starts_with(m.folder, $3)) LIMIT 1`,
+          [tenantId, path, `${path}/`],
+        );
+        const subfolders = await tx.query(
+          `SELECT f.id FROM "MediaFolder" f ` +
+            `WHERE f.tenant_id = $1 AND starts_with(f.path, $2) LIMIT 1`,
+          [tenantId, `${path}/`],
+        );
+        if (mediaInSubtree.length > 0 || subfolders.length > 0) {
+          throw new ConflictException(
+            'Folder is not empty — move or delete its contents first',
+          );
+        }
+        const rows = await tx.query(
+          `DELETE FROM "MediaFolder" ` +
+            `WHERE tenant_id = $1 AND path = $2 RETURNING id`,
+          [tenantId, path],
+        );
+        if (rows.length === 0) {
+          throw new NotFoundException('Folder not found');
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  async moveMedia(
+    tenantId: string,
+    id: string,
+    folder: string,
+  ): Promise<MediaRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        await this.assertMediaTx(tx, tenantId, id);
+        const rows = await tx.query(
+          `UPDATE "Media" AS m SET folder = $3 ` +
+            `WHERE m.tenant_id = $1 AND m.id = $2 ` +
+            `RETURNING ${MEDIA_COLUMNS}`,
+          [tenantId, id, folder],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Media)');
+        }
+        return mapMediaRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

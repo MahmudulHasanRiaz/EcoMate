@@ -1,9 +1,21 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import type { BrandRow } from '../database/schema/brand';
 
 /**
- * Drizzle read path for brands (T2-prep, dual-path flag-off,
- * designations/categories pattern).
+ * Drizzle path for brands (dual-path flag-off, designations pattern).
+ * Reads: 'brands.reads'. Writes (packet17-D): 'brands.writes' —
+ * create/update/remove, each ONE read-write withTenant tx folding
+ * the Prisma path's slug/existence/_count pre-checks into the same
+ * transaction as the write. No money/stock/exactly-once/secret
+ * surface. 23505 -> coded P2002 (raw, as Prisma surfaced it: the
+ * service has no P2002 catch on this module); missing/other-tenant
+ * update/remove -> coded P2025, service maps to its NotFound.
+ * id app-generated (Prisma uuid() client-side); createdAt=updatedAt
+ * =(now() AT TIME ZONE 'UTC') on insert, updatedAt bumped on update
+ * incl. empty-data updates; undefined fields stripped, explicit
+ * null binds NULL (NOT NULL violation surfaces, as Prisma rejected).
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -107,6 +119,45 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
+const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+function codedError(code: string, message: string, cause?: unknown): Error {
+  const err = new Error(message) as Error & { code: string; cause?: unknown };
+  err.code = code;
+  if (cause !== undefined) err.cause = cause;
+  return err;
+}
+
+function rethrowUniqueAsP2002(err: unknown): never {
+  if ((err as { code?: string })?.code === '23505') {
+    throw codedError(
+      'P2002',
+      'Unique constraint failed (Brand tenant/slug)',
+      err,
+    );
+  }
+  throw err;
+}
+
+export interface CreateBrandInput {
+  name: string;
+  slug: string;
+  logo?: string;
+  isActive?: boolean;
+}
+
+export interface UpdateBrandInput {
+  name?: string;
+  slug?: string;
+  logo?: string | null;
+  isActive?: boolean;
+}
+
 export class BrandsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -165,6 +216,160 @@ export class BrandsDrizzleRepository {
         return rows.length > 0 ? mapBrandWithCountRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /** create leg: slug pre-check + INSERT, one tx. */
+  async create(tenantId: string, input: CreateBrandInput): Promise<BrandRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const existing = await tx.query(
+          `SELECT b.id FROM "Brand" b ` +
+            `WHERE b.tenant_id = $1 AND b.slug = $2 LIMIT 1`,
+          [tenantId, input.slug],
+        );
+        if (existing.length > 0) {
+          throw new ConflictException('Brand with this slug already exists');
+        }
+        try {
+          const rows = await tx.query(
+            `INSERT INTO "Brand" AS b ` +
+              `(tenant_id, id, name, slug, logo, "isActive", ` +
+              `"createdAt", "updatedAt") ` +
+              `VALUES ($1, $2, $3, $4, $5, $6, ${NOW_UTC}, ${NOW_UTC}) ` +
+              `RETURNING ${BRAND_COLUMNS}`,
+            [
+              tenantId,
+              randomUUID(),
+              input.name,
+              input.slug,
+              input.logo ?? null,
+              input.isActive ?? true,
+            ],
+          );
+          return mapBrandRow(rows[0]);
+        } catch (err) {
+          rethrowUniqueAsP2002(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * update leg: existence (P2025) -> slug conflict -> UPDATE ...
+   * RETURNING with _count.products (Prisma include shape), one tx.
+   */
+  async update(
+    tenantId: string,
+    id: string,
+    input: UpdateBrandInput,
+  ): Promise<BrandWithCountRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT b.id FROM "Brand" b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to update not found (Brand)');
+        }
+        if (input.slug) {
+          const existing = await tx.query(
+            `SELECT b.id FROM "Brand" b ` +
+              `WHERE b.tenant_id = $1 AND b.slug = $2 LIMIT 1`,
+            [tenantId, input.slug],
+          );
+          if (existing.length > 0 && existing[0].id !== id) {
+            throw new ConflictException('Brand with this slug already exists');
+          }
+        }
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "Product" p ` +
+            `WHERE p.tenant_id = $1 AND p."brandId" = $2`,
+          [tenantId, id],
+        );
+        const sets: string[] = [];
+        const params: unknown[] = [tenantId, id];
+        const fields: Array<[keyof UpdateBrandInput, string]> = [
+          ['name', 'name'],
+          ['slug', 'slug'],
+          ['logo', 'logo'],
+          ['isActive', '"isActive"'],
+        ];
+        for (const [key, column] of fields) {
+          if (input[key] !== undefined) {
+            params.push(input[key]);
+            sets.push(`${column} = $${params.length}`);
+          }
+        }
+        sets.push(`"updatedAt" = ${NOW_UTC}`);
+        try {
+          const rows = await tx.query(
+            `UPDATE "Brand" AS b SET ${sets.join(', ')} ` +
+              `WHERE b.tenant_id = $1 AND b.id = $2 ` +
+              `RETURNING ${BRAND_COLUMNS}`,
+            params,
+          );
+          if (rows.length === 0) {
+            throw codedError('P2025', 'Record to update not found (Brand)');
+          }
+          return {
+            ...mapBrandRow(rows[0]),
+            _count: { products: counts[0].count },
+          };
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'P2025') throw err;
+          rethrowUniqueAsP2002(err);
+        }
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * remove leg: existence (P2025) -> product count guard (exact
+   * service message, tenant-scoped count as RLS scoped Prisma's)
+   * -> DELETE ... RETURNING row (Prisma delete shape), one tx.
+   */
+  async remove(tenantId: string, id: string): Promise<BrandRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT b.id, b.name FROM "Brand" b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 LIMIT 1`,
+          [tenantId, id],
+        );
+        if (current.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Brand)');
+        }
+        const counts = await tx.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM "Product" p ` +
+            `WHERE p.tenant_id = $1 AND p."brandId" = $2`,
+          [tenantId, id],
+        );
+        if (counts[0].count > 0) {
+          throw new ConflictException(
+            `Cannot delete brand "${current[0].name as string}": ` +
+              `${counts[0].count} product(s) are associated with it`,
+          );
+        }
+        const rows = await tx.query(
+          `DELETE FROM "Brand" AS b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 ` +
+            `RETURNING ${BRAND_COLUMNS}`,
+          [tenantId, id],
+        );
+        if (rows.length === 0) {
+          throw codedError('P2025', 'Record to delete not found (Brand)');
+        }
+        return mapBrandRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

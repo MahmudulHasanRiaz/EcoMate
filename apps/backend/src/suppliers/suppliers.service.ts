@@ -9,7 +9,11 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SuppliersDrizzleRepository } from './suppliers-drizzle.repository';
 import { CreateSupplierDto } from './dto/create-supplier.dto';
@@ -63,10 +67,10 @@ export class SuppliersService {
    * context requirement it did not have. Enabled but no
    * DatabaseService wired is a misconfiguration and throws — silently
    * serving Prisma would mask it, and a Drizzle error likewise
-   * surfaces instead of falling back. Writes stay
-   * on Prisma; update/remove only inherit the flipped existence /
-   * _count check via findOne (they were never atomic with it on the
-   * Prisma path either).
+   * surfaces instead of falling back. Writes have their own closure
+   * ('suppliers.writes', drizzleWrite below) for create/update/
+   * remove ONLY; createPayment is money and stays pinned on Prisma
+   * regardless of either flag.
    */
   private drizzleRead(): {
     repository: SuppliersDrizzleRepository;
@@ -86,7 +90,44 @@ export class SuppliersService {
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
   }
 
+  /**
+   * Dual-path write selection (packet17-D, designations pattern):
+   * 'suppliers.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_SUPPLIERS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet17 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   * createPayment NEVER consults this (money, pinned Prisma).
+   */
+  private drizzleWrite(): {
+    repository: SuppliersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('suppliers.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "suppliers.writes" is enabled but DatabaseService ' +
+          'is not wired into SuppliersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
   async create(createSupplierDto: CreateSupplierDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, createSupplierDto);
+    }
     const existing = await this.prisma.supplier.findFirst({
       where: { slug: createSupplierDto.slug },
     });
@@ -252,7 +293,11 @@ export class SuppliersService {
     const drizzle = this.drizzleRead();
     if (drizzle) {
       const result = await drizzle.repository.getPayments(
-        drizzle.tenantId, supplierId, page, perPage);
+        drizzle.tenantId,
+        supplierId,
+        page,
+        perPage,
+      );
       if (!result) {
         throw new NotFoundException(`Supplier with ID ${supplierId} not found`);
       }
@@ -318,6 +363,21 @@ export class SuppliersService {
   }
 
   async update(id: string, updateSupplierDto: UpdateSupplierDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(
+          drizzle.tenantId,
+          id,
+          updateSupplierDto,
+        );
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException(`Supplier with ID ${id} not found`);
+        }
+        throw err;
+      }
+    }
     await this.findOne(id);
 
     if (updateSupplierDto.slug) {
@@ -336,6 +396,17 @@ export class SuppliersService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException(`Supplier with ID ${id} not found`);
+        }
+        throw err;
+      }
+    }
     const supplier = await this.findOne(id);
 
     if (supplier._count.purchases > 0) {

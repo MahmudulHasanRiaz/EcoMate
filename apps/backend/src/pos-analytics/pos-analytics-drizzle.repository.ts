@@ -202,7 +202,9 @@ export class PosAnalyticsDrizzleRepository {
             `AND st.tenant_id = $1 ` +
             `LEFT JOIN "CustomerProfile" cu ON cu.id = o."customerId" ` +
             `AND cu.tenant_id = $1 ` +
-            `LEFT JOIN "UserProfile" ca ON ca.id = ps."cashierId" ` +
+            // UserProfile @@map("User") — no "UserProfile" table
+            // exists (packet17c golden caught this pre-flip).
+            `LEFT JOIN "User" ca ON ca.id = ps."cashierId" ` +
             `AND ca.tenant_id = $1 ` +
             `WHERE ${where} ORDER BY o.id ASC LIMIT ${bind(opts.take)}`,
           params,
@@ -210,42 +212,43 @@ export class PosAnalyticsDrizzleRepository {
         if (!orderRows.length) return [];
 
         const ids = orderRows.map((r) => r.id as string);
-        const [paymentRows, refundRows, itemRows] = await Promise.all([
-          tx.query(
-            `SELECT "orderId", status::text AS status, ` +
-              `amount::text AS amount, "gatewayCode", ` +
-              `("verifiedAt" AT TIME ZONE 'UTC') AS "verifiedAt", ` +
-              `("createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
-              `FROM "Payment" WHERE tenant_id = $1 ` +
-              `AND "orderId" = ANY($2) ORDER BY id ASC`,
-            [tenantId, ids],
-          ),
-          tx.query(
-            `SELECT "orderId", amount::text AS amount, status, ` +
-              `("processedAt" AT TIME ZONE 'UTC') AS "processedAt" ` +
-              `FROM "Refund" WHERE tenant_id = $1 ` +
-              `AND "orderId" = ANY($2) ORDER BY id ASC`,
-            [tenantId, ids],
-          ),
-          tx.query(
-            `SELECT i."orderId", i.quantity, i.price::text AS price, ` +
-              `p.name AS "product__name", ` +
-              `v.sku AS "variant__sku", vp.name AS "variantProduct__name", ` +
-              `c.name AS "combo__name" ` +
-              `FROM "OrderItem" i ` +
-              `LEFT JOIN "Product" p ON p.id = i."productId" ` +
-              `AND p.tenant_id = $1 ` +
-              `LEFT JOIN "ProductVariant" v ON v.id = i."variantId" ` +
-              `AND v.tenant_id = $1 ` +
-              `LEFT JOIN "Product" vp ON vp.id = v."productId" ` +
-              `AND vp.tenant_id = $1 ` +
-              `LEFT JOIN "Combo" c ON c.id = i."comboId" ` +
-              `AND c.tenant_id = $1 ` +
-              `WHERE i.tenant_id = $1 AND i."orderId" = ANY($2) ` +
-              `ORDER BY i.id ASC`,
-            [tenantId, ids],
-          ),
-        ]);
+        // Sequential on the single tx client: concurrent
+        // client.query() is deprecated in pg 8 / removed in
+        // pg 9 (packet17c golden warning); same tx snapshot.
+        const paymentRows = await tx.query(
+          `SELECT "orderId", status::text AS status, ` +
+            `amount::text AS amount, "gatewayCode", ` +
+            `("verifiedAt" AT TIME ZONE 'UTC') AS "verifiedAt", ` +
+            `("createdAt" AT TIME ZONE 'UTC') AS "createdAt" ` +
+            `FROM "Payment" WHERE tenant_id = $1 ` +
+            `AND "orderId" = ANY($2) ORDER BY id ASC`,
+          [tenantId, ids],
+        );
+        const refundRows = await tx.query(
+          `SELECT "orderId", amount::text AS amount, status, ` +
+            `("processedAt" AT TIME ZONE 'UTC') AS "processedAt" ` +
+            `FROM "Refund" WHERE tenant_id = $1 ` +
+            `AND "orderId" = ANY($2) ORDER BY id ASC`,
+          [tenantId, ids],
+        );
+        const itemRows = await tx.query(
+          `SELECT i."orderId", i.quantity, i.price::text AS price, ` +
+            `p.name AS "product__name", ` +
+            `v.sku AS "variant__sku", vp.name AS "variantProduct__name", ` +
+            `c.name AS "combo__name" ` +
+            `FROM "OrderItem" i ` +
+            `LEFT JOIN "Product" p ON p.id = i."productId" ` +
+            `AND p.tenant_id = $1 ` +
+            `LEFT JOIN "ProductVariant" v ON v.id = i."variantId" ` +
+            `AND v.tenant_id = $1 ` +
+            `LEFT JOIN "Product" vp ON vp.id = v."productId" ` +
+            `AND vp.tenant_id = $1 ` +
+            `LEFT JOIN "Combo" c ON c.id = i."comboId" ` +
+            `AND c.tenant_id = $1 ` +
+            `WHERE i.tenant_id = $1 AND i."orderId" = ANY($2) ` +
+            `ORDER BY i.id ASC`,
+          [tenantId, ids],
+        );
 
         const byOrder = <T>(rows: Row[], map: (r: Row) => T) => {
           const grouped = new Map<string, T[]>();

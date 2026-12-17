@@ -10,7 +10,11 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CmsPagesDrizzleRepository } from './cms-pages-drizzle.repository';
 import { CreateCmsPageDto, UpdateCmsPageDto } from './dto/cms-page.dto';
@@ -65,9 +69,9 @@ export class CmsPagesService implements OnModuleInit {
    * serving Prisma would mask it, and a Drizzle error likewise
    * surfaces instead of falling back.
    *
-   * Only the five read methods below flip. Writes and their internal
-   * existence checks (create/update/remove, ensureTemplatePages on
-   * module init) stay on Prisma untouched.
+   * Writes have their own closure ('cms-pages.writes',
+   * drizzleWrite below); ensureTemplatePages on module init (no
+   * tenant context) stays pinned to Prisma.
    */
   private drizzleRead(): {
     repository: CmsPagesDrizzleRepository;
@@ -80,6 +84,37 @@ export class CmsPagesService implements OnModuleInit {
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "cms-pages.reads" is enabled but DatabaseService ' +
+          'is not wired into CmsPagesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-E, designations pattern):
+   * 'cms-pages.writes' via DRIZZLE_CLOSURES / cohort, gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry entry + env companions land in
+   * the packet17 integration packet (not touched here; the
+   * ClosureKey cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits before tenant context is touched.
+   */
+  private drizzleWrite(): {
+    repository: CmsPagesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('cms-pages.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "cms-pages.writes" is enabled but DatabaseService ' +
           'is not wired into CmsPagesModule; refusing to silently ' +
           'fall back to Prisma',
       );
@@ -147,7 +182,7 @@ export class CmsPagesService implements OnModuleInit {
       where: { key: { in: keys } },
       select: { key: true, value: true },
     });
-    const map = new Map(rows.map(r => [r.key, r.value]));
+    const map = new Map(rows.map((r) => [r.key, r.value]));
     for (const [configField, settingKeys] of Object.entries(keyMap)) {
       for (const sk of settingKeys) {
         const raw = map.get(sk);
@@ -190,7 +225,13 @@ export class CmsPagesService implements OnModuleInit {
     return this.prisma.cmsPage.findMany({
       where: { isActive: true },
       orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
-      select: { id: true, slug: true, title: true, type: true, updatedAt: true },
+      select: {
+        id: true,
+        slug: true,
+        title: true,
+        type: true,
+        updatedAt: true,
+      },
     });
   }
 
@@ -285,6 +326,10 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async create(dto: CreateCmsPageDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.create(drizzle.tenantId, { ...dto });
+    }
     const existing = await this.prisma.cmsPage.findFirst({
       where: { slug: dto.slug },
     });
@@ -293,6 +338,19 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async update(id: string, dto: UpdateCmsPageDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.update(drizzle.tenantId, id, {
+          ...dto,
+        });
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Page not found');
+        }
+        throw err;
+      }
+    }
     const page = await this.prisma.cmsPage.findFirst({ where: { id } });
     if (!page) throw new NotFoundException('Page not found');
 
@@ -310,6 +368,18 @@ export class CmsPagesService implements OnModuleInit {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        await drizzle.repository.remove(drizzle.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new NotFoundException('Page not found');
+        }
+        throw err;
+      }
+      return { message: 'Page deleted' };
+    }
     const page = await this.prisma.cmsPage.findFirst({ where: { id } });
     if (!page) throw new NotFoundException('Page not found');
     await this.prisma.cmsPage.delete({ where: { id } });

@@ -1,8 +1,12 @@
 import type { DatabaseService } from '../database/database.service';
 
 /**
- * Drizzle read path for block-settings (packet6, dual-path flag-off,
- * tags pattern).
+ * Drizzle path for block-settings (packet6 reads; packet17-G
+ * writes, dual-path flag-off, tags/designations pattern). Writes
+ * ('block-settings.writes'): updateSettings read-merge-upsert and
+ * the getSettings create-if-missing leg, each ONE read-write
+ * withTenant tx (see method docs). No timestamps exist on this
+ * table; data binds JSON text ::jsonb.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle query
  * builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3 §1.5) —
@@ -95,6 +99,11 @@ const READ_OPTIONS = {
   operationClass: 'read',
 } as const;
 
+const WRITE_OPTIONS = {
+  accessMode: 'read-write',
+  operationClass: 'write',
+} as const;
+
 export class BlockSettingsDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
@@ -120,6 +129,75 @@ export class BlockSettingsDrizzleRepository {
         return rows.length > 0 ? mapBlockSettingsRow(rows[0]) : null;
       },
       READ_OPTIONS,
+    );
+  }
+
+  /**
+   * getSettings create-if-missing leg ('block-settings.writes'):
+   * INSERT defaults ON CONFLICT (tenant_id, id) DO NOTHING; a
+   * concurrent creator wins and this tx re-reads its row instead of
+   * taking the Prisma path's composite-PK P2002 (documented
+   * hardening; stored payload identical either way).
+   */
+  async createSingletonIfMissing(
+    tenantId: string,
+    defaults: unknown,
+  ): Promise<BlockSettingsRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const inserted = await tx.query(
+          `INSERT INTO "BlockSettings" AS bs (tenant_id, id, data) ` +
+            `VALUES ($1, $2, $3::jsonb) ` +
+            `ON CONFLICT (tenant_id, id) DO NOTHING ` +
+            `RETURNING ${BLOCK_SETTINGS_COLUMNS}`,
+          [tenantId, 'singleton', JSON.stringify(defaults)],
+        );
+        if (inserted.length > 0) return mapBlockSettingsRow(inserted[0]);
+        const rows = await tx.query(
+          `SELECT ${BLOCK_SETTINGS_COLUMNS} FROM "BlockSettings" bs ` +
+            `WHERE bs.tenant_id = $1 AND bs.id = $2 LIMIT 1`,
+          [tenantId, 'singleton'],
+        );
+        return mapBlockSettingsRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * updateSettings leg ('block-settings.writes'): SELECT current
+   * data (or null) -> service merge callback (defaults + stored +
+   * dto, byte-identical deepMerge) -> INSERT ... ON CONFLICT
+   * (tenant_id, id) DO UPDATE, all in ONE write tx. The Prisma leg
+   * was getSettings (maybe create) + upsert as separate statements;
+   * folding removes the lost-update window between merge and write
+   * and the create-then-upsert double write on a fresh tenant.
+   */
+  async updateSettings(
+    tenantId: string,
+    merge: (storedData: unknown | null) => unknown,
+  ): Promise<BlockSettingsRow> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const current = await tx.query(
+          `SELECT bs.data AS data FROM "BlockSettings" bs ` +
+            `WHERE bs.tenant_id = $1 AND bs.id = $2 LIMIT 1`,
+          [tenantId, 'singleton'],
+        );
+        const merged = merge(current.length > 0 ? current[0].data : null);
+        const rows = await tx.query(
+          `INSERT INTO "BlockSettings" AS bs (tenant_id, id, data) ` +
+            `VALUES ($1, $2, $3::jsonb) ` +
+            `ON CONFLICT (tenant_id, id) DO UPDATE SET ` +
+            `data = EXCLUDED.data WHERE bs.tenant_id = $1 ` +
+            `RETURNING ${BLOCK_SETTINGS_COLUMNS}`,
+          [tenantId, 'singleton', JSON.stringify(merged)],
+        );
+        return mapBlockSettingsRow(rows[0]);
+      },
+      WRITE_OPTIONS,
     );
   }
 }

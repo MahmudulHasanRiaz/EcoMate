@@ -15,10 +15,7 @@ import { CategoriesModule } from '../categories.module';
 import { CategoriesService } from '../categories.service';
 import { mapCategoryRow } from '../categories-drizzle.repository';
 import { category } from '../../database/schema/category';
-import {
-  CLOSURE_REGISTRY,
-  ClosureFlagsService,
-} from '../../database/flags';
+import { CLOSURE_REGISTRY, ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 
 /**
@@ -69,7 +66,9 @@ const CHILD = rawRow({
 function makePrisma() {
   return {
     category: {
-      findMany: jest.fn().mockResolvedValue([{ id: 'prisma-row', image: null }]),
+      findMany: jest
+        .fn()
+        .mockResolvedValue([{ id: 'prisma-row', image: null }]),
       findFirst: jest
         .fn()
         .mockResolvedValue({ id: 'prisma-row', slug: 'x', image: null }),
@@ -120,6 +119,12 @@ const REGISTERED = {
     description: 'test registry entry',
     expiry: 'test',
   },
+  // packet17-D: known but never enabled here — writes stay Prisma.
+  'categories.writes': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (writes closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(
@@ -156,7 +161,9 @@ function makeService(options: {
     resolve: jest.fn(async () => ({})),
   };
   const media = options.media ?? {
-    syncEntityImages: jest.fn(async (_e: string, _id: string, urls: string[]) => urls),
+    syncEntityImages: jest.fn(
+      async (_e: string, _id: string, urls: string[]) => urls,
+    ),
     detachAll: jest.fn(async () => undefined),
   };
   const service = new CategoriesService(
@@ -286,9 +293,9 @@ describe('CategoriesService closure-flag read selection', () => {
         false,
       ),
     });
-    await expect(inTenant(() => service.findOne('cat-root'))).resolves.toMatchObject(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('cat-root')),
+    ).resolves.toMatchObject({ id: 'prisma-row' });
     await inTenant(() => service.findAll());
     expect(prisma.category.findFirst).toHaveBeenCalledTimes(1);
     expect(prisma.category.findMany).toHaveBeenCalledTimes(1);
@@ -301,9 +308,9 @@ describe('CategoriesService closure-flag read selection', () => {
       database,
       flags: makeFlags({ DRIZZLE_CLOSURES: 'categories.reads' }),
     });
-    await expect(inTenant(() => service.findOne('cat-root'))).resolves.toMatchObject(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('cat-root')),
+    ).resolves.toMatchObject({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -317,9 +324,9 @@ describe('CategoriesService closure-flag read selection', () => {
         DRIZZLE_CLOSURE_CATEGORIES_READS: 'false',
       }),
     });
-    await expect(inTenant(() => service.findOne('cat-root'))).resolves.toMatchObject(
-      { id: 'prisma-row' },
-    );
+    await expect(
+      inTenant(() => service.findOne('cat-root')),
+    ).resolves.toMatchObject({ id: 'prisma-row' });
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -583,7 +590,9 @@ describe('CategoriesService closure-flag read selection', () => {
     });
 
     await expect(inTenant(() => service.findAll())).rejects.toBe(boom);
-    await expect(inTenant(() => service.findOne('cat-root'))).rejects.toBe(boom);
+    await expect(inTenant(() => service.findOne('cat-root'))).rejects.toBe(
+      boom,
+    );
     expect(prisma.category.findMany).not.toHaveBeenCalled();
     expect(prisma.category.findFirst).not.toHaveBeenCalled();
   });
