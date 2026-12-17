@@ -55,9 +55,9 @@ export class ClientReviewsController {
   @Roles('SUPERADMIN', 'BILLING')
   create(
     @Body() dto: CreateClientReviewDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.reviews.create(dto, user?.id);
+    return this.reviews.create(dto, user);
   }
 
   @Patch(':id')
@@ -65,17 +65,17 @@ export class ClientReviewsController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateClientReviewDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.reviews.update(id, dto, user?.id);
+    return this.reviews.update(id, dto, user);
   }
 
   @Delete(':id')
   @Roles('SUPERADMIN', 'BILLING')
   delete(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.reviews.delete(id, user?.id);
+    return this.reviews.delete(id, user);
   }
 }

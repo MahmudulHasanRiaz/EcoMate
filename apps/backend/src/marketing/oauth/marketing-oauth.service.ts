@@ -21,12 +21,23 @@
  */
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../../database/flags';
+import {
+  MarketingSecretDrizzleRepository,
+  marketingDrizzleOAuthSecret,
+} from '../marketing-secret-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EncryptionService } from '../../common/utils/encryption';
 import { getTenantContext, runWithTenant } from '../../tenancy/tenant-context';
@@ -75,6 +86,7 @@ export interface OAuthCallbackResult {
 @Injectable()
 export class MarketingOAuthService {
   private readonly logger = new Logger(MarketingOAuthService.name);
+  private readonly drizzleSecret?: MarketingSecretDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
@@ -84,7 +96,21 @@ export class MarketingOAuthService {
     // Per-provider micro add-on gate (attribution_meta/google/tiktok).
     // Optional for unit harnesses; TenancyModule is global in the app.
     @Optional() private entitlements?: TenantEntitlementsService,
-  ) {}
+    // Packet38-C 'marketing.oauth-secret' dual-path (flag OFF,
+    // fail-to-Prisma; registry/env coordinator-owned).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleSecret = database
+      ? new MarketingSecretDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return marketingDrizzleOAuthSecret(this.flags, this.drizzleSecret);
+  }
 
   /**
    * Redirect URI registered in each provider app (must match exactly).
@@ -195,58 +221,85 @@ export class MarketingOAuthService {
         // removed between authorize and the provider callback.
         assertAttributionFeature(this.entitlements, provider);
         await this.platforms.ensureDefaults();
-        const platform = await this.prisma.marketingPlatform.findFirst({
-          where: { slug: provider as any },
-        });
-        if (!platform) {
-          throw new BadRequestException(`Unsupported provider "${provider}"`);
-        }
-        // Multiple ad accounts unrestricted (Boss 2026-12-09): same
-        // provider user / multiple Business Managers each get their
-        // own connection. Tokens replace an existing row ONLY for an
-        // explicit reconnect (state.reconnectConnectionId, verified
-        // inside this tenant + platform).
-        const existing = state.reconnectConnectionId
-          ? await this.prisma.marketingConnection.findFirst({
-              where: { id: state.reconnectConnectionId, platformId: platform.id },
-            })
-          : null;
-        if (state.reconnectConnectionId && !existing) {
-          throw new BadRequestException(
-            'The connection to reconnect was not found. Start a new connect instead.',
-          );
-        }
+        // Encrypt before any repository/Prisma write: plaintext
+        // never enters the dual-path repository, results or logs.
         const data = {
-          providerUserId: tokens.providerUserId,
-          providerBusinessId: tokens.providerBusinessId,
+          providerUserId: tokens.providerUserId ?? null,
+          providerBusinessId: tokens.providerBusinessId ?? null,
           accessTokenEnc: this.encryption.encrypt(tokens.accessToken),
           refreshTokenEnc: tokens.refreshToken
             ? this.encryption.encrypt(tokens.refreshToken)
             : null,
-          tokenType: tokens.tokenType,
+          tokenType: tokens.tokenType ?? null,
           tokenExpiry: tokens.expiresIn
             ? new Date(Date.now() + tokens.expiresIn * 1000)
             : null,
           status: 'connected' as const,
           lastError: null,
         };
-        const connection = existing
-          ? await this.prisma.marketingConnection.update({
-              where: { id: existing.id },
+        let connection: { id: string };
+        const selected = this.drizzle();
+        if (selected) {
+          const written = await selected.repository.callbackWrite(
+            selected.tenantId,
+            {
+              providerSlug: provider,
+              reconnectConnectionId: state.reconnectConnectionId,
               data,
-            })
-          : await this.prisma.marketingConnection.create({
-              data: { platformId: platform.id, ...data },
-            });
-        await this.prisma.marketingAuditLog.create({
-          data: {
-            action: existing ? 'connection.oauth_reconnect' : 'connection.oauth_create',
-            entityType: 'connection',
-            entityId: connection.id,
-            actorId: state.userId,
-            metadata: { provider },
-          },
-        });
+              actorId: state.userId,
+            },
+          );
+          if (written.outcome === 'platform-missing') {
+            throw new BadRequestException(
+              `Unsupported provider "${provider}"`,
+            );
+          }
+          if (written.outcome === 'reconnect-missing') {
+            throw new BadRequestException(
+              'The connection to reconnect was not found. Start a new connect instead.',
+            );
+          }
+          connection = { id: written.connectionId };
+        } else {
+          const platform = await this.prisma.marketingPlatform.findFirst({
+            where: { slug: provider as any },
+          });
+          if (!platform) {
+            throw new BadRequestException(`Unsupported provider "${provider}"`);
+          }
+          // Multiple ad accounts unrestricted (Boss 2026-12-09): same
+          // provider user / multiple Business Managers each get their
+          // own connection. Tokens replace an existing row ONLY for an
+          // explicit reconnect (state.reconnectConnectionId, verified
+          // inside this tenant + platform).
+          const existing = state.reconnectConnectionId
+            ? await this.prisma.marketingConnection.findFirst({
+                where: { id: state.reconnectConnectionId, platformId: platform.id },
+              })
+            : null;
+          if (state.reconnectConnectionId && !existing) {
+            throw new BadRequestException(
+              'The connection to reconnect was not found. Start a new connect instead.',
+            );
+          }
+          connection = existing
+            ? await this.prisma.marketingConnection.update({
+                where: { id: existing.id },
+                data,
+              })
+            : await this.prisma.marketingConnection.create({
+                data: { platformId: platform.id, ...data },
+              });
+          await this.prisma.marketingAuditLog.create({
+            data: {
+              action: existing ? 'connection.oauth_reconnect' : 'connection.oauth_create',
+              entityType: 'connection',
+              entityId: connection.id,
+              actorId: state.userId,
+              metadata: { provider },
+            },
+          });
+        }
 
         // Count what the admin can pick from; a listing failure here
         // must not lose the just-approved connection — selection can
@@ -285,18 +338,24 @@ export class MarketingOAuthService {
     } catch (err) {
       throw this.providerFailure(provider, err);
     }
-    const local = await this.prisma.adAccount.findMany({
-      where: {
-        providerAccountId: { in: accounts.map((a) => a.providerAccountId) },
-      },
-      select: {
-        providerAccountId: true,
-        connectionId: true,
-        isActive: true,
-        status: true,
-        connection: { select: { status: true } },
-      },
-    });
+    const selectedLocal = this.drizzle();
+    const local: any[] = selectedLocal
+      ? await selectedLocal.repository.localAdAccounts(
+          selectedLocal.tenantId,
+          accounts.map((a) => a.providerAccountId),
+        )
+      : await this.prisma.adAccount.findMany({
+          where: {
+            providerAccountId: { in: accounts.map((a) => a.providerAccountId) },
+          },
+          select: {
+            providerAccountId: true,
+            connectionId: true,
+            isActive: true,
+            status: true,
+            connection: { select: { status: true } },
+          },
+        });
     const localById = new Map(local.map((a) => [a.providerAccountId, a]));
     return {
       connectionId: connection.id,
@@ -354,6 +413,40 @@ export class MarketingOAuthService {
       throw this.providerFailure(provider, err);
     }
     const byId = new Map(accounts.map((a) => [a.providerAccountId, a]));
+
+    const selectedApply = this.drizzle();
+    if (selectedApply) {
+      const candidates: any[] = [];
+      const skippedBefore: any[] = [];
+      for (const id of [...new Set(providerAccountIds.map(String))]) {
+        const acc = byId.get(id);
+        if (!acc) {
+          skippedBefore.push({ providerAccountId: id, reason: 'not accessible with this connection' });
+          continue;
+        }
+        if (!acc.currency) {
+          skippedBefore.push({ providerAccountId: id, reason: 'provider returned no currency' });
+          continue;
+        }
+        candidates.push({
+          providerAccountId: acc.providerAccountId,
+          name: acc.name,
+          currency: acc.currency,
+          timezone: acc.timezone ?? null,
+          status: acc.status,
+        });
+      }
+      return selectedApply.repository.selectAdAccounts(
+        selectedApply.tenantId,
+        {
+          connectionId: connection.id,
+          provider,
+          candidates,
+          skippedBefore,
+          actorId: userId,
+        },
+      ) as Promise<any>;
+    }
 
     const connected: any[] = [];
     const reEnabled: any[] = [];
@@ -499,10 +592,26 @@ export class MarketingOAuthService {
   }
 
   private async loadConnection(connectionId: string) {
-    const connection = await this.prisma.marketingConnection.findFirst({
-      where: { id: connectionId },
-      include: { platform: true },
-    });
+    const selected = this.drizzle();
+    const connection: any = selected
+      ? await (async () => {
+          const row = await selected.repository.loadConnectionSecret(
+            selected.tenantId,
+            connectionId,
+          );
+          return row
+            ? {
+                id: row.id,
+                status: row.status,
+                accessTokenEnc: row.accessTokenEnc,
+                platform: { slug: row.platformSlug },
+              }
+            : null;
+        })()
+      : await this.prisma.marketingConnection.findFirst({
+          where: { id: connectionId },
+          include: { platform: true },
+        });
     if (!connection) throw new NotFoundException('Connection not found');
     const slug = connection.platform?.slug ?? '';
     // Account listing/selection is connect/use of this provider.

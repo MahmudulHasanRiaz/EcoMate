@@ -121,3 +121,15 @@ Asia/Dhaka UTC stamp, explicit + equal-old edge, multi-row, same-tx
 `organizationRole.updatedAt` NULL semantics. Platform history still
 53/54 with the sole 55P04 failure asserted exact. Scratch proof is
 not staging proof; per-DB sign-off above still owed.
+
+## Proof update (packet 38H, scratch only)
+
+Golden re-run at head `f3c8b78c` first failed 42/44: platform history
+now applies **55/55 in stop mode** (packet-37E enum-only migration
+`20261214115900` landed after the 37H golden; `20261214120000` no
+longer raises 55P04 from empty), so the golden's continue-mode
+53-applied expectation was stale. Expectations corrected to exact
+55/55, and planted rogue-trigger/conflicting-function preflight
+blockers now run on **all three DBs** (was backend only) —
+**50/50 pass**. `generate.py --check` clean (153/44/6). Scratch proof
+is not staging proof; per-DB sign-off above still owed, no live DDL.

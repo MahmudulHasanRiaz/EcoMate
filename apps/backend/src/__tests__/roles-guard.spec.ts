@@ -79,10 +79,11 @@ describe('UsersController permission guards (preset supremacy 2026-10-24)', () =
     expect(getPermissions(UsersController, 'findOne')).toEqual(['view_users']);
   });
 
-  // Settings endpoints are user-scoped, NOT role-restricted:
-  it('GET /users/settings has NO @Roles() (owner-scoped)', () => {
-    const roles = getRoles(UsersController, 'getSettings');
-    expect(roles).toBeUndefined();
+  // Per-customer settings endpoint removed 2026-12-18 (auto-select
+  // variant is tenant-wide, set in tenant admin Storefront settings):
+  it('GET/PUT /users/settings handlers no longer exist', () => {
+    expect(getHandler(UsersController, 'getSettings')).toBeUndefined();
+    expect(getHandler(UsersController, 'updateSettings')).toBeUndefined();
   });
 });
 

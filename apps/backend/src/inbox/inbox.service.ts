@@ -41,6 +41,10 @@ import {
   InboxResidueDrizzleRepository,
   inboxResidue,
 } from './inbox-residue-drizzle.repository';
+import {
+  InboxClaimOutboxDrizzleRepository,
+  inboxClaimOutbox,
+} from './inbox-claim-outbox-drizzle.repository';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { addressFingerprint } from '../customers/customer-address.util';
 import {
@@ -160,6 +164,7 @@ export class InboxService {
   private readonly drizzleReads?: InboxDrizzleRepository;
   private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
   private readonly drizzleResidueRepo?: InboxResidueDrizzleRepository;
+  private readonly drizzleClaimRepo?: InboxClaimOutboxDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -191,6 +196,9 @@ export class InboxService {
       : undefined;
     this.drizzleResidueRepo = database
       ? new InboxResidueDrizzleRepository(database)
+      : undefined;
+    this.drizzleClaimRepo = database
+      ? new InboxClaimOutboxDrizzleRepository(database)
       : undefined;
   }
 
@@ -250,6 +258,18 @@ export class InboxService {
     return inboxResidue(this.drizzleResidueRepo, this.flags);
   }
 
+  /**
+   * Dual-path claim selection (packet38-D): 'inbox.claim-
+   * outbox' only — postMessage outbox creation whole-op +
+   * send-ack sender names. Flag OFF is today's Prisma
+   * postMessage exactly; enqueue stays after create either
+   * way (flag-ON after the create tx commits, D4 sweep heals
+   * a lost enqueue). See claim repository header.
+   */
+  private drizzleClaim() {
+    return inboxClaimOutbox(this.drizzleClaimRepo, this.flags);
+  }
+
   /** attachSenderNames on whichever path is selected. */
   private async namedRows<
     T extends {
@@ -260,6 +280,8 @@ export class InboxService {
   >(tenantId: string, rows: T[]) {
     const drizzle = this.drizzleRead();
     if (drizzle) return drizzle.repository.attachSenderNames(tenantId, rows);
+    const claim = this.drizzleClaim();
+    if (claim) return claim.repository.attachSenderNames(tenantId, rows);
     return attachSenderNames(this.prisma as never, tenantId, rows as never);
   }
 
@@ -1436,23 +1458,39 @@ export class InboxService {
       template,
       autoReplyRuleId: opts?.autoReplyRuleId ?? null,
     });
-    const message = await this.prisma.inboxMessage.create({
-      data: {
-        tenantId,
-        conversationId: id,
-        direction: dto.direction,
-        body,
-        senderUserId: userId ?? null,
-        status,
-        ...quote,
-        ...(metadata ? { metadata: metadata as never } : {}),
-      },
-    });
+    // Packet38-D: flag-ON outbox creation is one tx (message
+    // + conversation preview/first-response/assign); enqueue
+    // after commit. Flag OFF: today's Prisma create, enqueue,
+    // then conversation update, byte-identical order.
+    const claim = this.drizzleClaim();
+    const message = claim
+      ? await claim.repository.createPostMessage(claim.tenantId, {
+          conversationId: id,
+          direction: dto.direction,
+          body,
+          senderUserId: userId ?? null,
+          status,
+          ...quote,
+          metadata: metadata ?? null,
+          preview: richPreview({ body, attachment, catalog, template }),
+        })
+      : await this.prisma.inboxMessage.create({
+          data: {
+            tenantId,
+            conversationId: id,
+            direction: dto.direction,
+            body,
+            senderUserId: userId ?? null,
+            status,
+            ...quote,
+            ...(metadata ? { metadata: metadata as never } : {}),
+          },
+        });
 
     if (dto.direction === 'OUTBOUND' && status === 'QUEUED') {
       await this.enqueueOutbound(tenantId, message.id, userId);
     }
-    if (dto.direction === 'OUTBOUND') {
+    if (!claim && dto.direction === 'OUTBOUND') {
       await this.prisma.inboxConversation.update({
         where: { id },
         data: {
@@ -1470,7 +1508,7 @@ export class InboxService {
       });
     }
     // The ack + realtime event must already carry the author's name.
-    const [named] = await attachSenderNames(this.prisma as never, tenantId, [message] as never);
+    const [named] = await this.namedRows(tenantId, [message] as never);
     this.events?.publishMessage({ tenantId, channel: conversation.channel, message: named as never });
     return named as never;
   }

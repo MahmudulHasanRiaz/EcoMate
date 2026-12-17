@@ -21,6 +21,16 @@ Name coverage only — a named table is not column/type/default/FK
 equivalence. Auth 12/12 does not mean auth schema is adoption-ready;
 it means the table list is complete enough to start the adoption diff.
 
+**Packet 38H update (head `f3c8b78c` + pilot):** backend pilot schema
+(`gate-a-pilot.ts`, 12 tables) raises backend to **25/242 tables**;
+`adoption-report` now also reports column coverage — backend
+**245/3093 columns** (0 missing-in-covered, 0 extra, 0 mismatches),
+platform 0/771, auth **101/101**. Column coverage checks name,
+builder category, nullability and array-ness only; defaults/FKs/
+indexes/FORCE/triggers remain Gate B adoption-diff territory, and
+Gate A stays NOT-READY exit 3 everywhere. The 37H table above is the
+pre-pilot baseline.
+
 SQL-owned surface in migration **history** (statement counts incl.
 DROP/re-CREATE and `EXECUTE 'GRANT …'` strings; not live catalog —
 Gate B adoption diff establishes catalog truth). drizzle-kit does not

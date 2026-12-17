@@ -10,7 +10,16 @@ import {
   BadRequestException,
   Logger,
   Optional,
+  Inject,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  PgwClaimDrizzleRepository,
+  gatewaysDrizzlePgwClaim,
+} from './pgw-claim-drizzle.repository';
+
 import { PaymentStatus } from '@prisma/client';
 import { BkashPgwService } from './bkash-pgw.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -36,13 +45,30 @@ import type { FastifyReply } from 'fastify';
  */
 @Controller('payments/bkash')
 export class BkashPgwController {
+  private readonly drizzleClaim?: PgwClaimDrizzleRepository;
+
   constructor(
     private readonly bkash: BkashPgwService,
     private readonly prisma: PrismaService,
     // Phase 2 — auto-journal for the receipt this gateway confirms. Optional so
     // existing unit tests that build the controller without it keep working.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
-  ) {}
+    // Packet38-C 'gateways.pgw-claim' dual-path (flag OFF,
+    // fail-to-Prisma; registry/env coordinator-owned).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleClaim = database
+      ? new PgwClaimDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return gatewaysDrizzlePgwClaim(this.flags, this.drizzleClaim);
+  }
+
 
   /**
    * Initiate a bKash payment session.
@@ -65,6 +91,30 @@ export class BkashPgwController {
     // D6: the PGW is a website-surface gateway — refuse initiation when it
     // is disabled or hidden from the storefront.
     await assertGatewayUsableOnSurface(this.prisma, 'bkash_pgw', 'storefront');
+    const selected = this.drizzle();
+    if (selected) {
+      const reserved = await selected.repository.reservePayment(
+        selected.tenantId,
+        { orderId: dto.orderId, gatewayCode: 'bkash_pgw' },
+        (order) => {
+          const ownsOrder = user?.userId && order.customerId === user.userId;
+          const hasValidToken = dto.token && order.viewToken === dto.token;
+          if (!ownsOrder && !hasValidToken) {
+            throw new NotFoundException('Order not found');
+          }
+          const totalPaidOrPending = order.payments
+            .filter((p) => p.status === PaymentStatus.PAID || p.status === PaymentStatus.PENDING)
+            .reduce((sum, p) => sum + Number(p.amount), 0);
+          const outstanding = Number(order.total) - totalPaidOrPending;
+          if (outstanding <= 0) {
+            throw new BadRequestException('Order is already fully paid');
+          }
+          return { amount: outstanding };
+        },
+      );
+      if (!reserved) throw new NotFoundException('Order not found');
+      return this.createWithReservation(reserved.payment, selected);
+    }
     // Tx 1: lock, recheck, reserve PENDING Payment
     const paymentRecord = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRawUnsafe(
@@ -107,7 +157,13 @@ export class BkashPgwController {
       });
     });
     // Tx 1 committed — order unlocked.
+    return this.createWithReservation(paymentRecord, null);
+  }
 
+  private async createWithReservation(
+    paymentRecord: { id: string; amount: unknown },
+    selected: ReturnType<BkashPgwController['drizzle']>,
+  ) {
     // Provider call outside DB transaction
     let bkashResult;
     try {
@@ -118,10 +174,13 @@ export class BkashPgwController {
       );
     } catch (err) {
       // Provider create failed — mark reservation FAILED (no active provider session)
-      await this.prisma.payment.update({
-        where: { id: paymentRecord.id },
-        data: { status: PaymentStatus.FAILED },
-      }).catch((e) => Logger.error(`bKash: failed to mark payment failed: ${e}`, 'BkashPgwController'));
+      const markFailed = selected
+        ? selected.repository.markFailed(selected.tenantId, paymentRecord.id)
+        : this.prisma.payment.update({
+            where: { id: paymentRecord.id },
+            data: { status: PaymentStatus.FAILED },
+          });
+      await markFailed.catch((e) => Logger.error(`bKash: failed to mark payment failed: ${e}`, 'BkashPgwController'));
       throw err;
     }
 
@@ -129,10 +188,18 @@ export class BkashPgwController {
     // If this fails AFTER provider success, do NOT mark FAILED — provider has a live session
     // and a callback may arrive at any time to recover via the unique providerPaymentId.
     try {
-      await this.prisma.payment.update({
-        where: { id: paymentRecord.id },
-        data: { providerPaymentId: bkashResult.paymentID },
-      });
+      if (selected) {
+        await selected.repository.bindProviderPaymentId(
+          selected.tenantId,
+          paymentRecord.id,
+          bkashResult.paymentID,
+        );
+      } else {
+        await this.prisma.payment.update({
+          where: { id: paymentRecord.id },
+          data: { providerPaymentId: bkashResult.paymentID },
+        });
+      }
     } catch (err) {
       Logger.error(
         `bKash: providerPaymentId binding failed for payment ${paymentRecord.id}: ${err}`,
@@ -199,7 +266,45 @@ export class BkashPgwController {
       // Phase 2: the row that this callback just flipped PENDING→PAID.
       let paidPaymentId: string | null = null;
 
-      await this.prisma.$transaction(async (tx) => {
+      const selected = this.drizzle();
+      if (selected) {
+        const settled = await selected.repository.settleClaim(
+          selected.tenantId,
+          { providerPaymentId: paymentID, finalGatewayCode: 'bkash' },
+          (pending) => {
+            if (result.payerReference !== pending.id) {
+              Logger.error(
+                `bKash callback: payerReference mismatch — provider=${result.payerReference} expected=${pending.id}`,
+                'BkashPgwController',
+              );
+              return null;
+            }
+            if (result.currency !== 'BDT') {
+              Logger.error(
+                `bKash callback: invalid currency ${result.currency} for payment ${paymentID}`,
+                'BkashPgwController',
+              );
+              return null;
+            }
+            if (Number(result.amount) !== Number(pending.amount)) {
+              Logger.error(
+                `bKash callback: amount mismatch — provider=${result.amount} expected=${pending.amount}`,
+                'BkashPgwController',
+              );
+              return null;
+            }
+            return { transactionId: result.trxID };
+          },
+        );
+        if (settled.outcome === 'paid') {
+          paidPaymentId = settled.paidPaymentId;
+          orderIdForRedirect = settled.orderId;
+          redirectViewToken = settled.viewToken;
+        } else if (settled.outcome === 'duplicate') {
+          isDuplicate = true;
+          orderIdForRedirect = settled.orderId;
+        }
+      } else await this.prisma.$transaction(async (tx) => {
         const pendingPayment = await tx.payment.findFirst({
           where: {
             providerPaymentId: paymentID,
@@ -293,6 +398,7 @@ export class BkashPgwController {
           await tx.order.update({
             where: { id: pendingPayment.orderId },
             data: { paymentStatus: newPaymentStatus },
+            select: { id: true },
           });
         }
       });

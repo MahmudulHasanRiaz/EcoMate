@@ -39,6 +39,14 @@
  *  generate-diff prereqs now include the per-app schema entrypoint
  *    (auth is schema.ts, not schema/) and the scratch copy uses it;
  *    kit version match is exact-token (0.31.110 no longer passes).
+ * Packet 38 batch H additions (Gate A pilot, still UNWIRED, no live DDL):
+ *  adoption-report now also measures COLUMN coverage inside covered
+ *    tables (DB column name, builder category vs Prisma scalar type,
+ *    nullability, array-ness) so name coverage cannot masquerade as
+ *    equivalence; backend pilot schema tables added under
+ *    apps/backend/src/database/schema/gate-a-pilot.ts. Defaults, FKs,
+ *    indexes, RLS/FORCE and triggers remain adoption-diff (Gate B)
+ *    territory — column coverage is a floor, not a pass.
  * Exit codes: 0 pass, 1 diff/failure, 2 usage, 3 not-ready.
  */
 import { execFileSync } from 'node:child_process';
@@ -417,6 +425,240 @@ export function parseDrizzleSchema(texts) {
   return { tables, enums };
 }
 
+/** Prisma scalar columns per DB table (relations excluded, enums kept). */
+export function parsePrismaColumns(schemaText) {
+  const { models, enums } = parsePrismaModels(schemaText);
+  const modelNames = new Set(models.map((m) => m.model));
+  const enumNames = new Set(enums);
+  const byTable = {};
+  for (const m of schemaText.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
+    const table = m[2].match(/@@map\("([^"]+)"\)/)?.[1] ?? m[1];
+    const cols = [];
+    for (const rawLine of m[2].split('\n')) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('//') || line.startsWith('@@')) continue;
+      const fm = line.match(/^(\w+)\s+(\w+)(\[\])?(\?)?\s*(.*)$/);
+      if (!fm) continue;
+      const [, field, type, list, optional, rest] = fm;
+      if (modelNames.has(type)) continue; // relation, not a DB column
+      cols.push({
+        field,
+        column: rest.match(/@map\("([^"]+)"\)/)?.[1] ?? field,
+        type,
+        isEnum: enumNames.has(type),
+        list: Boolean(list),
+        // Prisma list columns are nullable in PostgreSQL.
+        nullable: Boolean(optional) || Boolean(list),
+        dbType: rest.match(/@db\.(\w+)/)?.[1] ?? null,
+      });
+    }
+    byTable[table] = cols;
+  }
+  return byTable;
+}
+
+function stripTsComments(text) {
+  // Scanner, not regex: a line comment mentioning `migrations/*` must
+  // not open a block comment, and `//` inside strings/templates is data.
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\') {
+        out += next ?? '';
+        i += 1;
+      } else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+    } else if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      out += '\n';
+    } else if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 1;
+      out += ' ';
+    } else out += ch;
+  }
+  return out;
+}
+
+/** Index just past the balanced closer for the opener at openIdx. */
+function balancedEnd(text, openIdx) {
+  const open = text[openIdx];
+  const close = { '{': '}', '(': ')', '[': ']' }[open];
+  let depth = 0;
+  let quote = null;
+  for (let i = openIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    else if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return text.length;
+}
+
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    else if ('({['.includes(ch)) depth += 1;
+    else if (')}]'.includes(ch)) depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+/**
+ * Drizzle columns per table: pgTable('Name', { key: builder('col')... }).
+ * Builder is the pg-core function name (text/uuid/timestamp/...) or a
+ * pgEnum variable name for enum columns.
+ */
+export function parseDrizzleColumns(texts) {
+  const byTable = {};
+  for (const text of texts) {
+    const clean = stripTsComments(text);
+    // Local column helpers, e.g. const ts = (name) => timestamp(name, ...)
+    // and const tenantIdColumn = () => uuid('tenant_id').notNull()...
+    const helpers = {};
+    for (const hm of clean.matchAll(
+      /const\s+(\w+)\s*=\s*\([^)]*\)\s*(?::[^=]+)?=>\s*(\w+)\(\s*(?:['"]([^'"]+)['"])?/g,
+    )) {
+      const tail = clean.slice(hm.index + hm[0].length, hm.index + hm[0].length + 400);
+      helpers[hm[1]] = {
+        builder: hm[2],
+        column: hm[3] ?? null,
+        notNull: /\.notNull\(\)/.test(tail.split(/;\n|const\s/)[0]),
+      };
+    }
+    for (const m of clean.matchAll(/pgTable\(\s*['"]([^'"]+)['"]\s*,\s*\{/g)) {
+      const openIdx = m.index + m[0].length - 1;
+      const body = clean.slice(openIdx + 1, balancedEnd(clean, openIdx) - 1);
+      const cols = [];
+      for (const entry of splitTopLevel(body)) {
+        const em = entry.match(
+          /^(\w+)\s*:\s*(\w+)\(\s*(?:['"]([^'"]+)['"])?/,
+        );
+        if (!em) continue;
+        const helper = helpers[em[2]];
+        const column = em[3] ?? helper?.column;
+        if (!column) continue;
+        cols.push({
+          field: em[1],
+          builder: helper?.builder ?? em[2],
+          column,
+          notNull: /\.notNull\(\)/.test(entry) || Boolean(helper?.notNull),
+          primaryKey: /\.primaryKey\(\)/.test(entry),
+          array: /\.array\(\)/.test(entry),
+        });
+      }
+      byTable[m[1]] = cols;
+    }
+  }
+  return byTable;
+}
+
+const SCALAR_BUILDERS = {
+  String: ['text', 'varchar', 'char', 'uuid'],
+  Int: ['integer', 'smallint', 'serial'],
+  BigInt: ['bigint', 'bigserial'],
+  Boolean: ['boolean'],
+  DateTime: ['timestamp', 'date'],
+  Decimal: ['numeric', 'decimal'],
+  Float: ['doublePrecision', 'real'],
+  Json: ['jsonb', 'json'],
+  Bytes: ['bytea'],
+};
+
+/**
+ * Column-level comparison for covered tables only. Returns counts plus
+ * named missing/extra/mismatch lists — a covered table with missing or
+ * mistyped columns is visible here, never averaged away.
+ */
+export function columnCoverage(prismaByTable, drizzleByTable) {
+  let prismaColumns = 0;
+  let coveredColumns = 0;
+  const missingColumns = [];
+  const extraColumns = [];
+  const mismatches = [];
+  for (const [table, cols] of Object.entries(prismaByTable)) {
+    prismaColumns += cols.length;
+    const drizzleCols = drizzleByTable[table];
+    if (!drizzleCols) continue;
+    const byColumn = new Map(drizzleCols.map((c) => [c.column, c]));
+    for (const col of cols) {
+      const hit = byColumn.get(col.column);
+      if (!hit) {
+        missingColumns.push(`${table}.${col.column}`);
+        continue;
+      }
+      coveredColumns += 1;
+      const expected = col.isEnum
+        ? null // pgEnum variable name; any non-scalar builder accepted
+        : SCALAR_BUILDERS[col.type];
+      if (col.dbType === 'Uuid' && hit.builder !== 'uuid') {
+        mismatches.push(`${table}.${col.column}: @db.Uuid but builder ${hit.builder}`);
+      } else if (col.dbType === 'Date' && hit.builder !== 'date') {
+        mismatches.push(`${table}.${col.column}: @db.Date but builder ${hit.builder}`);
+      } else if (expected && !expected.includes(hit.builder)) {
+        mismatches.push(
+          `${table}.${col.column}: Prisma ${col.type} but builder ${hit.builder}`,
+        );
+      } else if (col.isEnum && Object.values(SCALAR_BUILDERS).flat().includes(hit.builder)) {
+        mismatches.push(`${table}.${col.column}: Prisma enum ${col.type} but builder ${hit.builder}`);
+      }
+      if (col.list !== hit.array) {
+        mismatches.push(`${table}.${col.column}: list=${col.list} but array=${hit.array}`);
+      }
+      const drizzleNotNull = hit.notNull || hit.primaryKey;
+      if (!col.nullable && !drizzleNotNull) {
+        mismatches.push(`${table}.${col.column}: Prisma required but Drizzle nullable`);
+      }
+      if (col.nullable && drizzleNotNull) {
+        mismatches.push(`${table}.${col.column}: Prisma nullable/list but Drizzle notNull`);
+      }
+    }
+    const prismaNames = new Set(cols.map((c) => c.column));
+    for (const c of drizzleCols) {
+      if (!prismaNames.has(c.column)) extraColumns.push(`${table}.${c.column}`);
+    }
+  }
+  return {
+    prismaColumns,
+    coveredColumns,
+    missingColumns: missingColumns.sort(),
+    extraColumns: extraColumns.sort(),
+    mismatches: mismatches.sort(),
+  };
+}
+
 /**
  * SQL-owned surface in migration HISTORY (statement counts, incl.
  * DROP/re-CREATE pairs — not live catalog counts; Gate B adoption diff
@@ -475,7 +717,14 @@ export function adoptionReport(root) {
     const prisma = existsSync(prismaPath)
       ? parsePrismaModels(readFileSync(prismaPath, 'utf8'))
       : { models: [], enums: [] };
-    const drizzle = parseDrizzleSchema(readSchemaTexts(appDir, schemaPath));
+    const schemaTexts = readSchemaTexts(appDir, schemaPath);
+    const drizzle = parseDrizzleSchema(schemaTexts);
+    const columns = columnCoverage(
+      existsSync(prismaPath)
+        ? parsePrismaColumns(readFileSync(prismaPath, 'utf8'))
+        : {},
+      parseDrizzleColumns(schemaTexts),
+    );
     const prismaTables = new Set(prisma.models.map((m) => m.table));
     const covered = drizzle.tables.filter((t) => prismaTables.has(t));
     const missingTables = prisma.models
@@ -492,6 +741,11 @@ export function adoptionReport(root) {
       coveredTables: covered.length,
       missingTables,
       extraTables: drizzle.tables.filter((t) => !prismaTables.has(t)).sort(),
+      prismaColumns: columns.prismaColumns,
+      coveredColumns: columns.coveredColumns,
+      missingColumns: columns.missingColumns,
+      extraColumns: columns.extraColumns,
+      columnMismatches: columns.mismatches,
       migrations: migrations.length,
       customSql: customSqlInventory(migrations.map((m) => m.sql)),
       missingPrereqs: generateDiffPrereqs(root, app).missing,
@@ -837,7 +1091,9 @@ export async function main(argv = process.argv.slice(2)) {
           `adoption ${app}: prisma ${r.prismaModels} models/${r.prismaEnums} enums, ` +
             `drizzle ${r.drizzleTables} tables/${r.drizzleEnums} enums ` +
             `(name coverage ${r.coveredTables}/${r.prismaModels}, missing ${r.missingTables.length}, ` +
-            `extra ${r.extraTables.length}), migrations=${r.migrations}, ` +
+            `extra ${r.extraTables.length}; column coverage ${r.coveredColumns}/${r.prismaColumns}, ` +
+            `missing-in-covered ${r.missingColumns.length}, extra-columns ${r.extraColumns.length}, ` +
+            `column-mismatches ${r.columnMismatches.length}), migrations=${r.migrations}, ` +
             `sql-owned(history): force=${r.customSql.forceRls} policy=${r.customSql.createPolicy} ` +
             `trigger=${r.customSql.createTrigger}(${r.customSql.triggerNames} names) ` +
             `function=${r.customSql.createFunction}(${r.customSql.functionNames} names) ` +
@@ -846,9 +1102,12 @@ export async function main(argv = process.argv.slice(2)) {
             `grant=${r.customSql.grants} view=${r.customSql.views}`,
         );
         for (const m of r.missingPrereqs) console.log(` - missing: ${m}`);
+        for (const m of r.missingColumns) console.log(` - missing-column: ${m}`);
+        for (const m of r.extraColumns) console.log(` - extra-column: ${m}`);
+        for (const m of r.columnMismatches) console.log(` - column-mismatch: ${m}`);
       }
       console.log(
-        'adoption-report: name coverage only, NOT column equivalence; ' +
+        'adoption-report: name+column coverage only, NOT default/FK/index/RLS equivalence; ' +
           'Gate A adoption is per-DB Boss-approved (design §7)',
       );
     }

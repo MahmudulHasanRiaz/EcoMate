@@ -1788,6 +1788,48 @@ export const CLOSURE_REGISTRY = {
       'courier-manager.secret-accounts dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the courier-manager.secret-accounts Prisma path at L3.',
   },
+  'marketing.allocation': {
+    owner: 'drizzle-migration',
+    packetId: 'packet38',
+    description:
+      'marketing.allocation dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the marketing.allocation Prisma path at L3.',
+  },
+  'stores.sync-processor-reads': {
+    owner: 'drizzle-migration',
+    packetId: 'packet38',
+    description:
+      'stores.sync-processor-reads dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the stores.sync-processor-reads Prisma path at L3.',
+  },
+  'courier-manager.webhook-consumer': {
+    owner: 'drizzle-migration',
+    packetId: 'packet38',
+    description:
+      'courier-manager.webhook-consumer dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier-manager.webhook-consumer Prisma path at L3.',
+  },
+  'marketing.oauth-secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet38',
+    description:
+      'marketing.oauth-secret dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the marketing.oauth-secret Prisma path at L3.',
+  },
+  'marketing.webhook-secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet38',
+    description:
+      'marketing.webhook-secret dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the marketing.webhook-secret Prisma path at L3.',
+  },
+  'gateways.pgw-claim': {
+    owner: 'drizzle-migration',
+    packetId: 'packet38',
+    description:
+      'gateways.pgw-claim dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the gateways.pgw-claim Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

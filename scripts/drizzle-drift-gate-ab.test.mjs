@@ -299,8 +299,11 @@ test('listMigrations: name order, only dirs with migration.sql', () => {
 import { existsSync as fsExists } from 'node:fs';
 import {
   adoptionReport,
+  columnCoverage,
   customSqlInventory,
+  parseDrizzleColumns,
   parseDrizzleSchema,
+  parsePrismaColumns,
   parsePrismaModels,
 } from './drizzle-drift-gate-ab.mjs';
 
@@ -345,6 +348,9 @@ test('adoption planted: partial schema + missing prereqs reported per app', () =
   const report = adoptionReport(root);
   assert.equal(report.backend.coveredTables, 1);
   assert.deepEqual(report.backend.missingTables, ['Order']);
+  // Name-covered but column-empty table must not look equivalent.
+  assert.equal(report.backend.coveredColumns, 0);
+  assert.deepEqual(report.backend.missingColumns, ['Brand.id']);
   assert.equal(report.backend.customSql.forceRls, 1);
   assert.equal(report.backend.customSql.partialIndexes, 1); // comment fake excluded
   assert.equal(report.backend.customSql.checkConstraints, 1);
@@ -352,6 +358,44 @@ test('adoption planted: partial schema + missing prereqs reported per app', () =
   // platform/auth absent entirely: schema entrypoint is a named prereq
   assert.ok(report['platform-api'].missingPrereqs.some((m) => m.includes('src/database/schema')));
   assert.ok(report['auth-service'].missingPrereqs.some((m) => m.includes('src/database/schema.ts')));
+});
+
+test('column coverage: helpers, list-nullable, planted missing/mismatch seen', () => {
+  const prisma = parsePrismaColumns(`
+model Tag {
+  tenantId String @map("tenant_id") @db.Uuid
+  id String @id
+  name String
+  labels String[]
+  note String?
+  owner Owner? @relation(fields: [id], references: [id])
+}
+model Owner {
+  id String @id
+}
+`);
+  assert.deepEqual(prisma.Tag.map((c) => c.column),
+    ['tenant_id', 'id', 'name', 'labels', 'note']); // relation excluded
+  const drizzle = parseDrizzleColumns([`
+// migrations/* in a line comment must not eat the schema below
+const tenantIdColumn = () => uuid('tenant_id').notNull();
+const ts = (name) => timestamp(name, { precision: 3 });
+export const tag = pgTable('Tag', {
+  tenantId: tenantIdColumn(),
+  id: text('id').primaryKey(),
+  name: integer('name').notNull(),
+  labels: text('labels').array().notNull(),
+  ghost: text('ghost'),
+});
+`]);
+  const cov = columnCoverage(prisma, drizzle);
+  assert.equal(cov.prismaColumns, 6);
+  assert.equal(cov.coveredColumns, 4);
+  assert.deepEqual(cov.missingColumns, ['Tag.note']);
+  assert.deepEqual(cov.extraColumns, ['Tag.ghost']);
+  assert.ok(cov.mismatches.some((m) => m.includes('Tag.name')));
+  assert.ok(cov.mismatches.some((m) => m.includes('Tag.labels'))); // list is nullable
+  assert.ok(!cov.mismatches.some((m) => m.includes('tenant_id')));
 });
 
 test('customSqlInventory: history classes counted distinctly', () => {

@@ -37,7 +37,7 @@ function guardContext(handler: any, role?: string): any {
 }
 
 describe('LandingContentController', () => {
-  it('lists with filters and passes the actor id on writes', async () => {
+  it('lists with filters and passes actor {id, role} on writes (Packet38-E)', async () => {
     const { controller, content } = makeController();
     await controller.list('1', '50', 'faq', 'en', { id: 'user-1', role: 'SUPERADMIN' });
     expect(content.list).toHaveBeenCalledWith({
@@ -48,32 +48,30 @@ describe('LandingContentController', () => {
     }, { id: 'user-1', role: 'SUPERADMIN' });
     await controller.create(
       { section: 'faq', key: 'faq-1', locale: 'en', value: {} } as any,
-      { id: 'user-1' },
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
     expect(content.create).toHaveBeenCalledWith(
       expect.objectContaining({ section: 'faq' }),
-      'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.update('row-1', { isActive: false } as any, {
-      id: 'user-1',
-    });
+    await controller.update('row-1', { isActive: false } as any, { id: 'user-1', role: 'SUPERADMIN' });
     expect(content.update).toHaveBeenCalledWith(
       'row-1',
       { isActive: false },
-      'user-1',
+      { id: 'user-1', role: 'SUPERADMIN' },
     );
-    await controller.delete('row-1', { id: 'user-1' });
-    expect(content.delete).toHaveBeenCalledWith('row-1', 'user-1');
+    await controller.delete('row-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(content.delete).toHaveBeenCalledWith('row-1', { id: 'user-1', role: 'SUPERADMIN' });
   });
 
-  it('passes publish/revisions/restore through with the actor id', async () => {
+  it('passes publish/revisions/restore through with actor {id, role}', async () => {
     const { controller, content } = makeController();
-    await controller.publish('row-1', { id: 'user-1' });
-    expect(content.publish).toHaveBeenCalledWith('row-1', 'user-1');
+    await controller.publish('row-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(content.publish).toHaveBeenCalledWith('row-1', { id: 'user-1', role: 'SUPERADMIN' });
     await controller.revisions('row-1', { id: 'user-1', role: 'SUPERADMIN' });
     expect(content.revisions).toHaveBeenCalledWith('row-1', { id: 'user-1', role: 'SUPERADMIN' });
-    await controller.restore('row-1', 'rev-1', { id: 'user-1' });
-    expect(content.restore).toHaveBeenCalledWith('row-1', 'rev-1', 'user-1');
+    await controller.restore('row-1', 'rev-1', { id: 'user-1', role: 'SUPERADMIN' });
+    expect(content.restore).toHaveBeenCalledWith('row-1', 'rev-1', { id: 'user-1', role: 'SUPERADMIN' });
   });
 
   it('serves the health summary to read roles', async () => {

@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Actor kinds for outbound sends (Round 2 Step 4, plan §2.5 V2 seam).
 // Every queued provider send carries who authored it and its approval
@@ -37,6 +40,46 @@ type SendActor struct {
 type SendPartRecord struct {
 	Index      int    `json:"index"`
 	ExternalID string `json:"externalId"`
+	// Key is Node's stable part key (packet37-A/B). Preserved
+	// verbatim so a Go claim/progress rewrite never strips the
+	// key Node resume matches on (packet38-D parity).
+	Key string `json:"key,omitempty"`
+}
+
+// UnmarshalJSON accepts both stamp shapes: Go/Node records
+// {index, externalId, key?} and legacy Node string keys
+// ("text:0", pre-D3). A legacy entry decodes as Index=-1 +
+// Key: its Go-plan index is unknown (Node order differed),
+// so PartsDone must not count it as a delivered leading part
+// — Go may re-send that part (bounded duplicate), but the
+// stamp no longer fails decode and wedges the claim.
+func (r *SendPartRecord) UnmarshalJSON(raw []byte) error {
+	var legacy string
+	if err := json.Unmarshal(raw, &legacy); err == nil {
+		r.Index = -1
+		r.ExternalID = ""
+		r.Key = legacy
+		return nil
+	}
+	type record SendPartRecord
+	var decoded record
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*r = SendPartRecord(decoded)
+	return nil
+}
+
+// MarshalJSON writes a legacy key-only entry back as the
+// plain string Node wrote (verbatim preservation until a
+// Node plan-reaching attempt rewrites records); real records
+// marshal as objects including Key when present.
+func (r SendPartRecord) MarshalJSON() ([]byte, error) {
+	if r.Index < 0 && r.Key != "" {
+		return json.Marshal(r.Key)
+	}
+	type record SendPartRecord
+	return json.Marshal(record(r))
 }
 
 // SendStamp is metadata.send: the Go sender's durable bookkeeping on
@@ -69,16 +112,23 @@ func IdempotencyKeyFor(messageID string) string {
 	return "inbox-send-" + messageID
 }
 
-// PartsDone is how many leading parts are already delivered.
+// PartsDone is how many leading parts are already delivered:
+// the contiguous index prefix starting at 0, order-insensitive
+// (Node writes sorted, Go appends). Legacy key-only entries
+// (Index=-1) never count — unknown Go-plan position.
 func (s *SendStamp) PartsDone() int {
 	if s == nil {
 		return 0
 	}
-	done := 0
+	seen := make(map[int]bool, len(s.Parts))
 	for _, p := range s.Parts {
-		if p.Index == done {
-			done++
+		if p.Index >= 0 {
+			seen[p.Index] = true
 		}
+	}
+	done := 0
+	for seen[done] {
+		done++
 	}
 	return done
 }

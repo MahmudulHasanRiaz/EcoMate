@@ -64,28 +64,28 @@ describe('FeaturesController delegation', () => {
     await controller.detail('smtp_server');
     expect(features.detail).toHaveBeenCalledWith('smtp_server', undefined);
 
-    await controller.update('smtp_server', { scope: 'x' }, { id: 'u1' });
+    await controller.update('smtp_server', { scope: 'x' }, { id: 'u1', role: 'SUPERADMIN' });
     expect(features.update).toHaveBeenCalledWith(
       'smtp_server',
       { scope: 'x' },
-      'u1',
+      { id: 'u1', role: 'SUPERADMIN' },
     );
 
-    await controller.bulkKind({ keys: ['a'], kind: 'initial' }, { id: 'u1' });
+    await controller.bulkKind({ keys: ['a'], kind: 'initial' }, { id: 'u1', role: 'SUPERADMIN' });
     expect(features.bulkKind).toHaveBeenCalledWith(
       { keys: ['a'], kind: 'initial' },
-      'u1',
+      { id: 'u1', role: 'SUPERADMIN' },
     );
 
     await controller.convertToAddOn(
       'admin_email_campaigns',
       { price: 99, dryRun: true },
-      { id: 'u1' },
+      { id: 'u1', role: 'SUPERADMIN' },
     );
     expect(features.convertToAddOn).toHaveBeenCalledWith(
       'admin_email_campaigns',
       { price: 99, dryRun: true },
-      'u1',
+      { id: 'u1', role: 'SUPERADMIN' },
     );
   });
 });

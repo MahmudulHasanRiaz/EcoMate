@@ -57,18 +57,18 @@ export class FeaturesController {
   update(
     @Param('key') key: string,
     @Body() dto: UpdateFeatureDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.features.update(key, dto, user?.id);
+    return this.features.update(key, dto, user);
   }
 
   @Post('bulk-kind')
   @Roles('SUPERADMIN', 'BILLING')
   bulkKind(
     @Body() dto: BulkKindDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.features.bulkKind(dto, user?.id);
+    return this.features.bulkKind(dto, user);
   }
 
   @Post(':key/convert-to-addon')
@@ -76,8 +76,8 @@ export class FeaturesController {
   convertToAddOn(
     @Param('key') key: string,
     @Body() dto: ConvertToAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.features.convertToAddOn(key, dto, user?.id);
+    return this.features.convertToAddOn(key, dto, user);
   }
 }

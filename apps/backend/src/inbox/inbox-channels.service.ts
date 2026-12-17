@@ -426,6 +426,8 @@ export class InboxChannelsService {
   >(tenantId: string, rows: T[]) {
     const drizzle = this.drizzleRead();
     if (drizzle) return drizzle.repository.attachSenderNames(tenantId, rows);
+    const claim = this.drizzleClaim();
+    if (claim) return claim.repository.attachSenderNames(tenantId, rows);
     return attachSenderNames(this.prisma as never, tenantId, rows as never);
   }
 
@@ -4614,6 +4616,15 @@ window.fbAsyncInit=function(){
 
   async findByClientMessageId(conversationId: string, clientMessageId: string) {
     const tenantId = requireTenantId();
+    // Packet38-D heal lookup rides the claim closure when ON.
+    const claim = this.drizzleClaim();
+    if (claim) {
+      return claim.repository.findByClientMessageId(
+        claim.tenantId,
+        conversationId,
+        clientMessageId,
+      );
+    }
     return this.prisma.inboxMessage.findFirst({
       where: {
         tenantId,

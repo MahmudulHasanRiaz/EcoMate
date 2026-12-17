@@ -1,0 +1,274 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { CLOSURE_REGISTRY } from '../../flags/closure-flags.registry';
+import {
+  SHADOW_COMPANIONS,
+  allShadowCompanionEnvNames,
+  assertDualReadEligible,
+  renderComposeCompanions,
+  renderEnvExampleCompanions,
+  renderPortainerCompanions,
+  shadowCompanionEnvNames,
+  shadowCompanionFor,
+} from '../shadow-companions';
+import {
+  isShadowConfiguredFor,
+  parseShadowConfig,
+} from '../shadow-config';
+import { ShadowCompareService } from '../shadow.service';
+
+/**
+ * Packet38-G shadow wiring C1 prep pins (DEC-27, CUTOVER-GATES C1).
+ * Money/stock + high-traffic companions exist as a manifest with
+ * renderers; shared env surfaces + registry are NOT edited here
+ * (coordinator integration applies the rendered OFF lines to all
+ * four surfaces and updates the packet37-I pinned-gap test).
+ * Pins: registry truth, no env-name collision, write closures never
+ * dual-eligible, OFF zero-overhead per dual-read key, cohort/sample
+ * config expressible per companion, diffs hashed-only (money/PII
+ * sentinels never appear), rendered defaults all empty/OFF.
+ */
+
+const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..', '..');
+const read = (rel: string): string =>
+  fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+const GLOBAL_SHADOW_ENV = [
+  'DRIZZLE_SHADOW_ENABLED',
+  'DRIZZLE_SHADOW_KILL_SWITCH',
+  'DRIZZLE_SHADOW_CLOSURES',
+  'DRIZZLE_SHADOW_SAMPLE_RATE',
+  'DRIZZLE_SHADOW_MAX_DIFF_RUNS',
+  'DRIZZLE_SHADOW_MAX_SHADOW_ERRORS',
+  'DRIZZLE_SHADOW_MAX_CONCURRENT',
+  'DRIZZLE_SHADOW_TIMEOUT_MS',
+  'DRIZZLE_SHADOW_DIFF_LOG_LIMIT',
+];
+
+describe('shadow companions manifest (packet38-G C1)', () => {
+  it('31 closures: 11 dual-read, 10 money + 10 stock readback-only', () => {
+    expect(SHADOW_COMPANIONS).toHaveLength(31);
+    const by = (mode: string, cls?: string) =>
+      SHADOW_COMPANIONS.filter(
+        (c) => c.mode === mode && (!cls || c.class === cls),
+      ).length;
+    expect(by('dual-read')).toBe(11);
+    expect(by('readback-only', 'money')).toBe(10);
+    expect(by('readback-only', 'stock')).toBe(10);
+  });
+
+  it('every key is a registered closure, no duplicates', () => {
+    const keys = SHADOW_COMPANIONS.map((c) => c.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of keys) {
+      expect(
+        Object.prototype.hasOwnProperty.call(CLOSURE_REGISTRY, key),
+      ).toBe(true);
+    }
+  });
+
+  it('dual-read keys are read closures only', () => {
+    for (const c of SHADOW_COMPANIONS.filter((x) => x.mode === 'dual-read')) {
+      expect(c.key).toMatch(/(\.reads|\.others-read)$/);
+    }
+  });
+
+  it('93 env names unique, no collision with globals or closure-flag env', () => {
+    const names = allShadowCompanionEnvNames();
+    expect(names).toHaveLength(93);
+    expect(new Set(names).size).toBe(93);
+    for (const name of names) {
+      expect(name).toMatch(/^DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+$/);
+      expect(GLOBAL_SHADOW_ENV).not.toContain(name);
+      // Closure-flag env is DRIZZLE_CLOSURE_<KEY>; shadow must differ.
+      expect(name.startsWith('DRIZZLE_CLOSURE_')).toBe(false);
+    }
+    expect(shadowCompanionEnvNames('orders.create')).toEqual([
+      'DRIZZLE_SHADOW_CLOSURE_ORDERS_CREATE',
+      'DRIZZLE_SHADOW_CLOSURE_ORDERS_CREATE_TENANTS',
+      'DRIZZLE_SHADOW_CLOSURE_ORDERS_CREATE_SAMPLE_RATE',
+    ]);
+  });
+
+  it('write closures are never dual-eligible; unknown keys rejected', () => {
+    for (const c of SHADOW_COMPANIONS.filter(
+      (x) => x.mode === 'readback-only',
+    )) {
+      expect(() => assertDualReadEligible(c.key)).toThrow(/readback-only/);
+    }
+    expect(() => assertDualReadEligible('tags.reads')).toThrow(
+      /no shadow companion/,
+    );
+    expect(assertDualReadEligible('orders.reads').mode).toBe('dual-read');
+    expect(shadowCompanionFor('stock.managed-operate')?.class).toBe('stock');
+  });
+});
+
+describe('rendered companions are OFF by default', () => {
+  it('compose lines: exact pass-through shape, empty default', () => {
+    const lines = renderComposeCompanions().split('\n');
+    expect(lines).toHaveLength(93);
+    for (const line of lines) {
+      expect(line).toMatch(
+        /^ {6}(DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+): \$\{\1:-\}$/,
+      );
+    }
+  });
+
+  it('env.example lines: NAME= empty', () => {
+    const lines = renderEnvExampleCompanions().split('\n');
+    expect(lines).toHaveLength(93);
+    for (const line of lines) {
+      expect(line).toMatch(/^DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+=$/);
+    }
+  });
+
+  it('portainer entries: empty default, labelled with mode', () => {
+    const entries = renderPortainerCompanions();
+    expect(entries).toHaveLength(93);
+    for (const e of entries) {
+      expect(e.default).toBe('');
+      expect(e.label).toContain('packet38');
+    }
+    const ordersCreate = entries.find(
+      (e) => e.name === 'DRIZZLE_SHADOW_CLOSURE_ORDERS_CREATE',
+    );
+    expect(ordersCreate?.label).toContain('never dual-execute');
+  });
+
+  it('shared surfaces untouched by this prep (coordinator applies)', () => {
+    for (const rel of [
+      'docker-compose.yml',
+      '.env.example',
+      'apps/backend/.env.example',
+      'portainer/portainer-stack.json',
+    ]) {
+      expect(read(rel)).not.toContain('DRIZZLE_SHADOW_CLOSURE_');
+    }
+  });
+});
+
+describe('OFF zero-overhead + cohort expressible', () => {
+  it('empty env: all companion closures default-off', () => {
+    const config = parseShadowConfig({ env: {} as NodeJS.ProcessEnv });
+    expect(config.anyEnabled).toBe(false);
+    for (const c of SHADOW_COMPANIONS) {
+      expect(config.closures.get(c.key)?.configuredEnabled).toBe(false);
+    }
+  });
+
+  it('runRead OFF identity for every dual-read key, shadow never called', async () => {
+    const now = jest.fn(() => 0);
+    const rng = jest.fn(() => 0);
+    const service = new ShadowCompareService({
+      env: {} as NodeJS.ProcessEnv,
+      now,
+      rng,
+      auditLog: () => {},
+      warnLog: () => {},
+    });
+    for (const c of SHADOW_COMPANIONS.filter((x) => x.mode === 'dual-read')) {
+      const sentinel = { key: c.key };
+      const drizzle = jest.fn(async () => ({}));
+      const result = await service.runRead({
+        key: c.key,
+        tenantId: '11111111-2222-4333-8444-555555555555',
+        prisma: async () => sentinel,
+        drizzle,
+      });
+      expect(result).toBe(sentinel);
+      expect(drizzle).not.toHaveBeenCalled();
+    }
+    expect(now).not.toHaveBeenCalled();
+    expect(rng).not.toHaveBeenCalled();
+    expect(service.metricsAll()).toEqual([]);
+  });
+
+  it('per-closure override+cohort+sample parse for a money/stock key', () => {
+    const tenant = '11111111-2222-4333-8444-555555555555';
+    const config = parseShadowConfig({
+      env: {
+        DRIZZLE_SHADOW_ENABLED: 'true',
+        DRIZZLE_SHADOW_CLOSURE_ORDERS_READS: 'true',
+        DRIZZLE_SHADOW_CLOSURE_ORDERS_READS_TENANTS: tenant,
+        DRIZZLE_SHADOW_CLOSURE_ORDERS_READS_SAMPLE_RATE: '0.25',
+      } as NodeJS.ProcessEnv,
+    });
+    const closure = isShadowConfiguredFor(config, 'orders.reads', tenant);
+    expect(closure?.sampleRate).toBe(0.25);
+    expect(
+      isShadowConfiguredFor(
+        config,
+        'orders.reads',
+        '99999999-8888-4777-a666-555555555555',
+      ),
+    ).toBeNull();
+    // Sibling companion stays off: one closure, one suspect (C-G1).
+    expect(
+      isShadowConfiguredFor(config, 'stock.reads', tenant),
+    ).toBeNull();
+  });
+});
+
+describe('hashed diffs only (money/PII sentinels)', () => {
+  it('diff event contains hashes, never raw money/name/tenant values', async () => {
+    const events: unknown[] = [];
+    const service = new ShadowCompareService({
+      env: {
+        DRIZZLE_SHADOW_ENABLED: 'true',
+        DRIZZLE_SHADOW_CLOSURE_ORDERS_READS: 'true',
+      } as NodeJS.ProcessEnv,
+      auditLog: () => {},
+      warnLog: () => {},
+      diffSink: (e) => events.push(e),
+      rng: () => 0,
+    });
+    const prismaResult = {
+      total: '12345.67',
+      customer: 'SENTINEL-NAME-XYZ',
+      phone: 'SENTINEL-PHONE-XYZ',
+    };
+    const result = await service.runRead({
+      key: 'orders.reads',
+      tenantId: '11111111-2222-4333-8444-555555555555',
+      prisma: async () => prismaResult,
+      drizzle: async () => ({ ...prismaResult, total: '12345.68' }),
+      awaitShadow: true,
+    });
+    expect(result).toBe(prismaResult);
+    expect(events).toHaveLength(1);
+    const json = JSON.stringify(events[0]);
+    expect(json).not.toContain('12345');
+    expect(json).not.toContain('SENTINEL');
+    expect(json).not.toContain('11111111');
+    const event = events[0] as {
+      diffs: Array<{ path: string; prismaHash?: string }>;
+      tenantHash?: string;
+    };
+    expect(event.diffs[0].path).toBe('$.total');
+    expect(event.diffs[0].prismaHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(event.tenantHash).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it('equal money strings produce no diff event', async () => {
+    const events: unknown[] = [];
+    const service = new ShadowCompareService({
+      env: {
+        DRIZZLE_SHADOW_ENABLED: 'true',
+        DRIZZLE_SHADOW_CLOSURE_STOCK_READS: 'true',
+      } as NodeJS.ProcessEnv,
+      auditLog: () => {},
+      warnLog: () => {},
+      diffSink: (e) => events.push(e),
+      rng: () => 0,
+    });
+    await service.runRead({
+      key: 'stock.reads',
+      prisma: async () => ({ qty: 5, cost: '99.50' }),
+      drizzle: async () => ({ qty: 5, cost: '99.50' }),
+      awaitShadow: true,
+    });
+    expect(events).toEqual([]);
+    expect(service.soakVerdict('stock.reads')).toBeDefined();
+  });
+});

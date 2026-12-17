@@ -45,3 +45,19 @@ export type {
   ShadowServiceOptions,
 } from './shadow.service';
 export { SHADOW_COMPARE, ShadowModule } from './shadow.module';
+export {
+  SHADOW_COMPANIONS,
+  allShadowCompanionEnvNames,
+  assertDualReadEligible,
+  renderComposeCompanions,
+  renderEnvExampleCompanions,
+  renderPortainerCompanions,
+  shadowCompanionEnvNames,
+  shadowCompanionFor,
+} from './shadow-companions';
+export type {
+  PortainerEnvEntry,
+  ShadowCompanion,
+  ShadowCompanionClass,
+  ShadowCompanionMode,
+} from './shadow-companions';

@@ -15,9 +15,10 @@
 // lastSeenAt / nullable / same-tx clock_timestamp) -> rollback ->
 // verify missing=N extra=0 -> planted rogue trigger/function must make
 // preflight block -> re-apply after rollback -> final rollback.
-// Platform migration history has the known 55P04 offender
-// (20261214120000_payment_pending_status); continue-mode there proves
-// triggers only, catalog equivalence is NOT claimed for platform.
+// Packet 38H: platform history now applies 55/55 in stop mode — the
+// packet-37E enum-only migration (20261214115900) landed after the
+// 37H golden was written, so 20261214120000 no longer raises 55P04
+// from empty. Expectations below are exact, not continue-mode.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -125,6 +126,28 @@ async function generic(app, { continueOnError, expectApplied, expectFailures, tr
 
 const T = '11111111-2222-4333-8444-555555555555';
 
+/** Planted preflight blockers per DB (packet 38H: all three, not just backend). */
+async function plantedBlockers(db, app, table) {
+  await db.exec(`CREATE FUNCTION public.rogue_touch() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RETURN NEW; END; $$;
+                 CREATE TRIGGER rogue_touch BEFORE UPDATE ON public.${table}
+                 FOR EACH ROW EXECUTE FUNCTION public.rogue_touch();`);
+  const rogue = await one(db, sql(`preflight-${app}.sql`));
+  ok(`${app} preflight planted rogue *_touch trigger blocks`,
+    Number(rogue.unexpected_touch_triggers) === 1 && Number(rogue.blockers) >= 1, rogue);
+  await db.exec(`DROP TRIGGER rogue_touch ON public.${table};
+                 DROP FUNCTION public.rogue_touch();`);
+  await db.exec(`CREATE FUNCTION public.touch_updated_at() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RETURN NEW; END; $$;`);
+  const conflict = await one(db, sql(`preflight-${app}.sql`));
+  ok(`${app} preflight planted conflicting touch function blocks`,
+    Number(conflict.conflicting_functions) === 1 && Number(conflict.blockers) >= 1, conflict);
+  await db.exec(`DROP FUNCTION public.touch_updated_at();`);
+  const clean = await one(db, sql(`preflight-${app}.sql`));
+  ok(`${app} preflight clean after planted blockers removed`,
+    Number(clean.blockers) === 0, clean);
+}
+
 // --- backend: 153 triggers, 3 functions -----------------------------------
 {
   const db = await generic('backend', {
@@ -203,25 +226,7 @@ const T = '11111111-2222-4333-8444-555555555555';
     },
   });
 
-  // Planted blockers: rogue *_touch trigger + conflicting function.
-  await db.exec(`CREATE FUNCTION public.rogue_touch() RETURNS trigger LANGUAGE plpgsql
-                 AS $$ BEGIN RETURN NEW; END; $$;
-                 CREATE TRIGGER rogue_touch BEFORE UPDATE ON public."Department"
-                 FOR EACH ROW EXECUTE FUNCTION public.rogue_touch();`);
-  const rogue = await one(db, sql('preflight-backend.sql'));
-  ok('backend preflight planted rogue *_touch trigger blocks',
-    Number(rogue.unexpected_touch_triggers) === 1 && Number(rogue.blockers) >= 1, rogue);
-  await db.exec(`DROP TRIGGER rogue_touch ON public."Department";
-                 DROP FUNCTION public.rogue_touch();`);
-  await db.exec(`CREATE FUNCTION public.touch_updated_at() RETURNS trigger LANGUAGE plpgsql
-                 AS $$ BEGIN RETURN NEW; END; $$;`);
-  const conflict = await one(db, sql('preflight-backend.sql'));
-  ok('backend preflight planted conflicting touch function blocks',
-    Number(conflict.conflicting_functions) === 1 && Number(conflict.blockers) >= 1, conflict);
-  await db.exec(`DROP FUNCTION public.touch_updated_at();`);
-  const clean = await one(db, sql('preflight-backend.sql'));
-  ok('backend preflight clean after planted blockers removed',
-    Number(clean.blockers) === 0, clean);
+  await plantedBlockers(db, 'backend', '"Department"');
 
   // Re-apply after rollback, then final rollback.
   await db.exec(sql('backend.sql'));
@@ -235,11 +240,10 @@ const T = '11111111-2222-4333-8444-555555555555';
   await db.close();
 }
 
-// --- platform-api: 44 triggers, 1 function (55P04 continue-mode) ----------
+// --- platform-api: 44 triggers, 1 function (55/55 stop mode, 38H) ---------
 {
   const db = await generic('platform-api', {
-    continueOnError: true, expectApplied: 53,
-    expectFailures: [{ name: '20261214120000_payment_pending_status', code: '55P04' }],
+    continueOnError: false, expectApplied: 55, expectFailures: [],
     triggers: 44, functions: 1,
     behaviour: async (db) => {
       await db.query(
@@ -256,6 +260,7 @@ const T = '11111111-2222-4333-8444-555555555555';
       ok('platform explicit updatedAt preserved', explicit.startsWith('2021-06-01'), explicit);
     },
   });
+  await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
   await db.close();
 }
 
@@ -294,6 +299,7 @@ const T = '11111111-2222-4333-8444-555555555555';
       ok('auth explicit NULL updatedAt preserved', renulled.is_null === true, renulled);
     },
   });
+  await plantedBlockers(db, 'auth-service', 'login_lockout');
   await db.close();
 }
 

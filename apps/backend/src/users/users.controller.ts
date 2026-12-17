@@ -7,13 +7,9 @@ import {
   Body,
   Param,
   Query,
-  HttpCode,
-  HttpStatus,
 } from '@nestjs/common';
-import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Permissions } from '../common/decorators/permissions.decorator';
-import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { assertCanAssignRole } from '../common/permissions/no-escalation';
 import { getAllPermissions } from '../common/permissions/registry';
@@ -23,7 +19,6 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
 import { ReactivateUserDto } from './dto/reactivate-user.dto';
 import { BulkDeleteUsersDto, BulkUpdateUsersDto } from './dto/bulk-user.dto';
-import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { RequiresLimit } from '../entitlements/requires-limit.decorator';
 
 @Controller('users')
@@ -134,21 +129,4 @@ export class UsersController {
     };
   }
 
-  @RateLimitPolicy('api')
-  @OwnScoped()
-  @Get('settings')
-  async getSettings(@CurrentUser() user: { userId: string }) {
-    return this.usersService.getSettings(user.userId);
-  }
-
-  @RateLimitPolicy('api')
-  @OwnScoped()
-  @Put('settings')
-  @HttpCode(HttpStatus.OK)
-  async updateSettings(
-    @CurrentUser() user: { userId: string },
-    @Body() dto: UpdateSettingsDto,
-  ) {
-    return this.usersService.updateSettings(user.userId, dto);
-  }
 }

@@ -4,6 +4,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Inject,
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -19,6 +20,10 @@ import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import { CourierWebhookService } from './courier-webhook.service';
 import { WebhookAttemptService } from './webhook-attempt.service';
 import { redactSecrets } from './courier-manager.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { courierDrizzleWebhookConsumer } from './courier-webhook-consumer-drizzle.repository';
 
 /**
  * Go courier webhook intake — Node consumer (2026-12-10, GO-DESIGN §3.5).
@@ -160,6 +165,8 @@ export class CourierWebhookConsumerService
     private readonly attempts: WebhookAttemptService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   onModuleInit(): void {
@@ -282,7 +289,16 @@ export class CourierWebhookConsumerService
   private async claim(
     batchSize: number,
   ): Promise<ClaimedCourierWebhookEvent[]> {
+    const dual = courierDrizzleWebhookConsumer(this.database, this.flags);
     try {
+      if (dual) {
+        return await dual.repository.claim(
+          dual.tenantId,
+          batchSize,
+          this.instanceId,
+          STALE_LOCK_MS,
+        );
+      }
       const rows = await this.prisma.$queryRaw<ClaimedCourierWebhookEvent[]>(
         Prisma.sql`
           UPDATE "CourierWebhookEvent" AS e
@@ -502,7 +518,12 @@ export class CourierWebhookConsumerService
     id: string,
     data: Record<string, unknown>,
   ): Promise<void> {
+    const dual = courierDrizzleWebhookConsumer(this.database, this.flags);
     try {
+      if (dual) {
+        await dual.repository.updateEvent(dual.tenantId, id, data);
+        return;
+      }
       await (this.prisma as any).courierWebhookEvent.update({
         where: { id },
         data,
@@ -531,11 +552,14 @@ export class CourierWebhookConsumerService
   }
 
   private async sweepProcessed(): Promise<void> {
+    const dual = courierDrizzleWebhookConsumer(this.database, this.flags);
     try {
       const cutoff = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60_000);
-      const result = await (this.prisma as any).courierWebhookEvent.deleteMany({
-        where: { status: 'PROCESSED', processedAt: { lt: cutoff } },
-      });
+      const result = dual
+        ? { count: await dual.repository.sweepProcessed(dual.tenantId, cutoff) }
+        : await (this.prisma as any).courierWebhookEvent.deleteMany({
+            where: { status: 'PROCESSED', processedAt: { lt: cutoff } },
+          });
       if (result?.count > 0) {
         this.logger.log(
           `Courier webhook ledger sweep: removed ${result.count} PROCESSED events older than ${RETENTION_DAYS} days`,

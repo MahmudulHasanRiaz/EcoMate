@@ -312,6 +312,12 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'media.queue-processor',
         'tracking.outbox-relay',
         'courier-manager.secret-accounts',
+        'marketing.allocation',
+        'stores.sync-processor-reads',
+        'courier-manager.webhook-consumer',
+        'marketing.oauth-secret',
+        'marketing.webhook-secret',
+        'gateways.pgw-claim',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -474,7 +480,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(273);
+    expect(audit).toHaveLength(279);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -758,6 +764,12 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'media.queue-processor',
         'tracking.outbox-relay',
         'courier-manager.secret-accounts',
+        'marketing.allocation',
+        'stores.sync-processor-reads',
+        'courier-manager.webhook-consumer',
+        'marketing.oauth-secret',
+        'marketing.webhook-secret',
+        'gateways.pgw-claim',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

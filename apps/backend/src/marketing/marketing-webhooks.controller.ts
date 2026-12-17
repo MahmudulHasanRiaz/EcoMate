@@ -7,8 +7,17 @@ import {
   Body,
   Req,
   ConflictException,
+  Inject,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingSecretDrizzleRepository,
+  marketingDrizzleWebhookSecret,
+} from './marketing-secret-drizzle.repository';
 import { Logger } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { Public } from '../common/decorators/public.decorator';
@@ -49,11 +58,27 @@ function timingSafeEqualText(a: string, b: string): boolean {
 @Controller('marketing/webhooks')
 export class MarketingWebhooksController {
   private readonly logger = new Logger(MarketingWebhooksController.name);
+  private readonly drizzleSecret?: MarketingSecretDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
     @InjectQueue(MARKETING_QUEUE) private queue: Queue,
-  ) {}
+    // Packet38-C 'marketing.webhook-secret' dual-path (flag OFF;
+    // secret checks return booleans, secret never leaves the
+    // repository / is never returned or logged).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleSecret = database
+      ? new MarketingSecretDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return marketingDrizzleWebhookSecret(this.flags, this.drizzleSecret);
+  }
 
   @Public()
   @Get('meta')
@@ -62,15 +87,22 @@ export class MarketingWebhooksController {
     @Query('hub.verify_token') token?: string,
     @Query('hub.challenge') challenge?: string,
   ) {
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key: WEBHOOK_VERIFY_TOKEN_SETTING },
-    });
-    if (
-      mode === 'subscribe' &&
-      setting?.value &&
-      token &&
-      timingSafeEqualText(token, setting.value)
-    ) {
+    const selected = this.drizzle();
+    const tokenOk = selected
+      ? await selected.repository.verifyTokenMatches(
+          selected.tenantId,
+          WEBHOOK_VERIFY_TOKEN_SETTING,
+          token,
+        )
+      : await (async () => {
+          const setting = await this.prisma.systemSetting.findFirst({
+            where: { key: WEBHOOK_VERIFY_TOKEN_SETTING },
+          });
+          return Boolean(
+            setting?.value && token && timingSafeEqualText(token, setting.value),
+          );
+        })();
+    if (mode === 'subscribe' && tokenOk) {
       return challenge;
     }
     throw new ConflictException('Verification failed');
@@ -84,10 +116,6 @@ export class MarketingWebhooksController {
     @Headers('x-hub-signature-256') signature?: string,
     @Req() req?: any,
   ) {
-    const appSecret = await this.prisma.systemSetting.findFirst({
-      where: { key: WEBHOOK_APP_SECRET_SETTING },
-    });
-
     const raw: Buffer | undefined = Buffer.isBuffer(req?.rawBody)
       ? req.rawBody
       : undefined;
@@ -95,29 +123,53 @@ export class MarketingWebhooksController {
       typeof signature === 'string' && signature.startsWith('sha256=')
         ? signature.slice('sha256='.length)
         : '';
-    const expected = appSecret?.value
-      ? createHmac('sha256', appSecret.value)
-          .update(raw ?? Buffer.alloc(0))
-          .digest('hex')
-      : '';
-    if (
-      !appSecret?.value ||
-      !raw ||
-      !provided ||
-      !timingSafeEqualText(provided.toLowerCase(), expected)
-    ) {
+    const selected = this.drizzle();
+    const signatureOk = selected
+      ? await selected.repository.signatureMatches(
+          selected.tenantId,
+          WEBHOOK_APP_SECRET_SETTING,
+          raw,
+          provided,
+        )
+      : await (async () => {
+          const appSecret = await this.prisma.systemSetting.findFirst({
+            where: { key: WEBHOOK_APP_SECRET_SETTING },
+          });
+          const expected = appSecret?.value
+            ? createHmac('sha256', appSecret.value)
+                .update(raw ?? Buffer.alloc(0))
+                .digest('hex')
+            : '';
+          return Boolean(
+            appSecret?.value &&
+              raw &&
+              provided &&
+              timingSafeEqualText(provided.toLowerCase(), expected),
+          );
+        })();
+    if (!signatureOk) {
       throw new UnauthorizedException('Invalid signature');
     }
 
-    await this.prisma.marketingRawPayload.create({
-      data: {
+    if (selected) {
+      await selected.repository.createRawPayload(selected.tenantId, {
         provider: 'facebook',
         endpoint: 'webhook',
         objectType: payload?.object ?? 'unknown',
         objectId: typeof payload?.id === 'string' ? payload.id : null,
-        payloadJson: payload as any,
-      },
-    });
+        payloadJson: payload,
+      });
+    } else {
+      await this.prisma.marketingRawPayload.create({
+        data: {
+          provider: 'facebook',
+          endpoint: 'webhook',
+          objectType: payload?.object ?? 'unknown',
+          objectId: typeof payload?.id === 'string' ? payload.id : null,
+          payloadJson: payload as any,
+        },
+      });
+    }
 
     if (payload?.object === 'ad_account' || payload?.object === 'page') {
       await enqueueMarketingSync(this.queue as any, {

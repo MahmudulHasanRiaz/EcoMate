@@ -92,6 +92,29 @@ absent `schema/` dir), and kit version match is exact-token
 16 → 21. Auth catalog rows in the table above corrected 776 → 476
 (reproduced packet 36E; 776 was stale).
 
+## Packet 38H — Gate A pilot + column coverage (measured, still NOT-READY)
+
+Backend pilot schema `apps/backend/src/database/schema/gate-a-pilot.ts`
+adds 12 hand-reviewed tables (Tag, AccessPreset, BlockSettings,
+SystemSetting, MediaFolder, ShippingOption, NotificationSetting,
+InboxTag, SourcePlatform, UsageCounter, StorageDailyGauge,
+TenantEntitlementCache — composite/tenant PKs, text[], Json, Decimal,
+BigInt, @db.Date, GIN, global non-RLS table, dropped-duplicate-index
+and appended-column physical-order cases). No repository imports
+them, no config/journal/kit added, Prisma remains DDL owner.
+`adoption-report` now also measures column coverage inside covered
+tables (DB column name, builder category vs Prisma scalar type,
+nullability incl. Prisma-list-is-nullable, array-ness; local column
+helpers resolved), so a name-covered but column-empty table is
+visible instead of averaging into a fake pass. Measured 2026-12-18
+at head `f3c8b78c` + this batch: backend **25/242 tables, 245/3093
+columns**, missing-in-covered 0, extra-columns 0, column-mismatches
+0, enums still 7/88; platform **0/65, 0/771**; auth **12/12,
+101/101**. Defaults/FKs/indexes/FORCE/triggers are still not proven
+by this report — Gate B catalog-diff at adoption. Gate A remains
+exit 3 NOT-READY for all three apps; 25/242 is a pilot floor, not
+adoption. Planted tests 21 → 22.
+
 ## Golden catalog — decision owed
 
 Backend catalog JSON is ~1.2 MB / 6,060 rows (sha256

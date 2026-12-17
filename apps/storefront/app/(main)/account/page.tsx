@@ -29,11 +29,10 @@ import { Sidebar } from './Sidebar';
 import { ProfileSection } from './sections/ProfileSection';
 import { OrdersSection } from './sections/OrdersSection';
 import { AddressesSection } from './sections/AddressesSection';
-import { SettingsSection } from './sections/SettingsSection';
 import { HrSection } from './sections/HrSection';
 import { ReferralSection } from './sections/ReferralSection';
 
-type Section = 'profile' | 'orders' | 'addresses' | 'settings' | 'hr' | 'referral';
+type Section = 'profile' | 'orders' | 'addresses' | 'hr' | 'referral';
 
 /**
  * Sign-in stages — the tenant admin widget's one-step-at-a-time flow
@@ -1012,7 +1011,6 @@ export default function AccountPage() {
       case 'profile': return <ProfileSection />;
       case 'orders': return <OrdersSection />;
       case 'addresses': return <AddressesSection />;
-      case 'settings': return <SettingsSection />;
       case 'hr': return canViewHr ? <HrSection /> : <ProfileSection />;
       case 'referral': return <ReferralSection />;
       default: return <ProfileSection />;

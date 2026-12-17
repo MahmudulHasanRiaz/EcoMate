@@ -17,6 +17,15 @@ import (
 // progress / finalize are atomic against other Go workers and
 // against Node writes to the same row. metadata.send is merged into
 // the existing metadata jsonb — no schema fork.
+//
+// Packet38-D Go parity with the Node claim closure: lease and
+// stamp times are DB-clock (now() in the claim tx; the caller
+// passes an app-clock LeaseUntil, only its duration is used),
+// claim stamp write is conditional (QUEUED + OUTBOUND + no
+// live foreign lease) and every ledger write is owner-fenced
+// in SQL (not row-lock-reliant alone), part progress also
+// stamps externalMessageId like Node, and legacy Node string
+// parts / Node part keys survive decode+rewrite (domain).
 
 const connectionCols = `tenant_id::text, id, channel, status, "externalAccountId",
 	"accessTokenEnc", "refreshTokenEnc", "tokenExpiresAt", metadata, "lastError"`
@@ -73,21 +82,55 @@ func lockMessageTx(ctx context.Context, tx pgx.Tx, tenantID, messageID string) (
 	return &m, metadata, nil
 }
 
+// dbNowTx is the DB clock, the lease authority (Node
+// packet37-A parity): app/DB skew must not reclaim a live
+// lease or stamp a born-expired one. Truncated to ms like
+// nowMS (TIMESTAMP(3) / Prisma wall-time shape).
+func dbNowTx(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	var now time.Time
+	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return time.Time{}, err
+	}
+	return now.UTC().Truncate(time.Millisecond), nil
+}
+
+// leaseUntilDB converts a caller app-clock lease deadline to
+// the DB clock, preserving only the requested duration.
+func leaseUntilDB(dbNow, appLeaseUntil time.Time) time.Time {
+	return dbNow.Add(appLeaseUntil.Sub(nowMS()))
+}
+
 // writeSendStamp merges metadata.send into the row's metadata jsonb
 // (preserving clientMessageId/attachment/catalog keys Node wrote).
-func writeSendStamp(ctx context.Context, tx pgx.Tx, tenantID, messageID string, stamp *domain.SendStamp) error {
+// fence is an extra WHERE predicate (claim-conditional or
+// owner-fenced, packet38-D); applied=false means 0 rows matched.
+func writeSendStamp(ctx context.Context, tx pgx.Tx, tenantID, messageID string, stamp *domain.SendStamp, fence string, fenceArgs ...any) (bool, error) {
 	raw, err := json.Marshal(stamp)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = tx.Exec(ctx, `
-		UPDATE "InboxMessage"
-		SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('send', $3::jsonb),
-		    "updatedAt" = $4
-		WHERE tenant_id = $1::uuid AND id = $2`,
-		tenantID, messageID, raw, nowMS())
-	return err
+	args := []any{tenantID, messageID, raw}
+	args = append(args, fenceArgs...)
+	tag, err := tx.Exec(ctx, `
+		UPDATE "InboxMessage" m
+		SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object('send', $3::jsonb),
+		    "updatedAt" = (now() AT TIME ZONE 'UTC')
+		WHERE m.tenant_id = $1::uuid AND m.id = $2`+fence,
+		args...)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
+
+const ownerFence = ` AND m.status = 'QUEUED'
+		AND m.metadata -> 'send' ->> 'claimOwner' = $4`
+
+// stampFence fences the stamp rewrite by owner only: fn may
+// already have flipped status SENT/FAILED in this tx (the
+// column UPDATE itself carried ownerFence), while the stored
+// stamp still names the owner until this rewrite clears it.
+const stampFence = ` AND m.metadata -> 'send' ->> 'claimOwner' = $4`
 
 func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID string, stamp ClaimStamp) (SendContext, ClaimOutcome, error) {
 	tx, err := s.beginTenantTx(ctx, tenantID)
@@ -106,18 +149,22 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	if msg.Status != domain.StatusQueued || msg.Direction != domain.DirectionOutbound {
 		return SendContext{}, ClaimNotQueued, nil
 	}
-	now := nowMS()
+	now, err := dbNowTx(ctx, tx)
+	if err != nil {
+		return SendContext{}, "", fmt.Errorf("claim send db clock: %w", err)
+	}
 	if msg.Send != nil && msg.Send.ClaimOwner != "" && msg.Send.ClaimOwner != stamp.Owner &&
 		msg.Send.ClaimUntil != nil && msg.Send.ClaimUntil.After(now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
+	leaseUntil := leaseUntilDB(now, stamp.LeaseUntil)
 	next := &domain.SendStamp{
 		Version:        1,
 		IdempotencyKey: domain.IdempotencyKeyFor(msg.ID),
 		Actor:          stamp.Actor,
 		ApprovalState:  stamp.ApprovalState,
 		ClaimOwner:     stamp.Owner,
-		ClaimUntil:     &stamp.LeaseUntil,
+		ClaimUntil:     &leaseUntil,
 		UpdatedAt:      &now,
 	}
 	if msg.Send != nil {
@@ -129,8 +176,18 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 			next.ApprovalState = msg.Send.ApprovalState
 		}
 	}
-	if err := writeSendStamp(ctx, tx, tenantID, messageID, next); err != nil {
+	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
+		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
+		 AND NOT (COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
+		   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
+		   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
+		   AND m.metadata -> 'send' ->> 'claimOwner' <> $4)`,
+		stamp.Owner)
+	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send stamp: %w", err)
+	}
+	if !applied {
+		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
 	msg.Send = next
 
@@ -216,8 +273,12 @@ func (s *PostgresStore) mutateOwnedSend(ctx context.Context, tenantID, messageID
 	if err := fn(ctx, tx, msg); err != nil {
 		return nil, false, err
 	}
-	if err := writeSendStamp(ctx, tx, tenantID, messageID, msg.Send); err != nil {
+	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, msg.Send, stampFence, owner)
+	if err != nil {
 		return nil, false, err
+	}
+	if !applied {
+		return nil, false, nil
 	}
 	// Re-read the finalized row (status/external id/attempts) under
 	// the same lock for the publish payload.
@@ -233,7 +294,7 @@ func (s *PostgresStore) mutateOwnedSend(ctx context.Context, tenantID, messageID
 
 func (s *PostgresStore) RecordSendPart(ctx context.Context, tenantID, messageID, owner string, partIndex int, externalID string, leaseUntil time.Time) error {
 	_, applied, err := s.mutateOwnedSend(ctx, tenantID, messageID, owner,
-		func(_ context.Context, _ pgx.Tx, msg *domain.Message) error {
+		func(ctx context.Context, tx pgx.Tx, msg *domain.Message) error {
 			found := false
 			for i, p := range msg.Send.Parts {
 				if p.Index == partIndex {
@@ -244,8 +305,21 @@ func (s *PostgresStore) RecordSendPart(ctx context.Context, tenantID, messageID,
 			if !found {
 				msg.Send.Parts = append(msg.Send.Parts, domain.SendPartRecord{Index: partIndex, ExternalID: externalID})
 			}
-			msg.Send.ClaimUntil = &leaseUntil
-			now := nowMS()
+			// Node parity: progress also stamps the row's
+			// externalMessageId (echo dedupe / quote target).
+			if _, err := tx.Exec(ctx, `
+				UPDATE "InboxMessage" m
+				SET "externalMessageId" = COALESCE(NULLIF($3, ''), m."externalMessageId")
+				WHERE m.tenant_id = $1::uuid AND m.id = $2`+ownerFence,
+				tenantID, messageID, externalID, owner); err != nil {
+				return err
+			}
+			now, err := dbNowTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			until := leaseUntilDB(now, leaseUntil)
+			msg.Send.ClaimUntil = &until
 			msg.Send.UpdatedAt = &now
 			return nil
 		})
@@ -261,14 +335,18 @@ func (s *PostgresStore) RecordSendPart(ctx context.Context, tenantID, messageID,
 func (s *PostgresStore) CompleteSend(ctx context.Context, tenantID, messageID, owner, externalID string) (*domain.Message, bool, error) {
 	return s.mutateOwnedSend(ctx, tenantID, messageID, owner,
 		func(ctx context.Context, tx pgx.Tx, msg *domain.Message) error {
-			now := nowMS()
+			now, err := dbNowTx(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `
-				UPDATE "InboxMessage"
+				UPDATE "InboxMessage" m
 				SET status = 'SENT',
-				    "externalMessageId" = CASE WHEN $3 <> '' THEN $3 ELSE "externalMessageId" END,
-				    attempts = attempts + 1, "lastError" = NULL, "updatedAt" = $4
-				WHERE tenant_id = $1::uuid AND id = $2 AND status = 'QUEUED'`,
-				tenantID, messageID, externalID, now); err != nil {
+				    "externalMessageId" = CASE WHEN $3 <> '' THEN $3 ELSE m."externalMessageId" END,
+				    attempts = m.attempts + 1, "lastError" = NULL,
+				    "updatedAt" = (now() AT TIME ZONE 'UTC')
+				WHERE m.tenant_id = $1::uuid AND m.id = $2`+ownerFence,
+				tenantID, messageID, externalID, owner); err != nil {
 				return err
 			}
 			msg.Send.ClaimOwner = ""
@@ -284,14 +362,19 @@ func (s *PostgresStore) CompleteSend(ctx context.Context, tenantID, messageID, o
 func (s *PostgresStore) FailSend(ctx context.Context, tenantID, messageID, owner, reason string, countAttempt bool) (*domain.Message, bool, error) {
 	return s.mutateOwnedSend(ctx, tenantID, messageID, owner,
 		func(ctx context.Context, tx pgx.Tx, msg *domain.Message) error {
-			now := nowMS()
+			now, err := dbNowTx(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `
-				UPDATE "InboxMessage"
+				UPDATE "InboxMessage" m
 				SET status = 'FAILED', "lastError" = $3,
-				    attempts = attempts + CASE WHEN $4 THEN 1 ELSE 0 END,
-				    "updatedAt" = $5
-				WHERE tenant_id = $1::uuid AND id = $2 AND status = 'QUEUED'`,
-				tenantID, messageID, reason, countAttempt, now); err != nil {
+				    attempts = m.attempts + CASE WHEN $4 THEN 1 ELSE 0 END,
+				    "updatedAt" = (now() AT TIME ZONE 'UTC')
+				WHERE m.tenant_id = $1::uuid AND m.id = $2
+				  AND m.status = 'QUEUED'
+				  AND m.metadata -> 'send' ->> 'claimOwner' = $5`,
+				tenantID, messageID, reason, countAttempt, owner); err != nil {
 				return err
 			}
 			msg.Send.ClaimOwner = ""
@@ -307,12 +390,16 @@ func (s *PostgresStore) FailSend(ctx context.Context, tenantID, messageID, owner
 func (s *PostgresStore) ReleaseSendForRetry(ctx context.Context, tenantID, messageID, owner, reason string, nextAttemptAt time.Time) error {
 	_, applied, err := s.mutateOwnedSend(ctx, tenantID, messageID, owner,
 		func(ctx context.Context, tx pgx.Tx, msg *domain.Message) error {
-			now := nowMS()
+			now, err := dbNowTx(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `
-				UPDATE "InboxMessage"
-				SET attempts = attempts + 1, "lastError" = $3, "updatedAt" = $4
-				WHERE tenant_id = $1::uuid AND id = $2 AND status = 'QUEUED'`,
-				tenantID, messageID, reason, now); err != nil {
+				UPDATE "InboxMessage" m
+				SET attempts = m.attempts + 1, "lastError" = $3,
+				    "updatedAt" = (now() AT TIME ZONE 'UTC')
+				WHERE m.tenant_id = $1::uuid AND m.id = $2`+ownerFence,
+				tenantID, messageID, reason, owner); err != nil {
 				return err
 			}
 			msg.Send.ClaimOwner = ""

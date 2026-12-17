@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -78,6 +79,20 @@ import {
  * inbox-stuck-send-sweep.service.ts); D5 no SENDING status
  * (QUEUED + claim stamp, unchanged); D8 BullMQ owns retry
  * timing (no nextAttemptAt stamp, unchanged).
+ *
+ * Packet38-D remaining send-claim legs (D1-D8 all A, same
+ * closure, no registry/env change): postMessage outbox
+ * creation (message INSERT + OUTBOUND conversation preview/
+ * first-response/assign UPDATE in ONE tx — today two
+ * autocommit Prisma writes with enqueue between them; flag-ON
+ * enqueue runs after commit, D4 sweep heals an enqueue
+ * failure), findByClientMessageId heal lookup (oldest match,
+ * deterministic), attachSenderNames for the send ack/realtime
+ * payload when 'inbox.reads' is OFF, and DB-clock stamp
+ * updatedAt on complete/fail/release (claim/record already
+ * DB-clock). Secret connection/token + freshToken and
+ * provider calls stay Prisma pinned; visitor inbound create
+ * stays ingest-side (D7), not a send-claim leg.
  *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
@@ -267,9 +282,11 @@ const LIVE_CLAIM = `(
   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
 )`;
-const MERGE_STAMP = `metadata = COALESCE(m.metadata, '{}'::jsonb) ||
+const MERGE_STAMP = `metadata = jsonb_set(
+  COALESCE(m.metadata, '{}'::jsonb) ||
   jsonb_build_object('send',
-    COALESCE(m.metadata -> 'send', '{}'::jsonb) || $STAMP::jsonb)`;
+    COALESCE(m.metadata -> 'send', '{}'::jsonb) || $STAMP::jsonb),
+  '{send,updatedAt}', to_jsonb(now()))`;
 
 export class InboxClaimOutboxDrizzleRepository {
   constructor(
@@ -440,7 +457,6 @@ export class InboxClaimOutboxDrizzleRepository {
       // plan, so a legacy string-key stamp never survives a
       // flag-ON terminal write Go must decode.
       ...(parts ? { parts } : {}),
-      updatedAt: new Date().toISOString(),
     });
     return this.database.withTenant(
       tenantId,
@@ -482,7 +498,6 @@ export class InboxClaimOutboxDrizzleRepository {
       reason,
       nextAttemptAt: null,
       ...(parts ? { parts } : {}),
-      updatedAt: new Date().toISOString(),
     });
     const fence =
       owner !== null ? OWNER_FENCE : `NOT ${LIVE_CLAIM}`;
@@ -526,7 +541,6 @@ export class InboxClaimOutboxDrizzleRepository {
       claimUntil: null,
       reason,
       ...(parts ? { parts } : {}),
-      updatedAt: new Date().toISOString(),
     });
     return this.database.withTenant(
       tenantId,
@@ -614,6 +628,202 @@ export class InboxClaimOutboxDrizzleRepository {
           [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS],
         );
         return Number((rows[0] as { n: unknown }).n);
+      },
+      READ_OPTIONS,
+    );
+  }
+
+
+  // ── Packet38-D remaining send-claim legs ─────────────────
+
+  /**
+   * postMessage outbox creation, whole-op: INSERT the message
+   * (QUEUED external / SENT website / RECORDED note, exactly
+   * the caller's status) and, for OUTBOUND, the conversation
+   * lastMessage/preview + first-response + auto-assign UPDATE
+   * in one withTenant tx. firstResponseAt/assigned use
+   * COALESCE (race-safe form of the Prisma snapshot checks:
+   * never overwrite an existing value, never reassign).
+   * Conversation vanished/cross-tenant -> throw, tx rolls
+   * back, no orphan message (Prisma leg leaves the message
+   * and throws on the update — pinned atomic divergence).
+   * Enqueue is the caller's, after commit (D4 sweep heals a
+   * lost enqueue; same jobId/dedupe key). No credential
+   * columns; metadata is the caller's contentMetadata verbatim.
+   */
+  async createPostMessage(
+    tenantId: string,
+    input: {
+      conversationId: string;
+      direction: string;
+      body: string;
+      senderUserId: string | null;
+      status: string;
+      replyToMessageId?: string | null;
+      quotedBody?: string | null;
+      quotedDirection?: string | null;
+      quotedSenderLabel?: string | null;
+      metadata?: Record<string, unknown> | null;
+      preview: string;
+    },
+  ): Promise<InboxMessageRow> {
+    const id = randomUUID();
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const inserted = await tx.query(
+          `INSERT INTO "InboxMessage" (tenant_id, id, "conversationId", ` +
+            `direction, body, "senderUserId", status, "replyToMessageId", ` +
+            `"quotedBody", "quotedDirection", "quotedSenderLabel", metadata, ` +
+            `"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, ` +
+            `$8, $9, $10, $11, $12::jsonb, ${NOW_UTC}, ${NOW_UTC}) ` +
+            `RETURNING "createdAt"`,
+          [
+            tenantId,
+            id,
+            input.conversationId,
+            input.direction,
+            input.body,
+            input.senderUserId,
+            input.status,
+            input.replyToMessageId ?? null,
+            input.quotedBody ?? null,
+            input.quotedDirection ?? null,
+            input.quotedSenderLabel ?? null,
+            input.metadata ? JSON.stringify(input.metadata) : null,
+          ],
+        );
+        if (input.direction === 'OUTBOUND') {
+          const createdAt = inserted[0].createdAt as Date | string;
+          const updated = await tx.query(
+            `UPDATE "InboxConversation" c SET ` +
+              `"lastMessageAt" = $3, "lastMessagePreview" = $4, ` +
+              `"firstResponseAt" = COALESCE(c."firstResponseAt", $3), ` +
+              `"assignedToUserId" = COALESCE(c."assignedToUserId", $5), ` +
+              `"updatedAt" = ${NOW_UTC} ` +
+              `WHERE c.tenant_id = $1 AND c.id = $2 RETURNING c.id`,
+            [
+              tenantId,
+              input.conversationId,
+              createdAt,
+              input.preview,
+              input.senderUserId,
+            ],
+          );
+          if (!updated.length) {
+            throw new Error(
+              'Conversation not found for postMessage outbox create',
+            );
+          }
+        }
+        const rows = await tx.query(
+          `SELECT ${MESSAGE_COLUMNS} FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m.id = $2`,
+          [tenantId, id],
+        );
+        return mapMessageRow(rows[0]);
+      },
+      WRITE_OPTIONS,
+    );
+  }
+
+  /**
+   * Idempotent-repost heal lookup (findByClientMessageId):
+   * oldest row in the conversation carrying the client id.
+   * Prisma findFirst has no order; oldest is the heal target
+   * that owns the original enqueue identity (pinned).
+   */
+  async findByClientMessageId(
+    tenantId: string,
+    conversationId: string,
+    clientMessageId: string,
+  ): Promise<InboxMessageRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${MESSAGE_COLUMNS} FROM "InboxMessage" m ` +
+            `WHERE m.tenant_id = $1 AND m."conversationId" = $2 ` +
+            `AND m.metadata ->> 'clientMessageId' = $3 ` +
+            `ORDER BY m."createdAt" ASC, m.id ASC LIMIT 1`,
+          [tenantId, conversationId, clientMessageId],
+        );
+        return rows.length ? mapMessageRow(rows[0]) : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
+   * Sender-name attach for the send ack / realtime payload
+   * (same semantics as inbox.reads attachSenderNames: staff
+   * name from "User", inbound customer name, 'Staff'/
+   * 'Customer' fallbacks) so a claim-ON send never falls
+   * back to Prisma for its publish payload.
+   */
+  async attachSenderNames<
+    T extends {
+      conversationId: string;
+      direction: string;
+      senderUserId?: string | null;
+    },
+  >(
+    tenantId: string,
+    rows: T[],
+  ): Promise<Array<T & { senderName: string | null; senderRole: string | null }>> {
+    if (!rows.length) return [];
+    const staffIds = [
+      ...new Set(
+        rows.filter((r) => r.senderUserId).map((r) => r.senderUserId as string),
+      ),
+    ];
+    const conversationIds = [...new Set(rows.map((r) => r.conversationId))];
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const staff = staffIds.length
+          ? await tx.query(
+              'SELECT u.id, u."firstName", u."lastName" FROM "User" u ' +
+                'WHERE u.tenant_id = $1 AND u.id = ANY($2::text[])',
+              [tenantId, staffIds],
+            )
+          : [];
+        const conversations = await tx.query(
+          'SELECT c.id, c."customerName" FROM "InboxConversation" c ' +
+            'WHERE c.tenant_id = $1 AND c.id = ANY($2::text[])',
+          [tenantId, conversationIds],
+        );
+        const staffById = new Map(
+          staff.map((u) => [
+            u.id as string,
+            `${u.firstName as string} ${u.lastName as string}`.trim() ||
+              'Staff',
+          ]),
+        );
+        const customerByConversation = new Map(
+          conversations.map(
+            (c) =>
+              [c.id as string, (c.customerName as string | null) ?? null] as const,
+          ),
+        );
+        return rows.map((row) => {
+          if (row.direction === 'INBOUND') {
+            return {
+              ...row,
+              senderName:
+                customerByConversation.get(row.conversationId) ?? 'Customer',
+              senderRole: 'customer',
+            };
+          }
+          return {
+            ...row,
+            senderName:
+              (row.senderUserId
+                ? staffById.get(row.senderUserId)
+                : undefined) ?? 'Staff',
+            senderRole: null,
+          };
+        });
       },
       READ_OPTIONS,
     );

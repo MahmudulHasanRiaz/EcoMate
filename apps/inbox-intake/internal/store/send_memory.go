@@ -164,6 +164,10 @@ func (s *MemoryStore) RecordSendPart(_ context.Context, tenantID, messageID, own
 	if !found {
 		m.Send.Parts = append(m.Send.Parts, domain.SendPartRecord{Index: partIndex, ExternalID: externalID})
 	}
+	if externalID != "" {
+		m.ExternalMessageID = &externalID
+		s.msgByExternal[tenantID+"|"+externalID] = m.ID
+	}
 	m.Send.ClaimUntil = &leaseUntil
 	now := nowMS()
 	m.Send.UpdatedAt = &now

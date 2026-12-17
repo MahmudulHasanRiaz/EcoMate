@@ -82,15 +82,13 @@ const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
 describe('users.reads dual path', () => {
-  it('flag off: Prisma serves findAll/findOne/getSettings', async () => {
+  it('flag off: Prisma serves findAll/findOne', async () => {
     const { database, withTenant } = makeDatabase();
     const { service, prisma } = makeService(OFF, database);
     await inTenant(() => service.findAll({}));
     await inTenant(() => service.findOne('user-1'));
-    await inTenant(() => service.getSettings('user-1'));
     expect(prisma.userProfile.findMany).toHaveBeenCalled();
     expect(prisma.userProfile.findFirst).toHaveBeenCalled();
-    expect(prisma.userSettings.findFirst).toHaveBeenCalled();
     expect(withTenant).not.toHaveBeenCalled();
   });
 
@@ -115,14 +113,6 @@ describe('users.reads dual path', () => {
     expect(sql).not.toContain('a%b');
   });
 
-  it('flag on: getSettings read leg Drizzle, create stays Prisma', async () => {
-    const { database } = makeDatabase([]);
-    const { service, prisma } = makeService(ON, database);
-    const settings = await inTenant(() => service.getSettings('user-1'));
-    expect(settings.id).toBe('settings-new');
-    expect(prisma.userSettings.findFirst).not.toHaveBeenCalled();
-    expect(prisma.userSettings.create).toHaveBeenCalled();
-  });
 
   it('cohort mismatch: Prisma path', async () => {
     const cohort = flags({
