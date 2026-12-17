@@ -265,6 +265,18 @@ flip: GO-MESSAGING-TAKEOVER-PLAN §3 checklist (window/
 attempts counting, token/media parity, pool budget,
 standalone + resource-savings gates, DEC-27 soak/WAL).
 
+## Sweep actor/approval parity (Packet44-D)
+
+Standalone Go sweep now surfaces the row's `metadata.send`
+actor/approvalState: pending/rejected rows are held
+(alert-only, `HeldApproval`), approved AI/system rows keep
+their actor — never forged staff/approved. Warn log
+throttled 15m (Node OpsAlerts parity). Node sweep still
+forges staff/approved via `buildGoSendJob` — pinned
+divergence; Node leg owed the same fix before any
+AI-pending row exists on a swept tenant. Still dark
+(`INBOX_SENDER_ENABLED=false`), Go 0 live traffic.
+
 ## Unverified
 
 Real provider APIs are **untested** — all provider tests run

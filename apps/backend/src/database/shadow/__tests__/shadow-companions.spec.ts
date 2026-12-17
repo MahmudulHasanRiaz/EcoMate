@@ -46,12 +46,12 @@ const GLOBAL_SHADOW_ENV = [
 
 describe('shadow companions manifest (packet38-G C1)', () => {
   it('44 closures: 23 dual-read, 10 money + 10 stock + 1 pos-write readback-only', () => {
-    expect(SHADOW_COMPANIONS).toHaveLength(44); // +6 public-route reads packet43-G
+    expect(SHADOW_COMPANIONS).toHaveLength(50); // +6 customer/checkout reads packet44-G
     const by = (mode: string, cls?: string) =>
       SHADOW_COMPANIONS.filter(
         (c) => c.mode === mode && (!cls || c.class === cls),
       ).length;
-    expect(by('dual-read')).toBe(23);
+    expect(by('dual-read')).toBe(29);
     expect(by('readback-only', 'money')).toBe(10);
     expect(by('readback-only', 'stock')).toBe(10);
     expect(by('readback-only', 'pos-write')).toBe(1); // packet41-G
@@ -73,10 +73,10 @@ describe('shadow companions manifest (packet38-G C1)', () => {
     }
   });
 
-  it('132 env names unique, no collision with globals or closure-flag env', () => {
+  it('150 env names unique, no collision with globals or closure-flag env', () => {
     const names = allShadowCompanionEnvNames();
-    expect(names).toHaveLength(132);
-    expect(new Set(names).size).toBe(132);
+    expect(names).toHaveLength(150);
+    expect(new Set(names).size).toBe(150);
     for (const name of names) {
       expect(name).toMatch(/^DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+$/);
       expect(GLOBAL_SHADOW_ENV).not.toContain(name);
@@ -96,7 +96,7 @@ describe('shadow companions manifest (packet38-G C1)', () => {
     )) {
       expect(() => assertDualReadEligible(c.key)).toThrow(/readback-only/);
     }
-    expect(() => assertDualReadEligible('customers.reads')).toThrow(
+    expect(() => assertDualReadEligible('employees.reads')).toThrow(
       /no shadow companion/,
     );
     expect(assertDualReadEligible('orders.reads').mode).toBe('dual-read');
@@ -107,7 +107,7 @@ describe('shadow companions manifest (packet38-G C1)', () => {
 describe('rendered companions are OFF by default', () => {
   it('compose lines: exact pass-through shape, empty default', () => {
     const lines = renderComposeCompanions().split('\n');
-    expect(lines).toHaveLength(132);
+    expect(lines).toHaveLength(150);
     for (const line of lines) {
       expect(line).toMatch(
         /^ {6}(DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+): \$\{\1:-\}$/,
@@ -117,7 +117,7 @@ describe('rendered companions are OFF by default', () => {
 
   it('env.example lines: NAME= empty', () => {
     const lines = renderEnvExampleCompanions().split('\n');
-    expect(lines).toHaveLength(132);
+    expect(lines).toHaveLength(150);
     for (const line of lines) {
       expect(line).toMatch(/^DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+=$/);
     }
@@ -125,7 +125,7 @@ describe('rendered companions are OFF by default', () => {
 
   it('portainer entries: empty default, labelled with mode', () => {
     const entries = renderPortainerCompanions();
-    expect(entries).toHaveLength(132);
+    expect(entries).toHaveLength(150);
     for (const e of entries) {
       expect(e.default).toBe('');
       expect(e.label).toContain('packet38');
@@ -136,7 +136,7 @@ describe('rendered companions are OFF by default', () => {
     expect(ordersCreate?.label).toContain('never dual-execute');
   });
 
-  it('shared surfaces carry all 132 companions (packet39-C apply +43-G)', () => {
+  it('shared surfaces carry all 150 companions (packet39-C apply +44-G)', () => {
     for (const rel of [
       'docker-compose.yml',
       '.env.example',
@@ -146,7 +146,7 @@ describe('rendered companions are OFF by default', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(132);
+      expect(distinct.size).toBe(150);
     }
   });
 });

@@ -18,12 +18,9 @@ import {
   PlatformDatabaseService,
 } from '../database';
 import {
-  NoDepositApplyError,
-  applyPaidDepositRow,
   billingMoneyEnabled,
   recordRedemptionRow,
   runBillingMoney,
-  type MissingGrantApply,
 } from '../billing/billing.money.drizzle';
 import {
   ceilingSubscriptions,
@@ -296,39 +293,15 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     invoiceId: string,
     tenantId: string,
   ): Promise<void> {
-    if (this.billingMoneyJobEnabled('billing.trusted-deposit-sweep')) {
-      const missing: MissingGrantApply[] = [];
-      try {
-        await runBillingMoney(
-          this.jobsDeps(),
-          { systemJob: 'billing.trusted-deposit-sweep' },
-          (r: { applied: number }) => ({
-            tenantId,
-            action: 'billing.trusted_postpaid.deposit_applied',
-            entity: 'Invoice',
-            entityId: invoiceId,
-            after: { applied: r.applied },
-          }),
-          async (tx) => {
-            const applied = await applyPaidDepositRow(tx, invoiceId, missing);
-            if (applied <= 0) throw new NoDepositApplyError();
-            return { applied };
-          },
-        );
-      } catch (err) {
-        if (!(err instanceof NoDepositApplyError)) throw err;
-        return;
-      }
-      for (const item of missing) {
-        this.logger.error(
-          `Trusted deposit ${Number(item.amountText)} on invoice ${item.invoiceId} has no '*' grant for tenant ${item.tenantId} — flagged applied without a held increment`,
-        );
-      }
-      return;
-    }
-    await this.prisma.$transaction((tx: any) =>
-      this.billingMode!.applyPaidDeposit(tx, invoiceId),
-    );
+    // Packet44-E: single standalone whole-op in BillingModeService
+    // (billing.money dual-path, gated audit in-tx fail-closed,
+    // flag OFF = Prisma $transaction + post-commit gated audit).
+    // tenantId kept for call-site shape; audit tenant is read
+    // from the invoice row itself (stronger than caller claim).
+    void tenantId;
+    await this.billingMode!.applyPaidDeposit(null, invoiceId, {
+      systemJob: 'billing.trusted-deposit-sweep',
+    });
   }
 
   /** InvoiceReminder dedupe existence (jobs.reads / Prisma). */

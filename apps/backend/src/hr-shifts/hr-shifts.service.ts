@@ -18,6 +18,10 @@ import {
 } from '../database/flags';
 import { HrShiftsDrizzleRepository } from './hr-shifts-drizzle.repository';
 import {
+  HrShiftsRotationResolutionDrizzleRepository,
+  selectHrShiftsRotationResolution,
+} from './hr-shifts-rotation-resolution-drizzle.repository';
+import {
   detectOvernight,
   parseWallClock,
   type DerivableShift,
@@ -33,6 +37,7 @@ const DAY_MS = 86400000;
 @Injectable()
 export class ShiftService {
   private readonly drizzleReads?: HrShiftsDrizzleRepository;
+  private readonly rotationResolutionRepo?: HrShiftsRotationResolutionDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -51,6 +56,9 @@ export class ShiftService {
     this.drizzleReads = database
       ? new HrShiftsDrizzleRepository(database)
       : undefined;
+    this.rotationResolutionRepo = database
+      ? new HrShiftsRotationResolutionDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -63,10 +71,10 @@ export class ShiftService {
    * Prisma path. Rollback is flipping the closure flag off.
    *
    * Scope is the pure preset reads ONLY (listPresets/getPreset,
-   * including their open-assignment includes). Preset writes,
-   * rotation mutations/transactions, getRotation (its
-   * ensureEmployee internal check stays Prisma, so it is not a
-   * clean single-pool read closure) and resolveFor stay on Prisma.
+   * including their open-assignment includes). Preset writes and
+   * rotation mutations are 'hr-shifts.writes'; getRotation +
+   * resolveFor are 'hr-shifts.rotation-resolution' (packet44-B,
+   * whole-op, flag OFF) — neither is served by this flag.
    * See hr-shifts-drizzle.repository.ts header.
    *
    * The cohort check uses the tenant from request context when one
@@ -107,7 +115,8 @@ export class ShiftService {
    * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
    * flipping the flag off. Registry + env companions land in the
    * packet17 integration packet (coordinator-owned; ClosureKey
-   * cast goes away then). getRotation/resolveFor stay Prisma.
+   * cast goes away then). getRotation/resolveFor are the
+   * separate 'hr-shifts.rotation-resolution' closure (packet44-B).
    */
   private drizzleWrite(): {
     repository: HrShiftsDrizzleRepository;
@@ -423,24 +432,44 @@ export class ShiftService {
   }
 
   async getRotation(employeeId: string) {
-    await this.ensureEmployee(employeeId);
-    const rows = await this.prisma.shiftAssignment.findMany({
-      where: { employeeId, effectiveTo: null },
-      include: { shiftPreset: true },
-    });
-    const byDay: Record<
-      number,
-      { dayOfWeek: number; shift: { id: string; name: string; code: string } }
-    > = {};
-    for (const r of rows) {
-      byDay[r.dayOfWeek] = {
+    // Packet44-B 'hr-shifts.rotation-resolution' (flag OFF):
+    // employee check + open assignments in ONE read-only tx.
+    const drizzle = selectHrShiftsRotationResolution(
+      this.flags,
+      this.rotationResolutionRepo,
+    );
+    let rows: {
+      dayOfWeek: number;
+      shift: { id: string; name: string; code: string };
+    }[];
+    if (drizzle) {
+      const resolved = await drizzle.repository.getRotation(
+        drizzle.tenantId,
+        employeeId,
+      );
+      if (!resolved) throw new NotFoundException('Employee not found');
+      rows = resolved;
+    } else {
+      await this.ensureEmployee(employeeId);
+      const prismaRows = await this.prisma.shiftAssignment.findMany({
+        where: { employeeId, effectiveTo: null },
+        include: { shiftPreset: true },
+      });
+      rows = prismaRows.map((r) => ({
         dayOfWeek: r.dayOfWeek,
         shift: {
           id: r.shiftPreset.id,
           name: r.shiftPreset.name,
           code: r.shiftPreset.code,
         },
-      };
+      }));
+    }
+    const byDay: Record<
+      number,
+      { dayOfWeek: number; shift: { id: string; name: string; code: string } }
+    > = {};
+    for (const r of rows) {
+      byDay[r.dayOfWeek] = { dayOfWeek: r.dayOfWeek, shift: r.shift };
     }
     return {
       employeeId,
@@ -714,6 +743,21 @@ export class ShiftService {
     // 09:00 would not resolve for the very day it was assigned — the row's
     // effectiveFrom (a real timestamp) is later than the day boundary.
     const dayStart = day;
+    // Packet44-B 'hr-shifts.rotation-resolution' (flag OFF): same
+    // window/order as the Prisma leg below, one read-only tx.
+    const drizzle = selectHrShiftsRotationResolution(
+      this.flags,
+      this.rotationResolutionRepo,
+    );
+    if (drizzle) {
+      return drizzle.repository.resolveFor(
+        drizzle.tenantId,
+        employeeId,
+        dayOfWeek,
+        dayStart,
+        new Date(day.getTime() + DAY_MS),
+      );
+    }
     // Order explicitly: several rows can be in force for the same weekday when
     // a rotation is reassigned mid-day, and findFirst without an orderBy has no
     // defined result — it could return the closed row and resolve the OLD shift.

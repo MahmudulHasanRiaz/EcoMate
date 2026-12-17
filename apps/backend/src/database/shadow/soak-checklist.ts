@@ -38,7 +38,10 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * Packet41-G fixes the stale packet40-G pin (only departments,
  * false C-P8/blockers for the other 10). Packet42-G wires the
  * 6-closure storefront catalogue tranche (categories/brands/
- * attributes/tags/reviews/shipping). Pinned by census test
+ * attributes/tags/reviews/shipping), packet43-G the public-route
+ * tranche, packet44-G the customer/checkout-adjacent tranche
+ * (customers/addresses/coupons/discounts/combos/notifications).
+ * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
 export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
@@ -65,6 +68,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'landing-pages.reads',
   'size-charts.reads',
   'suppliers.reads',
+  'customers.reads',
+  'addresses.reads',
+  'coupons.reads',
+  'discounts.reads',
+  'combos.reads',
+  'notifications.reads',
 ];
 
 export interface PublicRouteClosure {

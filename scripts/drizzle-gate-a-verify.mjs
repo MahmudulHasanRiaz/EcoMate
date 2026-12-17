@@ -27,6 +27,15 @@
  * triggers, index INCLUDE columns (no drizzle-orm 0.45 builder), views,
  * sequences, non-public schemas/tables/enums, functions, extensions,
  * schemas, roles/role memberships, default ACLs, table/column ACLs.
+ * Packet 44 batch H: types/event_triggers sections residual-enumerated
+ * (creating a domain/event trigger was invisible), viewdef/sequence/
+ * persistence details in residuals, schema index reusing the PK index
+ * name is a diff (extra-side loop matched the PK index and skipped),
+ * tenant-uuid default token only for the exact reviewed expression
+ * (any expression mentioning current_setting collapsed to it),
+ * ::text stripping and whitespace collapse are quote-aware (string
+ * literals containing ::text or double spaces collapsed), schema-side
+ * generated/identity columns diff (previously dropped in describe).
  * Packet 43 batch H: exact-decimal default canonicalisation (Number()
  * collapsed 9007199254740993 onto ...992 and -0 onto 0 -- money-scale
  * false pass), schema-qualified table/enum/FK-target names (a pgSchema
@@ -46,7 +55,14 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseCatalog } from './generate-gate-a-schema.mjs';
 
-const normWs = (s) => String(s).replace(/\s+/g, ' ').trim();
+// 44H quote-aware: whitespace inside a string literal is data, not
+// formatting -- 'a  b' and 'a b' previously canonicalised equal.
+const mapOutsideQuotes = (s, fn) => String(s)
+  .split(/('(?:[^']|'')*')/)
+  .map((part, i) => (i % 2 ? part : fn(part)))
+  .join('');
+const normWs = (s) => mapOutsideQuotes(s, (p) => p.replace(/\s+/g, ' ')).trim();
+const stripTextCasts = (s) => mapOutsideQuotes(s, (p) => p.replace(/::text\b/g, ''));
 const stripOuterParens = (s) => {
   s = normWs(s);
   while (s.startsWith('(') && s.endsWith(')')) {
@@ -104,7 +120,12 @@ export function canonicalDefault(value) {
   }
   const s = stripOuterParens(String(value));
   if (/^(CURRENT_TIMESTAMP|now\(\))$/i.test(s)) return 'now';
-  if (s.includes("current_setting('app.tenant_id'")) return 'tenant-uuid';
+  // 44H exact reviewed form only: coalesce(current_setting(...), <any
+  // fallback>) previously collapsed to the same token as the NULLIF
+  // form, hiding a changed tenant fallback.
+  if (/^\(?NULLIF\(current_setting\('app\.tenant_id'(?:::text)?, true\), ''(?:::text)?\)\)?::uuid$/i.test(s)) {
+    return 'tenant-uuid';
+  }
   if (/^(true|false)$/.test(s)) return `bool:${s}`;
   if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s)) {
     return `num:${canonicalNumeric(s)}`;
@@ -118,7 +139,7 @@ export function canonicalDefault(value) {
     }
     return `str:${v}`;
   }
-  return `raw:${normWs(s).replace(/::text/g, '')}`;
+  return `raw:${stripTextCasts(normWs(s))}`;
 }
 
 function sqlToString(sqlObj) {
@@ -144,7 +165,7 @@ function sqlToString(sqlObj) {
 export function canonicalPolicyExpr(expr) {
   if (expr === null || expr === undefined || expr === '') return null;
   return stripOuterParens(
-    normWs(expr).replace(/::text\b/g, '').replace(/\s*::/g, '::'),
+    mapOutsideQuotes(stripTextCasts(normWs(expr)), (p) => p.replace(/\s*::/g, '::')),
   );
 }
 
@@ -196,6 +217,10 @@ export function describeSchema(exportsList, getTableConfig) {
         name: col.name,
         type: canonicalType(col.getSQLType()),
         notNull: Boolean(col.notNull),
+        // 44H: schema-side generated/identity was dropped here, so a
+        // generated column diffed equal to a plain catalog column.
+        generated: col.generated ? String(col.generated.type ?? 'stored') : null,
+        identity: col.identity ? String(col.identity.type ?? 'identity') : null,
         default: canonicalDefault(
           col.default && Array.isArray(col.default.queryChunks)
             ? sqlToString(col.default)
@@ -304,13 +329,14 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     nonPublicEnums: catalog.nonPublicEnums ?? [],
     extensions: [], schemas: [], roles: [], roleMembers: [],
     defaultAcls: [], tableAclDetails: [], columnAclDetails: [],
+    types: [], eventTriggers: [],
   };
   // 43H: every catalog section is diffed, residual-enumerated, or a
   // named diff -- an unknown/ignored section previously false-passed.
   const KNOWN_SECTIONS = new Set([
     'tables', 'columns', 'constraints', 'indexes', 'enums', 'policies',
     'triggers', 'functions', 'extensions', 'schemas', 'roles',
-    'role_members', 'default_acl',
+    'role_members', 'default_acl', 'types', 'event_triggers',
   ]);
   for (const row of catalogRows) {
     if (!KNOWN_SECTIONS.has(row.section)) {
@@ -343,6 +369,12 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
     if (row.section === 'default_acl') {
       residuals.defaultAcls.push(`${row.key} = ${row.definition}`);
     }
+    if (row.section === 'types') {
+      residuals.types.push(`${row.key} = ${row.definition}`);
+    }
+    if (row.section === 'event_triggers') {
+      residuals.eventTriggers.push(`${row.key} = ${row.definition}`);
+    }
   }
   const catTables = new Map(
     [...catalog.tables].filter(([, t]) => t.relkind === 'r'),
@@ -350,9 +382,11 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   for (const [name, t] of catalog.tables) {
     if (t.relkind === 'v' || t.relkind === 'm') {
       residuals.views.push(name);
-      residuals.viewDetails.push(`${name} owner=${t.owner} acl=${t.acl}`);
+      residuals.viewDetails.push(
+        `${name} owner=${t.owner} viewdef_md5=${t.viewdefMd5 ?? ''} acl=${t.acl}`);
     } else if (t.relkind === 'S') {
-      residuals.sequences.push(`${name} owner=${t.owner} acl=${t.acl}`);
+      residuals.sequences.push(
+        `${name} owner=${t.owner} seq=${t.seq ?? ''} acl=${t.acl}`);
     } else if (t.relkind !== 'r') {
       // 43H: partitioned/foreign/other relkinds were silently ignored
       // (columns never diffed) -- Gate A schema cannot express them.
@@ -443,6 +477,11 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
           'not expressible in Gate A schema description',
         );
       }
+      if ((hit.generated || hit.identity) && !col.generated && !col.identity) {
+        diffs.push(
+          `${name}.${col.name}: generated/identity schema=${hit.generated}/${hit.identity} ` +
+          'catalog=plain');
+      }
       const catDefault = canonicalDefault(col.default);
       // numeric columns: Drizzle string-mode default '0' == catalog 0.
       const numericEq = hit.type.startsWith('numeric') &&
@@ -500,7 +539,12 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
       if (hit.where !== catWhere) diffs.push(`${idx.name}: where schema=${hit.where} catalog=${catWhere}`);
     }
     for (const idx of sch.indexes) {
-      if (!cat.indexes.some((i) => i.name === idx.name)) {
+      // 44H: a schema index reusing the PK index name matched the
+      // catalog PK index here and was skipped in the catalog loop --
+      // any columns/unique/method false-passed.
+      if (idx.name === cat.pkName) {
+        diffs.push(`${name}: index extra in schema (PK index name): ${idx.name}`);
+      } else if (!cat.indexes.some((i) => i.name === idx.name)) {
         diffs.push(`${name}: index extra in schema: ${idx.name}`);
       }
     }
@@ -569,6 +613,8 @@ export function diffSchemaCatalog(desc, catalogRows, app = 'backend') {
   residuals.defaultAcls.sort();
   residuals.tableAclDetails.sort();
   residuals.columnAclDetails.sort();
+  residuals.types.sort();
+  residuals.eventTriggers.sort();
   const intentional = new Set(INTENTIONAL_DIFFS[app] ?? []);
   residuals.intentionalDiffs = diffs.filter((d) => intentional.has(d)).sort();
   // Stale allowlist entries are themselves a failure: if history/schema

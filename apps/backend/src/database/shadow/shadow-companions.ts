@@ -43,9 +43,15 @@ import {
  * names, OFF. Packet43-G adds the remaining public-route class
  * (cms-pages/store-locations/job-postings/landing-pages, C-P2)
  * plus size-charts/suppliers adjunct reads, same wiring —
- * 44 companions / 132 env names, OFF. Remaining read closures
- * stay sampled cohort-flip until their tranche; money/stock
- * writes stay readback-only, never dual-executed.
+ * 44 companions / 132 env names, OFF. Packet44-G adds the
+ * customer/checkout-adjacent tranche (customers/addresses/
+ * coupons/discounts/combos/notifications pure reads), same
+ * wiring — 50 companions / 150 env names, OFF. Their money/
+ * stock legs (coupon validate/apply, discount evaluate,
+ * customer money aggregate, combo stock-guard, notification
+ * send, address writes) are NOT shadowed. Remaining read
+ * closures stay sampled cohort-flip until their tranche;
+ * money/stock writes stay readback-only, never dual-executed.
  *
  * OFF state is unchanged and zero-overhead (static data, no env
  * read, no allocation at request time). No flag is turned ON.
@@ -139,6 +145,13 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual('landing-pages.reads', 'landing list + published/preview slug reads'),
   dual('size-charts.reads', 'size chart list/detail (PDP adjunct)'),
   dual('suppliers.reads', 'supplier list/detail (purchases adjunct)'),
+  // Packet44-G tranche: customer/checkout-adjacent pure reads.
+  dual('customers.reads', 'customer list + profile header (money aggregate excluded)'),
+  dual('addresses.reads', 'user address list/detail'),
+  dual('coupons.reads', 'coupon admin list/detail/usage (validate/apply excluded)'),
+  dual('discounts.reads', 'discount admin list/detail (evaluate excluded)'),
+  dual('combos.reads', 'combo list/detail (stock-guard excluded)'),
+  dual('notifications.reads', 'notification settings/log lists (send excluded)'),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

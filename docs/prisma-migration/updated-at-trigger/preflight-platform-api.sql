@@ -78,11 +78,27 @@ actual AS (
                         AND NOT p.proleakproof AND NOT p.proisstrict
                         AND p.proconfig
                             = ARRAY['search_path=pg_catalog, public'])) AS shape_ok,
-         (t.tgname = 'tenant_id_guard'
+         ((t.tgname = 'tenant_id_guard'
           AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
           AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
           AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
-          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0) AS guard_ok
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
+         OR (c.relname = 'Order'
+          AND t.tgname = 'order_status_transition_writer_insert'
+          AND p.proname = 'order_status_transition_writer'
+          AND fn.nspname = 'public' AND t.tgenabled = 'O'
+          AND t.tgtype = 5 AND t.tgattr::text = ''
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
+         OR (c.relname = 'Order'
+          AND t.tgname = 'order_status_transition_writer_update'
+          AND p.proname = 'order_status_transition_writer'
+          AND fn.nspname = 'public' AND t.tgenabled = 'O'
+          AND t.tgtype = 17 AND t.tgqual IS NULL
+          AND t.tgnargs = 0 AND t.tgconstraint = 0
+          AND EXISTS (SELECT 1 FROM pg_attribute a
+                      WHERE a.attrelid = t.tgrelid
+                        AND a.attname = 'statusId'
+                        AND t.tgattr::text = a.attnum::text))) AS guard_ok
   FROM pg_trigger t
   JOIN pg_class c ON c.oid = t.tgrelid
   JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -90,8 +106,7 @@ actual AS (
   JOIN pg_namespace fn ON fn.oid = p.pronamespace
   WHERE n.nspname = 'public' AND NOT t.tgisinternal
     AND (t.tgname LIKE '%\_touch'
-         OR ((t.tgtype & 19) = 19
-             AND c.relname IN (SELECT relname FROM expected)))
+         OR c.relname IN (SELECT relname FROM expected))
 ),
 counts AS (
   SELECT
@@ -128,6 +143,12 @@ counts AS (
       JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND rw.rulename <> '_RETURN'
         AND c.relname IN (SELECT relname FROM expected)) AS unexpected_rules,
+    (SELECT count(*) FROM pg_event_trigger) AS unexpected_event_triggers,
+    (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE a.attgenerated <> '' OR a.attidentity <> '') AS generated_columns,
     (SELECT count(*) FROM fn_expected f
       JOIN pg_proc p ON p.proname = f.fnname
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
@@ -148,8 +169,10 @@ SELECT current_user AS run_as,
   current_setting('server_version') AS server_version,
   missing_columns, type_mismatches, existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
+  unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + conflicting_triggers
     + unexpected_touch_triggers + unexpected_rules
+    + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers
 FROM counts;

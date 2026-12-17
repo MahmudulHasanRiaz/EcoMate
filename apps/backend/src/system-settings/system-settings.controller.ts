@@ -75,6 +75,10 @@ import {
   SystemSettingsSecretPresenceDrizzleRepository,
   systemSettingsDrizzleSecretPresence,
 } from './system-settings-secret-presence-drizzle.repository';
+import {
+  SystemSettingsSecretWriteDrizzleRepository,
+  systemSettingsDrizzleSecretWrite,
+} from './system-settings-secret-write-drizzle.repository';
 
 interface HeroSlide {
   image: string;
@@ -406,10 +410,14 @@ export class SystemSettingsController {
     this.drizzleSecretPresenceRepo = database
       ? new SystemSettingsSecretPresenceDrizzleRepository(database)
       : undefined;
+    this.drizzleSecretWriteRepo = database
+      ? new SystemSettingsSecretWriteDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: SystemSettingsDrizzleRepository;
   private readonly drizzleSecretPresenceRepo?: SystemSettingsSecretPresenceDrizzleRepository;
+  private readonly drizzleSecretWriteRepo?: SystemSettingsSecretWriteDrizzleRepository;
 
   /**
    * Packet43-C 'system-settings.secret-presence' selector (flag
@@ -421,6 +429,21 @@ export class SystemSettingsController {
     return systemSettingsDrizzleSecretPresence(
       this.flags,
       this.drizzleSecretPresenceRepo,
+    );
+  }
+
+  /**
+   * Packet44-C 'system-settings.secret-write' selector (flag
+   * OFF): set() secret-key leg + updateSmtpSettings write-only
+   * upserts; stored secrets never leave PostgreSQL on this
+   * path (see repository header). Context-less / flag-off =
+   * Prisma legs. Resolved only for secret/SMTP writes so
+   * other writes never gain a tenant-context requirement.
+   */
+  private drizzleSecretWrite() {
+    return systemSettingsDrizzleSecretWrite(
+      this.flags,
+      this.drizzleSecretWriteRepo,
     );
   }
 
@@ -478,9 +501,11 @@ export class SystemSettingsController {
    * DRIZZLE_CLOSURE_SYSTEM_SETTINGS_WRITES (+ cohort),
    * gated by DRIZZLE_DATABASE_ENABLED. Covers ONLY set()'s
    * final upsert leg for non-secret config keys; secret
-   * keys, tracking_meta_destinations (embedded tokens),
-   * updateSmtpSettings and the footer-migration upsert stay
-   * Prisma even flag-on. Enabled but unwired throws.
+   * keys + updateSmtpSettings convert separately under
+   * 'system-settings.secret-write' (packet44-C),
+   * tracking_meta_destinations (embedded tokens) and the
+   * footer-migration upsert stay Prisma. Enabled but
+   * unwired throws.
    * ClosureKey cast pending registry entry (parent packet
    * integrates registry + env; do not enable before then).
    */
@@ -1888,8 +1913,16 @@ export class SystemSettingsController {
     }
     // Masked-secret convention: an EMPTY submitted value for a redacted secret
     // means "keep the stored one" (the GET handler never returns the token). This
-    // is what makes redaction non-destructive.
-    if ((value === '' || value === '********') && isSecretSettingKey(key)) {
+    // is what makes redaction non-destructive. Packet44-C: on the
+    // 'system-settings.secret-write' path the keep-merge happens in
+    // SQL at upsert time and the stored secret is never loaded here;
+    // the Prisma leg keeps its findFirst merge verbatim.
+    const secretWrite = isSecretSettingKey(key)
+      ? this.drizzleSecretWrite()
+      : null;
+    const keepStoredSecret =
+      (value === '' || value === '********') && isSecretSettingKey(key);
+    if (keepStoredSecret && !secretWrite) {
       const stored = await this.prisma.systemSetting.findFirst({
         where: { key },
       });
@@ -2118,16 +2151,28 @@ export class SystemSettingsController {
     }
 
     // Packet20i: non-secret config leg may run on Drizzle
-    // ('system-settings.writes'); secret keys and
-    // tracking_meta_destinations (embedded tokens) stay
-    // Prisma even flag-on. Selection resolved only for the
-    // convertible leg so secret writes never gain a tenant-
-    // context requirement.
+    // ('system-settings.writes'); packet44-C secret keys run
+    // write-only on 'system-settings.secret-write' (selection
+    // resolved above, secret keys only);
+    // tracking_meta_destinations (embedded tokens) stays
+    // Prisma. The secret-write response value is redacted
+    // (repository header) — never the submitted/stored secret.
     const drizzleWrite =
       !isSecretSettingKey(key) && key !== 'tracking_meta_destinations'
         ? this.drizzleWrite()
         : null;
-    if (drizzleWrite) {
+    let responseValue = value;
+    if (secretWrite) {
+      const { present } =
+        await secretWrite.repository.upsertSecretSetting(
+          secretWrite.tenantId,
+          key,
+          value,
+          keepStoredSecret,
+        );
+      responseValue =
+        key === 'smtp_pass' && present ? '********' : '';
+    } else if (drizzleWrite) {
       await drizzleWrite.repository.upsertSetting(
         drizzleWrite.tenantId,
         key,
@@ -2168,7 +2213,7 @@ export class SystemSettingsController {
     ) {
       notifyBridgeConfigChanged(this.moduleRef);
     }
-    return { key, value };
+    return { key, value: responseValue };
   }
 
   @Get('smtp')
@@ -2213,6 +2258,19 @@ export class SystemSettingsController {
       throw new BadRequestException(
         'At least one valid SMTP field must be provided',
       );
+    }
+    // Packet44-C 'system-settings.secret-write': write-only
+    // allowlisted upserts in one tx (smtp_pass never selected
+    // or returned); flag-off / context-less = Prisma loop.
+    const secretWrite = this.drizzleSecretWrite();
+    if (secretWrite) {
+      await secretWrite.repository.upsertSmtpSettings(
+        secretWrite.tenantId,
+        allowedKeys
+          .filter((key) => body[key] !== undefined)
+          .map((key) => [key, body[key]] as const),
+      );
+      return { success: true };
     }
     for (const key of allowedKeys) {
       if (body[key] !== undefined) {

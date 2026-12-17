@@ -445,3 +445,43 @@ test('43H planted: partitioned/unknown-section/collation fail, sequence residual
   assert.ok(diffSchemaCatalog(mergedDesc, commaEnum).diffs
     .some((d) => d.includes('enum Status')));
 });
+
+// --- Packet 44 batch H: PK-name index, exact tenant default, literal fidelity
+test('44H planted: pk-name index, tenant fallback, literal ::text/spaces fail', () => {
+  // Schema index reusing the PK index name false-passed before.
+  const pkIdx = fixtureDesc();
+  pkIdx.tables.Brand.indexes.push({
+    name: 'Brand_pkey', unique: false, method: 'hash',
+    entries: [{ column: 'name', opClass: null, order: 'asc', nulls: 'last' }],
+    where: null,
+  });
+  assert.ok(diffSchemaCatalog(pkIdx, CATALOG).diffs
+    .some((d) => d.includes('PK index name')));
+  // Exact tenant-uuid form only; a coalesce fallback is a different default.
+  assert.equal(
+    canonicalDefault("(NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid"),
+    'tenant-uuid');
+  assert.notEqual(
+    canonicalDefault("COALESCE(NULLIF(current_setting('app.tenant_id', true), '')::uuid, '11111111-2222-4333-8444-555555555555'::uuid)"),
+    'tenant-uuid');
+  // ::text / double spaces inside string literals are data.
+  assert.notEqual(canonicalDefault("('a::text' || 'b')"), canonicalDefault("('a' || 'b')"));
+  assert.notEqual(canonicalDefault("('a  b' || 'c')"), canonicalDefault("('a b' || 'c')"));
+  assert.equal(canonicalDefault("('a'::text || 'b')"), canonicalDefault("('a' || 'b')"));
+  // Schema-side generated column vs plain catalog column diffs.
+  const generated = fixtureDesc();
+  generated.tables.Brand.columns[2].generated = 'stored';
+  assert.ok(diffSchemaCatalog(generated, CATALOG).diffs
+    .some((d) => d.includes('generated/identity schema=stored')));
+  // types/event_triggers rows are enumerated residuals, not hidden/diffs.
+  const withTypes = [...CATALOG,
+    { section: 'types', key: 'public.money_domain',
+      definition: 'd base=numeric(10,2) notnull=false default= subtype= constraints=' },
+    { section: 'event_triggers', key: 'rogue_evt',
+      definition: 'ddl_command_end enabled=O function=public.f tags=' },
+  ];
+  const res = diffSchemaCatalog(fixtureDesc(), withTypes);
+  assert.deepEqual(res.diffs, []);
+  assert.equal(res.residuals.types.length, 1);
+  assert.equal(res.residuals.eventTriggers.length, 1);
+});

@@ -28,7 +28,7 @@ import {
  * Packet42-G shadow/soak tranche (DEC-27, flag OFF, no soak run):
  * next 6 dual-read closures — storefront catalogue reads
  * categories/brands/attributes/tags/reviews/shipping — get
- * companions (38 total / 132 env names, OFF on all surfaces) and
+ * companions (38 total / 114 env names, OFF on all surfaces) and
  * shadowReadOrNull wiring at their primary read sites. Money/stock
  * writes remain readback-only, never dual-executed; diffs hashed,
  * raw values never logged; kill-switch wins; no tenant context
@@ -99,8 +99,8 @@ describe('packet42-G companions + surfaces', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(44); // +6 packet43-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(132);
+    expect(SHADOW_COMPANIONS).toHaveLength(50); // +6 packet44-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(150);
     // Money/stock safety line unchanged.
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
@@ -109,7 +109,7 @@ describe('packet42-G companions + surfaces', () => {
     }
   });
 
-  it('132 companions OFF verbatim on all four surfaces', () => {
+  it('150 companions OFF verbatim on all four surfaces', () => {
     expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(renderEnvExampleCompanions());

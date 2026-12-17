@@ -161,15 +161,47 @@ SHAPE_OK = """t.tgenabled = 'O' AND (t.tgtype & 19) = 19
 # trigger on expected tables; the one known legitimate shape
 # (tenant_id_guard BEFORE INSERT OR UPDATE -> public.enforce_tenant_id,
 # enabled, no attr/qual/args) is allowlisted exactly, nothing else is.
-GUARD_OK = """t.tgname = 'tenant_id_guard'
+# 44H: that still left every OTHER timing/event/level on an expected
+# table invisible -- a BEFORE INSERT trigger rewriting NEW.updatedAt,
+# an AFTER UPDATE statement trigger, or a BEFORE DELETE trigger all
+# passed. Actual now covers ANY non-internal trigger on an expected
+# table (plus *_touch anywhere in public); migration history carries
+# only tenant_id_guard plus the two Order status-transition writer
+# triggers on these tables (measured: widening caught exactly those
+# two), allowlisted below by exact shape; anything else is
+# adjudicate-first. Event triggers (can drop/recreate DDL) and generated/identity
+# expected columns (trigger assignment would error / semantics change)
+# also count as extra/blockers -- both were invisible before.
+GUARD_OK = """(t.tgname = 'tenant_id_guard'
           AND p.proname = 'enforce_tenant_id' AND fn.nspname = 'public'
           AND t.tgenabled = 'O' AND (t.tgtype & 23) = 23
           AND (t.tgtype & 104) = 0 AND t.tgattr::text = ''
-          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0"""
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
+         OR (c.relname = 'Order'
+          AND t.tgname = 'order_status_transition_writer_insert'
+          AND p.proname = 'order_status_transition_writer'
+          AND fn.nspname = 'public' AND t.tgenabled = 'O'
+          AND t.tgtype = 5 AND t.tgattr::text = ''
+          AND t.tgqual IS NULL AND t.tgnargs = 0 AND t.tgconstraint = 0)
+         OR (c.relname = 'Order'
+          AND t.tgname = 'order_status_transition_writer_update'
+          AND p.proname = 'order_status_transition_writer'
+          AND fn.nspname = 'public' AND t.tgenabled = 'O'
+          AND t.tgtype = 17 AND t.tgqual IS NULL
+          AND t.tgnargs = 0 AND t.tgconstraint = 0
+          AND EXISTS (SELECT 1 FROM pg_attribute a
+                      WHERE a.attrelid = t.tgrelid
+                        AND a.attname = 'statusId'
+                        AND t.tgattr::text = a.attnum::text))"""
 ACTUAL_WHERE = """n.nspname = 'public' AND NOT t.tgisinternal
     AND (t.tgname LIKE '%\\_touch'
-         OR ((t.tgtype & 19) = 19
-             AND c.relname IN (SELECT relname FROM expected)))"""
+         OR c.relname IN (SELECT relname FROM expected))"""
+EVENT_TRIGGER_COUNT = "(SELECT count(*) FROM pg_event_trigger)"
+GENERATED_COUNT = """(SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE a.attgenerated <> '' OR a.attidentity <> '')"""
 RULE_COUNT = """(SELECT count(*) FROM pg_rewrite rw
       JOIN pg_class c ON c.oid = rw.ev_class
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -182,21 +214,24 @@ def render_verify(app, rows):
     # FOR EACH ROW, enabled), not just name presence -- a disabled or
     # wrong-function *_touch trigger previously passed verify 0/0.
     expected = ", ".join(
-        f"('{t}', '{snake(c)}_touch', '{fn_name(c, tz)}')" for t, c, tz in rows
+        f"('{t}', '{c}', '{snake(c)}_touch', '{fn_name(c, tz)}')"
+        for t, c, tz in rows
     )
     return (
         HEADER.format(app=app, n=len(rows)).replace(
             "updatedAt trigger prep", "updatedAt trigger VERIFY (read-only)")
         + f"""
 -- Expected {len(rows)} triggers for {app}; missing/extra must both be 0.
--- Shape-exact (41H, hardened 42H/43H): BEFORE UPDATE FOR EACH ROW,
+-- Shape-exact (41H, hardened 42H/43H/44H): BEFORE UPDATE FOR EACH ROW,
 -- enabled, expected public function with exact generated body/config,
 -- no UPDATE OF column list (tgattr), no WHEN condition (tgqual), no
--- trigger args. Extra also counts any other BEFORE UPDATE row trigger
--- on an expected table (tenant_id_guard exact shape allowlisted) and
--- any rewrite rule on an expected table. A disabled/wrong-function/
--- AFTER/conditional touch trigger counts as both missing and extra.
-WITH expected(relname, tgname, fnname) AS (VALUES {expected}),
+-- trigger args. Extra also counts ANY other trigger on an expected
+-- table, any timing/event/level (tenant_id_guard exact shape
+-- allowlisted), any rewrite rule on an expected table, any event
+-- trigger, and any generated/identity expected column. A disabled/
+-- wrong-function/AFTER/conditional touch trigger counts as both
+-- missing and extra.
+WITH expected(relname, attname, tgname, fnname) AS (VALUES {expected}),
 {fn_expected_cte(rows)},
 actual AS (
   SELECT c.relname, t.tgname, p.proname,
@@ -220,7 +255,7 @@ SELECT
       AND NOT EXISTS (SELECT 1 FROM expected e
                       WHERE e.relname = a.relname AND e.tgname = a.tgname
                         AND e.fnname = a.proname AND a.shape_ok)
-  ) + {RULE_COUNT} AS extra;
+  ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {GENERATED_COUNT} AS extra;
 """
     )
 
@@ -292,6 +327,8 @@ counts AS (
         WHERE e.relname = a.relname AND e.tgname = a.tgname)
     ) AS unexpected_touch_triggers,
     {RULE_COUNT} AS unexpected_rules,
+    {EVENT_TRIGGER_COUNT} AS unexpected_event_triggers,
+    {GENERATED_COUNT} AS generated_columns,
     (SELECT count(*) FROM fn_expected f
       JOIN pg_proc p ON p.proname = f.fnname
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
@@ -312,9 +349,11 @@ SELECT current_user AS run_as,
   current_setting('server_version') AS server_version,
   missing_columns, type_mismatches, existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
+  unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + conflicting_triggers
     + unexpected_touch_triggers + unexpected_rules
+    + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers
 FROM counts;
 """

@@ -25,6 +25,10 @@ import type { DatabaseService } from '../database/database.service';
  *   transaction.
  * - resolveFor: internal attendance-derivation read (effective-dated
  *   OR window), not a preset read; stays Prisma.
+ * Packet44-B converted both legs whole-op as the separate
+ * 'hr-shifts.rotation-resolution' closure (flag OFF) in
+ * hr-shifts-rotation-resolution-drizzle.repository.ts; they are
+ * still NOT served by 'hr-shifts.reads'/'hr-shifts.writes'.
  *
  * Why parameterized pure SQL on tx.query instead of the Drizzle
  * query builder: Boss's SQL-first principle (DECISIONS.md, PLAN-v3

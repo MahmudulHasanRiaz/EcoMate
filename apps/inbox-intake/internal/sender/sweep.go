@@ -48,14 +48,25 @@ const SweepInterval = time.Minute
 // INBOX_STUCK_SWEEP_BATCH).
 const SweepBatch = 100
 
+// SweepAlertThrottle mirrors Node OpsAlertsService's 15m
+// per-kind throttle: the warn log is Go's only sweep alert
+// transport, and an exhausted/held row stays QUEUED across
+// ticks — unthrottled it would warn every minute forever.
+const SweepAlertThrottle = 15 * time.Minute
+
 // SweepSummary mirrors Node InboxStuckSweepSummary (minus
 // alreadyQueued: the Go force re-enqueue always lands a
 // job, the claim fence dedupes at send time).
 type SweepSummary struct {
-	TenantsSwept     int
-	Stuck            int
-	Reenqueued       int
-	Exhausted        int
+	TenantsSwept int
+	Stuck        int
+	Reenqueued   int
+	Exhausted    int
+	// HeldApproval counts stuck rows whose stamp approval
+	// is pending/rejected (Packet44-D): alert-only like
+	// exhausted, never re-enqueued — only a human approval
+	// re-enqueue may flip them to approved.
+	HeldApproval     int
 	OldestAgeSeconds int
 	Errors           []string
 }
@@ -70,9 +81,18 @@ type Sweeper struct {
 	TenantIDs []string
 	Interval  time.Duration // default SweepInterval
 	Log       *slog.Logger
+	Now       func() time.Time // test seam; default time.Now
 
-	mu      sync.Mutex
-	running bool
+	mu       sync.Mutex
+	running  bool
+	lastWarn time.Time
+}
+
+func (s *Sweeper) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 func (s *Sweeper) log() *slog.Logger {
@@ -127,14 +147,25 @@ func (s *Sweeper) RunOnce(ctx context.Context) SweepSummary {
 		}
 		s.sweepTenant(ctx, tenantID, &summary)
 	}
-	if summary.Reenqueued > 0 || summary.Exhausted > 0 || len(summary.Errors) > 0 {
-		s.log().Warn("inbox stuck-QUEUED sweep (Go)",
-			"stuck", summary.Stuck,
-			"reenqueued", summary.Reenqueued,
-			"exhausted", summary.Exhausted,
-			"oldestAgeSeconds", summary.OldestAgeSeconds,
-			"tenants", summary.TenantsSwept,
-			"errors", len(summary.Errors))
+	if summary.Reenqueued > 0 || summary.Exhausted > 0 ||
+		summary.HeldApproval > 0 || len(summary.Errors) > 0 {
+		s.mu.Lock()
+		throttled := !s.lastWarn.IsZero() &&
+			s.now().Sub(s.lastWarn) < SweepAlertThrottle
+		if !throttled {
+			s.lastWarn = s.now()
+		}
+		s.mu.Unlock()
+		if !throttled {
+			s.log().Warn("inbox stuck-QUEUED sweep (Go)",
+				"stuck", summary.Stuck,
+				"reenqueued", summary.Reenqueued,
+				"exhausted", summary.Exhausted,
+				"heldApproval", summary.HeldApproval,
+				"oldestAgeSeconds", summary.OldestAgeSeconds,
+				"tenants", summary.TenantsSwept,
+				"errors", len(summary.Errors))
+		}
 	}
 	return summary
 }
@@ -159,12 +190,29 @@ func (s *Sweeper) sweepTenant(ctx context.Context, tenantID string, summary *Swe
 		if row.AgeSeconds > summary.OldestAgeSeconds {
 			summary.OldestAgeSeconds = row.AgeSeconds
 		}
-		// Node buildGoSendJob parity: staff actor from the
-		// row's senderUserId (empty when system/auto-reply),
-		// approved, attempt 1 — the worker re-derives the
-		// real attempt from the row's attempts column, so a
+		// Packet44-D approval seam: a stamped pending/
+		// rejected row is held, never swept as approved.
+		if row.ApprovalState != "" &&
+			row.ApprovalState != domain.ApprovalApproved {
+			summary.HeldApproval++
+			continue
+		}
+		// Original actor from the stamp (ai/system/staff);
+		// never-claimed rows default staff from
+		// senderUserId (Node buildGoSendJob parity).
+		// Attempt 1 — the worker re-derives the real
+		// attempt from the row's attempts column, so a
 		// swept row never regains provider budget.
-		actor := domain.SendActor{Kind: domain.ActorStaff, UserID: row.SenderUserID}
+		actor := domain.SendActor{Kind: row.ActorKind, UserID: row.ActorUserID}
+		switch actor.Kind {
+		case domain.ActorStaff, domain.ActorAI,
+			domain.ActorSystem, domain.ActorCustomer:
+		default:
+			actor = domain.SendActor{Kind: domain.ActorStaff, UserID: row.SenderUserID}
+		}
+		if actor.UserID == nil && actor.Kind == domain.ActorStaff {
+			actor.UserID = row.SenderUserID
+		}
 		job := sendqueue.NewJob(tenantID, row.ID, actor)
 		if err := s.Queue.ForceEnqueue(ctx, job); err != nil {
 			summary.Errors = append(summary.Errors,

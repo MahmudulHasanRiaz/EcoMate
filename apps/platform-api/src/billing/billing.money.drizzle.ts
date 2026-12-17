@@ -118,11 +118,12 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   singles (2): fallback + applyPaidDeposit caller-tx legs; SQL
  *   forms run inside enableTrusted/monthEndTopUp/getTrustedStatus.
  * - Standalone InvoiceService.createInvoice/applyDiscount
- *   (Packet32-D), settleInvoice (Packet42-E whole-op below) and
- *   applyOpenCredit (Packet43-E whole-op below) dual-path when
- *   identity threaded. Remaining caller-tx primitives
- *   nextInvoiceNumber/recordRedemption/applyPaidDeposit
- *   (jobs/pricing/provisioning/tenants/offers txs): SQL forms
+ *   (Packet32-D), settleInvoice (Packet42-E whole-op below),
+ *   applyOpenCredit (Packet43-E whole-op below) and
+ *   BillingModeService.applyPaidDeposit (Packet44-E whole-op
+ *   below) dual-path when identity threaded. Remaining
+ *   caller-tx primitives nextInvoiceNumber/recordRedemption
+ *   (pricing/provisioning/tenants/offers txs): SQL forms
  *   exist here only as in-closure steps, never split-tx.
  *
  * Money (DEC-13): exact bignumber.js end-to-end. DTO numbers
@@ -2015,8 +2016,61 @@ export async function applyOfferToInvoiceRow(
   };
 }
 
-/** Sentinel: standalone sweep applied nothing — roll back, no audit. */
-export class NoDepositApplyError extends Error {}
+export interface ApplyPaidDepositWholeOpResult {
+  applied: number;
+  tenantId: string | null;
+  missingGrantApplies: MissingGrantApply[];
+}
+
+/** Sentinel: standalone deposit apply/sweep applied nothing — roll back, no audit. */
+export class NoDepositApplyError extends Error {
+  constructor(readonly result?: ApplyPaidDepositWholeOpResult) {
+    super('applyPaidDeposit applied nothing (rollback, no audit)');
+  }
+}
+
+/**
+ * Packet44-E: BillingModeService.applyPaidDeposit standalone
+ * whole-op (caller-tx leaf promoted, applyOpenCredit Packet43-E
+ * pattern). Same FOR UPDATE exactly-once metadata flag + held
+ * increment as the in-closure step; gated audit: only a deposit
+ * actually applied by THIS tx commits with the caller's D1
+ * descriptor (billing.trusted_postpaid.deposit_applied).
+ * Missing / OPEN / already-applied / zero-amount rolls back via
+ * sentinel carrying the exact Prisma { applied: 0 } shape — no
+ * AuditLog spam, no mutation by this tx. Missing grant keeps
+ * Prisma semantics (flag applied, caller logs post-commit from
+ * missingGrantApplies, never roll back a payment). Existing
+ * billing.money closure/purpose only (flag OFF, money class,
+ * operator or registered system job identity by the caller);
+ * no secret columns selected (invoice tenantId/status/metadata
+ * deposit fields + grant held amount only). Caller-tx legs keep
+ * the Prisma primitive; converted SQL callers compose
+ * applyPaidDepositRow.
+ */
+export async function applyPaidDepositWholeOpRow(
+  tx: PlatformTx,
+  invoiceId: string,
+): Promise<ApplyPaidDepositWholeOpResult> {
+  const rows = await query<{ tenantId: string }>(
+    tx,
+    'SELECT "tenantId" FROM "Invoice" WHERE id = $1 LIMIT 1',
+    [invoiceId],
+  );
+  const missing: MissingGrantApply[] = [];
+  const appliedText = rows.length
+    ? await applyPaidDepositSql(tx, invoiceId, missing)
+    : '0.00';
+  const result: ApplyPaidDepositWholeOpResult = {
+    applied: Number(appliedText),
+    tenantId: rows[0]?.tenantId ?? null,
+    missingGrantApplies: missing,
+  };
+  if (bn(appliedText).isLessThanOrEqualTo(0)) {
+    throw new NoDepositApplyError(result);
+  }
+  return result;
+}
 
 /**
  * BillingModeService.applyUnappliedPaidDeposits standalone entry:

@@ -15,6 +15,12 @@ import {
   selectCombosStockGuard,
   selectCombosWrites,
 } from './combos-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateComboDto, UpdateComboDto } from './dto/combos.dto';
 import { MediaService } from '../media/media.service';
@@ -29,6 +35,9 @@ export class CombosService {
     // Drizzle read path (packet12-B, 'combos.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CombosDrizzleRepository(database)
@@ -153,33 +162,7 @@ export class CombosService {
         ? query.sort
         : 'createdAt';
     const d = this.drizzleRead();
-    const [data, total]: [any[], number] = d
-      ? await d.repository
-          .listCombos(
-            d.tenantId,
-            {
-              search: query.search,
-              categoryId: query.categoryId,
-              isActive: query.isActive,
-            },
-            sortField,
-            query.order || 'desc',
-            (page - 1) * perPage,
-            perPage,
-          )
-          .then((r) => [r.data, r.total] as [any[], number])
-      : await Promise.all([
-          this.prisma.combo.findMany({
-            where,
-            skip: (page - 1) * perPage,
-            take: perPage,
-            orderBy: { [sortField]: query.order || 'desc' },
-            include: this.comboInclude,
-          }),
-          this.prisma.combo.count({ where }),
-        ]);
-
-    return {
+    const assemble = (data: any[], total: number) => ({
       data,
       meta: {
         total,
@@ -189,7 +172,65 @@ export class CombosService {
         nextCursor: null,
         hasMore: false,
       },
+    });
+    if (d) {
+      const r = await d.repository.listCombos(
+        d.tenantId,
+        {
+          search: query.search,
+          categoryId: query.categoryId,
+          isActive: query.isActive,
+        },
+        sortField,
+        query.order || 'desc',
+        (page - 1) * perPage,
+        perPage,
+      );
+      return assemble(r.data, r.total);
+    }
+    // Packet44-G shadow dual-read (combos.reads), OFF default;
+    // assembled list shape compared. Stock-guard/write legs are
+    // never shadowed/dual-executed; cursor list stays sampled.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.combo.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { [sortField]: query.order || 'desc' },
+          include: this.comboInclude,
+        }),
+        this.prisma.combo.count({ where }),
+      ]);
+      return assemble(data, total);
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'combos.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const r = await repo.listCombos(
+                tenantId,
+                {
+                  search: query.search,
+                  categoryId: query.categoryId,
+                  isActive: query.isActive,
+                },
+                sortField,
+                query.order || 'desc',
+                (page - 1) * perPage,
+                perPage,
+              );
+              return assemble(r.data, r.total);
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findAllCursor(query: {
@@ -267,7 +308,8 @@ export class CombosService {
       if (!combo) throw new NotFoundException('Combo not found');
       return combo;
     }
-    const combo = await this.prisma.combo.findFirst({
+    const prismaRead = () =>
+      this.prisma.combo.findFirst({
       where: { id },
       include: {
         category: true,
@@ -319,7 +361,16 @@ export class CombosService {
           },
         },
       },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const combo = await (shadowReadOrNull(
+      this.shadow,
+      'combos.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.comboDetail(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!combo) throw new NotFoundException('Combo not found');
     return combo;
   }

@@ -25,6 +25,13 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 44H: planted BEFORE INSERT / AFTER statement / BEFORE DELETE /
+// constraint triggers on an expected table, an event trigger and a
+// generated expected column must fail verify + block preflight (all
+// passed before; only BEFORE UPDATE row triggers were inspected).
+// Behaviour adds ON CONFLICT DO NOTHING preserve (backend), replica-
+// mode preserve (platform), TZ stamp + explicit NULL-to-NULL re-stamp
+// pin (auth).
 // Packet 43H: planted trigger-args, proconfig-superset (extra
 // search_path schema / extra SET clause -- LIKE passed both),
 // IMMUTABLE function, non-touch BEFORE UPDATE zzz_reset trigger and
@@ -333,6 +340,17 @@ async function plantedBlockers(db, app, table) {
       ok('backend replica-mode UPDATE preserves source updatedAt (pinned)',
         replicaRow.name === 'replica-apply' &&
           replicaRow.u.startsWith('2019-06-01'), replicaRow);
+
+      // 44H: ON CONFLICT DO NOTHING writes no row -- stamp untouched.
+      await db.query(
+        `INSERT INTO "Department"(tenant_id,id,name,slug,"updatedAt")
+         VALUES ($1,'d1','nope','a','2020-01-01 00:00:00')
+         ON CONFLICT (id) DO NOTHING`, [T]);
+      const doNothing = await one(db,
+        `SELECT name, "updatedAt"::text AS u FROM "Department" WHERE id='d1'`);
+      ok('backend ON CONFLICT DO NOTHING preserves row + stamp',
+        doNothing.name === 'replica-apply' &&
+          doNothing.u.startsWith('2019-06-01'), doNothing);
     },
   });
 
@@ -446,6 +464,46 @@ async function plantedBlockers(db, app, table) {
        CREATE RULE rogue43_rule AS ON UPDATE TO public."Department"
          DO ALSO NOTHING;`,
      'DROP RULE rogue43_rule ON public."Department"', false],
+    // 44H shapes: other timing/event/level on an expected table, and
+    // an event trigger -- all invisible before (only BEFORE UPDATE
+    // row triggers on expected tables were inspected).
+    ['before-insert rogue trigger', `
+       CREATE FUNCTION public.zzz_insert_reset() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN NEW."updatedAt" := '2000-01-01'; RETURN NEW; END; $$;
+       CREATE TRIGGER zzz_insert_reset BEFORE INSERT ON public."Department"
+         FOR EACH ROW EXECUTE FUNCTION public.zzz_insert_reset();`,
+     `DROP TRIGGER zzz_insert_reset ON public."Department";
+      DROP FUNCTION public.zzz_insert_reset();`, false],
+    ['after-update statement trigger', `
+       CREATE FUNCTION public.zzz_stmt() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$;
+       CREATE TRIGGER zzz_stmt AFTER UPDATE ON public."Department"
+         FOR EACH STATEMENT EXECUTE FUNCTION public.zzz_stmt();`,
+     `DROP TRIGGER zzz_stmt ON public."Department";
+      DROP FUNCTION public.zzz_stmt();`, false],
+    ['before-delete rogue trigger', `
+       CREATE FUNCTION public.zzz_del() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END; $$;
+       CREATE TRIGGER zzz_del BEFORE DELETE ON public."Department"
+         FOR EACH ROW EXECUTE FUNCTION public.zzz_del();`,
+     `DROP TRIGGER zzz_del ON public."Department";
+      DROP FUNCTION public.zzz_del();`, false],
+    ['constraint trigger', `
+       CREATE FUNCTION public.zzz_constraint() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+       CREATE CONSTRAINT TRIGGER zzz_constraint AFTER UPDATE
+         ON public."Department" DEFERRABLE INITIALLY DEFERRED
+         FOR EACH ROW EXECUTE FUNCTION public.zzz_constraint();`,
+     `DROP TRIGGER zzz_constraint ON public."Department";
+      DROP FUNCTION public.zzz_constraint();`, false],
+    ['event trigger', `
+       CREATE FUNCTION public.zzz_evt() RETURNS event_trigger
+         LANGUAGE plpgsql AS $$ BEGIN END; $$;
+       CREATE EVENT TRIGGER zzz_evt ON ddl_command_end
+         EXECUTE FUNCTION public.zzz_evt();`,
+     `DROP EVENT TRIGGER zzz_evt;
+      DROP FUNCTION public.zzz_evt();`, false],
   ];
   for (const [label, plant, cleanup, missingExpected = true] of plantedShape) {
     await db.exec(plant);
@@ -463,6 +521,26 @@ async function plantedBlockers(db, app, table) {
     ok(`backend verify clean after ${label} restore`,
       Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
   }
+
+  // 44H planted: expected column turned GENERATED -- verify/preflight
+  // previously checked only presence+type, so this passed while every
+  // stamped UPDATE would error on assignment to a generated column.
+  await db.exec(`ALTER TABLE public."Department" DROP COLUMN "updatedAt";
+                 ALTER TABLE public."Department" ADD COLUMN "updatedAt"
+                   timestamp(3) GENERATED ALWAYS AS
+                   (timestamp '2020-01-01 00:00:00') STORED;`);
+  const genVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify planted generated updatedAt column fails',
+    Number(genVerify.extra) >= 1 && Number(genVerify.missing) === 0, genVerify);
+  const genPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight planted generated updatedAt column blocks',
+    Number(genPre.generated_columns) === 1 && Number(genPre.blockers) >= 1, genPre);
+  await db.exec(`ALTER TABLE public."Department" DROP COLUMN "updatedAt";
+                 ALTER TABLE public."Department" ADD COLUMN "updatedAt"
+                   timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;`);
+  const genClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after generated column restore',
+    Number(genClean.missing) === 0 && Number(genClean.extra) === 0, genClean);
 
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
@@ -537,6 +615,19 @@ async function plantedBlockers(db, app, table) {
         `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
       ok('platform UPSERT explicit updatedAt preserved',
         pUpsertExplicit.startsWith('2021-06-01'), pUpsertExplicit);
+      // 44H: replica-mode preserve (backend-only pin before).
+      await db.query(
+        `UPDATE "PlatformSetting" SET "updatedAt"='2019-06-01 00:00:00'
+         WHERE key='p37h'`);
+      await db.exec('BEGIN');
+      await db.exec(`SET LOCAL session_replication_role = replica`);
+      await db.query(
+        `UPDATE "PlatformSetting" SET value='{"a":8}' WHERE key='p37h'`);
+      await db.exec('COMMIT');
+      const pReplica = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM "PlatformSetting" WHERE key='p37h'`)).u;
+      ok('platform replica-mode UPDATE preserves source updatedAt (pinned)',
+        pReplica.startsWith('2019-06-01'), pReplica);
     },
   });
   await plantedBlockers(db, 'platform-api', '"PlatformSetting"');
@@ -618,6 +709,27 @@ async function plantedBlockers(db, app, table) {
       const renulled = await one(db,
         `SELECT "updatedAt" IS NULL AS is_null FROM "organizationRole" WHERE id='or37h'`);
       ok('auth explicit NULL updatedAt preserved', renulled.is_null === true, renulled);
+      // 44H pinned edge: explicit NULL-to-NULL is IS NOT DISTINCT, so
+      // it re-stamps (same accepted edge as explicit equal-old value).
+      await db.query(`UPDATE "organizationRole" SET "updatedAt"=NULL WHERE id='or37h'`);
+      const nullToNull = await one(db,
+        `SELECT "updatedAt" IS NOT NULL AS stamped FROM "organizationRole" WHERE id='or37h'`);
+      ok('auth explicit NULL-to-NULL re-stamps (accepted edge)',
+        nullToNull.stamped === true, nullToNull);
+      // 44H: TZ pin (backend/platform before).
+      await db.exec(`SET TIME ZONE 'Asia/Dhaka'`);
+      const aBefore = (await one(db,
+        `SELECT (clock_timestamp() AT TIME ZONE 'UTC') AS utc_now`)).utc_now;
+      await db.query(
+        `UPDATE login_lockout SET "failedAttempts"=5 WHERE email='p37h@example.com'`);
+      const aStamp = (await one(db,
+        `SELECT "updatedAt"::text AS u FROM login_lockout WHERE email='p37h@example.com'`)).u;
+      const aDrift = Math.abs(
+        (new Date(aStamp.replace(' ', 'T') + 'Z').getTime() -
+         new Date(aBefore).getTime()) / 1000);
+      ok('auth raw UPDATE stamps UTC wall time despite session TZ Asia/Dhaka',
+        aDrift < 120, { aStamp, aDrift });
+      await db.exec(`SET TIME ZONE 'UTC'`);
     },
   });
   await plantedBlockers(db, 'auth-service', 'login_lockout');

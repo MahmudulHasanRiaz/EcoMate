@@ -190,3 +190,27 @@ logical-replication edge), platform MERGE + UPSERT-explicit, auth
 MERGE + no-op. `generate.py --check` clean (153/44/6). Scratch proof
 is not staging proof; per-DB sign-off still owed, no live DDL, no
 push in this batch.
+
+## Proof update (packet 44H, scratch only)
+
+Verify/preflight hardened again in `generate.py` (only `verify-*.sql`
++ `preflight-*.sql` regenerated; apply/rollback SQL unchanged):
+verify/preflight inspected only BEFORE UPDATE row triggers on
+expected tables before, so a BEFORE INSERT trigger rewriting
+`NEW.updatedAt`, an AFTER UPDATE statement trigger, a BEFORE DELETE
+or constraint trigger, any event trigger, and a generated/identity
+expected column all passed while defeating or breaking the stamp.
+Actual now covers ANY non-internal trigger on an expected table
+(plus `*_touch` anywhere in public); widening measured exactly two
+legitimate history triggers — the Order status-transition writers
+(AFTER INSERT, AFTER UPDATE OF `statusId`) — allowlisted by exact
+shape like `tenant_id_guard`, nothing else. Event triggers and
+generated/identity expected columns count in verify `extra` and
+preflight `blockers` (`unexpected_event_triggers`,
+`generated_columns`). Golden expanded 104 → **126/126 pass**: five
+new planted trigger shapes + generated column each fail verify +
+block preflight (+ restore clean), backend ON CONFLICT DO NOTHING
+preserves row+stamp, platform replica-mode preserve, auth TZ stamp
++ explicit NULL-to-NULL re-stamp pin. `generate.py --check` clean
+(153/44/6). Scratch proof is not staging proof; per-DB sign-off
+still owed, no live DDL, no push in this batch.

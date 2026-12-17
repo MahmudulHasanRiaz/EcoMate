@@ -13,6 +13,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { AddressesDrizzleRepository } from './addresses-drizzle.repository';
 import { CreateAddressDto } from './dto/create-address.dto';
 import { UpdateAddressDto } from './dto/update-address.dto';
@@ -34,6 +39,9 @@ export class AddressesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new AddressesDrizzleRepository(database)
@@ -120,19 +128,41 @@ export class AddressesService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId, userId);
     }
-    return this.prisma.address.findMany({
-      where: { userId },
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-    });
+    // Packet44-G shadow dual-read (addresses.reads), OFF default;
+    // address writes are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.address.findMany({
+        where: { userId },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'addresses.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, userId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(userId: string, id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.address.findFirst({ where: { id, userId } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const address = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, userId, id)
-      : await this.prisma.address.findFirst({
-          where: { id, userId },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'addresses.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, userId, id) : null,
+        ) ?? prismaRead());
     if (!address) throw new NotFoundException('Address not found');
     return address;
   }

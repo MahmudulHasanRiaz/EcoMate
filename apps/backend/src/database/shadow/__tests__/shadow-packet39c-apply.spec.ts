@@ -50,7 +50,7 @@ describe('companions applied to env surfaces (all OFF)', () => {
     }
     // Contiguous block right after the 9 globals.
     const start = names.indexOf('DRIZZLE_SHADOW_DIFF_LOG_LIMIT') + 1;
-    expect(names.slice(start, start + 132)).toEqual(
+    expect(names.slice(start, start + 150)).toEqual(
       allShadowCompanionEnvNames(),
     );
   });
@@ -106,7 +106,7 @@ describe('runRead never dual-executes money/stock writes', () => {
     const service = new ShadowCompareService({
       env: {
         DRIZZLE_SHADOW_ENABLED: 'true',
-        DRIZZLE_SHADOW_CLOSURES: 'customers.reads',
+        DRIZZLE_SHADOW_CLOSURES: 'employees.reads',
       } as NodeJS.ProcessEnv,
       auditLog: () => {},
       warnLog: () => {},
@@ -115,7 +115,7 @@ describe('runRead never dual-executes money/stock writes', () => {
     const drizzle = jest.fn(async () => 2);
     await expect(
       service.runRead({
-        key: 'customers.reads' as never,
+        key: 'employees.reads' as never,
         tenantId: TENANT,
         prisma: async () => 1,
         drizzle,

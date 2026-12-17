@@ -13,6 +13,7 @@ import {
   ClosureFlagsService,
   InjectClosureFlags,
   InjectPlatformDatabase,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
 } from '../database';
 import {
@@ -34,11 +35,14 @@ import {
 import {
   NoDepositApplyError,
   TrustedNotEnabledError,
+  applyPaidDepositWholeOpRow,
   applyUnappliedPaidDepositsRow,
   billingMoneyEnabled,
   enableTrustedRow,
   monthEndTopUpRow,
   runBillingMoney,
+  type ApplyPaidDepositWholeOpResult,
+  type BillingMoneyIdentity,
   type MissingGrantApply,
 } from './billing.money.drizzle';
 import { moneyText } from './billing.writes.drizzle';
@@ -99,6 +103,25 @@ export class BillingModeService {
 
   private readDeps(): BillingReadDeps {
     return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  /**
+   * Packet44-E: standalone (no caller tx) dual-path gate, same
+   * registration guard as InvoiceService.moneyIdentity — operator
+   * actor, or a system job already registered for billing.money
+   * (unregistered jobs keep Prisma, never a mint throw).
+   */
+  private moneyIdentity(
+    identity?: BillingMoneyIdentity,
+  ): BillingMoneyIdentity | null {
+    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+    if ('systemJob' in identity) {
+      const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
+        'billing.money'
+      ] as readonly string[];
+      return jobs.includes(identity.systemJob) ? identity : null;
+    }
+    return identity.actor?.id && identity.actor?.role ? identity : null;
   }
 
   /** True when the tenant has an ACTIVE (unrevoked) postpaid grant for the meter (or '*'). */
@@ -586,9 +609,63 @@ export class BillingModeService {
    * with the payment that caused them.
    */
   async applyPaidDeposit(
-    tx: any,
+    tx: any | null,
     invoiceId: string,
+    identity?: BillingMoneyIdentity,
   ): Promise<{ applied: number }> {
+    // Packet44-E standalone whole-op (tx=null): billing.money
+    // dual-path when identity threaded + flag ON (gated audit,
+    // no-apply sentinel = no audit row); flag OFF / no identity
+    // = Prisma $transaction, audit post-commit only when a
+    // deposit was actually applied. The standalone audit row is
+    // new on BOTH paths alike (jobs' inline SQL leg already
+    // audited; its Prisma leg did not). Caller-tx legs (tx
+    // non-null, e.g. approveProof/enableTrusted) keep the Prisma
+    // primitive byte-identical — never split across pools;
+    // converted SQL callers compose applyPaidDepositRow.
+    if (!tx) {
+      const money = this.moneyIdentity(identity);
+      if (money) {
+        try {
+          const result = await runBillingMoney(
+            this.readDeps(),
+            money,
+            (r: ApplyPaidDepositWholeOpResult) => ({
+              action: 'billing.trusted_postpaid.deposit_applied',
+              entity: 'Invoice',
+              entityId: invoiceId,
+              tenantId: r.tenantId ?? undefined,
+              after: { applied: r.applied },
+            }),
+            (sqlTx) => applyPaidDepositWholeOpRow(sqlTx, invoiceId),
+          );
+          this.logMissingGrantApplies(result.missingGrantApplies);
+          return { applied: result.applied };
+        } catch (err) {
+          if (err instanceof NoDepositApplyError) return { applied: 0 };
+          throw err;
+        }
+      }
+      const applied = await this.prisma.$transaction((ptx: any) =>
+        this.applyPaidDeposit(ptx, invoiceId),
+      );
+      if (applied.applied > 0) {
+        const invoice = await this.prisma.invoice.findUnique({
+          where: { id: invoiceId },
+          select: { tenantId: true },
+        });
+        await this.audit.record({
+          actorId:
+            identity && 'actor' in identity ? identity.actor?.id : undefined,
+          tenantId: invoice?.tenantId,
+          action: 'billing.trusted_postpaid.deposit_applied',
+          entity: 'Invoice',
+          entityId: invoiceId,
+          after: { applied: applied.applied },
+        });
+      }
+      return applied;
+    }
     const invoice = await tx.invoice.findUnique({
       where: { id: invoiceId },
       select: { id: true, tenantId: true, status: true, metadata: true },

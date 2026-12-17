@@ -3,6 +3,7 @@ import { CouponsController } from './coupons.controller';
 import { CouponsService } from './coupons.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -22,7 +23,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * module-boot time in tests.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [CouponsController],
   providers: [CouponsService],
   exports: [CouponsService],

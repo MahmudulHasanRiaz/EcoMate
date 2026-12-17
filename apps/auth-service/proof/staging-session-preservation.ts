@@ -10,7 +10,14 @@
 // revocation; already-expired mint refused before state write;
 // strict calendar-valid timestamps in boot line + state; duplicate
 // session_data / cookieAttrs shape pinned; failed state write
-// leaves no live-cookie tmp residue). Runbook:
+// leaves no live-cookie tmp residue) + packet 44 batch F (no live
+// session residue: the Prisma-minted baseline session is signed
+// out + revocation-proven under Drizzle once preservation passes,
+// instead of being orphaned when state is overwritten with the
+// fresh mint; a mint that fails validation / state-write is
+// self-revoked before the error propagates; mint expiry pinned to
+// the 7d session config window; state exact key set; state and
+// evidence paths must differ). Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -69,7 +76,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const CONFIRM = 'staging-session-preservation';
@@ -131,6 +138,8 @@ export const KNOWN_CLOSURES = [
 const MAX_BOOT_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const UPDATE_AGE_MS = 24 * 60 * 60 * 1000; // auth-options updateAge 1d
+const SESSION_EXPIRES_IN_MS = 7 * 24 * 60 * 60 * 1000; // auth-options expiresIn 7d
+const MINT_EXPIRY_MARGIN_MS = 60 * 60 * 1000; // rounding/clock margin over 7d
 const FETCH_TIMEOUT_MS = 15_000;
 
 const sha256 = (v: string): string =>
@@ -302,6 +311,18 @@ const PHASES: Phase[] = [
 export function parseState(raw: unknown): ProofState {
   const s = raw as Partial<ProofState> | null;
   if (!s || typeof s !== 'object') throw new Error('state file is not an object');
+  // 44 F: exact key set — a hand-edited state smuggling extra
+  // fields (or dropping one, caught below) fails closed.
+  const STATE_KEYS = [
+    'version', 'host', 'phase', 'cookie', 'tokenSha256',
+    'userIdSha256', 'expiresAt', 'mintedAt', 'bootTs', 'cookieAttrs',
+  ];
+  if (
+    JSON.stringify(Object.keys(s).sort()) !==
+    JSON.stringify([...STATE_KEYS].sort())
+  ) {
+    throw new Error('state keys are not exactly the harness-written set; re-run baseline');
+  }
   if (s.version !== 2) throw new Error('state version != 2; re-run baseline');
   if (!s.host || typeof s.host !== 'string') throw new Error('state host missing');
   if (!s.phase || s.phase === 'preflight' || !PHASES.includes(s.phase)) {
@@ -551,6 +572,68 @@ async function assertTamperedRejected(
   }
 }
 
+/** Sign out + prove bare-null revocation; throws, state kept by caller. */
+async function signOutAndProveRevoked(
+  fetchFn: FetchFn,
+  url: URL,
+  cookie: string,
+  label: string,
+): Promise<void> {
+  const r = await call(fetchFn, url, '/api/better-auth/sign-out', {
+    body: {},
+    cookie,
+  });
+  if (r.status !== 200) {
+    throw new Error(`${label} sign-out status ${r.status}, expected 200; state kept for retry`);
+  }
+  if (await getSessionRaw(fetchFn, url, cookie)) {
+    throw new Error(`${label} session still resolves after sign-out — revocation FAILED, state kept`);
+  }
+}
+
+/**
+ * 44 F best-effort self-revocation of a just-minted session that
+ * failed validation / state-write: without it every failed phase
+ * left a live proof-account session nothing tracked (7d residue).
+ * Returns true only when revocation is proven (bare-null).
+ */
+async function revokeMinted(
+  fetchFn: FetchFn,
+  url: URL,
+  cookies: string[],
+): Promise<boolean> {
+  let proven = cookies.length > 0;
+  for (const cookie of cookies) {
+    try {
+      // Already unresolved (bare-null) is proven dead without a
+      // sign-out BA might reject for a session-less cookie.
+      if (await getSessionRaw(fetchFn, url, cookie)) {
+        await signOutAndProveRevoked(fetchFn, url, cookie, 'minted');
+      }
+    } catch {
+      proven = false;
+    }
+  }
+  return proven;
+}
+
+const revokeNote = (proven: boolean): string =>
+  proven
+    ? '; minted session revoked (no live residue)'
+    : '; WARNING minted session could NOT be proven revoked — revoke it via internal ops before re-running';
+
+/** Distinct session_token pairs from raw Set-Cookie, for revocation. */
+function revocableCookies(setCookie: string[]): string[] {
+  const pairs = new Set<string>();
+  for (const sc of setCookie) {
+    const pair = sc.split(';')[0].trim();
+    const eq = pair.indexOf('=');
+    if (eq <= 0 || eq === pair.length - 1) continue;
+    if (/session_token$/.test(pair.slice(0, eq))) pairs.add(pair);
+  }
+  return [...pairs];
+}
+
 async function signIn(
   fetchFn: FetchFn,
   url: URL,
@@ -567,7 +650,31 @@ async function signIn(
     body: { email, password },
   });
   if (r.status !== 200) throw new Error(`sign-in status ${r.status}, expected 200`);
-  const { cookie, cookieAttrs } = cookiePair(r.setCookie, url);
+  // 44 F: from here a session may exist server-side; any validation
+  // failure must self-revoke it before propagating, or each failed
+  // phase orphans a live session (duplicate-cookie / missing-Secure
+  // / email-mismatch / expired-mint paths all used to).
+  try {
+    return await validateMint(fetchFn, url, bootTs, nowMs, email, r.setCookie);
+  } catch (err) {
+    const cookies = revocableCookies(r.setCookie);
+    if (cookies.length === 0) throw err; // e.g. 2FA redirect: no mint
+    const proven = await revokeMinted(fetchFn, url, cookies);
+    throw new Error(
+      `${err instanceof Error ? err.message : 'sign-in validation failed'}${revokeNote(proven)}`,
+    );
+  }
+}
+
+async function validateMint(
+  fetchFn: FetchFn,
+  url: URL,
+  bootTs: string,
+  nowMs: number,
+  email: string,
+  setCookie: string[],
+): Promise<ProofState> {
+  const { cookie, cookieAttrs } = cookiePair(setCookie, url);
   const s = await getSession(fetchFn, url, cookie);
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
     throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');
@@ -578,6 +685,13 @@ async function signIn(
   if (Date.parse(s.expiresAt) <= nowMs) {
     throw new Error(
       `sign-in minted an already-expired session (expiresAt ${s.expiresAt}); refusing proof, no state written`,
+    );
+  }
+  // 44 F: expiry far beyond the 7d expiresIn config = clock/config
+  // broken (or a different session policy than the one under proof).
+  if (Date.parse(s.expiresAt) > nowMs + SESSION_EXPIRES_IN_MS + MINT_EXPIRY_MARGIN_MS) {
+    throw new Error(
+      `sign-in minted a session expiring ${s.expiresAt}, beyond the 7d session config window; refusing proof, no state written`,
     );
   }
   return {
@@ -690,7 +804,15 @@ export async function runPhase(
   }
   if (phase === 'baseline-prisma') {
     const state = await signIn(fetchFn, url, env, bootTs!, nowMs);
-    io.writeState(state);
+    try {
+      io.writeState(state);
+    } catch (err) {
+      // 44 F: an unrecorded mint is live residue; revoke it.
+      const proven = await revokeMinted(fetchFn, url, [state.cookie]);
+      throw new Error(
+        `state write failed after baseline mint (${err instanceof Error ? err.message : 'error'})${revokeNote(proven)}`,
+      );
+    }
     evidence(state, adapter);
     return `PASS baseline-prisma host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt}`;
   }
@@ -719,17 +841,7 @@ export async function runPhase(
         'cleanup session identity does not match state (token/user changed); refusing sign-out, state kept for investigation',
       );
     }
-    const r = await call(fetchFn, url, '/api/better-auth/sign-out', {
-      body: {},
-      cookie: state.cookie,
-    });
-    if (r.status !== 200) {
-      throw new Error(`sign-out status ${r.status}, expected 200; state kept for retry`);
-    }
-    const after = await getSessionRaw(fetchFn, url, state.cookie);
-    if (after) {
-      throw new Error('session still resolves after sign-out — revocation FAILED, state kept');
-    }
+    await signOutAndProveRevoked(fetchFn, url, state.cookie, 'cleanup');
     io.deleteState();
     evidence(state, null);
     return `PASS cleanup host=${url.host} session signed out + revocation verified, state deleted`;
@@ -753,22 +865,50 @@ export async function runPhase(
     evidence(state, adapter);
     return `PASS verify-rollback host=${url.host} adapter=prisma(attested,boot=${bootTs}) tokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} tampered=rejected (Drizzle-minted session survived rollback)`;
   }
+  // 44 F: preservation + tamper proven — now revoke the Prisma-
+  // minted baseline session UNDER Drizzle (cross-adapter revocation
+  // proof) before state is overwritten. Previously it stayed live
+  // for its full 7d, tracked by nothing: cleanup only ever signed
+  // out the fresh mint. If this throws, state still records the
+  // baseline session and verify-drizzle is retryable as-is.
+  await signOutAndProveRevoked(
+    fetchFn, url, state.cookie, 'baseline (under drizzle)',
+  );
   // verify-drizzle: mint the Drizzle-side session rollback must keep.
-  const fresh = await signIn(fetchFn, url, env, bootTs!, nowMs);
-  if (fresh.tokenSha256 === state.tokenSha256) {
-    throw new Error('fresh sign-in reused the baseline token — cannot prove rollback direction');
-  }
-  if (fresh.userIdSha256 !== state.userIdSha256) {
-    throw new Error('fresh sign-in user differs from baseline user');
-  }
-  if (fresh.cookieAttrs !== state.cookieAttrs) {
+  // From here the baseline session is dead: a failure leaves state
+  // pointing at it, so the operator clears it via cleanup
+  // (already-dead) and re-runs from baseline after rollback.
+  const deadBaselineNote =
+    '; baseline session already revoked — run cleanup to clear state, then re-run from baseline after rollback/root-cause';
+  let fresh: ProofState;
+  try {
+    fresh = await signIn(fetchFn, url, env, bootTs!, nowMs);
+  } catch (err) {
     throw new Error(
-      `cookie attributes changed across adapter flip (${state.cookieAttrs} -> ${fresh.cookieAttrs}); preservation proof FAILED`,
+      `${err instanceof Error ? err.message : 'fresh sign-in failed'}${deadBaselineNote}`,
     );
   }
-  io.writeState({ ...fresh, phase });
+  try {
+    if (fresh.tokenSha256 === state.tokenSha256) {
+      throw new Error('fresh sign-in reused the baseline token — cannot prove rollback direction');
+    }
+    if (fresh.userIdSha256 !== state.userIdSha256) {
+      throw new Error('fresh sign-in user differs from baseline user');
+    }
+    if (fresh.cookieAttrs !== state.cookieAttrs) {
+      throw new Error(
+        `cookie attributes changed across adapter flip (${state.cookieAttrs} -> ${fresh.cookieAttrs}); preservation proof FAILED`,
+      );
+    }
+    io.writeState({ ...fresh, phase });
+  } catch (err) {
+    const proven = await revokeMinted(fetchFn, url, [fresh.cookie]);
+    throw new Error(
+      `${err instanceof Error ? err.message : 'verify-drizzle failed'}${revokeNote(proven)}${deadBaselineNote}`,
+    );
+  }
   evidence(fresh, adapter);
-  return `PASS verify-drizzle host=${url.host} adapter=drizzle(attested,boot=${bootTs}) preservedTokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} newTokenSha256=${fresh.tokenSha256.slice(0, 12)} tampered=rejected`;
+  return `PASS verify-drizzle host=${url.host} adapter=drizzle(attested,boot=${bootTs}) preservedTokenSha256=${state.tokenSha256.slice(0, 12)} expiresAt=${state.expiresAt} newTokenSha256=${fresh.tokenSha256.slice(0, 12)} tampered=rejected baselineSessionRevokedUnderDrizzle=true`;
 }
 
 /** 42 F: parent must be fully private (0700), not merely unwritable. */
@@ -878,6 +1018,23 @@ export function readStateFile(statePath: string): ProofState {
   return parseState(JSON.parse(readFileSync(statePath, 'utf8')) as unknown);
 }
 
+/** 44 F: evidence appended into the state file (or vice versa)
+ *  corrupts both; refuse identical paths (incl. same inode). */
+export function assertDistinctPaths(statePath: string, evidencePath: string): void {
+  if (resolve(statePath) === resolve(evidencePath)) {
+    throw new Error('AUTH_STAGING_PROOF_STATE and AUTH_STAGING_PROOF_EVIDENCE must be different files');
+  }
+  try {
+    const a = statSync(statePath);
+    const b = statSync(evidencePath);
+    if (a.dev === b.dev && a.ino === b.ino) {
+      throw new Error('AUTH_STAGING_PROOF_STATE and AUTH_STAGING_PROOF_EVIDENCE must be different files');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+}
+
 async function main(): Promise<void> {
   const phase = process.argv[2] as Phase | undefined;
   if (!phase || !PHASES.includes(phase)) {
@@ -888,6 +1045,7 @@ async function main(): Promise<void> {
     throw new Error('AUTH_STAGING_PROOF_STATE is required (0600 state file path)');
   }
   const evidencePath = process.env.AUTH_STAGING_PROOF_EVIDENCE;
+  if (statePath && evidencePath) assertDistinctPaths(statePath, evidencePath);
   const out = await runPhase(phase, process.env, fetch, {
     readState: () => readStateFile(statePath!),
     writeState: (s) => writeStateFile(statePath!, s),

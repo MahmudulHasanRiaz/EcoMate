@@ -12,6 +12,11 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { NotificationsDrizzleRepository } from './notifications-drizzle.repository';
 import { EmailQueueService } from '../queue/email-queue/email-queue.service';
 import { CreateNotificationSettingDto } from './dto/create-notification-setting.dto';
@@ -36,6 +41,9 @@ export class NotificationsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new NotificationsDrizzleRepository(database)
@@ -139,7 +147,20 @@ export class NotificationsService {
     if (drizzle) {
       return drizzle.repository.findAllSettings(drizzle.tenantId);
     }
-    return this.prisma.notificationSetting.findMany();
+    // Packet44-G shadow dual-read (notifications.reads), OFF
+    // default; sendNotification is never shadowed/dual-executed.
+    const prismaRead = () => this.prisma.notificationSetting.findMany();
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'notifications.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAllSettings(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async updateSetting(id: string, dto: UpdateNotificationSettingDto) {
@@ -300,6 +321,7 @@ export class NotificationsService {
       );
     }
 
+    const prismaRead = async () => {
     const [data, total] = await Promise.all([
       this.prisma.notificationLog.findMany({
         where,
@@ -319,5 +341,20 @@ export class NotificationsService {
         totalPages: Math.ceil(total / safePerPage),
       },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'notifications.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.findAllLogs(tenantId, safePage, safePerPage, channel, status)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 }

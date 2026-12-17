@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -16,8 +16,13 @@ and exact expiry** after `auth.adapter` flips to Drizzle + restart, and a
 Drizzle-minted cookie survives rollback to Prisma — every read forced to
 the DB (`disableCookieCache=true`, so the 300s compact cookie cache
 cannot fake preservation), tampered cookie rejected in both verify
-phases, cookie security attributes unchanged across the flip, cleanup
-sign-out actually revokes. Adapter identity is **attested** from the
+phases, cookie security attributes unchanged across the flip, the
+Prisma-minted baseline session is signed out and revocation-proven
+under Drizzle once preservation passes (44 F — it is not left live
+and untracked when state moves to the fresh mint), cleanup
+sign-out actually revokes. The sequence leaves zero live proof
+sessions: a mint that fails validation or state-write self-revokes
+before the error propagates. Adapter identity is **attested** from the
 full fresh boot log line (ts/level/service/msg, exactly 7 closures, all
 non-adapter closures OFF, boot ts strictly increasing = real restart);
 `/health` does not expose the adapter, so it is never claimed as
@@ -101,7 +106,10 @@ refused without sign-out, state kept. 43 F: "unresolved" means
 exactly BA's session-less shape (200 + bare JSON `null`) — a 401, a
 200 HTML maintenance page, or a 200 `{}` fails the phase with state
 kept, never counts as tamper-rejection / already-dead / revoked; an
-already-expired sign-in mint is refused before any state is written. If an evidence-append failure
+already-expired sign-in mint is refused before any state is written
+(44 F: so is a mint expiring beyond the 7d session-config window,
+and either mint is self-revoked). State and evidence paths must be
+different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
 succeeded and state advanced: fix the evidence path and file the
 PASS line manually; re-running is out-of-order by design.
@@ -119,6 +127,9 @@ PASS line manually; re-running is out-of-order by design.
 | cleanup FAIL (identity) | resolving session != recorded token/user; state corrupted/swapped | state kept, nothing signed out; investigate before any re-run |
 | any FAIL (only 200 bare-null counts as unresolved) | 401/HTML/`{}` from get-session: proxy, WAF, maintenance page or wrong host — dead/revoked NOT proven | state kept; fix routing/host, re-run the same phase; never delete state on this |
 | baseline/verify FAIL (already-expired session) | sign-in minted a session already past expiry: clock/config broken | no state written for that mint; fix staging clock/session config, re-run from baseline |
+| verify-drizzle FAIL (baseline sign-out/revocation) | preservation passed but the Prisma-minted session could not be revoked under Drizzle | state kept, nothing fresh minted; fix sign-out path, re-run verify-drizzle as-is |
+| verify-drizzle FAIL after `baseline session already revoked` | fresh mint/check/write failed after baseline revocation (fresh mint self-revoked) | run cleanup to clear the dead-baseline state, roll back, root-cause, re-run from baseline |
+| any FAIL (`WARNING minted session could NOT be proven revoked`) | a failed mint may still be live and untracked | revoke the proof account's sessions via internal ops before re-running anything |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

@@ -149,6 +149,14 @@ const REGISTERED = {
     description: 'packet17-F write closure (off in read tests).',
     expiry: 'Remove with the hr-shifts Prisma write path at L3.',
   },
+  // Packet44-B: getRotation/resolveFor probe this closure (off here,
+  // so the exclusion assertions below still prove reads alone
+  // never flips them).
+  'hr-shifts.rotation-resolution': {
+    owner: 'drizzle-migration',
+    description: 'packet44-B rotation-resolution closure (off in read tests).',
+    expiry: 'Remove with the hr-shifts Prisma rotation path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

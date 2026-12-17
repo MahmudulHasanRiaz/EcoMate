@@ -30,11 +30,28 @@ const StuckQueuedSeconds = 300
 // never grants a second provider budget.
 const SendMaxAttempts = 5
 
-// StuckQueuedRow mirrors Node InboxStuckQueuedRow.
+// StuckQueuedRow mirrors Node InboxStuckQueuedRow, plus
+// Packet44-D actor/approval stamp fields (below).
 type StuckQueuedRow struct {
 	ID           string
 	SenderUserID *string
 	Attempts     int
+	// ActorKind/ActorUserID/ApprovalState are the row's
+	// existing metadata.send stamp verbatim (empty when the
+	// row was never claimed — lost enqueue at create).
+	// Packet44-D: the sweep must re-enqueue under the
+	// ORIGINAL actor/approval, never forge staff/approved:
+	// a pending/rejected AI draft (actor=ai,
+	// approvalState=pending, SENDS.md §2.5 seam) stuck >5m
+	// would otherwise be swept as staff-approved and reach
+	// a provider with no human approval, and a system
+	// auto-reply would be misattributed to staff. Node's
+	// sweep still forges staff/approved (buildGoSendJob) —
+	// pinned divergence, Node leg owed the same fix before
+	// any AI-pending row can exist on a swept tenant.
+	ActorKind     string
+	ActorUserID   *string
+	ApprovalState string
 	// AgeSeconds is seconds since createdAt (wall-as-UTC),
 	// for alerting.
 	AgeSeconds int
@@ -95,7 +112,11 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 	rows, err := tx.Query(ctx, `
 		SELECT m.id, m."senderUserId", m.attempts,
 			extract(epoch FROM ((now() AT TIME ZONE 'UTC') - m."createdAt"))::int
-			AS "ageSeconds" FROM "InboxMessage" m
+			AS "ageSeconds",
+			COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', ''),
+			m.metadata -> 'send' -> 'actor' ->> 'userId',
+			COALESCE(m.metadata -> 'send' ->> 'approvalState', '')
+			FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
 			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
@@ -109,7 +130,8 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 	var out []StuckQueuedRow
 	for rows.Next() {
 		var r StuckQueuedRow
-		if err := rows.Scan(&r.ID, &r.SenderUserID, &r.Attempts, &r.AgeSeconds); err != nil {
+		if err := rows.Scan(&r.ID, &r.SenderUserID, &r.Attempts, &r.AgeSeconds,
+			&r.ActorKind, &r.ActorUserID, &r.ApprovalState); err != nil {
 			return nil, fmt.Errorf("stuck queued scan: %w", err)
 		}
 		out = append(out, r)

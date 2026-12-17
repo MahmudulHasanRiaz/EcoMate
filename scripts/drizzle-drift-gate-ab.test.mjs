@@ -536,7 +536,7 @@ test('42H planted: duplicate catalog rows throw; queries schema-scoped', () => {
   assert.ok(sql.includes('GROUP BY n.nspname, t.typname'));
   assert.equal(
     (sql.match(/NOT IN \('pg_catalog', 'information_schema', 'pg_toast'\)/g) ?? []).length,
-    6); // 43H: + schemas section
+    7); // 43H: + schemas section; 44H: + types section
   // default_acl key carries the schema (role+objtype alone collided).
   assert.ok(sql.includes('defaclnamespace'));
 });
@@ -571,4 +571,74 @@ test('43H planted: catalog queries dump enabled/memberships/collation/JSON', () 
   const granted = base.map((r) => r.section === 'role_members'
     ? { ...r, definition: r.definition.replace('admin=false', 'admin=true') } : r);
   assert.equal(diffCatalog(base, granted).remaining.length, 1);
+});
+
+// --- Packet 44 batch H: allowlist expiry, live index set, catalog surface
+test('44H planted: unparseable allowlist expiry fails closed, pinned diff exact', () => {
+  const base = [{ section: 'tables', key: 'public.Brand', definition: 'r' }];
+  const changed = [{ section: 'tables', key: 'public.Brand', definition: 'p' }];
+  // expires='never' -> Invalid Date -> suppressed forever before.
+  const never = diffCatalog(base, changed, [{
+    section: 'tables', key: 'public.Brand', reason: 'r', owner: 'o',
+    expires: 'never',
+  }]);
+  assert.equal(never.remaining.length, 1);
+  assert.ok(never.failures.some((f) => f.includes('unparseable')));
+  const badDay = diffCatalog(base, changed, [{
+    section: 'tables', key: 'public.Brand', reason: 'r', owner: 'o',
+    expires: '2027-02-30',
+  }]);
+  assert.equal(badDay.remaining.length, 1);
+  // Pinned from/to suppresses only that exact diff.
+  const pinned = {
+    section: 'tables', key: 'public.Brand', reason: 'r', owner: 'o',
+    expires: '2999-01-01', kind: 'changed', from: 'r', to: 'p',
+  };
+  assert.equal(diffCatalog(base, changed, [pinned]).remaining.length, 0);
+  const driftedFurther = [{ section: 'tables', key: 'public.Brand', definition: 'f' }];
+  assert.equal(diffCatalog(base, driftedFurther, [pinned]).remaining.length, 1);
+  // applyAllowlist: unparseable expiry is a failure, not silence.
+  const applied = applyAllowlist([{ name: 'x_idx' }], [{
+    name: 'x_idx', reason: 'r', owner: 'o', expires: 'never',
+  }], 'backend');
+  assert.equal(applied.remaining.length, 1);
+  assert.ok(applied.failures.some((f) => f.includes('unparseable')));
+});
+
+test('44H planted: created-then-dropped index is missing; comment cannot create', () => {
+  const schema = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  // Created then dropped in a later migration: counted present before.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX "m_id_idx" ON "m"(id);',
+    'DROP INDEX "m_id_idx";',
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  // Comment/string text mentioning CREATE INDEX is not creation.
+  assert.deepEqual(indexDrift(schema, [
+    '-- CREATE INDEX "m_id_idx" ON "m"(id);',
+    "SELECT 'CREATE INDEX \"m_id_idx\"';",
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  // Drop-then-recreate (schema-qualified + unquoted) is live again.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX "m_id_idx" ON "m"(id); DROP INDEX public."m_id_idx";',
+    'CREATE INDEX m_id_idx ON public.m(id);',
+  ]).missing, []);
+  // Rename moves the live name; DROP CONSTRAINT removes a unique.
+  assert.deepEqual(indexDrift(schema, [
+    'CREATE INDEX old_idx ON m(id); ALTER INDEX old_idx RENAME TO "m_id_idx";',
+  ]).missing, []);
+  assert.deepEqual(indexDrift(schema, [
+    'ALTER TABLE m ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+    'ALTER TABLE m DROP CONSTRAINT "m_id_idx";',
+  ]).missing.map((x) => x.name), ['m_id_idx']);
+  // Catalog surface needles: viewdef/seq/role/function/types/event triggers.
+  const sql = catalogSql();
+  for (const needle of [
+    'pg_get_viewdef', 'pg_sequences', 'relpersistence', 'reloptions',
+    'relreplident', 'attstorage', 'attcompression', 'rolreplication',
+    'rolcreatedb', 'rolconnlimit', 'proisstrict', 'proparallel',
+    'pg_get_function_arguments', 'pg_event_trigger', 'pg_range',
+    'contypid',
+  ]) {
+    assert.ok(sql.includes(needle), `catalog SQL missing ${needle}`);
+  }
 });

@@ -34,6 +34,9 @@
  * qual/check, constraints carry validated/deferrable/deferred, UNIQUE
  * constraints parse instead of throwing, columns carry identity/
  * generated. The verifier diffs all of these; none is stripped silently.
+ * Packet 44 batch H: tables carry persistence/reloptions/replident/
+ * viewdef_md5/seq params, columns storage/compression -- parsed and
+ * residual-enumerated by the verifier, never stripped.
  * Packet 43 batch H: enum labels/policy roles parse as JSON arrays
  * (comma-joined form collided on labels containing commas; legacy
  * comma form still accepted for old fixtures), columns carry
@@ -144,12 +147,17 @@ export function parseCatalog(rows) {
       t.rls = /rls=true/.test(row.definition);
       t.force = /force=true/.test(row.definition);
       t.owner = row.definition.match(/ owner=(\S+)/)?.[1] ?? null;
+      t.persistence = row.definition.match(/ persistence=(\S+)/)?.[1] ?? null;
+      t.reloptions = row.definition.match(/ reloptions=(\S*)/)?.[1] ?? null;
+      t.replident = row.definition.match(/ replident=(\S+)/)?.[1] ?? null;
+      t.viewdefMd5 = row.definition.match(/ viewdef_md5=(\S*)/)?.[1] ?? null;
+      t.seq = row.definition.match(/ seq=(\S*)/)?.[1] ?? null;
       t.acl = row.definition.match(/ acl=(.*)$/)?.[1] ?? null;
     } else if (row.section === 'columns') {
       const idx = rest.lastIndexOf('.');
       const t = get(rest.slice(0, idx));
       const m = row.definition.match(
-        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: acl=(.*))?$/,
+        /^(\d+) (.+?) notnull=(true|false) default=(.*?) identity=(\S*) generated=(\S*)(?: collation=(\S+))?(?: storage=(\S+))?(?: compression=(\S+))?(?: acl=(.*))?$/,
       );
       if (!m) throw new Error(`unparsed catalog column ${row.key}: ${row.definition}`);
       t.columns.push({
@@ -161,7 +169,9 @@ export function parseCatalog(rows) {
         identity: m[5] || null,
         generated: m[6] || null,
         collation: m[7] ?? 'default',
-        acl: m[8] ?? null,
+        storage: m[8] ?? null,
+        compression: m[9] ?? null,
+        acl: m[10] ?? null,
       });
     } else if (row.section === 'constraints') {
       const idx = rest.lastIndexOf('.');

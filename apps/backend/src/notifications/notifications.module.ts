@@ -3,6 +3,7 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { QueueModule } from '../queue/queue.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
 
@@ -22,7 +23,7 @@ import { NotificationsService } from './notifications.service';
  * Existing PrismaModule/QueueModule imports are kept as-is.
  */
 @Module({
-  imports: [PrismaModule, QueueModule, DatabaseModule, ClosureFlagsModule],
+  imports: [PrismaModule, QueueModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [NotificationsController],
   providers: [NotificationsService],
   exports: [NotificationsService],

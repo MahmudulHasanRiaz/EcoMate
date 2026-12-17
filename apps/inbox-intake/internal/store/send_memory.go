@@ -358,10 +358,16 @@ func (s *MemoryStore) StuckQueued(_ context.Context, tenantID string, olderThanS
 		if len(out) >= limit {
 			break
 		}
-		out = append(out, StuckQueuedRow{
+		row := StuckQueuedRow{
 			ID: m.ID, SenderUserID: m.SenderUserID, Attempts: m.Attempts,
 			AgeSeconds: int(now.Sub(m.CreatedAt).Seconds()),
-		})
+		}
+		if m.Send != nil { // Packet44-D stamp parity (PG leg)
+			row.ActorKind = m.Send.Actor.Kind
+			row.ActorUserID = m.Send.Actor.UserID
+			row.ApprovalState = m.Send.ApprovalState
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

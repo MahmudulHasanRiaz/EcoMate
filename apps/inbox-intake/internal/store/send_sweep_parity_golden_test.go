@@ -92,6 +92,15 @@ func TestPostgresSendSweepParity(t *testing.T) {
 	if len(rows) != 2 || rows[0].ID != expiredB || rows[1].ID != stuckA {
 		t.Fatalf("stuck = %+v, want [expiredB stuckA] oldest first", rows)
 	}
+	// Packet44-D: stamp actor/approval surfaced verbatim;
+	// never-claimed row carries empty stamp fields.
+	if rows[0].ActorKind != "staff" || rows[0].ActorUserID == nil ||
+		*rows[0].ActorUserID != "staff-a-1" || rows[0].ApprovalState != "approved" {
+		t.Fatalf("expiredB stamp fields = %+v", rows[0])
+	}
+	if rows[1].ActorKind != "" || rows[1].ApprovalState != "" {
+		t.Fatalf("stuckA stamp fields = %+v, want empty", rows[1])
+	}
 	if rows[1].Attempts != 2 || rows[1].AgeSeconds < 590 || rows[1].AgeSeconds > 660 {
 		t.Fatalf("stuckA row = %+v", rows[1])
 	}

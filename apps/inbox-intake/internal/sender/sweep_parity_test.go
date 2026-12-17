@@ -137,3 +137,69 @@ func TestSweeperRowErrorIsolationAndOverlap(t *testing.T) {
 		t.Fatalf("overlap summary = %+v", sum)
 	}
 }
+
+// Packet44-D: sweep preserves original actor/approval —
+// pending AI draft held (never forged staff/approved),
+// approved AI/system rows keep their actor, warn throttled
+// 15m (Node OpsAlerts parity).
+func TestSweeperApprovalActorParity(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	queue := sendqueue.NewMemoryQueue()
+	conv := st.SeedConversation("tenant-a", "conn-1", "MESSENGER", "user-1", nil)
+	mk := func(stamp *domain.SendStamp) string {
+		id := seedSweepRow(t, st, "tenant-a", conv.ID, 600*time.Second, 0, nil)
+		// MemoryStore is same-package test seam via ClaimSend
+		// alternative: stamp through a claim+release cycle is
+		// heavy; use exported claim then expire by re-claim
+		// path is covered in store tests. Here set via
+		// ClaimSend with expired lease owner.
+		_, outcome, err := st.ClaimSend(ctx, "tenant-a", id, store.ClaimStamp{
+			Owner: "go:dead", LeaseUntil: time.Now().Add(-time.Minute),
+			Actor: stamp.Actor, ApprovalState: stamp.ApprovalState,
+		})
+		if err != nil || outcome != store.ClaimWon {
+			t.Fatalf("stamp claim = %v %v", outcome, err)
+		}
+		return id
+	}
+	pending := mk(&domain.SendStamp{Actor: domain.SendActor{Kind: domain.ActorAI}, ApprovalState: domain.ApprovalPending})
+	approvedAI := mk(&domain.SendStamp{Actor: domain.SendActor{Kind: domain.ActorAI}, ApprovalState: domain.ApprovalApproved})
+	system := mk(&domain.SendStamp{Actor: domain.SendActor{Kind: domain.ActorSystem}, ApprovalState: domain.ApprovalApproved})
+
+	now := time.Now()
+	sweeper := &Sweeper{Store: st, Queue: queue, TenantIDs: []string{"tenant-a"},
+		Now: func() time.Time { return now }}
+	sum := sweeper.RunOnce(ctx)
+	if sum.Stuck != 3 || sum.HeldApproval != 1 || sum.Reenqueued != 2 {
+		t.Fatalf("summary = %+v, want stuck3 held1 reenqueued2 (pending %s held)", sum, pending)
+	}
+	kinds := map[string]string{}
+	for queue.ReadyLen() > 0 {
+		job, raw, ok, err := queue.Dequeue(ctx, time.Second)
+		if err != nil || !ok {
+			t.Fatalf("dequeue ok=%v err=%v", ok, err)
+		}
+		kinds[job.MessageID] = job.Actor.Kind + "/" + job.ApprovalState
+		_ = queue.Ack(ctx, raw)
+	}
+	if kinds[approvedAI] != "ai/approved" || kinds[system] != "system/approved" {
+		t.Fatalf("actor kinds = %v", kinds)
+	}
+	if _, held := kinds[pending]; held {
+		t.Fatal("pending AI row was enqueued")
+	}
+	// Warn throttle: first warn stamped, +1m throttled,
+	// +16m warns again.
+	first := sweeper.lastWarn
+	now = now.Add(time.Minute)
+	_ = sweeper.RunOnce(ctx)
+	if !sweeper.lastWarn.Equal(first) {
+		t.Fatal("warn not throttled at +1m")
+	}
+	now = now.Add(15 * time.Minute)
+	_ = sweeper.RunOnce(ctx)
+	if sweeper.lastWarn.Equal(first) {
+		t.Fatal("warn still throttled at +16m")
+	}
+}

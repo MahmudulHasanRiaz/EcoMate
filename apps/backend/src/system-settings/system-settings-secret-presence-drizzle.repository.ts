@@ -44,8 +44,9 @@ import { getTenantContext } from '../tenancy/tenant-context';
  *   callers build a map.
  * PINNED on Prisma: getStorefrontConfig dump (uses the tracking
  * token internally), testSmtp (needs the real password for the
- * external verify), updateSmtpSettings + set() secret legs
- * (secret writes / keep-stored merge), getStorageConfig.
+ * external verify), getStorageConfig. updateSmtpSettings +
+ * set() secret legs convert write-only in packet44-C
+ * ('system-settings.secret-write').
  *
  * SQL-first: parameterized pure SQL, explicit tenant_id = $1
  * (defence in depth over withTenant RLS; Prisma relies on RLS

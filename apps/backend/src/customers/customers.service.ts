@@ -19,6 +19,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   CustomersDrizzleRepository,
   type CustomerSearchPlan,
 } from './customers-drizzle.repository';
@@ -45,6 +50,9 @@ export class CustomersService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CustomersDrizzleRepository(database)
@@ -256,6 +264,10 @@ export class CustomersService {
         plan,
       );
     }
+    // Packet44-G shadow dual-read (customers.reads), OFF default.
+    // memberIds/plan computed once above and shared by both thunks;
+    // money aggregate/findOrCreate/block legs never shadowed.
+    const prismaRead = async () => {
     const where: any = {
       AND: [
         {
@@ -359,6 +371,20 @@ export class CustomersService {
       data: rows.map((r) => ({ ...r, linkedPhones: linksById.get(r.id) || [] })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'customers.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.findAll(tenantId, page, perPage, memberIds, plan)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
@@ -368,9 +394,8 @@ export class CustomersService {
     // Prisma on both paths. Null here (or org member below) is
     // the controller's 404, identically on both paths.
     const drizzle = this.drizzleRead();
-    const user = drizzle
-      ? await drizzle.repository.findOneProfile(drizzle.tenantId, id)
-      : await this.prisma.userProfile.findFirst({
+    const prismaHeader = () =>
+      this.prisma.userProfile.findFirst({
           where: { id },
           select: {
             id: true,
@@ -385,6 +410,19 @@ export class CustomersService {
             updatedAt: true,
           },
         });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const user = drizzle
+      ? await drizzle.repository.findOneProfile(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'customers.reads',
+          tenantId,
+          prismaHeader,
+          repo && tenantId
+            ? () => repo.findOneProfile(tenantId, id)
+            : null,
+        ) ?? prismaHeader());
     if (!user) return null;
     if (await this.isOrgMember(user.betterAuthUserId)) return null;
 

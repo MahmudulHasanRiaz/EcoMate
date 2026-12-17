@@ -65,6 +65,15 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 44 batch H: allowlist expiry is strict (an unparseable
+ * expires date suppressed catalog diffs forever -- Invalid Date
+ * comparisons are all false), index-drift tracks the LIVE index set
+ * in migration order (created-then-dropped previously counted as
+ * present), and catalog queries dump view definitions, sequence
+ * parameters, role replication/createdb/connlimit, table
+ * persistence/reloptions, function strict/parallel/arg-defaults,
+ * domain/range types and event triggers (all diffed equal before).
+ * Adoption still NOT-READY exit 3.
  * Packet 43 batch H: catalog queries also dump schemas + role
  * memberships, trigger enabled/args (pg_get_triggerdef omits both --
  * a disabled trigger catalog-diffed equal), function lang/kind/rettype,
@@ -171,26 +180,78 @@ export function parsePrismaIndexes(schemaText) {
   return declared;
 }
 
-/** Index/constraint names created (and dropped) in migration history. */
+/** Strip SQL comments + string literals so planted text cannot fake DDL. */
+function stripSqlNoise(sql) {
+  return sql
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''");
+}
+
+const IDENT = String.raw`(?:"([^"]+)"|([A-Za-z_]\w*))`;
+const QUAL_IDENT = String.raw`(?:${IDENT}\s*\.\s*)?${IDENT}`;
+const identName = (m, off) => m[off] ?? m[off + 1];
+
+/**
+ * LIVE index/unique-constraint names after replaying migration history
+ * in order (44H). Previously created/dropped were independent sets and
+ * indexDrift checked only `created`, so an index created in one
+ * migration and dropped in a later one still counted as present --
+ * declared-but-dropped false-passed. Renames move the live name;
+ * DROP CONSTRAINT removes a unique; unquoted/schema-qualified names
+ * parse (previously invisible, false-missing). Comment/string text
+ * mentioning CREATE INDEX no longer counts as creation.
+ */
 export function parseMigrationIndexes(sqlTexts) {
-  const created = new Set();
+  const live = new Set();
   const dropped = new Set();
+  const events = [];
   for (const sql of sqlTexts) {
-    for (const m of sql.matchAll(
-      /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?"([^"]+)"/gi,
-    )) {
-      created.add(m[1]);
-    }
-    for (const m of sql.matchAll(/ADD CONSTRAINT\s+"([^"]+)"\s+UNIQUE/gi)) {
-      created.add(m[1]);
-    }
-    for (const m of sql.matchAll(
-      /DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?"([^"]+)"/gi,
-    )) {
-      dropped.add(m[1]);
+    const clean = stripSqlNoise(sql);
+    const scan = (re, kind) => {
+      for (const m of clean.matchAll(re)) events.push({ at: m.index, kind, m });
+    };
+    scan(new RegExp(
+      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+    'create');
+    scan(new RegExp(
+      String.raw`ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'), 'add-constraint');
+    scan(new RegExp(
+      String.raw`DROP INDEX\s+(?:CONCURRENTLY\s+)?(?:IF EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+    'drop');
+    scan(new RegExp(
+      String.raw`DROP CONSTRAINT\s+(?:IF EXISTS\s+)?${IDENT}`, 'gi'), 'drop');
+    scan(new RegExp(
+      String.raw`ALTER INDEX\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
+    'rename-index');
+    scan(new RegExp(
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME CONSTRAINT\s+${IDENT}\s+TO\s+${IDENT}`, 'gi'),
+    'rename-constraint');
+    events.sort((a, b) => a.at - b.at);
+    for (const { kind, m } of events.splice(0)) {
+      if (kind === 'create') {
+        // groups: [schemaQ, schemaU, nameQ, nameU]
+        const name = identName(m, 3);
+        live.add(name); dropped.delete(name);
+      } else if (kind === 'add-constraint') {
+        const name = identName(m, 1);
+        live.add(name); dropped.delete(name);
+      } else if (kind === 'drop') {
+        const name = identName(m, m.length > 4 ? 3 : 1);
+        if (live.delete(name)) dropped.add(name);
+        else dropped.add(name);
+      } else if (kind === 'rename-index') {
+        const from = identName(m, 3); const to = identName(m, 5);
+        if (live.delete(from)) live.add(to);
+        dropped.delete(to);
+      } else if (kind === 'rename-constraint') {
+        const from = identName(m, 5); const to = identName(m, 7);
+        if (live.delete(from)) live.add(to);
+        dropped.delete(to);
+      }
     }
   }
-  return { created, dropped };
+  return { created: live, dropped };
 }
 
 export function indexDrift(schemaText, sqlTexts) {
@@ -199,9 +260,16 @@ export function indexDrift(schemaText, sqlTexts) {
   const missing = declared.filter((d) => !created.has(d.name));
   const declaredNames = new Set(declared.map((d) => d.name));
   const sqlOnly = [...created]
-    .filter((n) => !declaredNames.has(n) && !dropped.has(n))
+    .filter((n) => !declaredNames.has(n))
     .sort();
-  return { declared, missing, sqlOnly, createdCount: created.size };
+  return { declared, missing, sqlOnly, createdCount: created.size, dropped: [...dropped].sort() };
+}
+
+/** Strict YYYY-MM-DD expiry; null when unparseable (44H fail-closed). */
+export function parseExpiry(expires) {
+  if (typeof expires !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expires)) return null;
+  const d = new Date(`${expires}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== expires ? null : d;
 }
 
 /** Allowlist: [{app?, name, reason, owner, expires}] — expired fails. */
@@ -212,12 +280,17 @@ export function applyAllowlist(missing, allowlist, app, now = new Date()) {
   for (const entry of allowlist) {
     if (!entry.name || !entry.reason || !entry.owner || !entry.expires) {
       failures.push(`allowlist entry missing name/reason/owner/expires: ${JSON.stringify(entry)}`);
-    } else if (new Date(entry.expires) < now) {
+    } else if (!parseExpiry(entry.expires)) {
+      // 44H: expires='never' parsed to Invalid Date; every comparison
+      // was false, so the entry neither failed nor (here) suppressed --
+      // and in diffCatalog it suppressed forever. Fail closed loudly.
+      failures.push(`allowlist expires unparseable (want YYYY-MM-DD): ${entry.app ?? '*'} ${entry.name} expires=${entry.expires}`);
+    } else if (parseExpiry(entry.expires) < now) {
       failures.push(`allowlist expired ${entry.expires}: ${entry.app ?? '*'} ${entry.name}`);
     }
   }
   const valid = allowlist.filter(
-    (e) => e.name && e.reason && e.owner && e.expires && new Date(e.expires) >= now,
+    (e) => e.name && e.reason && e.owner && parseExpiry(e.expires) && parseExpiry(e.expires) >= now,
   );
   for (const item of missing) {
     const hit = valid.find(
@@ -279,6 +352,20 @@ export const CATALOG_QUERIES = {
   tables: `SELECT 'tables' AS section, n.nspname || '.' || c.relname AS key,
     c.relkind::text || ' owner=' || pg_get_userbyid(c.relowner)
       || ' rls=' || c.relrowsecurity::text || ' force=' || c.relforcerowsecurity::text
+      -- 44H: unlogged/temp persistence, storage params, replica identity,
+      -- view definition and sequence parameters all diffed equal before
+      -- (a changed view query or sequence increment was invisible).
+      -- last_value deliberately excluded (volatile, not schema).
+      || ' persistence=' || c.relpersistence::text
+      || ' reloptions=' || coalesce(c.reloptions::text, '')
+      || ' replident=' || c.relreplident::text
+      || ' viewdef_md5=' || CASE WHEN c.relkind IN ('v', 'm')
+           THEN md5(pg_get_viewdef(c.oid)) ELSE '' END
+      || ' seq=' || coalesce((SELECT s.data_type || ',' || s.start_value
+           || ',' || s.min_value || ',' || s.max_value || ','
+           || s.increment_by || ',' || s.cycle || ',' || s.cache_size
+           FROM pg_sequences s
+           WHERE s.schemaname = n.nspname AND s.sequencename = c.relname), '')
       || ' acl=' || coalesce(c.relacl::text, '') AS definition
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -293,6 +380,9 @@ export const CATALOG_QUERIES = {
       || ' collation=' || coalesce(
            (SELECT collname FROM pg_collation WHERE oid = a.attcollation
               AND oid <> 100), 'default')
+      -- 44H: storage/compression strategy diffed equal before.
+      || ' storage=' || a.attstorage::text
+      || ' compression=' || coalesce(nullif(a.attcompression::text, ''), 'default')
       || ' acl=' || coalesce(a.attacl::text, '') AS definition
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
@@ -362,6 +452,13 @@ export const CATALOG_QUERIES = {
       || ' kind=' || p.prokind::text
       || ' rettype=' || format_type(p.prorettype, NULL)
       || ' volatile=' || p.provolatile::text || ' secdef=' || p.prosecdef::text
+      -- 44H: strict/parallel/leakproof/cost and argument defaults
+      -- (identity arguments carry types only) diffed equal before.
+      || ' strict=' || p.proisstrict::text
+      || ' parallel=' || p.proparallel::text
+      || ' leakproof=' || p.proleakproof::text
+      || ' cost=' || p.procost::text || ' rows=' || p.prorows::text
+      || ' argdefs=' || pg_get_function_arguments(p.oid)
       || ' config=' || coalesce(p.proconfig::text, '')
       || ' acl=' || coalesce(p.proacl::text, '')
       || ' src_md5=' || md5(p.prosrc) AS definition
@@ -371,6 +468,14 @@ export const CATALOG_QUERIES = {
   roles: `SELECT 'roles' AS section, rolname AS key,
     'super=' || rolsuper::text || ' bypassrls=' || rolbypassrls::text
       || ' login=' || rolcanlogin::text || ' createrole=' || rolcreaterole::text
+      -- 44H: a role gaining REPLICATION/CREATEDB, a connlimit or a
+      -- validity window diffed equal before.
+      || ' createdb=' || rolcreatedb::text
+      || ' replication=' || rolreplication::text
+      || ' inherit=' || rolinherit::text
+      || ' connlimit=' || rolconnlimit::text
+      || ' validuntil=' || coalesce(rolvaliduntil::text, '')
+      || ' config=' || coalesce(rolconfig::text, '')
       AS definition
     FROM pg_roles ORDER BY rolname`,
   role_members: `SELECT 'role_members' AS section,
@@ -386,6 +491,32 @@ export const CATALOG_QUERIES = {
                           WHERE oid = d.defaclnamespace), '') AS key,
     coalesce(d.defaclacl::text, '') AS definition
     FROM pg_default_acl d ORDER BY 2`,
+  // 44H: domains/range/multirange types and event triggers had no
+  // section at all -- creating one was invisible to catalog-diff and
+  // the verifier. Enum/array/table-rowtypes excluded (enums have
+  // their section; rowtypes mirror their table).
+  types: `SELECT 'types' AS section, n.nspname || '.' || t.typname AS key,
+    t.typtype::text
+      || ' base=' || coalesce(format_type(t.typbasetype, t.typtypmod), '')
+      || ' notnull=' || t.typnotnull::text
+      || ' default=' || coalesce(t.typdefault, '')
+      || ' subtype=' || coalesce((SELECT format_type(r.rngsubtype, NULL)
+           FROM pg_range r WHERE r.rngtypid = t.oid), '')
+      || ' constraints=' || coalesce((SELECT string_agg(
+           pg_get_constraintdef(con.oid), ';' ORDER BY con.conname)
+           FROM pg_constraint con WHERE con.contypid = t.oid), '')
+      AS definition
+    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+      AND t.typtype IN ('d', 'r', 'm')
+    ORDER BY 2`,
+  event_triggers: `SELECT 'event_triggers' AS section, evtname AS key,
+    evtevent || ' enabled=' || evtenabled::text
+      || ' function=' || (SELECT n.nspname || '.' || p.proname
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE p.oid = evtfoid)
+      || ' tags=' || coalesce(evttags::text, '') AS definition
+    FROM pg_event_trigger ORDER BY 2`,
 };
 
 export function catalogSql() {
@@ -437,12 +568,20 @@ export function diffCatalog(rowsA, rowsB, allowlist = [], now = new Date()) {
   for (const entry of allowlist) {
     if (!entry.section || !entry.key || !entry.reason || !entry.owner || !entry.expires) {
       failures.push(`allowlist entry incomplete: ${JSON.stringify(entry)}`);
-    } else if (new Date(entry.expires) < now) {
+    } else if (!parseExpiry(entry.expires)) {
+      failures.push(`allowlist expires unparseable (want YYYY-MM-DD): ${entry.section} ${entry.key} expires=${entry.expires}`);
+    } else if (parseExpiry(entry.expires) < now) {
       failures.push(`allowlist expired ${entry.expires}: ${entry.section} ${entry.key}`);
     } else valid.push(entry);
   }
+  // 44H: an entry may pin kind/from/to; a pinned entry suppresses only
+  // that exact diff, so an allowlisted object cannot drift further
+  // under the same entry until expiry.
   const remaining = diffs.filter(
-    (d) => !valid.some((e) => e.section === d.section && e.key === d.key),
+    (d) => !valid.some((e) => e.section === d.section && e.key === d.key
+      && (e.kind === undefined || e.kind === d.kind)
+      && (e.from === undefined || e.from === d.from)
+      && (e.to === undefined || e.to === d.to)),
   );
   return { diffs, remaining, failures };
 }

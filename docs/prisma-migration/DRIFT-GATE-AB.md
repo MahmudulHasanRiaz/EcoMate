@@ -284,3 +284,52 @@ Generator regeneration byte-stable (backend+platform, discrepancies
 []). `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 44 batch H — allowlist/live-index/invisible-surface closure (still NOT-READY)
+
+More false-pass paths found and closed, measured on fresh scratch
+catalogs (PGlite PG17.5; rows unchanged backend 5,548 / platform
+1,280 / auth 194 — new sections empty in scratch, definitions richer):
+
+1. **Allowlist expiry was not fail-closed.** `expires: 'never'` parses
+   to Invalid Date; every comparison is false, so `diffCatalog`
+   suppressed that diff forever and `applyAllowlist` stayed silent.
+   Expiry is now strict `YYYY-MM-DD` (real calendar day) in both, and
+   a catalog-diff entry may pin `kind`/`from`/`to` so an allowlisted
+   object cannot drift further under the same entry.
+2. **Index-drift counted dropped indexes as present.** Created/dropped
+   were independent sets and only `created` was checked — created in
+   one migration, dropped in a later one still passed. History now
+   replays in order into a live set (DROP INDEX / DROP CONSTRAINT /
+   ALTER INDEX|TABLE RENAME), unquoted and schema-qualified names
+   parse, and comment/string text mentioning CREATE INDEX no longer
+   counts as creation. Real-repo scan unchanged: missing = the same 3
+   allowlisted names (backend 765 declared/788 live, platform
+   147/155, auth 24/23), remaining 0.
+3. **Invisible catalog surface.** View definitions, sequence
+   parameters (last_value excluded as volatile), table
+   persistence/reloptions/replident, column storage/compression,
+   function strict/parallel/leakproof/cost/arg-defaults, and role
+   createdb/replication/inherit/connlimit/validuntil/config all
+   diffed equal before; domains/range/multirange types and event
+   triggers had no section at all. All now dumped; types/event
+   triggers are enumerated residuals in the verifier.
+4. **Verifier canonicalisation holes.** A schema index reusing the PK
+   index name matched the catalog PK index in the extra-side loop and
+   was skipped in the catalog loop (any shape passed); the
+   `tenant-uuid` default token matched any expression merely
+   mentioning `current_setting('app.tenant_id'` (a coalesce fallback
+   collapsed to the NULLIF form) — now exact-form only; `::text`
+   stripping and whitespace collapse rewrote string literals
+   (`'a::text'`, `'a  b'`) — now quote-aware; schema-side
+   generated/identity columns were dropped in `describeSchema`.
+
+Proof: planted tests 39 → 42. Verify OK all three DBs (backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs
+6/6, policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs).
+Generator regeneration byte-stable (backend+platform, discrepancies
+[]). Drift check OK (287 backend + 78 platform closures).
+`generate-diff` and `adoption-report` still exit **3 NOT-READY**
+(journal + drizzle-kit Boss-gated) — hardening is not adoption, no
+push in this batch.

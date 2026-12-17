@@ -36,13 +36,14 @@ import type { DatabaseService } from '../database/database.service';
  *   secret key (redacted in the response). Excluded, and it
  *   lives outside this module anyway.
  * - Secret-bearing writes and every read inside a write
- *   closure: set() legs for secret keys (masked-secret
- *   keep-stored read) and tracking_meta_destinations
- *   (embedded access tokens + merge read) stay Prisma even
- *   with 'system-settings.writes' on, as do
- *   updateSmtpSettings (smtp_pass in the same loop) and
- *   loadFooterState's one-time footer-migration upsert
- *   (exactly-once write-in-read, best-effort).
+ *   closure: set() legs for secret keys and
+ *   updateSmtpSettings convert write-only under
+ *   'system-settings.secret-write' (packet44-C, separate
+ *   repository — this one still refuses secret keys);
+ *   tracking_meta_destinations (embedded access tokens +
+ *   merge read) and loadFooterState's one-time
+ *   footer-migration upsert (exactly-once write-in-read,
+ *   best-effort) stay Prisma.
  *
  * Writes (packet20i, 'system-settings.writes'): ONLY the
  * set() final upsert leg for NON-secret config keys

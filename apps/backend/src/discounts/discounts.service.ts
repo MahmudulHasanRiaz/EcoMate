@@ -13,6 +13,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { DiscountsDrizzleRepository } from './discounts-drizzle.repository';
 import {
   DiscountsEvaluateDrizzleRepository,
@@ -69,6 +74,9 @@ export class DiscountsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new DiscountsDrizzleRepository(database)
@@ -209,11 +217,12 @@ export class DiscountsService {
   }
 
   async findAll() {
-    const drizzle = this.drizzleRead();
-    if (drizzle) {
-      const { discounts, categoryNames, productNames } =
-        await drizzle.repository.findAll(drizzle.tenantId);
-      return discounts.map((d) => ({
+    const withScopeNames = (
+      discounts: Array<Record<string, unknown> & { scope?: unknown; categoryIds?: string[] | null; productIds?: string[] | null }>,
+      categoryNames: Map<string, string>,
+      productNames: Map<string, string>,
+    ) =>
+      discounts.map((d) => ({
         ...d,
         scopeNames:
           d.scope === 'CATEGORY'
@@ -222,49 +231,87 @@ export class DiscountsService {
               ? (d.productIds ?? []).map((id) => productNames.get(id) ?? id)
               : [],
       }));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { discounts, categoryNames, productNames } =
+        await drizzle.repository.findAll(drizzle.tenantId);
+      return withScopeNames(
+        discounts as never,
+        categoryNames,
+        productNames,
+      );
     }
-    const discounts = await this.prisma.discount.findMany({
-      orderBy: { createdAt: 'desc' },
-      include: { _count: { select: { applications: true } } },
-    });
-    const categoryIds = [
-      ...new Set(discounts.flatMap((d) => d.categoryIds ?? [])),
-    ];
-    const productIds = [
-      ...new Set(discounts.flatMap((d) => d.productIds ?? [])),
-    ];
-    // Empty `in` lists return [] in Prisma, so no conditional needed.
-    const [categories, products] = await Promise.all([
-      this.prisma.category.findMany({
-        where: { id: { in: categoryIds } },
-        select: { id: true, name: true },
-      }),
-      this.prisma.product.findMany({
-        where: { id: { in: productIds } },
-        select: { id: true, name: true },
-      }),
-    ]);
-    const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
-    const productNames = new Map(products.map((p) => [p.id, p.name]));
-    return discounts.map((d) => ({
-      ...d,
-      scopeNames:
-        d.scope === 'CATEGORY'
-          ? (d.categoryIds ?? []).map((id) => categoryNames.get(id) ?? id)
-          : d.scope === 'PRODUCT'
-            ? (d.productIds ?? []).map((id) => productNames.get(id) ?? id)
-            : [],
-    }));
+    // Packet44-G shadow dual-read (discounts.reads), OFF default;
+    // assembled scopeNames shape compared. evaluateForCart /
+    // findActiveRules (money) are never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const discounts = await this.prisma.discount.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { applications: true } } },
+      });
+      const categoryIds = [
+        ...new Set(discounts.flatMap((d) => d.categoryIds ?? [])),
+      ];
+      const productIds = [
+        ...new Set(discounts.flatMap((d) => d.productIds ?? [])),
+      ];
+      const [categories, products] = await Promise.all([
+        this.prisma.category.findMany({
+          where: { id: { in: categoryIds } },
+          select: { id: true, name: true },
+        }),
+        this.prisma.product.findMany({
+          where: { id: { in: productIds } },
+          select: { id: true, name: true },
+        }),
+      ]);
+      return withScopeNames(
+        discounts as never,
+        new Map(categories.map((c) => [c.id, c.name])),
+        new Map(products.map((p) => [p.id, p.name])),
+      );
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'discounts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { discounts, categoryNames, productNames } =
+                await repo.findAll(tenantId);
+              return withScopeNames(
+                discounts as never,
+                categoryNames,
+                productNames,
+              );
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.discount.findFirst({
+        where: { id },
+        include: { _count: { select: { applications: true } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const discount = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.discount.findFirst({
-          where: { id },
-          include: { _count: { select: { applications: true } } },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'discounts.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!discount) throw new NotFoundException('Discount not found');
     return discount;
   }

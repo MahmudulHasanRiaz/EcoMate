@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   appendEvidenceFile,
+  assertDistinctPaths,
   checkEvidencePath,
   checkStatePath,
   KNOWN_CLOSURES,
@@ -198,7 +199,7 @@ function memIo() {
 }
 
 test('phase sequence: prisma mint -> drizzle verify -> rollback -> cleanup revokes', async () => {
-  const { fetchFn } = mockFetch();
+  const { fetchFn, sessions } = mockFetch();
   const m = memIo();
   const out1 = await runPhase('baseline-prisma', baseEnv('prisma', -180_000), fetchFn, m.io, { nowMs: NOW });
   assert.match(out1, /PASS baseline-prisma/);
@@ -213,12 +214,16 @@ test('phase sequence: prisma mint -> drizzle verify -> rollback -> cleanup revok
     /not after previous phase boot ts/,
   );
   const out2 = await runPhase('verify-drizzle', baseEnv('drizzle', -120_000), fetchFn, m.io, { nowMs: NOW });
-  assert.match(out2, /PASS verify-drizzle.*tampered=rejected/);
+  assert.match(out2, /PASS verify-drizzle.*tampered=rejected baselineSessionRevokedUnderDrizzle=true/);
+  // 44 F: baseline session revoked under Drizzle, not orphaned live
+  // when state was overwritten — only the fresh mint remains.
+  assert.equal(sessions.size, 1, 'no live baseline residue after verify-drizzle');
   const out3 = await runPhase('verify-rollback', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
   assert.match(out3, /PASS verify-rollback.*tampered=rejected/);
   const out4 = await runPhase('cleanup', baseEnv('prisma'), fetchFn, m.io, { nowMs: NOW });
   assert.match(out4, /PASS cleanup.*revocation verified/);
   assert.equal(m.get(), null);
+  assert.equal(sessions.size, 0, 'sequence leaves zero live sessions');
 });
 
 test('cleanup: already-dead session deletes state; unrevoked keeps state', async () => {
@@ -335,8 +340,9 @@ test('40F evidence JSONL redacted + cookie-attrs flip pin + state v2', async () 
   await runPhase('baseline-prisma', baseEnv('prisma', -120_000), bad.fetchFn, m2.io, { nowMs: NOW });
   await assert.rejects(
     runPhase('verify-drizzle', baseEnv('drizzle', -60_000), bad.fetchFn, m2.io, { nowMs: NOW }),
-    /missing Secure|cookie attributes changed/,
+    /missing Secure.*minted session revoked.*baseline session already revoked/,
   );
+  assert.equal(bad.sessions.size, 0, 'failed flip mint + baseline both revoked');
 });
 
 test('40F state parent dir must be private (not group/world-writable)', async () => {
@@ -496,6 +502,7 @@ test('43F expired mint refused, strict timestamps, dup data, attrs pin', async (
     /already-expired session.*no state written/,
   );
   assert.equal(m1.get(), null);
+  assert.equal(expired.sessions.size, 0, 'expired mint self-revoked, no residue');
 
   const { fetchFn } = mockFetch();
   const m = memIo();
@@ -541,4 +548,75 @@ test('43F failed state write leaves no live-cookie tmp residue', async () => {
   mkdirSync(blocked); // rename tmp -> existing dir fails
   assert.throws(() => writeStateFile(blocked, m.get()!));
   assert.deepEqual(readdirSync(dir), ['state.json'], 'no .tmp residue');
+});
+
+test('44F failed mint / state-write self-revokes; expiry window pinned', async () => {
+  // Absurd expiry (30d vs 7d config): refused, mint revoked.
+  const absurd = mockFetch({
+    mintExpiresAt: new Date(NOW + 30 * 24 * 3600_000).toISOString(),
+  });
+  const m1 = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), absurd.fetchFn, m1.io, { nowMs: NOW }),
+    /beyond the 7d session config window.*minted session revoked/,
+  );
+  assert.equal(m1.get(), null);
+  assert.equal(absurd.sessions.size, 0);
+
+  // State write fails after mint: session revoked, not orphaned.
+  const { fetchFn, sessions } = mockFetch();
+  const m2 = memIo();
+  const io = {
+    ...m2.io,
+    writeState: () => { throw new Error('disk full'); },
+  };
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, io, { nowMs: NOW }),
+    /state write failed after baseline mint.*minted session revoked/,
+  );
+  assert.equal(sessions.size, 0, 'unrecorded mint revoked');
+});
+
+test('44F state exact keys + state/evidence paths must differ', async () => {
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  assert.throws(
+    () => parseState({ ...m.get()!, smuggled: 'x' }),
+    /not exactly the harness-written set/,
+  );
+  const dir = mkdtempSync(join(tmpdir(), 'p44f-paths-'));
+  chmodSync(dir, 0o700);
+  const statePath = join(dir, 'state.json');
+  writeStateFile(statePath, m.get()!);
+  assert.throws(() => assertDistinctPaths(statePath, statePath), /different files/);
+  const link = join(dir, 'evidence.jsonl');
+  symlinkSync(statePath, link);
+  assert.throws(() => assertDistinctPaths(statePath, link), /different files/);
+  assertDistinctPaths(statePath, join(dir, 'other.jsonl'));
+});
+
+test('44F verify-drizzle baseline revocation failure keeps state, retryable', async () => {
+  const { fetchFn, sessions } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -120_000), fetchFn, m.io, { nowMs: NOW });
+  // Sign-out endpoint broken under Drizzle: preservation passed but
+  // baseline revocation unproven — phase must fail BEFORE minting
+  // fresh, state still records the (live) baseline session.
+  const broken = (async (input: string, init?: RequestInit) => {
+    if (String(input).includes('/sign-out')) {
+      return Response.json({ message: 'boom' }, { status: 500 });
+    }
+    return fetchFn(input, init);
+  }) as typeof fetch;
+  await assert.rejects(
+    runPhase('verify-drizzle', baseEnv('drizzle', -60_000), broken, m.io, { nowMs: NOW }),
+    /baseline \(under drizzle\) sign-out status 500.*state kept/,
+  );
+  assert.equal(m.get()!.phase, 'baseline-prisma', 'state not advanced');
+  assert.equal(sessions.size, 1, 'no fresh mint before baseline revocation');
+  // Retry with sign-out restored completes the phase.
+  const out = await runPhase('verify-drizzle', baseEnv('drizzle', -60_000), fetchFn, m.io, { nowMs: NOW });
+  assert.match(out, /PASS verify-drizzle/);
+  assert.equal(sessions.size, 1, 'only fresh mint live after retry');
 });

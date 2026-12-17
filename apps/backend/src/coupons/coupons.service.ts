@@ -21,6 +21,11 @@ import {
   requireTenantId,
   tenantCompound,
 } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { CouponsDrizzleRepository } from './coupons-drizzle.repository';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
@@ -44,6 +49,9 @@ export class CouponsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CouponsDrizzleRepository(database)
@@ -186,20 +194,44 @@ export class CouponsService {
     if (drizzle) {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    return this.prisma.coupon.findMany({
-      orderBy: { createdAt: 'desc' },
-      include: { _count: { select: { usages: true } } },
-    });
+    // Packet44-G shadow dual-read (coupons.reads), OFF default.
+    // validate()/apply() (money) are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.coupon.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { usages: true } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'coupons.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.coupon.findFirst({
+        where: { id },
+        include: { _count: { select: { usages: true } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
     const coupon = drizzle
       ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await this.prisma.coupon.findFirst({
-          where: { id },
-          include: { _count: { select: { usages: true } } },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'coupons.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!coupon) throw new NotFoundException('Coupon not found');
     return coupon;
   }
@@ -448,6 +480,7 @@ export class CouponsService {
       return drizzle.repository.getUsage(drizzle.tenantId, id, page, perPage);
     }
     const where = { couponId: id };
+    const prismaRead = async () => {
     const [data, total] = await Promise.all([
       this.prisma.couponUsage.findMany({
         where,
@@ -464,5 +497,19 @@ export class CouponsService {
       data,
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'coupons.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.getUsage(tenantId, id, page, perPage)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 }
