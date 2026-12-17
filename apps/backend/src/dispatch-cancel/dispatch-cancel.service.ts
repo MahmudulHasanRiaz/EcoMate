@@ -1,10 +1,20 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  DispatchCancelDrizzleRepository,
+  selectDispatchCancelConfirm,
+  selectDispatchCancelEvaluate,
+} from './dispatch-cancel-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
@@ -80,31 +90,47 @@ export type DispatchCancelPlan = {
 
 @Injectable()
 export class DispatchCancelService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleRepo?: DispatchCancelDrizzleRepository;
+  constructor(
+    private readonly prisma: PrismaService,
+    // Packet33-B dual-path (flag OFF): trailing optional so manual
+    // constructions in tests/other modules stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new DispatchCancelDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * The order's live dispatches + each one's eligibility. No writes.
    */
   async evaluateOrder(orderId: string): Promise<DispatchCancelPlan> {
-    const dispatches = await this.prisma.dispatch.findMany({
-      where: {
-        orderId,
-        status: { notIn: [...CLOSED_DISPATCH_STATUSES] as any },
-      },
-      select: {
-        id: true,
-        courier: true,
-        status: true,
-        consignmentId: true,
-        trackingCode: true,
-        pickedUpAt: true,
-        handedOverAt: true,
-        deliveredAt: true,
-        courierStatus: true,
-        courierStatusAt: true,
-      },
-      orderBy: { createdAt: 'asc' },
-    });
+    const drizzle = selectDispatchCancelEvaluate(this.flags, this.drizzleRepo);
+    const dispatches: any[] = drizzle
+      ? await drizzle.repository.evaluateDispatches(drizzle.tenantId, orderId)
+      : await this.prisma.dispatch.findMany({
+          where: {
+            orderId,
+            status: { notIn: [...CLOSED_DISPATCH_STATUSES] as any },
+          },
+          select: {
+            id: true,
+            courier: true,
+            status: true,
+            consignmentId: true,
+            trackingCode: true,
+            pickedUpAt: true,
+            handedOverAt: true,
+            deliveredAt: true,
+            courierStatus: true,
+            courierStatusAt: true,
+          },
+          orderBy: { createdAt: 'asc' },
+        });
 
     const entries: DispatchCancelPlanEntry[] = (dispatches ?? []).map((d) => ({
       id: d.id,
@@ -255,12 +281,10 @@ export class DispatchCancelService {
     reference: string,
     reason: string,
   ): Promise<unknown> {
-    const { CourierManagerService } = await import(
-      '../courier-manager/courier-manager.service.js'
-    );
-    const { CourierTokenService } = await import(
-      '../courier-manager/courier-token.service.js'
-    );
+    const { CourierManagerService } =
+      await import('../courier-manager/courier-manager.service.js');
+    const { CourierTokenService } =
+      await import('../courier-manager/courier-token.service.js');
     const { CacheService } = await import('../cache/cache.service.js');
     const mgr = new CourierManagerService(
       this.prisma,
@@ -303,7 +327,8 @@ export class DispatchCancelService {
     for (const outcome of outcomes) {
       const label = courierLabel(outcome.courier);
       const pickupFailed =
-        (outcome.response as { pickupFailed?: unknown } | null)?.pickupFailed === true;
+        (outcome.response as { pickupFailed?: unknown } | null)
+          ?.pickupFailed === true;
       // MANUAL outcomes with nothing owed in the courier panel confirm
       // themselves: no booking reference at all, or a pickup that already
       // failed (booking dead courier-side — owner ruling 2026-10-30).
@@ -405,19 +430,22 @@ export class DispatchCancelService {
    * The marker is cleared ONLY here — one click, recorded with actor + time.
    */
   async confirmManualPanelCancel(dispatchId: string, actor?: string) {
-    const dispatch = await this.prisma.dispatch.findFirst({
-      where: { id: dispatchId },
-      select: {
-        id: true,
-        orderId: true,
-        courier: true,
-        status: true,
-        courierCancelMode: true,
-        courierCancelRef: true,
-        panelCancelConfirmedAt: true,
-        panelCancelConfirmedBy: true,
-      },
-    });
+    const drizzle = selectDispatchCancelConfirm(this.flags, this.drizzleRepo);
+    const dispatch: any = drizzle
+      ? await drizzle.repository.confirmCandidate(drizzle.tenantId, dispatchId)
+      : await this.prisma.dispatch.findFirst({
+          where: { id: dispatchId },
+          select: {
+            id: true,
+            orderId: true,
+            courier: true,
+            status: true,
+            courierCancelMode: true,
+            courierCancelRef: true,
+            panelCancelConfirmedAt: true,
+            panelCancelConfirmedBy: true,
+          },
+        });
     if (!dispatch) throw new NotFoundException('Dispatch not found');
     if (!dispatch.orderId) {
       // A panel-cancel confirmation presupposes a dispatched ORDER; an
@@ -447,6 +475,36 @@ export class DispatchCancelService {
     const performedBy = actor || 'system';
     const label = courierLabel(dispatch.courier);
 
+    if (drizzle) {
+      const confirmed = await drizzle.repository.confirmClaim(
+        drizzle.tenantId,
+        dispatchId,
+        dispatchOrderId,
+        performedBy,
+        now,
+        {
+          type: 'dispatch.panel-cancel-confirmed',
+          visibility: 'private',
+          timestamp: now.toISOString(),
+          note:
+            `Panel cancellation confirmed by ${performedBy} on ` +
+            `${formatCollectedAt(now)} — the ${label} booking ` +
+            `${dispatch.courierCancelRef} was cancelled in the ${label} panel.`,
+          performedBy,
+          courier: dispatch.courier,
+          dispatchId,
+          courierReference: dispatch.courierCancelRef,
+          courierCancelMode: 'MANUAL',
+          panelCancelPending: false,
+        },
+      );
+      if (!confirmed) {
+        throw new ConflictException(
+          'The panel cancellation was already confirmed.',
+        );
+      }
+      return confirmed;
+    }
     return this.prisma.$transaction(async (tx) => {
       // CAS: only one confirmation clears the marker.
       const claimed = await tx.dispatch.updateMany({

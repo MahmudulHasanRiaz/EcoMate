@@ -24,7 +24,12 @@ import { betterAuth } from 'better-auth';
 import { buildAuthOptions } from './auth-options.js';
 import { selectAuthDatabaseAdapter } from './database/adapter-seam.js';
 import { AuthDrizzleDb } from './database/auth-db.js';
-import { readAuthDrizzleFlags, useDrizzleAuthAdapter } from './database/flags.js';
+import {
+  AUTH_DRIZZLE_CLOSURES,
+  readAuthDrizzleFlags,
+  snapshotAuthDrizzleEnv,
+} from './database/flags.js';
+import type { ServiceTableDeps } from './database/service-tables.js';
 import { logger } from './logger.js';
 import type { AuthServiceConfig } from './config.js';
 import { getPrisma } from './prisma.js';
@@ -51,8 +56,10 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
   config: AuthServiceConfig;
   registry: ReturnType<typeof createTenantRegistry>;
   oauthRefresher: OAuthSettingsRefresher;
-  /** Scoped Drizzle pool facade; null while the adapter flag is OFF. */
+  /** Scoped Drizzle pool facade; null while every closure flag is OFF. */
   authDb: AuthDrizzleDb | null;
+  /** Boot-snapshot deps for the service-table closures (packet 33 D). */
+  serviceTables: ServiceTableDeps;
 }> {
   const prisma = getPrisma(config);
   const mailer = createMailer(config);
@@ -93,30 +100,49 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     },
   );
 
-  // Drizzle adapter dual-path (packet 32 batch C, closure
-  // `auth.adapter`, flag OFF by default): the choice is snapshotted
-  // ONCE per process so OAuth-refresher rebuilds can never split BA
-  // ops across adapters; flipping is env change + restart (rollback
-  // = flag off + restart, same tables/rows/ids, sessions survive —
-  // staging proof owed before any production flip, DEC-4/DEC-18).
-  // OFF: authDb stays null, the seam returns the exact Prisma
-  // adapter as before, and no Drizzle pool is created (0 new
-  // connections). ON: AuthDrizzleDb is constructed here but its pool
-  // stays lazy until the adapter first queries; direct Prisma
-  // delegates (76 src sites) are unaffected either way.
-  const drizzleAdapterOn = useDrizzleAuthAdapter();
-  const authDb = drizzleAdapterOn
-    ? new AuthDrizzleDb({ connectionString: config.authDbUrl })
+  // Drizzle dual-path (packet 32 batch C closure `auth.adapter`;
+  // packet 33 batch D service-table closures auth.social-handoff /
+  // auth.impersonation-handoff / auth.login-lockout; every flag OFF
+  // by default): flags are snapshotted ONCE per process into a
+  // frozen env so OAuth-refresher rebuilds can never split BA ops
+  // or service-table writes across paths; flipping is env change +
+  // restart (rollback = flag off + restart, same tables/rows/ids,
+  // sessions survive — staging proof owed before any production
+  // flip, DEC-4/DEC-18).
+  // All OFF: authDb stays null, the seam returns the exact Prisma
+  // adapter, service closures issue the exact Prisma delegates,
+  // and no Drizzle pool is created (0 new connections). Any closure
+  // ON: AuthDrizzleDb is constructed here but its pool stays lazy
+  // until first query; closures left OFF stay on Prisma, so each
+  // flips/rolls back alone. Remaining direct Prisma delegates are
+  // unaffected either way.
+  const drizzleFlags = readAuthDrizzleFlags();
+  const drizzleAdapterOn = drizzleFlags.closures['auth.adapter'];
+  const anyDrizzleOn = AUTH_DRIZZLE_CLOSURES.some(
+    (name) => drizzleFlags.closures[name],
+  );
+  const drizzleEnv = snapshotAuthDrizzleEnv(drizzleFlags);
+  const authDb = anyDrizzleOn
+    ? new AuthDrizzleDb({
+        connectionString: config.authDbUrl,
+        // Frozen master flag + the operator's pool ceiling, read
+        // once here; later env mutation cannot re-gate the pool.
+        env: {
+          ...drizzleEnv,
+          ...(process.env.AUTH_DRIZZLE_POOL_MAX
+            ? { AUTH_DRIZZLE_POOL_MAX: process.env.AUTH_DRIZZLE_POOL_MAX }
+            : {}),
+        },
+      })
     : null;
-  const adapterEnv = drizzleAdapterOn
-    ? {
-        AUTH_DRIZZLE_DATABASE_ENABLED: 'true',
-        AUTH_DRIZZLE_CLOSURE_AUTH_ADAPTER: 'true',
-      }
-    : {};
+  const serviceTables: ServiceTableDeps = {
+    prisma,
+    authDb,
+    env: drizzleEnv,
+  };
   logger.info('auth.database.adapter', {
     adapter: drizzleAdapterOn ? 'drizzle' : 'prisma',
-    closures: readAuthDrizzleFlags().closures,
+    closures: drizzleFlags.closures,
   });
 
   const buildInstance = (socialResolved: OAuthSettingsResolved) =>
@@ -126,12 +152,13 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
         database: selectAuthDatabaseAdapter({
           prisma,
           authDb,
-          env: adapterEnv,
+          env: drizzleEnv,
         }),
         mailer,
         smsSender,
         prisma,
         registry,
+        serviceTables,
       }),
     );
 
@@ -165,5 +192,5 @@ export async function createAuth(config: AuthServiceConfig): Promise<{
     initialSocial: social,
   });
 
-  return { auth, prisma, mailer, smsSender, config, registry, oauthRefresher, authDb };
+  return { auth, prisma, mailer, smsSender, config, registry, oauthRefresher, authDb, serviceTables };
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 import {
   mintOperatorContext,
   mintSystemContext,
@@ -575,5 +575,162 @@ export async function purgeTenantRows(
     slug: row.slug,
     signupRequestsDeleted: signups.length,
     externalStoreBindingsDeleted: bindings.length,
+  };
+}
+
+// ── Packet33-C: extendTrial + cancel (tenants remainder) ──────
+/**
+ * TenantsService.extendTrial / cancel as whole-ops under the
+ * EXISTING tenants.lifecycle closure/purpose (operator roles
+ * SUPERADMIN/BILLING/SUPPORT cover extend-trial's controller
+ * roles; cancel is SUPERADMIN/BILLING). No external call, no
+ * secret; D1 audit descriptor in-tx fail-closed, Prisma path
+ * keeps post-commit audit.record byte-identical. Actorless
+ * callers stay Prisma (service guard) — no SYSTEM mint for an
+ * operator surface. Rows locked FOR UPDATE (Prisma ran
+ * unlocked sequential updates / array tx; stronger, same
+ * outcomes — concurrent extend/cancel serialise instead of
+ * interleaving, divergence noted for flip).
+ */
+
+export interface ExtendTrialResult {
+  tenant: TenantRow;
+  tenantId: string;
+  beforeTrialEndsAt: Date | null;
+  trialEndsAt: Date;
+  days: number;
+}
+
+/**
+ * Parity: missing tenant 404 first; base = max(trialEndsAt,
+ * now); tenant.trialEndsAt and every subscription row's
+ * trialEndsAt + currentPeriodEnd move together in one tx
+ * (Prisma ran tenant update, re-read, then updateMany —
+ * atomicity gain). Return is the Prisma tenant scalar shape.
+ * `days` is DTO-validated at the controller, as on Prisma.
+ */
+export async function extendTenantTrialRow(
+  tx: PlatformTx,
+  tenantId: string,
+  days: number,
+  now: Date = new Date(),
+): Promise<ExtendTrialResult> {
+  const locked = await tx.query(
+    'SELECT id, ("trialEndsAt" AT TIME ZONE \'UTC\') AS "trialEndsAt" ' +
+      'FROM "Tenant" WHERE id = $1 FOR UPDATE',
+    [tenantId],
+  );
+  if (locked.length === 0) throw new NotFoundException("Tenant not found");
+  const rawBefore = locked[0].trialEndsAt;
+  const beforeTrialEndsAt =
+    rawBefore === null || rawBefore === undefined
+      ? null
+      : rawBefore instanceof Date
+        ? rawBefore
+        : new Date(`${String(rawBefore).replace(" ", "T")}Z`);
+  const base =
+    beforeTrialEndsAt && beforeTrialEndsAt > now ? beforeTrialEndsAt : now;
+  const trialEndsAt = new Date(base.getTime() + days * 86_400_000);
+  const rows = await tx.query(
+    `UPDATE "Tenant" AS t SET "trialEndsAt" = $2::timestamp, ` +
+      `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
+      `WHERE t.id = $1 RETURNING ${TENANT_COLUMNS}`,
+    [tenantId, wallTime(trialEndsAt)],
+  );
+  if (rows.length === 0) throw new NotFoundException("Tenant not found");
+  await tx.query(
+    'UPDATE "Subscription" SET "trialEndsAt" = $2::timestamp, ' +
+      '"currentPeriodEnd" = $2::timestamp, ' +
+      '"updatedAt" = (now() AT TIME ZONE \'UTC\') WHERE "tenantId" = $1',
+    [tenantId, wallTime(trialEndsAt)],
+  );
+  return {
+    tenant: mapTenant(rows[0]),
+    tenantId,
+    beforeTrialEndsAt,
+    trialEndsAt,
+    days,
+  };
+}
+
+export function extendTrialAuditDescriptor(
+  result: ExtendTrialResult,
+): PlatformAuditDescriptor {
+  return {
+    action: "tenant.trial.extend",
+    entity: "Tenant",
+    entityId: result.tenantId,
+    tenantId: result.tenantId,
+    before: { trialEndsAt: result.beforeTrialEndsAt },
+    after: { trialEndsAt: result.trialEndsAt, days: result.days },
+  };
+}
+
+export interface CancelTenantResult {
+  tenantId: string;
+  atPeriodEnd: boolean;
+}
+
+/**
+ * Parity: tenant 404, no subscription 400, already CANCELLED
+ * 409 — rechecked under FOR UPDATE on both rows.
+ * atPeriodEnd: subscription flag only. Immediate: subscription
+ * CANCELLED (cancelAtPeriodEnd false, canceledAt/endedAt=now)
+ * + tenant CANCELLED, one tx (Prisma array tx parity).
+ */
+export async function cancelTenantRow(
+  tx: PlatformTx,
+  tenantId: string,
+  atPeriodEnd: boolean,
+  now: Date = new Date(),
+): Promise<CancelTenantResult> {
+  const locked = await tx.query(
+    'SELECT id FROM "Tenant" WHERE id = $1 FOR UPDATE',
+    [tenantId],
+  );
+  if (locked.length === 0) throw new NotFoundException("Tenant not found");
+  const subs = await tx.query<{ id: string; status: string }>(
+    'SELECT id, status::text AS status FROM "Subscription" ' +
+      'WHERE "tenantId" = $1 FOR UPDATE',
+    [tenantId],
+  );
+  if (subs.length === 0) {
+    throw new BadRequestException("This tenant has no subscription to cancel");
+  }
+  if (subs[0].status === "CANCELLED") {
+    throw new ConflictException("This subscription is already cancelled");
+  }
+  if (atPeriodEnd) {
+    await tx.query(
+      'UPDATE "Subscription" SET "cancelAtPeriodEnd" = true, ' +
+        '"updatedAt" = (now() AT TIME ZONE \'UTC\') WHERE id = $1',
+      [subs[0].id],
+    );
+  } else {
+    await tx.query(
+      'UPDATE "Subscription" SET status = $2::"SubscriptionStatus", ' +
+        '"cancelAtPeriodEnd" = false, "canceledAt" = $3::timestamp, ' +
+        '"endedAt" = $3::timestamp, ' +
+        '"updatedAt" = (now() AT TIME ZONE \'UTC\') WHERE id = $1',
+      [subs[0].id, "CANCELLED", wallTime(now)],
+    );
+    await tx.query(
+      'UPDATE "Tenant" SET status = $2::"TenantStatus", ' +
+        '"updatedAt" = (now() AT TIME ZONE \'UTC\') WHERE id = $1',
+      [tenantId, "CANCELLED"],
+    );
+  }
+  return { tenantId, atPeriodEnd };
+}
+
+export function cancelTenantAuditDescriptor(
+  result: CancelTenantResult,
+): PlatformAuditDescriptor {
+  return {
+    action: "tenant.cancel",
+    entity: "Tenant",
+    entityId: result.tenantId,
+    tenantId: result.tenantId,
+    after: { atPeriodEnd: result.atPeriodEnd },
   };
 }

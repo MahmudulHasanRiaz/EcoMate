@@ -62,8 +62,8 @@ export async function startTestServer(port: number): Promise<TestServer> {
   // Destructuring the Promise without awaiting left auth/prisma/registry
   // undefined, so every route failed with auth.handler / $queryRaw /
   // $transaction on undefined (Build Images #71: 97/145 tests failed).
-  const { auth, prisma, registry } = await createAuth(config);
-  const server = createServer({ auth, prisma, config, registry });
+  const { auth, prisma, registry, serviceTables } = await createAuth(config);
+  const server = createServer({ auth, prisma, config, registry, serviceTables });
   await new Promise<void>((resolve, reject) => {
     // Reject on listen error (e.g. EADDRINUSE): without this the
     // promise never settles and the test hangs until its timeout.

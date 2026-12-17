@@ -270,7 +270,7 @@ test('adapter seam: OFF selects Prisma, ON without db throws', () => {
   );
 });
 
-test('census pin: 76 src delegate sites, 14 service-owned', () => {
+test('census pin: 62 src delegate sites, 0 service-owned (wired packet 33 D)', () => {
   const srcDir = join(process.cwd(), 'src');
   const delegateRe =
     /\b(?:prisma|tx)\.(user|member|organization|socialHandoff|account|impersonationHandoff|session|loginLockout|twoFactor|verification|organizationRole|invitation)\.(findFirst|findMany|findUnique|count|aggregate|groupBy|create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(/g;
@@ -290,10 +290,11 @@ test('census pin: 76 src delegate sites, 14 service-owned', () => {
       }
     }
   }
-  // AUTH-SPIKE-A census. When a closure wires into live callers this
-  // pin must be lowered in the same change — that is the point.
-  assert.equal(total, 76);
-  assert.equal(serviceOwned, 14);
+  // AUTH-SPIKE-A census was 76/14; packet 33 batch D wired the 14
+  // service-owned sites into database/service-tables closures, so
+  // top-level src/ now holds 62 direct delegates, 0 service-owned.
+  assert.equal(total, 62);
+  assert.equal(serviceOwned, 0);
 });
 
 test('prep code contains no raw now() writes', () => {

@@ -7,6 +7,7 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'backup.reads': { owner: 't', description: 't', expiry: 't' },
   'backup.writes': { owner: 't', description: 't', expiry: 't' },
+  'tenant-backup.jobs': { owner: 't', description: 't', expiry: 't' },
 };
 const makeFlags = (env: Record<string, string>) =>
   new ClosureFlagsService({

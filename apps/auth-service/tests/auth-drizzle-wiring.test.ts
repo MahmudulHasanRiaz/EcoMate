@@ -58,8 +58,11 @@ test('wiring pin: auth.ts selects via seam, no direct prismaAdapter', () => {
   const src = readFileSync(join(process.cwd(), 'src', 'auth.ts'), 'utf8');
   assert.match(src, /selectAuthDatabaseAdapter\(\{/);
   assert.ok(!/prismaAdapter\s*\(/.test(src), 'direct prismaAdapter banned');
-  // Per-process snapshot: flag read once, fixed env handed to seam.
-  assert.match(src, /const drizzleAdapterOn = useDrizzleAuthAdapter\(\);/);
+  // Per-process snapshot (packet 33 D): flags read once, frozen env
+  // handed to the adapter seam and every service-table closure.
+  assert.match(src, /const drizzleFlags = readAuthDrizzleFlags\(\);/);
+  assert.match(src, /snapshotAuthDrizzleEnv\(drizzleFlags\)/);
+  assert.equal((src.match(/readAuthDrizzleFlags\(\)/g) ?? []).length, 1);
 });
 
 test('flag OFF (default): authDb null, instance builds on Prisma path', async () => {

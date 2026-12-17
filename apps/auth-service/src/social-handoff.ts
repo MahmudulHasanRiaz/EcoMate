@@ -45,6 +45,13 @@ import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
 import { forwardedClientIp, trustedProxyRanges } from './client-ip.js';
 import type { TenantRegistry } from './tenant-registry.js';
+import {
+  claimSocialHandoff,
+  createSocialHandoff,
+  resolveServiceTableDeps,
+  sweepSocialHandoffs,
+  type ServiceTableDeps,
+} from './database/service-tables.js';
 
 // Social providers configured in auth-options.ts. A provider NOT in
 // this list can never be started from a tenant login (the branding
@@ -235,39 +242,45 @@ export async function mintSocialHandoff(
   userId: string,
   organizationId: string,
   returnTo: string,
+  serviceTables?: ServiceTableDeps,
 ): Promise<string> {
   const code = generateSocialHandoffCode();
-  await prisma.socialHandoff.create({
-    data: {
-      codeHash: hashSocialHandoffCode(code),
-      userId,
-      organizationId,
-      returnTo,
-      expiresAt: new Date(Date.now() + ttlSeconds * 1000),
-    },
+  // Closure auth.social-handoff (packet 33 D, flag OFF = exact Prisma).
+  await createSocialHandoff(resolveServiceTableDeps(prisma, serviceTables), {
+    codeHash: hashSocialHandoffCode(code),
+    userId,
+    organizationId,
+    returnTo,
+    expiresAt: new Date(Date.now() + ttlSeconds * 1000),
   });
   return code;
 }
 
 /** Purge handoff rows older than 30 days (audit retention). */
-export async function socialHandoffSweeper(prisma: PrismaClient): Promise<number> {
+export async function socialHandoffSweeper(
+  prisma: PrismaClient,
+  serviceTables?: ServiceTableDeps,
+): Promise<number> {
   const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const deleted = await prisma.socialHandoff.deleteMany({
-    where: { createdAt: { lt: cutoff } },
-  });
-  return deleted.count;
+  return sweepSocialHandoffs(
+    resolveServiceTableDeps(prisma, serviceTables),
+    cutoff,
+  );
 }
 
 export interface SocialHandoffPluginDeps {
   prisma: PrismaClient;
   config: AuthServiceConfig;
   registry: TenantRegistry | null;
+  /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
+  serviceTables?: ServiceTableDeps;
 }
 
 const FAIL_PATH = '/admin/sign-in?error=social_failed';
 
 export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
   const { prisma, config, registry } = deps;
+  const serviceTables = resolveServiceTableDeps(prisma, deps.serviceTables);
 
   /**
    * Central-host landing: the provider callback lands here via
@@ -301,6 +314,7 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
         session.user.id,
         valid.organizationId,
         valid.appReturn ? APP_HANDOFF_RETURN_TO : valid.returnTo,
+        serviceTables,
       );
       // Mobile-app return-to: the app has no tenant host to consume
       // on, so hand the one-time code straight back to the app's
@@ -394,29 +408,28 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
       const codeHash = hashSocialHandoffCode(code);
       const now = new Date();
       // Atomic claim: only one request can mark the code used.
-      const claimed = await prisma.socialHandoff.updateMany({
-        where: { codeHash, usedAt: null, expiresAt: { gt: now } },
-        data: {
-          usedAt: now,
-          // Audit IP: rightmost-trusted walk, never the raw
-          // client-forgeable X-Forwarded-For chain.
-          consumedIp: forwardedClientIp(
-            ctx.headers?.get('x-forwarded-for'),
-            trustedProxyRanges(
-              { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
-              'AUTH_TRUSTED_PROXIES',
-            ),
+      // Atomic claim via closure auth.social-handoff: OFF keeps the
+      // exact updateMany+findUnique below-fold; ON folds to one
+      // UPDATE..RETURNING (same observable result).
+      const claimed = await claimSocialHandoff(serviceTables, {
+        codeHash,
+        now,
+        // Audit IP: rightmost-trusted walk, never the raw
+        // client-forgeable X-Forwarded-For chain.
+        consumedIp: forwardedClientIp(
+          ctx.headers?.get('x-forwarded-for'),
+          trustedProxyRanges(
+            { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
+            'AUTH_TRUSTED_PROXIES',
           ),
-          consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
-        },
+        ),
+        consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
       });
       if (claimed.count !== 1) {
         // Expired, already used, or unknown — replay protection (§7 S3).
         throw ctx.redirect(failTarget);
       }
-      const row = await prisma.socialHandoff.findUnique({
-        where: { codeHash },
-      });
+      const row = claimed.row;
       if (!row) {
         throw ctx.redirect(failTarget);
       }
@@ -494,29 +507,28 @@ export function createSocialHandoffPlugin(deps: SocialHandoffPluginDeps) {
       const codeHash = hashSocialHandoffCode(code);
       const now = new Date();
       // Atomic claim: only one request can mark the code used.
-      const claimed = await prisma.socialHandoff.updateMany({
-        where: { codeHash, usedAt: null, expiresAt: { gt: now } },
-        data: {
-          usedAt: now,
-          // Audit IP: rightmost-trusted walk, never the raw
-          // client-forgeable X-Forwarded-For chain.
-          consumedIp: forwardedClientIp(
-            ctx.headers?.get('x-forwarded-for'),
-            trustedProxyRanges(
-              { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
-              'AUTH_TRUSTED_PROXIES',
-            ),
+      // Atomic claim via closure auth.social-handoff: OFF keeps the
+      // exact updateMany+findUnique below-fold; ON folds to one
+      // UPDATE..RETURNING (same observable result).
+      const claimed = await claimSocialHandoff(serviceTables, {
+        codeHash,
+        now,
+        // Audit IP: rightmost-trusted walk, never the raw
+        // client-forgeable X-Forwarded-For chain.
+        consumedIp: forwardedClientIp(
+          ctx.headers?.get('x-forwarded-for'),
+          trustedProxyRanges(
+            { AUTH_TRUSTED_PROXIES: config.trustedProxies.join(',') },
+            'AUTH_TRUSTED_PROXIES',
           ),
-          consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
-        },
+        ),
+        consumedUserAgent: ctx.headers?.get('user-agent') ?? null,
       });
       if (claimed.count !== 1) {
         // Expired, already used, or unknown — replay protection (§7 S3).
         throw new APIError('BAD_REQUEST', { message: 'invalid or expired code' });
       }
-      const row = await prisma.socialHandoff.findUnique({
-        where: { codeHash },
-      });
+      const row = claimed.row;
       if (
         !row ||
         row.returnTo !== APP_HANDOFF_RETURN_TO ||

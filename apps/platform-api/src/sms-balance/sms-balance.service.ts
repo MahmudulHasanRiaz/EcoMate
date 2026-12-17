@@ -10,6 +10,7 @@ import {
   InjectClosureFlags,
   InjectPlatformDatabase,
   PLATFORM_CLOSURE_REGISTRY,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
   PlatformDatabaseService,
   mintOperatorContext,
   mintSystemContext,
@@ -31,6 +32,7 @@ import {
   consumeSmsRow,
   createSmsTopUpRow,
   expireSmsLotsScanRow,
+  ensureSmsAccountForViewRow,
   expireSmsTenantLotsRow,
   grantFreeAllowanceRow,
   reconcileSmsScanRow,
@@ -89,9 +91,12 @@ export interface SmsBalanceActor {
 // availability/spendable decision reads) flag OFF, fail-to-
 // Prisma via the snapshot guard in sms-balance.money.drizzle.ts
 // (coordinator registers closure/purpose/env). Relay/metered
-// external send, UsageDaily meter upsert, low-balance mail and
-// the getBalance lazy ensure-account upsert stay pinned —
-// census in sms-balance.money.drizzle.ts header.
+// external send, UsageDaily meter upsert and low-balance mail
+// stay external/pinned. Packet33-C: the getBalance lazy
+// ensure-account upsert converts under sms-balance.money
+// (audit only on creation; proposed system job
+// 'sms-balance-ensure-account', guard below keeps Prisma
+// until the coordinator registers it).
 const SMS_BALANCE_READS_CLOSURE = "sms-balance.reads" as PlatformClosureKey;
 const SMS_BALANCE_READ_PURPOSE = "sms-balance.read" as PlatformPurpose;
 
@@ -186,6 +191,20 @@ export class SmsBalanceService {
 
   private moneyEnabled(): boolean {
     return smsMoneyEnabled(this.moneyDeps());
+  }
+
+  /** Packet33-C ensure-account leg: money flag ON *and* the
+   * proposed exact system job registered for the purpose —
+   * fail-to-Prisma until coordinator registration lands. */
+  private ensureAccountSqlEnabled(): boolean {
+    return !!(
+      this.moneyEnabled() &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS[
+          "sms-balance.money" as PlatformPurpose
+        ] as readonly string[] | undefined
+      )?.includes("sms-balance-ensure-account")
+    );
   }
 
   private readsEnabled(): boolean {
@@ -299,15 +318,44 @@ export class SmsBalanceService {
       now.getTime() + settings.expiry.warnDays * DAY_MS,
     );
 
-    // The account upsert is a write (ensure-account) — pinned Prisma
-    // on both paths; only the display reads beside it convert.
-    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
-      ? await Promise.all([
-          this.prisma.tenantSmsAccount.upsert({
+    // Packet33-C: the ensure-account upsert dual-paths under
+    // sms-balance.money (audit only on actual creation, no-op
+    // sentinel otherwise — email precedent); Prisma upsert
+    // flag OFF / job unregistered, byte-identical.
+    let ensuredAccount: { freeGrantClaimed: boolean } | undefined;
+    if (this.ensureAccountSqlEnabled()) {
+      try {
+        ensuredAccount = await runSmsMoney(
+          this.moneyDeps(),
+          { systemJob: "sms-balance-ensure-account" },
+          {
+            tenantId,
+            action: "sms.account.ensure",
+            entity: "TenantSmsAccount",
+            entityId: tenantId,
+            after: {},
+          },
+          (tx) => ensureSmsAccountForViewRow(tx, tenantId, now),
+        );
+      } catch (err) {
+        if (err instanceof SmsMoneyNoOpError) {
+          ensuredAccount = err.result as { freeGrantClaimed: boolean };
+        } else {
+          throw err;
+        }
+      }
+    }
+    const ensureAccountPrisma = () =>
+      ensuredAccount
+        ? Promise.resolve(ensuredAccount)
+        : this.prisma.tenantSmsAccount.upsert({
             where: { tenantId },
             create: { tenantId },
             update: {},
-          }),
+          });
+    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
+      ? await Promise.all([
+          ensureAccountPrisma(),
           this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
             smsBalanceView(tx, tenantId, { page, limit, now }),
           ),
@@ -323,11 +371,7 @@ export class SmsBalanceService {
             ] as const,
         )
       : await Promise.all([
-          this.prisma.tenantSmsAccount.upsert({
-            where: { tenantId },
-            create: { tenantId },
-            update: {},
-          }),
+          ensureAccountPrisma(),
           this.spendableBalance(tenantId),
           this.prisma.smsBalanceLot.findMany({
             where: { tenantId },

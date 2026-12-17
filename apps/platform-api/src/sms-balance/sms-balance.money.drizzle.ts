@@ -118,9 +118,13 @@ import {
  * duplicate-resolve probe + low-balance warn tenant read as
  * decision read legs. Provider send + gateway config + warn
  * mail stay external/service-side, outside any tx.
- * - getBalance lazy ensure-account upsert (write-in-read):
- *   converting it would audit-spam every balance view; the
- *   display reads already convert under sms-balance.reads.
+ * - getBalance lazy ensure-account upsert: CONVERTED Packet33-C
+ *   (ensureSmsAccountForViewRow, email precedent): audit only on
+ *   actual creation, existing account throws the no-op sentinel
+ *   (rollback, no audit per balance view). System job
+ *   'sms-balance-ensure-account' is PROPOSED for this purpose's
+ *   allowlist; the service guard keeps Prisma until the
+ *   coordinator registers it (shared database.types.ts).
  * - createTopUp/adjustBalance tenant pre-reads: kept Prisma
  *   for error-precedence parity (404 before rate/amount
  *   validation); the authoritative tenant check re-runs inside
@@ -349,6 +353,41 @@ export async function ensureSmsAccountRow(
   // tenant cascade-delete is the only way it is gone now.
   if (rows.length === 0) throw new NotFoundException("Tenant not found");
   return mapAccount(rows[0]);
+}
+
+/**
+ * getBalance lazy ensure-account leg (Packet33-C): INSERT ...
+ * ON CONFLICT DO NOTHING; actual creation commits with the
+ * facade audit descriptor, an existing account throws the
+ * no-op sentinel carrying it (rollback, no audit row per
+ * balance view — Prisma wrote no audit here either). No
+ * FOR UPDATE: this is a display-path safety net, not a money
+ * op; a concurrent creator is waited out by ON CONFLICT and
+ * then read. Tenant existence is the caller's guard (FK
+ * backstop shapes to P2003 on a raced tenant delete).
+ */
+export async function ensureSmsAccountForViewRow(
+  tx: PlatformTx,
+  tenantId: string,
+  now: Date = new Date(),
+): Promise<SmsAccountRow> {
+  const inserted = await query(
+    tx,
+    `INSERT INTO "TenantSmsAccount" ("tenantId", "balanceCached", ` +
+      `"freeGrantClaimed", "lowBalanceNotifiedAt", "updatedAt") ` +
+      `VALUES ($1, 0, false, NULL, $2::timestamp) ` +
+      `ON CONFLICT ("tenantId") DO NOTHING RETURNING ${ACCOUNT_COLS}`,
+    [tenantId, wallTime(now)],
+  );
+  if (inserted.length > 0) return mapAccount(inserted[0]);
+  const rows = await query(
+    tx,
+    `SELECT ${ACCOUNT_COLS} FROM "TenantSmsAccount" ` +
+      `WHERE "tenantId" = $1 LIMIT 1`,
+    [tenantId],
+  );
+  if (rows.length === 0) throw new NotFoundException("Tenant not found");
+  throw new SmsMoneyNoOpError<SmsAccountRow>(mapAccount(rows[0]));
 }
 
 /** Spendable balance: Sigma remaining over unexpired lots. */

@@ -20,7 +20,10 @@ import {
   PlatformAuditError,
   StaleTxError,
 } from './database.errors';
-import { PLATFORM_SECRET_PURPOSES } from './database.types';
+import {
+  PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES,
+  PLATFORM_SECRET_PURPOSES,
+} from './database.types';
 import type {
   PlatformAuditDescriptor,
   PlatformContext,
@@ -471,7 +474,9 @@ const AUDIT_ACTOR_UUID_RE =
 
 /**
  * P12-D: descriptor.actorId is honoured ONLY for secret purposes
- * under system identity (pre-auth flow acting on a known user).
+ * (or PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES, packet33-C
+ * 'audit.write') under system identity (pre-auth flow acting on
+ * a known user / standalone audit writer recording its actor).
  * Any other use throws — an operator closure already carries its
  * actor, and a non-secret system closure must stay SYSTEM/NULL so
  * attribution cannot be forged by an ordinary job.
@@ -483,13 +488,14 @@ function assertAuditActorOverride(
   if (descriptor.actorId === undefined) return;
   if (
     ctx.identity.kind !== 'system' ||
-    !PLATFORM_SECRET_PURPOSES.has(ctx.purpose) ||
+    (!PLATFORM_SECRET_PURPOSES.has(ctx.purpose) &&
+      !PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES.has(ctx.purpose)) ||
     typeof descriptor.actorId !== 'string' ||
     !AUDIT_ACTOR_UUID_RE.test(descriptor.actorId)
   ) {
     throw new InvalidPlatformContextError(
       'Audit descriptor actorId override is allowed only for ' +
-        'secret purposes under system identity, as a PlatformUser ' +
+        'secret/audit-override purposes under system identity, as a PlatformUser ' +
         `UUID (got purpose "${ctx.purpose}", identity ` +
         `"${ctx.identity.kind}")`,
     );

@@ -387,6 +387,7 @@ function assertOperationClass(
     'console-inbox.write': ['write'],
     'auth.mfa.challenge.read': ['read'],
     'tenants.public-read': ['read'],
+    'audit.write': ['write'],
   };
   if (!allowed[purpose].includes(operationClass)) {
     throw new PlatformPurposeMismatchError(

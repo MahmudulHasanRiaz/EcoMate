@@ -480,6 +480,51 @@
     },
     {
       "default": "",
+      "label": "Shadow/soak master gate (packet33, true/false, empty = off; DEC-27)",
+      "name": "DRIZZLE_SHADOW_ENABLED"
+    },
+    {
+      "default": "",
+      "label": "Shadow/soak boot kill-switch (packet33, true = shadow off, wins over all; empty = unset)",
+      "name": "DRIZZLE_SHADOW_KILL_SWITCH"
+    },
+    {
+      "default": "",
+      "label": "Shadowed closure keys, comma-separated (packet33; empty = none)",
+      "name": "DRIZZLE_SHADOW_CLOSURES"
+    },
+    {
+      "default": "",
+      "label": "Shadow global sample rate 0..1 (packet33; empty = default)",
+      "name": "DRIZZLE_SHADOW_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow auto-kill after N diff runs (packet33; empty = default)",
+      "name": "DRIZZLE_SHADOW_MAX_DIFF_RUNS"
+    },
+    {
+      "default": "",
+      "label": "Shadow auto-kill after N shadow errors (packet33; empty = default)",
+      "name": "DRIZZLE_SHADOW_MAX_SHADOW_ERRORS"
+    },
+    {
+      "default": "",
+      "label": "Shadow detached concurrency cap (packet33; empty = default)",
+      "name": "DRIZZLE_SHADOW_MAX_CONCURRENT"
+    },
+    {
+      "default": "",
+      "label": "Shadow per-run timeout ms (packet33; empty = default)",
+      "name": "DRIZZLE_SHADOW_TIMEOUT_MS"
+    },
+    {
+      "default": "",
+      "label": "Shadow diff events logged per closure (packet33; empty = default)",
+      "name": "DRIZZLE_SHADOW_DIFF_LOG_LIMIT"
+    },
+    {
+      "default": "",
       "label": "Per-closure override for departments.reads (true/false; empty = DRIZZLE_CLOSURES list decides)",
       "name": "DRIZZLE_CLOSURE_DEPARTMENTS_READS"
     },
@@ -2954,6 +2999,11 @@
       "name": "PLATFORM_DRIZZLE_CLOSURE_CONSOLE_INBOX_WRITES"
     },
     {
+      "default": "",
+      "label": "Platform audit.writes closure override (true/false, empty = unset)",
+      "name": "PLATFORM_DRIZZLE_CLOSURE_AUDIT_WRITES"
+    },
+    {
       "default": "5",
       "label": "Platform Drizzle pool max (coexistence 5, D7)",
       "name": "PLATFORM_DRIZZLE_POOL_MAX"
@@ -3667,6 +3717,56 @@
       "default": "",
       "label": "Tenant-cohort allowlist for auth-settings.secret (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_AUTH_SETTINGS_SECRET_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag dispatch-cancel.evaluate (packet33, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_DISPATCH_CANCEL_EVALUATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for dispatch-cancel.evaluate (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISPATCH_CANCEL_EVALUATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag dispatch-cancel.confirm (packet33, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_DISPATCH_CANCEL_CONFIRM"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for dispatch-cancel.confirm (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISPATCH_CANCEL_CONFIRM_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tenant-backup.jobs (packet33, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_TENANT_BACKUP_JOBS"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for tenant-backup.jobs (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_TENANT_BACKUP_JOBS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag courier.secret (packet33, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for courier.secret (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_COURIER_SECRET_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag observability.secret (packet33, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_OBSERVABILITY_SECRET"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for observability.secret (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_OBSERVABILITY_SECRET_TENANTS"
     },
     {
       "default": "",

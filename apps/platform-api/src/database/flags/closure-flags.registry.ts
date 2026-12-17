@@ -497,6 +497,13 @@ export const PLATFORM_CLOSURE_REGISTRY = {
       'console-inbox system-tenant ensure exactly-once whole-op, audit in-tx (platform P12-C; flag OFF).',
     expiry: 'Remove with the console-inbox.writes Prisma path at L3.',
   },
+  'audit.writes': {
+    owner: 'drizzle-migration',
+    packetId: 'packet33',
+    description:
+      'standalone audit writer closure (packet33, descriptor-as-row in own tx, gated actorId override, fail-open record contract preserved; flag OFF) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the audit.writes Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 /** Backend-shape alias for mechanical parity with the backend facade. */

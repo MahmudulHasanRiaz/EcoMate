@@ -13,10 +13,16 @@ import type { PlatformTx } from '../database';
  * storage-settings read. Shared guard pre-reads converted
  * P10-D under this closure: requireRow (actor-conditional),
  * tenant-media loadTenant (SYSTEM), storage-settings read
- * (operator or SYSTEM; driver/localPath only). Still pinned:
- * the updateSettings Prisma-fallback merge read (spreads the
- * stored JSON — unknown keys must survive) and tenant-media
- * proxy writes/audit (external HTTP, secret).
+ * (operator or SYSTEM; driver/localPath only). Packet33-C
+ * adjudication: the updateSettings merge is CONVERTED — the
+ * SQL upsert is a jsonb merge preserving unknown stored keys
+ * in the DB without selecting them (golden-proven); the
+ * Prisma merge read that spreads the stored JSON is only the
+ * flag-OFF fallback, not residue. Actorless updateSettings
+ * stays Prisma: no known system caller exists, and minting
+ * SYSTEM for an operator surface would falsify attribution.
+ * Tenant-media proxy writes/audit stay pinned (external HTTP
+ * first; fail-closed audit after it would be worse).
  *
  * Secrets: storage credentials are never selected — the stored
  * `media` setting is read as value->>'driver' / ->>'localPath'

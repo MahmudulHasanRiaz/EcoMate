@@ -1585,6 +1585,41 @@ export const CLOSURE_REGISTRY = {
       'auth-settings secret closure (packet32, ciphertext only) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the auth-settings.secret Prisma path at L3.',
   },
+  'dispatch-cancel.evaluate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet33',
+    description:
+      'dispatch-cancel evaluate eligibility read closure (packet33, pre-tx read only, courier push outside tx, tenant-predicated) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the dispatch-cancel.evaluate Prisma path at L3.',
+  },
+  'dispatch-cancel.confirm': {
+    owner: 'drizzle-migration',
+    packetId: 'packet33',
+    description:
+      'dispatch-cancel confirmManualPanelCancel closure (packet33, CAS claim + timeline append whole tx, exact money, no credential columns) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the dispatch-cancel.confirm Prisma path at L3.',
+  },
+  'tenant-backup.jobs': {
+    owner: 'drizzle-migration',
+    packetId: 'packet33',
+    description:
+      'tenant-backup BackupJob lifecycle closure (packet33, advisory-lock create/restore + CAS claims whole tx, external queue/storage outside tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tenant-backup.jobs Prisma path at L3.',
+  },
+  'courier.secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet33',
+    description:
+      'courier Hoorin API-key secret closure (packet33, exact SystemSetting row only, ciphertext/value never logged, external fetch outside tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the courier.secret Prisma path at L3.',
+  },
+  'observability.secret': {
+    owner: 'drizzle-migration',
+    packetId: 'packet33',
+    description:
+      'observability ops-alerts SMTP secret closure (packet33, allowlisted smtp_* keys only, never logged, SMTP send outside tx) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the observability.secret Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

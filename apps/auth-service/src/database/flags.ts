@@ -1,11 +1,11 @@
 // Auth Drizzle closure flags (DEC-4/DEC-18 adapter spike prep,
 // packet 27 batch C).
 //
-// Packet 32 batch C wired closure `auth.adapter` into src/auth.ts
-// (default OFF, fail-to-Prisma, restart-bound snapshot). The
-// service-owned table closures (social_handoff /
-// impersonation_handoff / login_lockout) remain prep-only, unwired,
-// so each can flip and roll back alone later. Until a flag is
+// Packet 32 batch C wired closure `auth.adapter` into src/auth.ts;
+// packet 33 batch D wired the service-owned table closures
+// (social_handoff / impersonation_handoff / login_lockout) through
+// the same once-per-process snapshot, so each can flip and roll
+// back alone later (default OFF, fail-to-Prisma). Until a flag is
 // deliberately turned ON (staging proof first), the Prisma adapter
 // + Prisma delegates remain the only live path.
 //
@@ -60,6 +60,32 @@ export function useDrizzleAuthClosure(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return readAuthDrizzleFlags(env).closures[name];
+}
+
+/** Env-key for one closure (companion names in env/compose/portainer). */
+export function authDrizzleClosureEnvKey(name: AuthDrizzleClosure): string {
+  return CLOSURE_ENV_KEYS[name];
+}
+
+/**
+ * Freeze a flag read into the exact env the seams/closures consult
+ * for the rest of the process (packet 33 batch D). Only closures
+ * that were ON at boot appear; later process.env mutation (or an
+ * OAuth-refresher rebuild) can never split writes across paths.
+ * All OFF -> {} -> every seam fails to Prisma, 0 new connections.
+ */
+export function snapshotAuthDrizzleEnv(
+  flags: AuthDrizzleFlags,
+): Readonly<Record<string, string>> {
+  const env: Record<string, string> = {};
+  const anyOn = AUTH_DRIZZLE_CLOSURES.some((name) => flags.closures[name]);
+  if (anyOn) {
+    env.AUTH_DRIZZLE_DATABASE_ENABLED = 'true';
+    for (const name of AUTH_DRIZZLE_CLOSURES) {
+      if (flags.closures[name]) env[CLOSURE_ENV_KEYS[name]] = 'true';
+    }
+  }
+  return Object.freeze(env);
 }
 
 /** Adapter closure shorthand (landed in the spike prep, da6f7649). */

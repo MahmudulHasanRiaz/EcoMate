@@ -41,6 +41,11 @@ import type { TenantRegistry } from './tenant-registry.js';
 import { logger } from './logger.js';
 import { isDirectInternalPeer } from './internal-peer.js';
 import {
+  createImpersonationHandoff,
+  resolveServiceTableDeps,
+  type ServiceTableDeps,
+} from './database/service-tables.js';
+import {
   encryptAdminSessionToken,
   generateHandoffToken,
   hashHandoffToken,
@@ -143,6 +148,8 @@ export async function handleImpersonationIssue(
      * URL came out as `features-test-store.faah.net` → NXDOMAIN).
      */
     registry?: TenantRegistry | null;
+    /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
+    serviceTables?: ServiceTableDeps;
   },
   req: IssueRequest,
 ): Promise<IssueResult> {
@@ -326,8 +333,9 @@ export async function handleImpersonationIssue(
     config.secret,
     adminSessionToken,
   );
-  await prisma.impersonationHandoff.create({
-    data: {
+  await createImpersonationHandoff(
+    resolveServiceTableDeps(prisma, deps.serviceTables),
+    {
       tokenHash: hashHandoffToken(rawToken),
       organizationId,
       targetUserId,
@@ -335,7 +343,7 @@ export async function handleImpersonationIssue(
       adminSessionTokenEnc,
       expiresAt,
     },
-  });
+  );
 
   logger.audit('auth.impersonation.issued', {
     requestId: req.requestId,

@@ -7,6 +7,8 @@ import { MetricsController } from './metrics.controller';
 import { MetricsService } from './metrics.service';
 import { OpsAlertsService } from './ops-alerts.service';
 import { QueueWatcherService } from './queue-watcher.service';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
 
 /**
  * Phase 8 Stage 2 items 19–20 (backend half): structured tenant-tagged
@@ -20,6 +22,8 @@ import { QueueWatcherService } from './queue-watcher.service';
  */
 @Module({
   imports: [
+    DatabaseModule,
+    ClosureFlagsModule,
     LoggerModule.forRootAsync({
       useFactory: () => ({ pinoHttp: buildPinoHttpOptions() }),
     }),

@@ -121,6 +121,9 @@ export const PLATFORM_PURPOSES = [
   // Packet27 residue purposes: system-only exact jobs.
   'auth.mfa.challenge.read',
   'tenants.public-read',
+  // Packet33-C standalone audit writer: system-only exact job
+  // 'audit-record', gated actor override (see below).
+  'audit.write',
 ] as const;
 
 export type PlatformPurpose = (typeof PLATFORM_PURPOSES)[number];
@@ -250,6 +253,7 @@ export const PLATFORM_PURPOSE_ROLES: Readonly<
   'console-inbox.write': [],
   'auth.mfa.challenge.read': [],
   'tenants.public-read': [],
+  'audit.write': [],
 };
 
 /**
@@ -284,6 +288,17 @@ export const PLATFORM_SECRET_PURPOSES: ReadonlySet<PlatformPurpose> =
     'domains.secret.write',
     'auth.mfa.challenge.read',
   ]);
+
+/**
+ * Packet33-C: purposes allowed the gated audit actorId override
+ * OUTSIDE the secret purposes (facade assertAuditActorOverride,
+ * system identity + UUID still required). Only 'audit.write':
+ * the standalone AuditService writer records the original actor
+ * (PLATFORM + actorId parity with the Prisma writer). Secret
+ * purposes keep their own override via PLATFORM_SECRET_PURPOSES.
+ */
+export const PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES: ReadonlySet<PlatformPurpose> =
+  new Set<PlatformPurpose>(['audit.write']);
 
 /**
  * Purpose -> exact system job names allowed to mint it (P12-D,
@@ -456,6 +471,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
     'sms-refund',
     'sms-relay-guard',
     'sms-spendable-balance',
+    'sms-balance-ensure-account',
   ],
   'tenants.provisioning.write': [],
   'plan-change-requests.money': ['internal-plan-change-requests'],
@@ -517,6 +533,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'console-inbox.write': ['console-inbox-ensure'],
   'auth.mfa.challenge.read': ['auth-mfa-challenge'],
   'tenants.public-read': ['public-tenant-host'],
+  'audit.write': ['audit-record'],
 };
 
 export type OperationClass = 'read' | 'write' | 'money';
@@ -617,6 +634,7 @@ export const PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS: Readonly<
   'console-inbox.write': 'write',
   'auth.mfa.challenge.read': 'read',
   'tenants.public-read': 'read',
+  'audit.write': 'write',
 };
 
 /** Pre-auth public-capture surfaces (design §3, D2). Each source has

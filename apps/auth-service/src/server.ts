@@ -56,6 +56,7 @@ import {
 } from './internal-routes.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import { resolveClientIp, trustedProxyRanges } from './client-ip.js';
+import type { ServiceTableDeps } from './database/service-tables.js';
 
 export type AuthInstance = ReturnType<typeof betterAuth>;
 
@@ -71,6 +72,8 @@ export interface ServerDeps {
    * the server closes.
    */
   registry?: TenantRegistry | null;
+  /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
+  serviceTables?: ServiceTableDeps;
 }
 
 const BASE_PATH = '/api/better-auth';
@@ -204,7 +207,7 @@ const AUDIT_RULES: Record<string, AuditRule> = {
 };
 
 export function createServer(deps: ServerDeps): http.Server {
-  const { auth, prisma, config, registry } = deps;
+  const { auth, prisma, config, registry, serviceTables } = deps;
 
   // Tenant-registry background refresh (Phase 3): keeps the trustedOrigins
   // snapshot and the allowedHosts sync fresh independent of request
@@ -491,7 +494,7 @@ export function createServer(deps: ServerDeps): http.Server {
         const internalReqPost = { body: jsonBody, headers, ip, requestId, peerAddress };
         if (pathname === '/internal/impersonation/issue') {
           const result = await handleImpersonationIssue(
-            { auth, prisma, config, registry: deps.registry },
+            { auth, prisma, config, registry: deps.registry, serviceTables },
             internalReqPost,
           );
           sendJson(result.status, result.json, result.headers);
@@ -641,7 +644,7 @@ export function createServer(deps: ServerDeps): http.Server {
 
       // --- Pre-checks ----------------------------------------------------
       if (method === 'POST' && endpoint === SIGN_IN_PATH && email) {
-        const lockout = await checkLockout(prisma, email);
+        const lockout = await checkLockout(prisma, email, serviceTables);
         if (lockout.locked && lockout.lockedUntil) {
           const retryAfter = Math.max(
             1,
@@ -923,10 +926,10 @@ export function createServer(deps: ServerDeps): http.Server {
       // Sign-in lockout accounting (tenant parity).
       if (method === 'POST' && endpoint === SIGN_IN_PATH && email) {
         if (status === 200) {
-          await clearLockout(prisma, email);
+          await clearLockout(prisma, email, serviceTables);
           ipSignIn.reset(ip);
         } else if (status === 401) {
-          const after = await recordFailedSignIn(prisma, email, config);
+          const after = await recordFailedSignIn(prisma, email, config, serviceTables);
           ipSignIn.record(ip);
           if (after.locked) {
             logger.audit('auth.sign_in.locked_out', {

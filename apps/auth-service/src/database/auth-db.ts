@@ -32,6 +32,7 @@ import { Pool, types as pgTypes } from 'pg';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { authSchema, betterAuthAdapterSchema } from './schema.js';
 import { readAuthDrizzleFlags } from './flags.js';
+import { logger } from '../logger.js';
 
 export class AuthDrizzleDisabledError extends Error {
   constructor() {
@@ -155,6 +156,15 @@ export class AuthDrizzleDb {
               ? parseAuthTimestampUtc
               : pgTypes.getTypeParser(oid, format),
         },
+      });
+      // Idle-client errors (DB restart/failover) must not crash the
+      // process as unhandled 'error' events; pg evicts the client
+      // and the next checkout reconnects. Proven needed packet 33 D:
+      // golden teardown termination failed tests after PASS.
+      this.#pool.on('error', (err) => {
+        logger.warn('auth.database.drizzle_pool_error', {
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
       this.#db = drizzle(this.#pool, { schema: authSchema });
     }

@@ -1,5 +1,6 @@
 // Auth Drizzle surface (packet 27 prep; adapter seam wired packet
-// 32 batch C, flag OFF by default; service-table closures unwired).
+// 32 batch C, service-table closures wired packet 33 batch D;
+// every closure flag OFF by default, fail-to-Prisma).
 // The bare Drizzle db / pg Pool are never exported — only the scoped
 // facade, the adapter seam, flags, schema tables and closures.
 export * from './flags.js';

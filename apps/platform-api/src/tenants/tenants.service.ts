@@ -74,13 +74,19 @@ import {
   type ChangePlanRowResult,
 } from "./tenants.money.drizzle";
 import {
+  cancelTenantAuditDescriptor,
+  cancelTenantRow,
   createTenantAuditDescriptor,
   createTenantRow,
+  extendTenantTrialRow,
+  extendTrialAuditDescriptor,
   insertUpdateTenantStatusAudit,
   runTenantsLifecycle,
   tenantsLifecycleEnabled,
   updateTenantStatusAuditDescriptor,
   updateTenantStatusRow,
+  type CancelTenantResult,
+  type ExtendTrialResult,
   type UpdateTenantStatusResult,
 } from "./tenants.lifecycle.drizzle";
 
@@ -962,6 +968,21 @@ export class TenantsService {
     actorId?: string,
     actor?: TenantActor,
   ) {
+    // Packet33-C dual-path (tenants.lifecycle; flag OFF or no
+    // operator actor = Prisma byte-identical below). Whole-op
+    // in one tx, D1 tenant.cancel audit in-tx.
+    const lifecycleDeps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    if (actor?.id && actor?.role && tenantsLifecycleEnabled(lifecycleDeps)) {
+      return runTenantsLifecycle(
+        lifecycleDeps,
+        { actor, tenantId: id },
+        (r: CancelTenantResult) => cancelTenantAuditDescriptor(r),
+        (tx) => cancelTenantRow(tx, id, dto.atPeriodEnd ?? true),
+      );
+    }
     const tenant: any = this.useSql(actor)
       ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
       : await this.prisma.tenant.findUnique({ where: { id } });
@@ -1022,6 +1043,22 @@ export class TenantsService {
     actorId?: string,
     actor?: TenantActor,
   ) {
+    // Packet33-C dual-path (tenants.lifecycle; flag OFF or no
+    // operator actor = Prisma byte-identical below). Tenant +
+    // subscription trial dates in one tx, D1 audit in-tx.
+    const lifecycleDeps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    if (actor?.id && actor?.role && tenantsLifecycleEnabled(lifecycleDeps)) {
+      const result = await runTenantsLifecycle(
+        lifecycleDeps,
+        { actor, tenantId: id },
+        (r: ExtendTrialResult) => extendTrialAuditDescriptor(r),
+        (tx) => extendTenantTrialRow(tx, id, days),
+      );
+      return result.tenant;
+    }
     const tenant: any = this.useSql(actor)
       ? await this.sqlRead(actor, (tx) => tenantById(tx, id))
       : await this.prisma.tenant.findUnique({ where: { id } });

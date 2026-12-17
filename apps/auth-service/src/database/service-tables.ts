@@ -1,15 +1,15 @@
 // Dual-path closures for the 3 service-owned auth tables
 // (social_handoff / impersonation_handoff / login_lockout) —
-// packet 27 batch C, flag-OFF prep, UNWIRED.
+// packet 27 batch C prep, WIRED packet 33 batch D, flag OFF.
 //
-// Census-pin (why unwired): the 14 live delegate sites sit inside
-// plugins/services that receive only `prisma` (social-handoff.ts 6,
-// impersonation-handoff.ts 3, impersonation-issue.ts 1, lockout.ts 4).
-// Threading AuthDrizzleDb through auth-options/server/index touches
-// live boot; that wiring lands in the auth tier after this prep is
-// golden-proven and staging-soaked, one closure flag at a time.
-// Until then these functions are exercised only by tests and the live
-// sites below remain the sole path — zero live behaviour change.
+// All 14 former live delegate sites now route here
+// (social-handoff.ts 6, impersonation-handoff.ts 3,
+// impersonation-issue.ts 1, lockout.ts 4). src/auth.ts snapshots
+// the flags once per process and threads one ServiceTableDeps
+// through auth-options (plugins), server (lockout + issue) and
+// index (sweepers). OFF the Prisma branch below issues the exact
+// delegate calls the sites issued before, and AuthDrizzleDb is
+// never constructed (0 new connections) unless some closure is ON.
 //
 // Semantics preserved exactly:
 //  - Claim = conditional update (usedAt IS NULL AND expiresAt > now),
@@ -113,6 +113,20 @@ export interface ServiceTableDeps {
   prisma: ServiceTablesPrisma;
   authDb: AuthDrizzleDb | null;
   env?: Record<string, string | undefined>;
+}
+
+/**
+ * Caller-side deps resolution: production threads the boot snapshot
+ * (src/auth.ts); direct callers/tests that pass nothing get
+ * { prisma, authDb: null } with env unset, i.e. process.env is
+ * consulted and a flag ON without wiring throws (fail closed)
+ * instead of silently staying on Prisma.
+ */
+export function resolveServiceTableDeps(
+  prisma: ServiceTablesPrisma,
+  deps?: ServiceTableDeps,
+): ServiceTableDeps {
+  return deps ?? { prisma, authDb: null };
 }
 
 function drizzleOrNull(
