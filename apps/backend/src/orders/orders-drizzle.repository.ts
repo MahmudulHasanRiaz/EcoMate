@@ -319,22 +319,25 @@ export function selectOrdersWrites(
  * without either splitting exactly-once across pools or
  * duplicating foreign-module logic inside orders:
  *  1. DiscountsService.evaluateForCart(dto, tx) (:3261) —
- *     gated-rule FOR UPDATE + cap/first-order groupBy counts
- *     on the caller tx; findActiveRules reads via this.prisma
- *     OUTSIDE the tx even today. Pinned in
- *     discounts-drizzle.repository.ts header.
+ *     SQL InTx leaf LANDED packet25-A ('discounts.evaluate',
+ *     evaluateForCartDrizzle/evaluateForCartInTx, tenant-
+ *     predicated lock, rules read in-tx); orders.create must
+ *     require that closure and call the leaf on its TenantTx.
  *  2. CustomerAddressService.syncFromOrder(tx) (:4192) —
- *     address-book writes on caller tx. Pinned in
- *     customers-drizzle.repository.ts header.
+ *     SQL InTx leaf LANDED packet25-B
+ *     (syncCustomerAddressesFromOrderInTx, no key of its own;
+ *     owning closure flag governs; POS sale twin deduped onto
+ *     it packet25 integration).
  *  3. TrackingCaptureService.capture(payload, tx) via
  *     firePurchaseInstant/fireOrderPlacedEvent (:4248/:4266)
- *     — TrackingSnapshot+TrackingOutbox(+dispatch dedup
- *     marker) writes on caller tx, exactly-once eventId
- *     ledger; eligibilityGate.checkOrderEvent +
+ *     — capture ledger SQL InTx leaf LANDED packet25-C
+ *     ('tracking.capture', captureTrackingInTx); BUT the
+ *     wrappers still read eligibilityGate.checkOrderEvent +
  *     trackingSettings.buildConfigSnapshot +
- *     trackingContext.getByCtxId read via Prisma outside the
- *     tx (uncommitted order reads not-found => always
- *     eligible: quirk any conversion must preserve/pin).
+ *     trackingContext.getByCtxId via Prisma outside the tx
+ *     (uncommitted order reads not-found => always eligible:
+ *     quirk any conversion must preserve/pin via precompute-
+ *     before-tx, packet25-D design §4C — not yet done).
  * Stock legs ARE unblocked by packet23 leaf
  * (operateManagedInTx, reserveAllocatedInTx in
  * stock-write-drizzle.repository.ts) except
@@ -349,10 +352,15 @@ export function selectOrdersWrites(
  * outside the tx today and would stay shared. Coupon lock
  * SQL (:3292) has NO tenant predicate (unique is
  * (tenantId,code)) — Drizzle path must add tenant_id=$1,
- * a pinned hardening divergence. Prerequisites, in order:
- * discounts evaluateForCart InTx leaf, customers
- * syncFromOrder InTx leaf, tracking capture InTx leaf
- * (each own-module packet + golden), then orders.create
+ * a pinned hardening divergence. Packet25 integration
+ * REFUSED again (honest census, PACKET-25-REPORT.md): leaf A
+ * amounts are float round2 numbers (50% of 4.27 -> 2.13, exact
+ * HALF_UP 2.14), so exact-money (DEC-13) orders.create cannot
+ * consume it — design §4/§8 refuse-on-number-amounts; leaf C
+ * wrapper eligibility/config precompute not done; gateway-
+ * helper + stock-read SQL gaps (design legs 19/23) unowned.
+ * Prerequisites now: exact-money discount engine/leaf amounts,
+ * tracking wrapper precompute, then orders.create
  * whole-tx conversion under proposed key 'orders.create'
  * with embedded-PG golden: zero-diff vs Prisma shape,
  * tenant isolation, parallel creates (counter uniqueness,

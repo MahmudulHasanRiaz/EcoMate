@@ -236,6 +236,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'pos.sale-create',
         'courier-settlement.import-commit',
         'refunds.create-target-status',
+        'discounts.evaluate',
+        'tracking.capture',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -398,7 +400,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(197);
+    expect(audit).toHaveLength(199);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -606,6 +608,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'pos.sale-create',
         'courier-settlement.import-commit',
         'refunds.create-target-status',
+        'discounts.evaluate',
+        'tracking.capture',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

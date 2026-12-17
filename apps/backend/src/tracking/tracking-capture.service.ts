@@ -1,9 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SCHEMA_VERSION } from './tracking.constants';
-import { TrackingSnapshotPayload } from './tracking-snapshot.types';
 import { LEGACY_DESTINATION_ID } from './destinations';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
+import {
+  selectTrackingCapture,
+  TrackingCaptureDrizzleRepository,
+  type TrackingCaptureInput,
+  type TrackingCaptureResult,
+} from './tracking-capture-drizzle.repository';
 
 /**
  * Input to TrackingCaptureService.capture.
@@ -11,21 +20,12 @@ import { LEGACY_DESTINATION_ID } from './destinations';
  * `payload` is the CANONICAL business data — raw, provider-agnostic, no hashed
  * values, no provider field names. Hashing happens later in the normalizer /
  * adapter send path, never at capture.
+ *
+ * Types live in tracking-capture-drizzle.repository.ts (packet25-C
+ * SQL InTx leaf) and are re-exported here so existing imports are
+ * unchanged.
  */
-export interface TrackingCaptureInput {
-  eventId: string;
-  eventType: string;
-  orderId?: string;
-  ctxId?: string;
-  eventTime: number;
-  actionSource?: string;
-  payload: TrackingSnapshotPayload;
-  configSnapshot?: Record<string, unknown>;
-}
-
-export type TrackingCaptureResult =
-  | { status: 'CAPTURED'; snapshotId: string }
-  | { status: 'DEDUPED' };
+export type { TrackingCaptureInput, TrackingCaptureResult };
 
 /** High-priority event types claim the outbox first (see TrackingOutbox.priority). */
 const HIGH_PRIORITY_EVENT_TYPES = new Set(['Purchase', 'Refund']);
@@ -34,7 +34,26 @@ const NORMAL_PRIORITY = 0;
 
 @Injectable()
 export class TrackingCaptureService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleCapture?: TrackingCaptureDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended last,
+   * packet25-C) so existing manual constructions keep working on
+   * the Prisma path (fail-to-Prisma). TrackingModule already
+   * imports DatabaseModule + ClosureFlagsModule; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleCapture = database
+      ? new TrackingCaptureDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * Idempotently persist the canonical snapshot and enqueue its outbox row.
@@ -43,11 +62,25 @@ export class TrackingCaptureService {
    * `skipDuplicates` and returns `{ status: 'DEDUPED' }` — never throws.
    * Runs inside `this.prisma.$transaction` unless the caller supplies their own
    * transaction client (e.g. when capture is one step of a business transaction).
+   *
+   * Packet25-C dual-path ('tracking.capture', flag OFF): standalone
+   * capture (no caller tx) may run the SQL leaf in its own
+   * withTenant tx. A caller-supplied Prisma tx is PINNED on Prisma
+   * even when the flag is on — converting that leg alone would
+   * split the caller's exactly-once tx across pools; it converts
+   * only when the owning closure converts and calls
+   * captureTrackingInTx on its SQL tx (orders.create prerequisite).
    */
   async capture(
     input: TrackingCaptureInput,
     tx?: Prisma.TransactionClient,
   ): Promise<TrackingCaptureResult> {
+    if (!tx) {
+      const drizzle = selectTrackingCapture(this.flags, this.drizzleCapture);
+      if (drizzle) {
+        return drizzle.repository.capture(drizzle.tenantId, input);
+      }
+    }
     const run = async (
       client: Prisma.TransactionClient,
     ): Promise<TrackingCaptureResult> => {
@@ -157,6 +190,13 @@ export class TrackingCaptureService {
    * Legacy snapshots (captured before destinations existed) carry no
    * `destinations` array and fall back to the single legacy destination id, which
    * is the identity their rows already hold.
+   *
+   * Packet25-C census: PINNED on Prisma, not part of the
+   * 'tracking.capture' closure. This is an autocommit
+   * multi-statement revival (snapshot/outbox reads, per-destination
+   * dispatch read-then-write, outbox revive) with its own race
+   * shape; it converts as its own granular closure, not folded
+   * into the capture ledger leaf.
    */
   async ensureValidatedDispatch(
     eventId: string,

@@ -3,6 +3,7 @@ import { ConflictException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
 import {
   addressFingerprint,
+  addressSyncCandidates,
   type AddressInput,
 } from './customer-address.util';
 
@@ -28,10 +29,18 @@ import {
  * EXCLUSIONS — deliberately NOT converted, stay on Prisma:
  * - findOrCreateCustomer (identity creation: profile/settings/
  *   customerProfile creates + synthetic-email update + central
- *   org-member check mid-closure; exactly-once identity surface),
- *   linkPhones WITH a caller Prisma tx, and
- *   CustomerAddressService.syncFromOrder (caller order tx) — a
- *   write closure must never split across pools.
+ *   org-member check mid-closure; exactly-once identity surface)
+ *   and linkPhones WITH a caller Prisma tx — a write closure
+ *   must never split across pools.
+ * - CustomerAddressService.syncFromOrder Prisma form (caller
+ *   Prisma order tx) stays pinned; packet25-B adds its SQL twin
+ *   syncCustomerAddressesFromOrderInTx below, which JOINS a
+ *   caller TenantTx (orders.create prerequisite leaf, stock /
+ *   customer-credit grantInTx precedent). It has NO closure key
+ *   of its own: the flag belongs to the owning closure
+ *   (future 'orders.create'; 'pos.sale-create' already carries
+ *   a packet24-C twin to dedupe onto this leaf at integration).
+ *   Flag OFF / no live caller = no live change.
  * - Money/credit-adjacent reads: findOne's order aggregate +
  *   stats and getOrderSummary (aggregate _sum.total, recent
  *   orders) stay Prisma until their own money closure with
@@ -268,6 +277,156 @@ function rethrowMapped(err: unknown): never {
     throw codedError('P2003', 'Foreign key constraint failed (customers)', err);
   }
   throw err;
+}
+
+/** Caller TenantTx surface the address-sync leaf needs (stock
+ *  StockTx precedent: structural, never a pool/session accessor). */
+export type CustomerAddressTx = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<Record<string, unknown>[]>;
+};
+
+/** Same input shape as CustomerAddressService.syncFromOrder. */
+export interface SyncFromOrderInTxInput {
+  customerProfileId: string | null | undefined;
+  shippingAddress: unknown;
+  billingAddress: unknown;
+  orderId: string;
+}
+
+/**
+ * Packet25-B — SQL InTx leaf twin of
+ * CustomerAddressService.syncFromOrder, JOINING the caller's
+ * TenantTx (never opens its own tx, never splits the owning
+ * exactly-once closure across pools). Prerequisite leaf for
+ * 'orders.create' (packet24-A census item 2); no closure key of
+ * its own and no live caller yet — the owning closure's flag
+ * governs it, so flag OFF is byte-identical Prisma today.
+ *
+ * Parity (shared addressSyncCandidates + addressFingerprint):
+ * null profile -> 0; SHIPPING then BILLING (billing seeded from
+ * shipping when uncaptured); fingerprint match within role
+ * reuses the row untouched; otherwise insert with
+ * isDefault = (first row of that role), identical field
+ * fallbacks ('' / null / 'Bangladesh'), sourceOrderId stamped,
+ * label NULL; returns rows created. tenant_id = $1 explicit on
+ * every query (defence-in-depth over withTenant RLS; the Prisma
+ * form filters by customerProfileId/type/hash only and relies
+ * on RLS — a cross-tenant profile id here matches/inserts
+ * nothing visible to the other tenant, and the FK + guard
+ * trigger still apply). PII is bound-parameter only; the
+ * advisory-lock key carries ids/role only, never address data.
+ *
+ * Pinned hardening divergences vs the Prisma form (golden-
+ * asserted): per-(tenant, profile, role) pg_advisory_xact_lock
+ * serialises concurrent leaf syncs (fixed SHIPPING->BILLING
+ * lock order), so two parallel orders for one customer cannot
+ * both miss the fingerprint check, both count 0 and both insert
+ * isDefault=true — Prisma races into the
+ * (customerProfileId, type, normalizedHash) unique index and
+ * aborts the whole order tx with P2002, or double-defaults two
+ * different first addresses. INSERT ... ON CONFLICT (that
+ * unique) DO NOTHING additionally absorbs a race against a
+ * concurrent Prisma-path writer (which takes no advisory lock)
+ * as reuse instead of aborting the owning tx; created-count
+ * comes from RETURNING, so it stays exact. Residual: a Prisma-
+ * path writer racing the leaf with a DIFFERENT first address
+ * can still double-default until every owning closure flips —
+ * same exposure as today, never worse. Timestamps are the DB
+ * tx clock (now() AT TIME ZONE 'UTC', POS-twin precedent).
+ * Profile deleted mid-tx surfaces P2003-mapped, as Prisma
+ * create would; a profile belonging to ANOTHER tenant also
+ * P2003s (tenant-scoped profile check) instead of inserting a
+ * cross-tenant address row as the Prisma form would.
+ */
+export async function syncCustomerAddressesFromOrderInTx(
+  tx: CustomerAddressTx,
+  tenantId: string,
+  input: SyncFromOrderInTxInput,
+): Promise<number> {
+  const { customerProfileId } = input;
+  if (!customerProfileId) return 0;
+  const candidates = addressSyncCandidates(
+    input.shippingAddress,
+    input.billingAddress,
+  );
+  if (candidates.length === 0) return 0;
+  // Cross-tenant hardening: the profile must belong to this
+  // tenant. The Prisma form would insert under the caller
+  // tenant pointing at another tenant's profile (FK is global,
+  // tenant_id comes from the GUC default); here that reads as
+  // P2003 not-found, like a deleted profile. One query per sync.
+  const profile = await tx.query(
+    `SELECT cp.id FROM "CustomerProfile" AS cp ` +
+      `WHERE cp.tenant_id = $1 AND cp.id = $2 LIMIT 1`,
+    [tenantId, customerProfileId],
+  );
+  if (profile.length === 0) {
+    throw codedError(
+      'P2003',
+      'Foreign key constraint failed (customers)',
+    );
+  }
+  let created = 0;
+  for (const { type, addr } of candidates) {
+    const hash = addressFingerprint(addr);
+    await tx.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+      [`customer-address-sync:${tenantId}:${customerProfileId}:${type}`],
+    );
+    const existing = await tx.query(
+      `SELECT a.id FROM "CustomerAddress" AS a ` +
+        `WHERE a.tenant_id = $1 AND a."customerProfileId" = $2 ` +
+        `AND a.type = $3::"CustomerAddressType" ` +
+        `AND a."normalizedHash" = $4 LIMIT 1`,
+      [tenantId, customerProfileId, type, hash],
+    );
+    if (existing.length > 0) continue;
+    const counts = await tx.query(
+      `SELECT count(*)::int AS n FROM "CustomerAddress" AS a ` +
+        `WHERE a.tenant_id = $1 AND a."customerProfileId" = $2 ` +
+        `AND a.type = $3::"CustomerAddressType"`,
+      [tenantId, customerProfileId, type],
+    );
+    try {
+      const inserted = await tx.query(
+        `INSERT INTO "CustomerAddress" AS a (tenant_id, id, ` +
+          `"customerProfileId", type, "normalizedHash", "isDefault", ` +
+          `"fullName", phone, "addressLine", area, thana, district, ` +
+          `division, "postalCode", country, "sourceOrderId", ` +
+          `"createdAt", "updatedAt") ` +
+          `VALUES ($1, $2, $3, $4::"CustomerAddressType", $5, $6, $7, ` +
+          `$8, $9, $10, $11, $12, $13, $14, $15, $16, ` +
+          `${NOW_UTC}, ${NOW_UTC}) ` +
+          `ON CONFLICT ("customerProfileId", type, "normalizedHash") ` +
+          `DO NOTHING RETURNING a.id`,
+        [
+          tenantId,
+          randomUUID(),
+          customerProfileId,
+          type,
+          hash,
+          Number(counts[0].n) === 0,
+          addr.fullName ?? '',
+          addr.phone ?? '',
+          addr.addressLine ?? '',
+          addr.area || null,
+          addr.thana || null,
+          addr.district || null,
+          addr.division || null,
+          addr.postalCode || null,
+          addr.country || 'Bangladesh',
+          input.orderId,
+        ],
+      );
+      created += inserted.length;
+    } catch (err) {
+      rethrowMapped(err);
+    }
+  }
+  return created;
 }
 
 export class CustomersDrizzleRepository {
@@ -659,8 +818,9 @@ export class CustomersDrizzleRepository {
   // PII (phone/email/address) is bound-parameter only, never
   // logged/interpolated. findOrCreateCustomer (identity creation,
   // exactly-once-ish multi-table + central-auth check mid-closure)
-  // and CustomerAddressService.syncFromOrder (runs inside the
-  // caller's Prisma order tx) stay PINNED on Prisma.
+  // stays PINNED on Prisma; syncFromOrder's Prisma form is pinned
+  // to its caller tx, its SQL leaf is
+  // syncCustomerAddressesFromOrderInTx above (packet25-B).
 
   /** block/unblock existence leg (exact Prisma select). */
   async userForBlock(

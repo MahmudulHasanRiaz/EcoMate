@@ -3217,6 +3217,26 @@
       "default": "",
       "label": "Tenant-cohort allowlist for refunds.create-target-status (comma-separated tenant UUIDs; empty/* = all tenants)",
       "name": "DRIZZLE_CLOSURE_REFUNDS_CREATE_TARGET_STATUS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag discounts.evaluate (packet25, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_DISCOUNTS_EVALUATE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for discounts.evaluate (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_DISCOUNTS_EVALUATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Closure flag tracking.capture (packet25, empty = off/fail-to-Prisma)",
+      "name": "DRIZZLE_CLOSURE_TRACKING_CAPTURE"
+    },
+    {
+      "default": "",
+      "label": "Tenant-cohort allowlist for tracking.capture (comma-separated tenant UUIDs; empty/* = all tenants)",
+      "name": "DRIZZLE_CLOSURE_TRACKING_CAPTURE_TENANTS"
     }
   ]
 }

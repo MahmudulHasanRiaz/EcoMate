@@ -9,13 +9,11 @@ import type { DatabaseService } from '../database/database.service';
  * (+ scopeNames category/product name loads), findOne,
  * findApplications (order displayId/total include).
  *
- * MONEY-PATH EXCLUSIONS — deliberately NOT converted:
- * - findActiveRules / findActiveSummaries / evaluateForCart: the
- *   storefront + order-creation discount evaluation. It runs on
- *   the caller's order transaction client with FOR UPDATE cap
- *   locks and feeds the charged total; it flips only with the
- *   checkout closure under its own golden proof (coupons
- *   validate() precedent).
+ * MONEY-PATH EXCLUSIONS — deliberately NOT converted here:
+ * - findActiveRules / findActiveSummaries stay Prisma.
+ *   evaluateForCart converted packet25-A as its own SQL InTx leaf
+ *   (discounts-evaluate-drizzle.repository.ts, 'discounts.evaluate'
+ *   flag OFF; Prisma order-tx path pinned until orders.create).
  * - create/update/remove: CONVERTED packet18a ('discounts.writes',
  *   categories pattern) — admin CRUD only, each ONE read-write
  *   withTenant tx folding existence, scope-target existence
@@ -30,7 +28,7 @@ import type { DatabaseService } from '../database/database.service';
  *   are plain rows (no _count, Prisma create/update parity).
  *   23505 -> P2002 raw, 23503 -> P2003 raw, missing/other-tenant
  *   update/remove -> P2025 (service maps to NotFound).
- *   findActiveRules/evaluateForCart above remain PINNED.
+ *   findActiveRules/findActiveSummaries above remain PINNED.
  *
  * Parameterized pure SQL on tx.query; $1 tenant id in every
  * query/subquery/join (defence in depth over withTenant RLS).

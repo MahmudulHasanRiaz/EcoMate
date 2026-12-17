@@ -22,13 +22,9 @@ import type { StockEngineDecision } from '../stock/stock-router.service';
 import { resolveChannels } from '../orders/channels/channel-resolver';
 import { SOURCE_PLATFORM_SEEDS } from '../sales-channel/sales-channel.constants';
 import { validateSourceForChannel } from '../sales-channel/validate-source-for-channel';
-import {
-  addressFingerprint,
-  readAddressBlob,
-  type AddressInput,
-} from '../customers/customer-address.util';
+import { syncCustomerAddressesFromOrderInTx } from '../customers/customers-drizzle.repository';
 import { resolveActionSource } from '../tracking/meta-action-source';
-import { SCHEMA_VERSION } from '../tracking/tracking.constants';
+import { captureTrackingInTx } from '../tracking/tracking-capture-drizzle.repository';
 import type { CreatePosOrderDto } from './dto/create-pos-order.dto';
 
 /**
@@ -1039,48 +1035,24 @@ export class PosSaleDrizzleRepository {
     };
   }
 
-  /** CustomerAddressService.syncFromOrder twin on this tx. */
+  /**
+   * Address-book sync on this tx via the packet25-B SQL InTx leaf
+   * (syncCustomerAddressesFromOrderInTx; deduped packet25
+   * integration — the private twin here is gone). Same candidates
+   * util + field fallbacks; leaf adds per-role advisory lock,
+   * ON CONFLICT DO NOTHING reuse, and a tenant-scoped profile
+   * check (cross-tenant/missing profile -> P2003 rollback instead
+   * of a cross-tenant address insert — pinned hardening).
+   */
   private async syncAddresses(
     tx: StockTx, tenantId: string, dto: CreatePosOrderDto, orderId: string,
   ): Promise<void> {
-    const shipping = readAddressBlob(dto.shippingAddress ?? {});
-    const billing = readAddressBlob(dto.billingAddress ?? {});
-    const candidates: { type: string; addr: AddressInput }[] = [];
-    if (shipping) candidates.push({ type: 'SHIPPING', addr: shipping });
-    if (billing) candidates.push({ type: 'BILLING', addr: billing });
-    else if (shipping) candidates.push({ type: 'BILLING', addr: shipping });
-    for (const { type, addr } of candidates) {
-      const hash = addressFingerprint(addr);
-      const existing = await tx.query(
-        `SELECT ca.id FROM "CustomerAddress" ca
-         WHERE ca.tenant_id = $1 AND ca."customerProfileId" = $2
-           AND ca.type::text = $3 AND ca."normalizedHash" = $4 LIMIT 1`,
-        [tenantId, dto.customerId, type, hash],
-      );
-      if (existing[0]) continue;
-      const counts = await tx.query(
-        `SELECT count(*)::int AS n FROM "CustomerAddress" ca
-         WHERE ca.tenant_id = $1 AND ca."customerProfileId" = $2
-           AND ca.type::text = $3`,
-        [tenantId, dto.customerId, type],
-      );
-      await tx.query(
-        `INSERT INTO "CustomerAddress" AS ca (tenant_id, id,
-           "customerProfileId", type, "normalizedHash", "isDefault",
-           "fullName", phone, "addressLine", area, thana, district,
-           division, "postalCode", country, "sourceOrderId",
-           "createdAt", "updatedAt")
-         VALUES ($1,$2,$3,$4::"CustomerAddressType",$5,$6,$7,$8,$9,$10,$11,
-           $12,$13,$14,$15,$16,${NOW_UTC},${NOW_UTC})`,
-        [
-          tenantId, randomUUID(), dto.customerId, type, hash,
-          Number(counts[0].n) === 0, addr.fullName ?? '', addr.phone ?? '',
-          addr.addressLine ?? '', addr.area || null, addr.thana || null,
-          addr.district || null, addr.division || null,
-          addr.postalCode || null, addr.country || 'Bangladesh', orderId,
-        ],
-      );
-    }
+    await syncCustomerAddressesFromOrderInTx(tx, tenantId, {
+      customerProfileId: dto.customerId,
+      shippingAddress: dto.shippingAddress ?? {},
+      billingAddress: dto.billingAddress ?? {},
+      orderId,
+    });
   }
 
   private async deductStock(
@@ -1281,7 +1253,7 @@ export class PosSaleDrizzleRepository {
     }
   }
 
-  /** TrackingCaptureService.capture twin (snapshot + outbox + dedup marker). */
+  /** Offline Purchase payload build + packet25-C capture leaf. */
   private async captureOfflinePurchase(
     tx: StockTx, tenantId: string,
     ctx: {
@@ -1348,55 +1320,22 @@ export class PosSaleDrizzleRepository {
         country: 'BD',
       },
     };
-    const snapshotId = randomUUID();
-    const inserted = await tx.query(
-      `INSERT INTO "TrackingSnapshot" AS s (tenant_id, id, "eventId",
-         "eventType", "orderId", "ctxId", "eventTime", "actionSource",
-         "schemaVersion", payload, "createdAt")
-       VALUES ($1,$2,$3,'Purchase',$4,$5,$6,$7,$8,$9::jsonb,${NOW_UTC})
-       ON CONFLICT DO NOTHING RETURNING s.id`,
-      [
-        tenantId, snapshotId, eventId, order.displayId || order.id,
-        (order.trackingSessionId as string | null) ?? null,
-        Math.floor(new Date(order.createdAt as Date).getTime() / 1000),
-        resolveActionSource(order as never), SCHEMA_VERSION,
-        JSON.stringify(payload),
-      ],
-    );
-    if (!inserted[0]) {
-      // Deduped: best-effort marker, never throws (preserved). A
-      // nested savepoint keeps a marker failure from aborting us.
-      try {
-        await tx.query(`SAVEPOINT pos_sale_tracking_dedup`);
-        const existing = await tx.query(
-          `SELECT s.id FROM "TrackingSnapshot" s
-           WHERE s.tenant_id = $1 AND s."eventId" = $2 LIMIT 1`,
-          [tenantId, eventId],
-        );
-        if (existing[0])
-          await tx.query(
-            `INSERT INTO "TrackingDispatchEvent" AS e (tenant_id, id,
-               "snapshotId", "eventId", "orderId", "ctxId", provider,
-               "toStatus", message, "createdAt")
-             VALUES ($1,$2,$3,$4,$5,$6,NULL,'DEDUPED','capture dedup',${NOW_UTC})`,
-            [tenantId, randomUUID(), existing[0].id, eventId,
-             order.displayId || order.id,
-             (order.trackingSessionId as string | null) ?? null],
-          );
-        await tx.query(`RELEASE SAVEPOINT pos_sale_tracking_dedup`);
-      } catch {
-        await tx.query(`ROLLBACK TO SAVEPOINT pos_sale_tracking_dedup`);
-        await tx.query(`RELEASE SAVEPOINT pos_sale_tracking_dedup`);
-      }
-      return;
-    }
-    await tx.query(
-      `INSERT INTO "TrackingOutbox" AS o (tenant_id, id, "snapshotId",
-         "configSnapshot", status, "nextAttemptAt", priority, "createdAt")
-       VALUES ($1,$2,$3,$4::jsonb,'PENDING',${NOW_UTC},10,${NOW_UTC})
-       ON CONFLICT ("snapshotId") DO NOTHING`,
-      [tenantId, randomUUID(), snapshotId, JSON.stringify(ctx.config)],
-    );
+    // Packet25-C: shared exactly-once capture leaf (one SQL engine;
+    // this method keeps only the POS payload build). The caller
+    // wraps this in SAVEPOINT pos_sale_tracking, so a capture
+    // failure still cannot roll back the sale.
+    await captureTrackingInTx(tx, tenantId, {
+      eventId,
+      eventType: 'Purchase',
+      orderId: (order.displayId || order.id) as string,
+      ctxId: (order.trackingSessionId as string | null) ?? undefined,
+      eventTime: Math.floor(
+        new Date(order.createdAt as Date).getTime() / 1000,
+      ),
+      actionSource: resolveActionSource(order as never),
+      payload: payload as never,
+      configSnapshot: ctx.config,
+    });
   }
 }
 

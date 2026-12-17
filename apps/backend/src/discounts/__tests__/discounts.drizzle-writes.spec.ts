@@ -14,6 +14,7 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'discounts.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'discounts.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
+  'discounts.evaluate': { owner: 'drizzle-migration', description: 't', expiry: 't' },
 };
 const rawRow = {
   tenantId: TENANT_ID, id: 'dsc-1', title: 'Eid Sale', scope: 'PRODUCT',

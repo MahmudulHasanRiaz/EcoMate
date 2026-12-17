@@ -15,7 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
 import {
   addressFingerprint,
-  readAddressBlob,
+  addressSyncCandidates,
   type AddressInput,
 } from './customer-address.util';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -53,7 +53,13 @@ export class CustomerAddressService {
 
   /** Dual-path write selection (packet18c, 'customers.writes';
    *  see CustomersService.drizzleWrite). syncFromOrder below is
-   *  PINNED: it runs inside the caller's Prisma order tx. */
+   *  PINNED on Prisma: it runs inside the caller's Prisma order
+   *  tx, so it converts only with its owning closure. The SQL
+   *  twin for a caller TenantTx is
+   *  syncCustomerAddressesFromOrderInTx in
+   *  customers-drizzle.repository.ts (packet25-B, flag OFF — no
+   *  live caller until orders.create converts; POS sale-create
+   *  still carries its packet24-C twin, dedupe at integration). */
   private drizzleWrite(): {
     repository: CustomersDrizzleRepository;
     tenantId: string;
@@ -87,19 +93,12 @@ export class CustomerAddressService {
     const { customerProfileId } = input;
     if (!customerProfileId) return 0;
 
-    const shipping = readAddressBlob(input.shippingAddress);
-    const billing = readAddressBlob(input.billingAddress);
-
-    const candidates: { type: CustomerAddressType; addr: AddressInput }[] = [];
-    if (shipping) candidates.push({ type: 'SHIPPING', addr: shipping });
-    if (billing) {
-      candidates.push({ type: 'BILLING', addr: billing });
-    } else if (shipping) {
-      // No billing captured: seed the BILLING role from the shipping address.
-      // This is address-book initialisation for a reusable customer record —
-      // NOT a write to the order's billing snapshot, which stays empty.
-      candidates.push({ type: 'BILLING', addr: shipping });
-    }
+    // Shared with the SQL InTx leaf (addressSyncCandidates):
+    // no billing captured seeds the BILLING role from shipping.
+    const candidates = addressSyncCandidates(
+      input.shippingAddress,
+      input.billingAddress,
+    );
 
     let created = 0;
     for (const { type, addr } of candidates) {

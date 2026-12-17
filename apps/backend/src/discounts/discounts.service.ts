@@ -14,6 +14,11 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DiscountsDrizzleRepository } from './discounts-drizzle.repository';
+import {
+  DiscountsEvaluateDrizzleRepository,
+  evaluateForCartInTx,
+  type EvaluateTx,
+} from './discounts-evaluate-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 
@@ -51,6 +56,7 @@ import {
 @Injectable()
 export class DiscountsService {
   private readonly drizzleReads?: DiscountsDrizzleRepository;
+  private readonly drizzleEvaluateRepo?: DiscountsEvaluateDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
@@ -64,14 +70,18 @@ export class DiscountsService {
     this.drizzleReads = database
       ? new DiscountsDrizzleRepository(database)
       : undefined;
+    this.drizzleEvaluateRepo = database
+      ? new DiscountsEvaluateDrizzleRepository(database)
+      : undefined;
   }
 
   /**
    * Dual-path read selection (packet15-I): 'discounts.reads'
    * only, default off. Scope: admin findAll/findOne/
-   * findApplications. findActiveRules/findActiveSummaries/
-   * evaluateForCart (cart + order-tx money path) are PINNED on
-   * Prisma even when 'discounts.writes' is enabled (test-pinned).
+   * findApplications. findActiveRules/findActiveSummaries stay
+   * Prisma; evaluateForCart has its own packet25-A closure
+   * ('discounts.evaluate', drizzleEvaluate below) and stays Prisma
+   * under reads/writes alone (test-pinned).
    * Admin CRUD writes have their own closure ('discounts.writes',
    * drizzleWrite below, packet18a) including scope-target
    * existence reads (§3.6 conversion unit = tx/call closure);
@@ -113,6 +123,57 @@ export class DiscountsService {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet25-A evaluate selection: 'discounts.evaluate' (granular,
+   * flag OFF default). Governs ONLY the standalone public-cart
+   * evaluateForCart (no caller tx). The order path passes a Prisma
+   * tx client and stays Prisma even with this flag ON — the leaf
+   * converts inside a converted orders.create tx via
+   * evaluateForCartDrizzle below (which that closure must require);
+   * splitting a Prisma order tx across pools is refused by shape.
+   */
+  private drizzleEvaluate() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('discounts.evaluate' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleEvaluateRepo) {
+      throw new Error(
+        'Closure "discounts.evaluate" is enabled but DatabaseService is not wired into DiscountsModule; refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleEvaluateRepo, tenantId: requireTenantId() };
+  }
+
+  /**
+   * SQL InTx leaf joining a converted caller's TenantTx
+   * (packet25-A; future orders.create whole-tx). Entitlement gate
+   * identical to evaluateForCart; tenant-predicated cap lock inside
+   * the leaf. Caller closure must require 'discounts.evaluate'.
+   */
+  async evaluateForCartDrizzle(
+    tx: EvaluateTx,
+    tenantId: string,
+    dto: EvaluateDiscountsDto,
+    now = new Date(),
+    opts: {
+      couponCode?: string;
+      customerKey?: { userId?: string; phone?: string };
+    } = {},
+  ) {
+    if (!this.canUseCampaigns()) {
+      const subtotal = dto.items.reduce(
+        (sum, i) => sum + i.unitPrice * i.quantity + (i.addonAmount ?? 0),
+        0,
+      );
+      return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+    }
+    return evaluateForCartInTx(tx, tenantId, dto, now, opts);
   }
 
   // Discount Campaigns micro add-on: without the flag campaigns never
@@ -525,6 +586,20 @@ export class DiscountsService {
         0,
       );
       return { subtotal, autoDiscount: 0, lines: [], byDiscount: [], skipped: [] };
+    }
+    // Packet25-A: standalone (public cart, default client) may take
+    // the SQL leaf under 'discounts.evaluate'; a caller-supplied
+    // Prisma tx client (order creation) never splits pools.
+    if (client === this.prisma) {
+      const drizzle = this.drizzleEvaluate();
+      if (drizzle) {
+        return drizzle.repository.evaluateForCart(
+          drizzle.tenantId,
+          dto,
+          now,
+          opts,
+        );
+      }
     }
     let rules = await this.findActiveRules(now);
     if (rules.length === 0 || dto.items.length === 0) {

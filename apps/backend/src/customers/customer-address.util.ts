@@ -180,6 +180,33 @@ export function readAddressBlob(blob: unknown): AddressInput | null {
   };
 }
 
+export type CustomerAddressRole = 'SHIPPING' | 'BILLING';
+
+/**
+ * Role candidates for an order address sync, shared verbatim by
+ * the Prisma service path and the SQL InTx leaf (packet25-B) so
+ * the two paths can never disagree on seeding: shipping when
+ * present; billing when captured, else the BILLING role seeded
+ * from shipping (address-book initialisation, never a write to
+ * the order's billing snapshot). Order is fixed SHIPPING then
+ * BILLING — the leaf's per-role advisory locks rely on it.
+ */
+export function addressSyncCandidates(
+  shippingAddress: unknown,
+  billingAddress: unknown,
+): { type: CustomerAddressRole; addr: AddressInput }[] {
+  const shipping = readAddressBlob(shippingAddress);
+  const billing = readAddressBlob(billingAddress);
+  const candidates: { type: CustomerAddressRole; addr: AddressInput }[] = [];
+  if (shipping) candidates.push({ type: 'SHIPPING', addr: shipping });
+  if (billing) {
+    candidates.push({ type: 'BILLING', addr: billing });
+  } else if (shipping) {
+    candidates.push({ type: 'BILLING', addr: shipping });
+  }
+  return candidates;
+}
+
 /** True when a blob carries no address content (null, {}, or non-object). */
 export function isEmptyAddressBlob(blob: unknown): boolean {
   return readAddressBlob(blob) === null;

@@ -1266,6 +1266,20 @@ export const CLOSURE_REGISTRY = {
       'refunds.create-target-status exactly-once owning closure (packet24, whole-tx, exact-money) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the refunds.create-target-status Prisma path at L3.',
   },
+  'discounts.evaluate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet25',
+    description:
+      'discounts.evaluate SQL InTx leaf (packet25, evaluateForCart standalone + caller-tx leaf, tenant-predicated cap lock) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the discounts.evaluate Prisma path at L3.',
+  },
+  'tracking.capture': {
+    owner: 'drizzle-migration',
+    packetId: 'packet25',
+    description:
+      'tracking.capture SQL InTx leaf (packet25, capture standalone + caller-tx exactly-once eventId ledger) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the tracking.capture Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;
