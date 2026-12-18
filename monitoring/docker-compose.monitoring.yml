@@ -9,21 +9,33 @@
 # both environments with an `env` label on every series.
 #
 # Safety on the shared VPS: every service has hard CPU/memory limits
-# (total caps ~2.25 CPU / ~2.6 GB, reservations far lower), Prometheus
-# retention is capped by time AND size, and NO port is published
-# publicly — Grafana binds 127.0.0.1 only (SSH tunnel / Tailscale in).
+# (total caps 2.35 CPU / ~2.4 GB, reservations ~0.7 GB; caps are a
+# ceiling, not a reservation — typical idle use is far below),
+# Prometheus retention is capped by time AND size, and NO port is
+# published publicly — Grafana binds 127.0.0.1:3300 only (SSH tunnel /
+# Tailscale in). 3300, not Grafana's default 3000: the app stacks
+# publish tenant-storefront on ${STOREFRONT_PORT:-3000}, so a host-mode
+# 3000 here can collide with the storefront listener on the manager.
 # Monitoring must never be able to starve production.
 #
-# Required stack env (Portainer, never commit values):
-#   GRAFANA_ADMIN_PASSWORD   strong, unique
-#   PG_EXPORTER_PROD_DSN     postgresql://exporter:***@ecomate-prod_postgres:5432/ecomate?sslmode=disable
-#   PG_EXPORTER_STAGING_DSN  postgresql://exporter:***@ecomate-staging_postgres:5432/ecomate?sslmode=disable
-#   REDIS_EXPORTER_PROD_ADDR     redis://ecomate-prod_redis:6379
-#   REDIS_EXPORTER_STAGING_ADDR  redis://ecomate-staging_redis:6379
-# Use a dedicated read-only `exporter` Postgres role (see
+# Secrets (Portainer -> Secrets, create BEFORE deploying this stack;
+# the stack fails closed if any is missing). Passwords never travel
+# as stack env, so they never appear in `docker service inspect`:
+#   ecomate_monitoring_grafana_admin_password
+#   ecomate_monitoring_alertmanager_smtp_password
+#   ecomate_monitoring_pg_exporter_prod_password
+#   ecomate_monitoring_pg_exporter_staging_password
+# Optional stack env (defaults are correct for ecomate-prod /
+# ecomate-staging stack names; never commit values):
+#   GRAFANA_ADMIN_USER, GRAFANA_PORT (default 3300)
+#   PG_EXPORTER_PROD_URI / PG_EXPORTER_STAGING_URI (host:port/db?sslmode=disable, no credentials)
+#   REDIS_EXPORTER_PROD_ADDR / REDIS_EXPORTER_STAGING_ADDR
+#   PROD_NETWORK / STAGING_NETWORK (external overlay names)
+# Use a dedicated read-only `exporter` Postgres role per instance (see
 # docs/monitoring-phase0.md), never the app/superuser credentials.
-# Verify the external network names in Portainer before first deploy;
-# override with PROD_NETWORK / STAGING_NETWORK if the stacks differ.
+# Verify stack names + external network names in Portainer before
+# first deploy: scrape targets and exporter URIs assume the stacks are
+# literally named ecomate-prod and ecomate-staging.
 #
 # Image pins (learned 2026-12-14, bump deliberately, never :latest):
 # Prometheus 3.15.x, Grafana 13.2.x, Alertmanager 0.34.x,
@@ -59,6 +71,22 @@ configs:
   grafana-dashboard-overview:
     file: ./grafana/dashboards/ecomate-overview.json
 
+# External: created once in Portainer (Secrets), never in git. A missing
+# secret fails the deploy instead of booting with a default password.
+secrets:
+  grafana_admin_password:
+    external: true
+    name: ecomate_monitoring_grafana_admin_password
+  alertmanager_smtp_password:
+    external: true
+    name: ecomate_monitoring_alertmanager_smtp_password
+  pg_exporter_prod_password:
+    external: true
+    name: ecomate_monitoring_pg_exporter_prod_password
+  pg_exporter_staging_password:
+    external: true
+    name: ecomate_monitoring_pg_exporter_staging_password
+
 services:
   prometheus:
     image: prom/prometheus:v3.15.0
@@ -67,7 +95,9 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
       - --storage.tsdb.retention.size=5GB
-      - --web.enable-lifecycle
+      # No --web.enable-lifecycle: it exposes unauthenticated
+      # POST /-/quit + /-/reload to anything on the prod/staging
+      # overlays. Config changes go through a stack redeploy.
     configs:
       - source: prometheus-config
         target: /etc/prometheus/prometheus.yml
@@ -75,6 +105,15 @@ services:
         target: /etc/prometheus/alert-rules.yml
     volumes:
       - prometheus-data:/prometheus
+    logging: &default-logging
+      driver: json-file
+      options: { max-size: '10m', max-file: '3' }
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     networks:
       - monitoring-net
       - prod-net
@@ -97,6 +136,15 @@ services:
         target: /etc/alertmanager/alertmanager.yml
     volumes:
       - alertmanager-data:/alertmanager
+    secrets:
+      - alertmanager_smtp_password
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9093/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - monitoring-net
     deploy:
@@ -104,14 +152,18 @@ services:
       placement:
         constraints: [node.role == manager]
       resources:
-        limits: { cpus: '0.25', memory: 256M }
-        reservations: { memory: 64M }
+        limits: { cpus: '0.10', memory: 128M }
+        reservations: { memory: 32M }
 
   grafana:
     image: grafana/grafana:13.2.3
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in the monitoring stack env}
+      # __FILE form: password comes from the Swarm secret, never env.
+      # Applied only on first start (empty grafana-data volume); to
+      # rotate later, change it in the Grafana UI / CLI, not the secret.
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
       GF_USERS_ALLOW_SIGN_UP: 'false'
       GF_ANALYTICS_REPORTING_ENABLED: 'false'
     configs:
@@ -123,10 +175,22 @@ services:
         target: /var/lib/grafana/dashboards/ecomate-overview.json
     volumes:
       - grafana-data:/var/lib/grafana
+    secrets:
+      - grafana_admin_password
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     ports:
       # Loopback only — reach via SSH tunnel or Tailscale, never public.
+      # Long syntax + mode: host is load-bearing: short-syntax
+      # "127.0.0.1:3300:3000" in Swarm IGNORES the IP and publishes on
+      # 0.0.0.0 via the routing mesh. Verify from outside after deploy.
       - target: 3000
-        published: 3000
+        published: ${GRAFANA_PORT:-3300}
         host_ip: 127.0.0.1
         mode: host
     networks:
@@ -136,7 +200,7 @@ services:
       placement:
         constraints: [node.role == manager]
       resources:
-        limits: { cpus: '0.5', memory: 512M }
+        limits: { cpus: '0.5', memory: 384M }
         reservations: { memory: 128M }
 
   node-exporter:
@@ -146,12 +210,13 @@ services:
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
     volumes:
       - /:/host:ro,rslave
+    logging: *default-logging
     networks:
       - monitoring-net
     deploy:
       mode: global
       resources:
-        limits: { cpus: '0.25', memory: 128M }
+        limits: { cpus: '0.10', memory: 128M }
         reservations: { memory: 32M }
 
   cadvisor:
@@ -160,12 +225,16 @@ services:
       - --docker_only=true
       - --store_container_labels=false
       - --whitelisted_container_labels=com.docker.swarm.service.name,com.docker.stack.namespace
+      # cAdvisor is the heaviest monitor here; 30s housekeeping
+      # (default 10s) cuts its CPU on the shared host. Scrape is 30s.
+      - --housekeeping_interval=30s
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
+    logging: *default-logging
     networks:
       - monitoring-net
     deploy:
@@ -177,51 +246,69 @@ services:
   postgres-exporter-prod:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
     environment:
-      DATA_SOURCE_NAME: ${PG_EXPORTER_PROD_DSN:?set PG_EXPORTER_PROD_DSN in the monitoring stack env}
+      # Split form: URI carries no credentials, password is a Swarm
+      # secret file (DATA_SOURCE_PASS_FILE). DATA_SOURCE_NAME with an
+      # embedded password would expose it in service inspect output.
+      DATA_SOURCE_URI: ${PG_EXPORTER_PROD_URI:-ecomate-prod_postgres:5432/ecomate?sslmode=disable}
+      DATA_SOURCE_USER: exporter
+      DATA_SOURCE_PASS_FILE: /run/secrets/pg_exporter_prod_password
+    secrets:
+      - pg_exporter_prod_password
+    logging: *default-logging
     networks:
       - monitoring-net
       - prod-net
     deploy:
       replicas: 1
       resources:
-        limits: { cpus: '0.25', memory: 128M }
+        limits: { cpus: '0.10', memory: 64M }
         reservations: { memory: 32M }
 
   postgres-exporter-staging:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
     environment:
-      DATA_SOURCE_NAME: ${PG_EXPORTER_STAGING_DSN:?set PG_EXPORTER_STAGING_DSN in the monitoring stack env}
+      # Split form: URI carries no credentials, password is a Swarm
+      # secret file (DATA_SOURCE_PASS_FILE). DATA_SOURCE_NAME with an
+      # embedded password would expose it in service inspect output.
+      DATA_SOURCE_URI: ${PG_EXPORTER_STAGING_URI:-ecomate-staging_postgres:5432/ecomate?sslmode=disable}
+      DATA_SOURCE_USER: exporter
+      DATA_SOURCE_PASS_FILE: /run/secrets/pg_exporter_staging_password
+    secrets:
+      - pg_exporter_staging_password
+    logging: *default-logging
     networks:
       - monitoring-net
       - staging-net
     deploy:
       replicas: 1
       resources:
-        limits: { cpus: '0.25', memory: 128M }
+        limits: { cpus: '0.10', memory: 64M }
         reservations: { memory: 32M }
 
   redis-exporter-prod:
     image: oliver006/redis_exporter:v1.67.0
     environment:
       REDIS_ADDR: ${REDIS_EXPORTER_PROD_ADDR:-redis://ecomate-prod_redis:6379}
+    logging: *default-logging
     networks:
       - monitoring-net
       - prod-net
     deploy:
       replicas: 1
       resources:
-        limits: { cpus: '0.25', memory: 128M }
+        limits: { cpus: '0.10', memory: 64M }
         reservations: { memory: 32M }
 
   redis-exporter-staging:
     image: oliver006/redis_exporter:v1.67.0
     environment:
       REDIS_ADDR: ${REDIS_EXPORTER_STAGING_ADDR:-redis://ecomate-staging_redis:6379}
+    logging: *default-logging
     networks:
       - monitoring-net
       - staging-net
     deploy:
       replicas: 1
       resources:
-        limits: { cpus: '0.25', memory: 128M }
+        limits: { cpus: '0.10', memory: 64M }
         reservations: { memory: 32M }

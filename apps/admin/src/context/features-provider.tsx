@@ -87,7 +87,11 @@ export function FeaturesProvider({ children }: { children: React.ReactNode }) {
         // with the verified tenant identity from the response.
         useEntitlementsStore
           .getState()
-          .setFeatures(next, res.data.tenantId ?? null)
+          .setFeatures(
+            next,
+            res.data.tenantId ?? null,
+            res.data.accessState ?? null,
+          )
         setPlanName(res.data.planName ?? null)
         setAccessState(res.data.accessState ?? null)
         setLoading(false)

@@ -36,10 +36,12 @@ export function deriveProvisioningProgress(
   const status = info?.status;
   const ready = status === 'SUCCEEDED';
   const failed = status === 'FAILED';
-  const seeded =
-    ready ||
-    (status === 'RUNNING' &&
-      (info?.step === 'seeded' || info?.step === 'preparing'));
+  // Honest preparing: 'seeded'/'preparing' means the workspace exists
+  // but the warm-up probe has NOT passed yet — preparation is active,
+  // not done. It is done only when the job SUCCEEDED (ready).
+  const preparing =
+    status === 'RUNNING' &&
+    (info?.step === 'seeded' || info?.step === 'preparing');
   const working = !!info && !ready && !failed;
 
   return {
@@ -64,9 +66,9 @@ export function deriveProvisioningProgress(
         detail: 'Settings, pages, secure access and first-load warm-up.',
         state: failed
           ? 'failed'
-          : seeded
+          : ready
             ? 'done'
-            : working
+            : working || preparing
               ? 'active'
               : 'pending',
       },

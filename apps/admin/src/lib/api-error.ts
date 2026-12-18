@@ -1,6 +1,6 @@
 import { AxiosError } from 'axios'
 
-export type ApiErrorKind = 'offline'|'ip_blocked'|'session'|'org'|'feature'|'role'|'permission'|'tenant'|'waf'|'upstream'|'unknown'
+export type ApiErrorKind = 'offline'|'ip_blocked'|'session'|'org'|'feature'|'role'|'permission'|'tenant'|'payment_pending'|'waf'|'upstream'|'unknown'
 export interface ClassifiedApiError { kind: ApiErrorKind; message: string; code?: string; retryable: boolean }
 
 const MESSAGES: Record<ApiErrorKind,string> = {
@@ -12,6 +12,7 @@ const MESSAGES: Record<ApiErrorKind,string> = {
   role: 'Your role cannot access this area.',
   permission: 'You do not have permission for this action.',
   tenant: 'This workspace is not available for this action.',
+  payment_pending: 'Payment approval is pending. Basic setup and billing are open; this opens as soon as the payment is approved.',
   waf: 'Request blocked by network security. Try again or contact support.',
   upstream: 'Service temporarily unavailable. Try again in a moment.',
   unknown: 'Could not load data. Try again.',
@@ -19,7 +20,7 @@ const MESSAGES: Record<ApiErrorKind,string> = {
 const CODE_KIND: Record<string,ApiErrorKind> = {
   IP_BLOCKED:'ip_blocked', ORG_NOT_MEMBER:'org', FEATURE_NOT_INCLUDED:'feature',
   ROLE_DENIED:'role', PERMISSION_DENIED:'permission',
-  TENANT_CONTEXT_REQUIRED:'tenant', TENANT_ACCESS_DENIED:'tenant',
+  TENANT_CONTEXT_REQUIRED:'tenant', TENANT_ACCESS_DENIED:'tenant', PAYMENT_PENDING:'payment_pending',
   AUTH_UPSTREAM_UNAVAILABLE:'upstream',
 }
 

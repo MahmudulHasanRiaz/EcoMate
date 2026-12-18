@@ -7,6 +7,10 @@ import {
   Optional,
 } from '@nestjs/common';
 import { BillingService } from '../billing/billing.service';
+import {
+  TenantWarmupService,
+  type TenantWarmupResult,
+} from '../common/tenant-warmup.service';
 import { InvoiceService } from '../billing/invoice.service';
 import { OffersService } from '../billing/offers.service';
 import { DomainConfigService } from '../config/domain-config.service';
@@ -173,7 +177,15 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @InjectClosureFlags()
     private readonly closureFlags?: ClosureFlagsService,
-  ) {}
+    // Honest-ready warm-up (global TenantRefreshModule in production;
+    // @Optional + local fallback keeps direct-construction specs
+    // working). Last param: positional spec construction is stable.
+    @Optional() warmup?: TenantWarmupService,
+  ) {
+    this.warmup = warmup ?? new TenantWarmupService(domainConfig);
+  }
+
+  private readonly warmup: TenantWarmupService;
 
   /**
    * P6-D wiring of the P6-B prepared provisioning steps under the
@@ -655,7 +667,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       // 'preparing'; a probe failure fails retryably WITHOUT seed
       // rollback (the workspace is fine, the edge is warming).
       await this.stampStep(jobId, job.tenantId, 'preparing');
-      await this.probeTenantReady(host);
+      const warmup = await this.probeTenantReady(host);
 
       let welcomeDelivered = true;
       try {
@@ -687,7 +699,16 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
               entity: 'ProvisioningJob',
               entityId: jobId,
               tenantId: job.tenantId,
-              after: { status: r.status, step: r.step },
+              after: {
+                status: r.status,
+                step: r.step,
+                warmup: {
+                  ready: warmup.ready,
+                  skipped: warmup.skipped,
+                  attempts: warmup.attempts,
+                  durationMs: warmup.durationMs,
+                },
+              },
             }),
           },
         );
@@ -874,43 +895,29 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       });
     }
     await this.notifyBackendRegistryRefresh(secret, tenant.slug);
-    await this.probeTenantReady(host);
-    return { tenantId: tenant.id, slug: tenant.slug, ...identity, ready: true };
+    const warmup = await this.probeTenantReady(host);
+    return {
+      tenantId: tenant.id,
+      slug: tenant.slug,
+      ...identity,
+      ready: warmup.ready,
+      warmup: {
+        skipped: warmup.skipped,
+        attempts: warmup.attempts,
+        durationMs: warmup.durationMs,
+      },
+    };
   }
 
   /**
-   * Probe public storefront + admin until both answer (any status
-   * < 500 counts: admin may redirect to login). Retries cover DNS,
-   * on-demand TLS issuance and cold first-hit. Throws
-   * TENANT_NOT_READY after the window.
+   * Honest-ready warm-up: registry resolve names this host, storefront
+   * + admin answer for real (full body consumed, assets fetched,
+   * second warm pass timed). See TenantWarmupService — any-status<500
+   * no longer counts as ready. Throws TENANT_NOT_READY after the
+   * window; the caller fails retryably without seed rollback.
    */
-  async probeTenantReady(host: string): Promise<void> {
-    if (process.env.PROVISIONING_READY_PROBE === 'off') return;
-    const deadline = Date.now() + 90_000;
-    let lastError = 'no attempt';
-    while (Date.now() < deadline) {
-      try {
-        for (const path of ['/', '/admin/']) {
-          const res = await fetch(`https://${host}${path}`, {
-            redirect: 'manual',
-            signal: AbortSignal.timeout(10_000),
-            headers: { 'user-agent': 'EcoMate-Provisioning-Probe' },
-          });
-          if (res.status >= 500) {
-            throw new Error(`${path} HTTP ${res.status}`);
-          }
-        }
-        return;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
-      }
-    }
-    const error = new Error(
-      `Tenant host ${host} not ready yet (${lastError})`,
-    ) as Error & { code: string };
-    error.code = 'TENANT_NOT_READY';
-    throw error;
+  async probeTenantReady(host: string): Promise<TenantWarmupResult> {
+    return this.warmup.probeTenantReady(host);
   }
 
   /**

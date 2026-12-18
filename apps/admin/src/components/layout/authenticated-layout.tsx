@@ -16,6 +16,11 @@ import { ImpersonationBanner } from '@/components/layout/impersonation-banner'
 import { AttendanceClock } from '@/features/hr-attendance/components/attendance-clock'
 import { PurgeAllCacheButton } from '@/features/cache-purge/components/purge-all-cache-button'
 import { SkipToMain } from '@/components/skip-to-main'
+import {
+  isPaymentPending,
+  shouldShowPaymentPendingScreen,
+} from '@/features/payment-pending/payment-pending'
+import { PaymentPendingScreen } from '@/features/payment-pending/payment-pending-screen'
 import { toast } from 'sonner'
 
 type AuthenticatedLayoutProps = {
@@ -44,6 +49,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const navigate = useNavigate()
   const location = useLocation()
   const user = useAuthStore((s) => s.auth.user)
+  // Whole-tenant payment-pending gate (Boss, 2026-12-14): the
+  // server-reported accessState from /entitlements/me, tenant-scoped
+  // in the entitlements store. Unknown (null) never gates here.
+  const entitlementAccessState = useEntitlementsStore((s) => s.accessState)
+  const paymentPending = isPaymentPending(entitlementAccessState)
   const isSignedIn = useAuthStore((s) => s.auth.isSignedIn)
   const { data: session, isPending: sessionPending, refetch: refetchSession } = authClient.useSession()
   const defaultOrgAppliedRef = useRef<{ identity: string; applied: boolean }>({
@@ -311,25 +321,31 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessAttempt, accessIdentity, sessionEmail])
 
-  // Enforce redirection for packing_assistant role on path changes
+  // Enforce redirection for packing_assistant role on path changes.
+  // Payment-pending wins: packing is a module and stays closed until
+  // approval, so never force-route into it while pending.
   useEffect(() => {
-    if (user?.role === 'packing_assistant') {
+    if (user?.role === 'packing_assistant' && !paymentPending) {
       const isOnPacking = location.pathname.startsWith('/op/packing')
       if (!isOnPacking) {
         navigate({ to: '/op/packing', replace: true })
       }
     }
-  }, [user, location.pathname, navigate])
+  }, [user, location.pathname, navigate, paymentPending])
 
   useEffect(() => {
     if (!isSignedIn || access !== 'allowed') return
 
-    const applyEntitlements = (data: { features?: string[]; tenantId?: string | null }) => {
+    const applyEntitlements = (data: {
+      features?: string[]
+      tenantId?: string | null
+      accessState?: string | null
+    }) => {
       // /entitlements/me returns the effective feature list (`*` opens all).
       const newFeatures: string[] = data?.features || []
       const { added, removed } = useEntitlementsStore
         .getState()
-        .setFeatures(newFeatures, data?.tenantId ?? null)
+        .setFeatures(newFeatures, data?.tenantId ?? null, data?.accessState ?? null)
 
       if (added.length > 0 && removed.length > 0) {
         toast.info(
@@ -384,7 +400,13 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           if (parsed && Array.isArray(parsed.features)) {
             useEntitlementsStore
               .getState()
-              .setFeatures(parsed.features, parsed.tenantId ?? null)
+              .setFeatures(
+                parsed.features,
+                parsed.tenantId ?? null,
+                typeof parsed.accessState === 'string'
+                  ? parsed.accessState
+                  : undefined,
+              )
           }
         } catch { /* ignore malformed feature payload */ }
       }
@@ -392,6 +414,36 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     window.addEventListener('storage', handleStorage)
     return () => window.removeEventListener('storage', handleStorage)
   }, [])
+
+  // Approval must lift the gate at once on the already-warmed
+  // workspace: while payment-pending, re-read /entitlements/me every
+  // 30s (and on the screen's "Check again") instead of waiting for a
+  // reload. Silent apply — no feature-diff toast from a poll.
+  const recheckEntitlements = () => {
+    apiClient
+      .get('/entitlements/me')
+      .then((r) =>
+        useEntitlementsStore
+          .getState()
+          .setFeatures(
+            r.data?.features || [],
+            r.data?.tenantId ?? null,
+            r.data?.accessState ?? null,
+          ),
+      )
+      .catch(() => {
+        // Transient failure keeps the current gate state; the next
+        // poll (or a manual recheck) decides.
+      })
+  }
+  useEffect(() => {
+    if (!paymentPending || !isSignedIn || access !== 'allowed') return
+    const timer = setInterval(recheckEntitlements, 30_000)
+    return () => clearInterval(timer)
+    // recheckEntitlements is re-created per render; the interval only
+    // needs the pending/signed-in/access primitives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paymentPending, isSignedIn, access])
 
   if (sessionPending || !session) {
     return (
@@ -468,7 +520,16 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     )
   }
 
-  const isPackingWorkspace = location.pathname.startsWith('/op/packing')
+  const isPackingWorkspace =
+    !paymentPending && location.pathname.startsWith('/op/packing')
+  // Direct-URL guard: a module route while payment-pending renders
+  // the pending screen INSTEAD of mounting the module (no module API
+  // calls into the backend PAYMENT_PENDING 403). Billing/basic-setup
+  // routes render normally; the sidebar is nav-hidden to match.
+  const showPaymentPendingScreen = shouldShowPaymentPendingScreen(
+    entitlementAccessState,
+    location.pathname,
+  )
 
   // Panel identity for the 2px accent line under the top bar (presentational only).
   const panel = location.pathname.startsWith('/mon')
@@ -513,12 +574,12 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           {/* Portals the attendance clock into whatever <Header> the current
               page renders. Keeping it mounted here (not per-page) is what makes
               the clock available across the whole app. */}
-          <AttendanceClock />
+          {!paymentPending && <AttendanceClock />}
           {/* "Purge all cache" escape hatch: tiny desktop right-edge tab
               in every workspace, superadmin-only (the component itself
               returns null for every other role). Mobile uses the
               account-widget utility entry instead. */}
-          <PurgeAllCacheButton />
+          {!paymentPending && <PurgeAllCacheButton />}
           <SidebarInset
             data-panel={panel}
             className={cn(
@@ -535,7 +596,11 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             <div className="px-3 pt-2 empty:hidden">
               <ImpersonationBanner />
             </div>
-            {children ?? <Outlet />}
+            {showPaymentPendingScreen ? (
+              <PaymentPendingScreen onRecheck={recheckEntitlements} />
+            ) : (
+              (children ?? <Outlet />)
+            )}
           </SidebarInset>
         </SidebarProvider>
       </LayoutProvider>

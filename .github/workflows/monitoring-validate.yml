@@ -1,0 +1,70 @@
+name: Monitoring validate
+
+# Phase 0 monitoring configs are upstream images + YAML/JSON only — the
+# image build workflow never touches them, so without this gate a broken
+# scrape config / alert rule / dashboard only fails at Portainer deploy
+# time on the shared VPS. Validate with the exact pinned images.
+on:
+  push:
+    paths:
+      - 'monitoring/**'
+      - '.github/workflows/monitoring-validate.yml'
+  pull_request:
+    paths:
+      - 'monitoring/**'
+      - '.github/workflows/monitoring-validate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Prometheus config + alert rules (promtool, pinned image)
+        run: |
+          docker run --rm \
+            -v "$PWD/monitoring:/etc/prometheus:ro" \
+            --entrypoint promtool prom/prometheus:v3.15.0 \
+            check config /etc/prometheus/prometheus.yml
+          docker run --rm \
+            -v "$PWD/monitoring:/etc/prometheus:ro" \
+            --entrypoint promtool prom/prometheus:v3.15.0 \
+            check rules /etc/prometheus/alert-rules.yml
+
+      - name: Alertmanager config (amtool, pinned image)
+        run: |
+          # amtool reads smtp_auth_password_file; give it a dummy so the
+          # check validates shape, never a real secret.
+          echo dummy > /tmp/am-smtp-password
+          docker run --rm \
+            -v "$PWD/monitoring:/etc/alertmanager:ro" \
+            -v /tmp/am-smtp-password:/run/secrets/alertmanager_smtp_password:ro \
+            --entrypoint amtool prom/alertmanager:v0.34.1 \
+            check-config /etc/alertmanager/alertmanager.yml
+          if grep -q 'example\.com' monitoring/alertmanager.yml; then
+            echo "::warning::alertmanager.yml still has placeholder SMTP/from/to (example.com) — alerts will NOT be delivered until replaced. Deploy blocker, see docs/monitoring-phase0.md"
+          fi
+
+      - name: Grafana provisioning + dashboard JSON + datasource uid
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+          dash = json.loads(pathlib.Path(
+              'monitoring/grafana/dashboards/ecomate-overview.json').read_text())
+          panel_uids = {p['datasource']['uid'] for p in dash['panels']}
+          ds = pathlib.Path(
+              'monitoring/grafana/provisioning/datasources/prometheus.yml').read_text()
+          m = re.search(r'^\s+uid:\s*(\S+)', ds, re.M)
+          if not m or panel_uids != {m.group(1)}:
+              sys.exit(f'datasource uid mismatch: panels={panel_uids} '
+                       f'provisioning={m.group(1) if m else None}')
+          print(f'dashboard ok: {len(dash["panels"])} panels, uid={m.group(1)}')
+          PY
+
+      - name: Monitoring compose renders (no env values needed)
+        run: docker compose -f monitoring/docker-compose.monitoring.yml config -q
