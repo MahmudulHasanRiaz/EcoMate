@@ -161,6 +161,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     this.#drizzleFactory =
       options.drizzleFactory ??
       ((client) => drizzle(client as PoolClient));
+    // G1: Nest does not invoke lifecycle hooks on useFactory providers
+    // (proven staging 2026-12-18: no pool_prewarm boot line), so trigger
+    // pre-warm from construction. Fire-and-forget, non-fatal; injected
+    // test pools skip it so spec connect counts stay exact.
+    if (!options.pool) {
+      void this.onModuleInit();
+    }
   }
 
   /**
