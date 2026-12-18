@@ -98,11 +98,12 @@ describe('LeadsController', () => {
 
   it('converts a lead and declares the convert/export roles', async () => {
     const { controller, leads } = makeController();
-    await controller.convert('lead-1', { tenantId: 'tenant-1' }, { id: 'user-1' });
+    await controller.convert('lead-1', { tenantId: 'tenant-1' }, { id: 'user-1', role: 'SUPPORT' });
     expect(leads.convert).toHaveBeenCalledWith(
       'lead-1',
       { tenantId: 'tenant-1' },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
     const reflector = new Reflector();
     const rolesOf = (handler: any) =>
@@ -121,17 +122,18 @@ describe('LeadsController', () => {
     ]);
   });
 
-  it('passes the actor id through on status updates', async () => {
+  it('passes the actor id and role through on status updates', async () => {
     const { controller, leads } = makeController();
     await controller.updateStatus(
       'lead-1',
       { status: 'CLOSED' },
-      { id: 'user-1' },
+      { id: 'user-1', role: 'SUPPORT' },
     );
     expect(leads.updateStatus).toHaveBeenCalledWith(
       'lead-1',
       { status: 'CLOSED' },
       'user-1',
+      { id: 'user-1', role: 'SUPPORT' },
     );
   });
 
