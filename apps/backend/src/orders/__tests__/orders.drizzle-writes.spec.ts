@@ -17,6 +17,9 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const REGISTRY = {
   'orders.reads': { owner: 'd', description: 't', expiry: 't' },
   'orders.writes': { owner: 'd', description: 't', expiry: 't' },
+  // packet28: cancel-return-stock selection consulted by trash;
+  // never enabled in this spec.
+  'orders.cancel-return-stock': { owner: 'd', description: 't', expiry: 't' },
 };
 function makeFlags(env: Record<string, string>) {
   return new ClosureFlagsService({

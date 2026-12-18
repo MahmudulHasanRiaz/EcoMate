@@ -200,7 +200,7 @@ describe('packet57-B ensureEmployee parity', () => {
       const off = service(prisma, undefined, false);
       const a = await outcome(inTenant(() => ensure(off, id)));
       expect(findFirst).toHaveBeenCalledTimes(1);
-      expect(findFirst).toHaveBeenCalledWith({ where: { id } });
+      expect(findFirst).toHaveBeenCalledWith({ where: { id }, select: { id: true } });
 
       const { database, calls } = makeDatabase();
       const on = service(boomPrisma, database, true);

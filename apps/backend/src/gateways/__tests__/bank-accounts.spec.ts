@@ -58,7 +58,10 @@ describe('Bank (manual) gateway accounts', () => {
     expect(src).toMatch(/bankAccounts/);
     expect(src).toMatch(/isActive: true/);
     // The public mapper must never leak credential values.
-    expect(src).not.toMatch(/credentials/);
+    // Packet64-C/65-G: credentials may only feed the configured
+    // boolean, never be copied as a field into the response.
+    expect(src).not.toMatch(/credentials\s*:/);
+    expect(src).toMatch(/isPipraPayConfigured\)\(g\.credentials\)/);
   });
 
   it('lists accounts mapped to the public shape', async () => {
