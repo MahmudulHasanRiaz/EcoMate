@@ -14,6 +14,7 @@ import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
 import { Prisma } from '../generated/prisma/client';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
+import { TenantWarmupService } from '../common/tenant-warmup.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { addInterval } from './billing-dates';
@@ -77,7 +78,43 @@ export class BillingService {
     // @Optional so older specs constructing BillingService without
     // it keep working; BillingModule always provides it in the app.
     @Optional() private readonly billingMode?: BillingModeService,
+    // Re-warm on reactivation (global TenantRefreshModule). A
+    // PAYMENT_PENDING tenant was probed at provisioning, possibly days
+    // earlier — pool/cache warmth (10-min idle eviction) is long gone
+    // by approval, so approval re-warms before the owner is told.
+    // @Optional + last param: direct-construction specs stay stable.
+    @Optional() private readonly warmup?: TenantWarmupService,
   ) {}
+
+  /**
+   * Best-effort re-warm after a reactivation; never fails an approved
+   * payment. Returns the timing summary for the operator response.
+   */
+  private async rewarmIfReactivated(
+    slug: string,
+    reactivated: boolean,
+  ): Promise<{
+    ready: boolean;
+    skipped: boolean;
+    attempts: number;
+    durationMs: number;
+  } | null> {
+    if (!reactivated || !this.warmup) return null;
+    const r = await this.warmup.warmTenantBySlug(slug, {
+      windowMs: 30_000,
+    });
+    if (!r.ready) {
+      this.logger.warn(
+        `Tenant ${slug} reactivated but warm-up did not pass: ${r.error ?? 'not ready'}`,
+      );
+    }
+    return {
+      ready: r.ready,
+      skipped: r.skipped,
+      attempts: r.attempts,
+      durationMs: r.durationMs,
+    };
+  }
 
   async proofQueue(query: {
     status?: string;
@@ -348,8 +385,24 @@ export class BillingService {
       },
     });
 
+    let warmup: Awaited<
+      ReturnType<BillingService['rewarmIfReactivated']>
+    > = null;
     if (result.settled.status === 'PAID') {
-      // Best-effort: mail + refresh must never fail an approved payment.
+      // Best-effort: refresh + warm-up + mail must never fail an
+      // approved payment. Refresh first (registry), then re-warm the
+      // reactivated tenant, then tell the owner — so the first click
+      // from the approval mail lands on a warm store.
+      const pushed = await this.refresh.pushRefresh(proof.tenant.slug);
+      if (!pushed.ok) {
+        this.logger.warn(
+          `Entitlement refresh push failed for ${proof.tenant.slug}: ${pushed.error}`,
+        );
+      }
+      warmup = await this.rewarmIfReactivated(
+        proof.tenant.slug,
+        result.reactivated,
+      );
       try {
         await this.mail.sendPaymentApproved({
           to: proof.tenant.ownerEmail,
@@ -363,15 +416,10 @@ export class BillingService {
           `Payment-approved email failed for ${proof.invoice.number}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      const pushed = await this.refresh.pushRefresh(proof.tenant.slug);
-      if (!pushed.ok) {
-        this.logger.warn(
-          `Entitlement refresh push failed for ${proof.tenant.slug}: ${pushed.error}`,
-        );
-      }
     }
 
     return {
+      warmup,
       proofId: proof.id,
       invoiceId: proof.invoiceId,
       paymentId: result.payment.id,
@@ -970,6 +1018,10 @@ export class BillingService {
           `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
         );
       }
+      await this.rewarmIfReactivated(
+        tenant.slug,
+        effects?.reactivated ?? false,
+      );
     }
     return invoice;
   }
@@ -1407,6 +1459,10 @@ export class BillingService {
           `Entitlement refresh push failed for ${note.tenant.slug}: ${pushed.error}`,
         );
       }
+      await this.rewarmIfReactivated(
+        note.tenant.slug,
+        settledEffects?.reactivated ?? false,
+      );
     }
     return note;
   }

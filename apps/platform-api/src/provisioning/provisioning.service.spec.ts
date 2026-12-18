@@ -213,11 +213,15 @@ describe('ProvisioningService', () => {
     process.env.INTERNAL_SERVICE_SECRET = 'platform-secret';
     process.env.TENANT_BACKEND_URL = 'http://tenant-api:4000/api';
     delete process.env.DEFAULT_PLAN_VERSION_ID;
-    (global as any).fetch = jest.fn().mockResolvedValue({
+    (global as any).fetch = jest.fn(async (url: string) => ({
       ok: true,
       status: 200,
-      text: async () => '{"ok":true}',
-    });
+      headers: { get: () => null },
+      text: async () =>
+        String(url).includes('/api/tenants/resolve')
+          ? '{"slug":"acme","canonicalHost":"acme.ecomate.bd"}'
+          : '{"ok":true}',
+    }));
   });
 
   afterEach(() => {
@@ -302,8 +306,10 @@ describe('ProvisioningService', () => {
 
     await service.startForSignup('signup-1');
 
-    // Bootstrap, registry refresh, then storefront + admin ready probes.
-    expect(global.fetch).toHaveBeenCalledTimes(4);
+    // Bootstrap, registry refresh, then the warm-up probe: resolve +
+    // storefront + admin, then a second warm pass (resolve + / +
+    // /admin/). Mock shells reference no assets.
+    expect(global.fetch).toHaveBeenCalledTimes(8);
     expect((global.fetch as jest.Mock).mock.calls[1]).toEqual([
       'http://tenant-api:4000/api/internal/tenants/registry/refresh',
       expect.objectContaining({

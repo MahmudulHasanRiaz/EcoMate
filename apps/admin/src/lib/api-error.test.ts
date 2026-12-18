@@ -9,7 +9,7 @@ function err(status?: number, data?: any, headers?: any) {
 describe('classifyApiError', () => {
   it.each([
     ['IP_BLOCKED','ip_blocked'],['ORG_NOT_MEMBER','org'],['FEATURE_NOT_INCLUDED','feature'],
-    ['ROLE_DENIED','role'],['PERMISSION_DENIED','permission'],['TENANT_ACCESS_DENIED','tenant'],
+    ['ROLE_DENIED','role'],['PERMISSION_DENIED','permission'],['TENANT_ACCESS_DENIED','tenant'],['PAYMENT_PENDING','payment_pending'],
   ])('maps %s', (code,kind)=>{ const r=classifyApiError(err(403,{code})); expect(r.kind).toBe(kind); expect(r.message).not.toMatch(/403|status code/) })
   it('offline on no response', ()=>expect(classifyApiError(err()).kind).toBe('offline'))
   it('session on 401', ()=>expect(classifyApiError(err(401)).kind).toBe('session'))

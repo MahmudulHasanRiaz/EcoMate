@@ -11,6 +11,7 @@ describe('entitlements store tenant scoping', () => {
       features: [],
       previousFeatures: [],
       tenantId: null,
+      accessState: null,
       loaded: false,
     })
   })
@@ -23,6 +24,7 @@ describe('entitlements store tenant scoping', () => {
     expect(JSON.parse(raw as string)).toEqual({
       tenantId: 'tenant-a',
       features: ['admin_orders'],
+      accessState: null,
     })
     // Legacy unscoped keys are never written.
     expect(localStorage.getItem('ecomate_entitlements')).toBeNull()
@@ -61,7 +63,34 @@ describe('entitlements store tenant scoping', () => {
 
     expect(useEntitlementsStore.getState().features).toEqual([])
     expect(useEntitlementsStore.getState().tenantId).toBeNull()
+    expect(useEntitlementsStore.getState().accessState).toBeNull()
     expect(useEntitlementsStore.getState().loaded).toBe(false)
     expect(localStorage.getItem(entitlementsCacheKey())).toBeNull()
+  })
+
+  it('caches accessState in the tenant-scoped envelope', () => {
+    useEntitlementsStore
+      .getState()
+      .setFeatures(['admin_orders'], 'tenant-a', 'payment_pending')
+    expect(useEntitlementsStore.getState().accessState).toBe('payment_pending')
+    const raw = localStorage.getItem(entitlementsCacheKey())
+    expect(JSON.parse(raw as string).accessState).toBe('payment_pending')
+  })
+
+  it('never carries payment-pending across a tenant switch', () => {
+    useEntitlementsStore
+      .getState()
+      .setFeatures(['admin_orders'], 'tenant-a', 'payment_pending')
+    // Switch with no fresh state: unknown, not the previous gate.
+    useEntitlementsStore.getState().setFeatures(['admin_orders'], 'tenant-b')
+    expect(useEntitlementsStore.getState().accessState).toBeNull()
+    // Approval for the same tenant lifts it at once.
+    useEntitlementsStore
+      .getState()
+      .setFeatures(['admin_orders'], 'tenant-b', 'payment_pending')
+    useEntitlementsStore
+      .getState()
+      .setFeatures(['admin_orders'], 'tenant-b', 'full')
+    expect(useEntitlementsStore.getState().accessState).toBe('full')
   })
 })

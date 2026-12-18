@@ -1,18 +1,20 @@
 # EcoMate Alertmanager (Phase 0).
-# BEFORE first deploy: replace the placeholder SMTP host/from/to with
-# the real ops mailbox (same mailbox as OPS_ALERT_EMAIL). Alertmanager
+# DEPLOY BLOCKER until edited: replace the placeholder SMTP
+# host/from/username/to below with the real ops mailbox (same mailbox
+# as OPS_ALERT_EMAIL / ALERT_SMTP_* in the app stacks). Alertmanager
 # config has no env expansion for these fields, so edit this file in
-# the repo — never put the SMTP password here; use a password file
-# mounted as a Swarm secret, or a webhook receiver instead.
-# Until the receiver is real, alerts fire in Prometheus/Grafana only.
+# the repo — the password itself is the Swarm secret
+# ecomate_monitoring_alertmanager_smtp_password, never in git.
+# Until the receiver is real, alerts fire in Prometheus/Grafana only
+# and email delivery fails silently in Alertmanager logs.
 
 global:
   resolve_timeout: 5m
   smtp_smarthost: 'smtp.example.com:587'
   smtp_from: 'alerts@example.com'
   smtp_require_tls: true
-  # smtp_auth_username: 'alerts@example.com'
-  # smtp_auth_password_file: /run/secrets/alertmanager_smtp_password
+  smtp_auth_username: 'alerts@example.com'
+  smtp_auth_password_file: /run/secrets/alertmanager_smtp_password
 
 route:
   receiver: ops-email
@@ -25,6 +27,11 @@ route:
     - matchers: [env="staging"]
       receiver: ops-email
       repeat_interval: 12h
+    # Production criticals re-notify hourly until resolved; warnings
+    # and host/monitoring alerts keep the 4h default above.
+    - matchers: [severity="critical"]
+      receiver: ops-email
+      repeat_interval: 1h
 
 receivers:
   - name: ops-email
@@ -35,5 +42,11 @@ receivers:
 inhibit_rules:
   # A down service already explains its 5xx/latency alerts.
   - source_matchers: [alertname="EcoMateServiceDown"]
-    target_matchers: [alertname=~"EcoMateHigh5xxRate|EcoMateHighLatencyP95"]
+    target_matchers: [alertname=~"EcoMateHigh5xxRate|EcoMateHighLatencyP95|EcoMateAuthHigh5xxRate"]
     equal: [env, service]
+  - source_matchers: [alertname="EcoMatePostgresDown"]
+    target_matchers: [alertname="EcoMatePostgresConnectionsHigh"]
+    equal: [env]
+  - source_matchers: [alertname="EcoMateRedisDown"]
+    target_matchers: [alertname="EcoMateRedisMemoryHigh"]
+    equal: [env]

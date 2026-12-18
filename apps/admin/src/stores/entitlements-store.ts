@@ -33,12 +33,20 @@ function previousCacheKey(host?: string): string {
 interface CachedEntitlements {
   tenantId: string | null
   features: string[]
+  /**
+   * Server-reported access state (full/grace/payment_pending/…),
+   * cached in the same tenant-scoped envelope so the payment-pending
+   * gate applies on first paint instead of flashing the full nav
+   * until /entitlements/me lands. Null = unknown (older cache, or
+   * never verified) — unknown never gates; the fresh fetch decides.
+   */
+  accessState: string | null
 }
 
 function loadCached(key: string): CachedEntitlements {
   try {
     const raw = localStorage.getItem(key)
-    if (!raw) return { tenantId: null, features: [] }
+    if (!raw) return { tenantId: null, features: [], accessState: null }
     const parsed = JSON.parse(raw)
     // Scoped envelope only — a bare array is a legacy unscoped payload
     // and must never be trusted for this tenant.
@@ -46,11 +54,13 @@ function loadCached(key: string): CachedEntitlements {
       return {
         tenantId: typeof parsed.tenantId === 'string' ? parsed.tenantId : null,
         features: parsed.features.filter((f: unknown) => typeof f === 'string'),
+        accessState:
+          typeof parsed.accessState === 'string' ? parsed.accessState : null,
       }
     }
-    return { tenantId: null, features: [] }
+    return { tenantId: null, features: [], accessState: null }
   } catch {
-    return { tenantId: null, features: [] }
+    return { tenantId: null, features: [], accessState: null }
   }
 }
 
@@ -58,7 +68,11 @@ function saveCached(key: string, value: CachedEntitlements) {
   try {
     localStorage.setItem(
       key,
-      JSON.stringify({ tenantId: value.tenantId, features: [...value.features].sort() }),
+      JSON.stringify({
+        tenantId: value.tenantId,
+        features: [...value.features].sort(),
+        accessState: value.accessState,
+      }),
     )
   } catch { /* ignore */ }
 }
@@ -78,10 +92,13 @@ interface EntitlementsStore {
   previousFeatures: string[]
   /** Tenant the current feature list belongs to (null until verified). */
   tenantId: string | null
+  /** Access state for `tenantId` only; null until verified. */
+  accessState: string | null
   loaded: boolean
   setFeatures: (
     features: string[],
     tenantId?: string | null,
+    accessState?: string | null,
   ) => { added: string[]; removed: string[] }
   hasFeature: (key: string) => boolean
   clearPreviousFeatures: () => void
@@ -96,8 +113,9 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
       ? initialPrevious.features
       : [],
   tenantId: initialCache.tenantId,
+  accessState: initialCache.accessState,
   loaded: false,
-  setFeatures: (features, tenantId) => {
+  setFeatures: (features, tenantId, accessState) => {
     const state = get()
     const nextTenantId = tenantId ?? state.tenantId
     // A different tenant's list must never diff against (or inherit)
@@ -115,12 +133,31 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
       ? prev.filter(f => !sorted.includes(f))
       : []
 
-    saveCached(entitlementsCacheKey(), { tenantId: nextTenantId, features })
-    saveCached(previousCacheKey(), { tenantId: nextTenantId, features })
+    // Access state is tenant-scoped like the feature list: a caller
+    // that omits it keeps the current state ONLY for the same tenant;
+    // a tenant switch without a fresh state resets to unknown rather
+    // than inheriting the previous tenant's payment-pending gate.
+    const nextAccessState =
+      accessState !== undefined
+        ? accessState
+        : sameTenant
+          ? state.accessState
+          : null
+    saveCached(entitlementsCacheKey(), {
+      tenantId: nextTenantId,
+      features,
+      accessState: nextAccessState,
+    })
+    saveCached(previousCacheKey(), {
+      tenantId: nextTenantId,
+      features,
+      accessState: nextAccessState,
+    })
     set({
       features,
       previousFeatures: features,
       tenantId: nextTenantId,
+      accessState: nextAccessState,
       loaded: true,
     })
     return { added, removed }
@@ -130,7 +167,11 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
     return features.includes(EVERYTHING_FEATURE) || features.includes(key)
   },
   clearPreviousFeatures: () => {
-    saveCached(previousCacheKey(), { tenantId: get().tenantId, features: [] })
+    saveCached(previousCacheKey(), {
+      tenantId: get().tenantId,
+      features: [],
+      accessState: get().accessState,
+    })
     set({ previousFeatures: [] })
   },
   clearEntitlements: () => {
@@ -139,6 +180,12 @@ export const useEntitlementsStore = create<EntitlementsStore>((set, get) => ({
       localStorage.removeItem(previousCacheKey())
     } catch { /* ignore */ }
     dropLegacyKeys()
-    set({ features: [], previousFeatures: [], tenantId: null, loaded: false })
+    set({
+      features: [],
+      previousFeatures: [],
+      tenantId: null,
+      accessState: null,
+      loaded: false,
+    })
   },
 }))

@@ -24,13 +24,16 @@ describe('deriveProvisioningProgress', () => {
     expect(progress.steps[3].state).toBe('pending');
   });
 
-  it('marks preparation done once the seed is written', () => {
-    const progress = deriveProvisioningProgress({
-      status: 'RUNNING',
-      step: 'seeded',
-    });
-    expect(progress.steps[2].state).toBe('done');
-    expect(progress.steps[3].state).toBe('pending');
+  it('keeps preparation ACTIVE while seeded/preparing (warm-up not passed yet)', () => {
+    for (const step of ['seeded', 'preparing']) {
+      const progress = deriveProvisioningProgress({
+        status: 'RUNNING',
+        step,
+      });
+      expect(progress.ready).toBe(false);
+      expect(progress.steps[2].state).toBe('active');
+      expect(progress.steps[3].state).toBe('pending');
+    }
   });
 
   it('reports ready only for SUCCEEDED', () => {

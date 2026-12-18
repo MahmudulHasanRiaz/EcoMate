@@ -45,6 +45,21 @@ groups:
           summary: "{{ $labels.env }} {{ $labels.service }} 5xx rate above 5% for 5m"
           description: "Check service logs and /api/health."
 
+      - alert: EcoMateAuthHigh5xxRate
+        # Auth exports auth_service_http_requests_total{route,status},
+        # NOT http_requests_total{status_code} — the rule above can
+        # never see auth 5xx. Login is on the critical path, so it
+        # gets its own rule with the real metric/label names.
+        expr: |
+          sum by (env, service) (rate(auth_service_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum by (env, service) (rate(auth_service_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.env }} auth 5xx rate above 5% for 5m"
+          description: "Central login may be failing; check auth service logs."
+
       - alert: EcoMateHighLatencyP95
         expr: |
           histogram_quantile(0.95,
@@ -66,7 +81,9 @@ groups:
           description: "Platform health is degraded (503) unless a fallback domain is configured."
 
       - alert: EcoMateTlsCertExpiring
-        expr: tls_cert_expiry_days < 14
+        # >= 0 guard: platform-api reports -1 when expiry is unknown;
+        # without it, unknown certs page as "expires in -1 days".
+        expr: tls_cert_expiry_days >= 0 and tls_cert_expiry_days < 14
         for: 1h
         labels:
           severity: warning
@@ -95,7 +112,9 @@ groups:
           description: "OOM risk for production. Check per-container memory."
 
       - alert: EcoMateHostSwapInUse
-        expr: node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes > 0
+        # >10% of swap, not >0 bytes: a few MB of cold pages in swap
+        # is normal and would otherwise warn forever.
+        expr: (node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes) / clamp_min(node_memory_SwapTotal_bytes, 1) > 0.10
         for: 10m
         labels:
           severity: warning
@@ -181,7 +200,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Queue {{ $labels.queue }} backlog above 1000"
+          summary: "{{ $labels.env }} queue {{ $labels.queue }} backlog above 1000"
           description: "Worker may be down or a downstream provider is failing."
 
       - alert: EcoMateQueueFailedJobs
@@ -190,9 +209,13 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Queue {{ $labels.queue }} accumulating failed jobs"
+          summary: "{{ $labels.env }} queue {{ $labels.queue }} accumulating failed jobs"
 
       - alert: EcoMateBillingJobStale
+        # Known blind spot: the gauge is in-memory and only appears
+        # after the first billing run following a saas-api restart, so
+        # "absent" cannot alert (it would fire for up to a day after
+        # every deploy). Stale detection starts once a run is seen.
         # billing_job_last_run_timestamp_seconds is the unix timestamp;
         # billing_job_last_success is only a 0/1 outcome gauge.
         expr: time() - billing_job_last_run_timestamp_seconds > 90000

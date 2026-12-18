@@ -114,12 +114,12 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
       ) : accessState !== 'full' ? (
         <div
           className={
-            accessState === 'grace'
+            accessState === 'grace' || accessState === 'payment_pending'
               ? 'flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100'
               : 'flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100'
           }
         >
-          {accessState === 'grace' ? (
+          {accessState === 'grace' || accessState === 'payment_pending' ? (
             <AlertTriangle className='mt-0.5 h-5 w-5 shrink-0' />
           ) : (
             <ShieldAlert className='mt-0.5 h-5 w-5 shrink-0' />
@@ -128,12 +128,16 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
             <p className='text-sm font-semibold'>
               {accessState === 'grace'
                 ? 'Your plan is in its grace period'
-                : 'Your workspace is read-only'}
+                : accessState === 'payment_pending'
+                  ? 'Payment approval pending'
+                  : 'Your workspace is read-only'}
             </p>
             <p className='mt-1 text-xs'>
               {accessState === 'grace'
                 ? 'Update your payment details before the grace period ends to keep full access.'
-                : 'You can keep viewing data, but changes are blocked until the subscription is restored.'}
+                : accessState === 'payment_pending'
+                  ? 'Basic setup and billing are open. Everything else opens as soon as the payment is approved.'
+                  : 'You can keep viewing data, but changes are blocked until the subscription is restored.'}
             </p>
           </div>
         </div>
@@ -166,7 +170,9 @@ export function OverviewTab({ onSelectPlans }: OverviewTabProps) {
             <p className='text-xs text-muted-foreground'>
               {accessState === 'full'
                 ? 'All plan features are writable.'
-                : 'Writes are limited while the subscription is not active.'}
+                : accessState === 'payment_pending'
+                  ? 'Modules open after payment approval.'
+                  : 'Writes are limited while the subscription is not active.'}
             </p>
           </CardContent>
         </Card>

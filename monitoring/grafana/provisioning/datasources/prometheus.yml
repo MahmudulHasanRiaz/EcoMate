@@ -1,6 +1,11 @@
 apiVersion: 1
 datasources:
   - name: Prometheus
+    # MUST match the datasource uid hardcoded in every panel of
+    # grafana/dashboards/ecomate-overview.json. Without this line Grafana
+    # generates a random uid on first start and all 14 panels render
+    # "Datasource prometheus was not found" while scraping is healthy.
+    uid: prometheus
     type: prometheus
     access: proxy
     url: http://prometheus:9090

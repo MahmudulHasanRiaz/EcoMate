@@ -1,5 +1,13 @@
 import { Link, useLocation } from '@tanstack/react-router'
-import { Bookmark, Plug, Settings, TrendingUp, Zap } from 'lucide-react'
+import {
+  Bookmark,
+  CreditCard,
+  Plug,
+  Settings,
+  TrendingUp,
+  UserRound,
+  Zap,
+} from 'lucide-react'
 import { useLayout } from '@/context/layout-provider'
 import { usePanel } from '@/context/panel-provider'
 import {
@@ -27,6 +35,11 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { filterNavItems } from './data/sidebar-filter'
 import { InboxPlatformFilter } from '@/features/inbox/platform-filter'
+import {
+  PAYMENT_PENDING_COPY,
+  isPaymentPending,
+} from '@/features/payment-pending/payment-pending'
+import { useAdminLanguage } from '@/lib/language'
 
 const EMPTY_PERMISSIONS: string[] = []
 
@@ -110,15 +123,49 @@ export function AppSidebar() {
   const { collapsible, variant } = useLayout()
   const { activePanel } = usePanel()
   const features = useEntitlementsStore((s) => s.features)
+  const paymentPending = isPaymentPending(
+    useEntitlementsStore((s) => s.accessState),
+  )
+  const { language } = useAdminLanguage()
+  const pendingCopy = PAYMENT_PENDING_COPY[language === 'bn' ? 'bn' : 'en']
   const permissions =
     useAuthStore((s) => s.auth.user?.permissions) ?? EMPTY_PERMISSIONS
 
-  const mainGroups = sidebarData.navGroups
-    .filter(
-      (g) => g.title !== 'Secondary' && (!g.panel || g.panel === activePanel),
-    )
-    .map((g) => ({ ...g, items: filterNavItems(g.items, features, permissions) }))
-    .filter((g) => g.items.length > 0)
+  // Payment-pending (Boss, 2026-12-14): nav-hide the whole module
+  // tree — only payment, basic setup and profile stay, in every
+  // panel. The layout route guard enforces the same allowlist for
+  // direct URLs; this is the visible half, never the enforcement.
+  const pendingGroups = [
+    {
+      title: '',
+      panel: undefined as string | undefined,
+      items: [
+        {
+          title: pendingCopy.navPayment,
+          url: '/mon/subscription',
+          icon: CreditCard,
+        },
+        {
+          title: pendingCopy.navSetup,
+          url: '/mon/settings/general',
+          icon: Settings,
+        },
+        {
+          title: pendingCopy.navProfile,
+          url: '/op/my-profile',
+          icon: UserRound,
+        },
+      ],
+    },
+  ]
+  const mainGroups = paymentPending
+    ? pendingGroups
+    : sidebarData.navGroups
+        .filter(
+          (g) => g.title !== 'Secondary' && (!g.panel || g.panel === activePanel),
+        )
+        .map((g) => ({ ...g, items: filterNavItems(g.items, features, permissions) }))
+        .filter((g) => g.items.length > 0)
 
   const secondaryGroup = sidebarData.navGroups.find(
     (g) => g.title === 'Secondary',
@@ -126,14 +173,16 @@ export function AppSidebar() {
   const footerItems = secondaryGroup?.items.filter(
     (item) => !item.panel || item.panel === activePanel,
   )
-  const filteredFooter = footerItems
-    ? filterNavItems(footerItems, features, permissions)
-    : []
+  const filteredFooter =
+    !paymentPending && footerItems
+      ? filterNavItems(footerItems, features, permissions)
+      : []
   const role = useAuthStore((s) => s.auth.user?.role)
   // '*' (Special Custom Plan) opens every feature — a direct includes()
   // here hid the inbox gear from wildcard tenants. Admin/superadmin
   // align with the team switcher (role or view_inbox permission).
   const showInboxGear =
+    !paymentPending &&
     activePanel === 'inbox' &&
     (features.includes('*') || features.includes('admin_unified_inbox')) &&
     (role === 'superadmin' || role === 'admin' || permissions.includes('view_inbox'))
@@ -141,7 +190,15 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
       <SidebarHeader>
-        <TeamSwitcher />
+        {/* No panel switcher while payment-pending: every panel is
+            closed except billing/setup, so switching is a dead end. */}
+        {paymentPending ? (
+          <p className='px-3 py-2 text-[12.5px] font-semibold'>
+            {pendingCopy.title}
+          </p>
+        ) : (
+          <TeamSwitcher />
+        )}
       </SidebarHeader>
       <SidebarContent>
         {/* No scroll-fade mask here: the old `sidebar-fade` sticky

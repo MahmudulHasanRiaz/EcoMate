@@ -11,6 +11,11 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useFeatures } from '@/context/features-provider'
 import { SidebarNav } from './components/sidebar-nav'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
+import {
+  isPaymentPending,
+  isPaymentPendingAllowedPath,
+} from '@/features/payment-pending/payment-pending'
 
 export function Settings() {
   const { pathname } = useLocation()
@@ -105,7 +110,21 @@ export function Settings() {
     },
   ]
 
-  const navGroups = monNavGroups.filter((group) => group.items.length > 0)
+  // Payment-pending: basic setup only. The settings subnav hides
+  // every entry the route guard would bounce (gateways, courier,
+  // SMTP, domains, tracking…); feature gates above still apply to
+  // the entries that remain.
+  const paymentPending = isPaymentPending(
+    useEntitlementsStore((s) => s.accessState),
+  )
+  const navGroups = monNavGroups
+    .map((group) => ({
+      ...group,
+      items: paymentPending
+        ? group.items.filter((item) => isPaymentPendingAllowedPath(item.href))
+        : group.items,
+    }))
+    .filter((group) => group.items.length > 0)
 
   if (isLoading) {
     return (
