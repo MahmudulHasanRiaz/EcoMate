@@ -354,6 +354,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     const n = Math.min(this.#config.poolPrewarm ?? 4, this.#config.poolMax);
     if (!this.#config.enabled || n <= 0 || !this.#config.connectionString) {
+      this.#logger.log(
+        `drizzle.pool_prewarm skipped enabled=${this.#config.enabled} n=${n} conn=${Boolean(this.#config.connectionString)}`,
+      );
       return;
     }
     try {
