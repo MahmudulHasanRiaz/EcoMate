@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
@@ -22,6 +22,11 @@ import { assertNoManualLines } from '../returns/return-guard';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   ExchangeDrizzleRepository,
   selectExchangeDisplayId,
@@ -118,6 +123,9 @@ export class ExchangeService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ExchangeDrizzleRepository(database)
@@ -194,27 +202,59 @@ export class ExchangeService {
         creditAvailable: available,
       };
     }
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      select: {
-        id: true,
-        displayId: true,
-        kind: true,
-        total: true,
-        trashedAt: true,
-      },
-    });
-    if (!order || order.trashedAt)
-      throw new NotFoundException('Order not found');
-
-    const available = await this.availableCredit(orderId);
-    return {
-      orderId: order.id,
-      displayId: order.displayId,
-      orderTotal: Number(order.total),
-      originalPaid: available,
-      creditAvailable: available,
+    // Packet51-G shadow (OFF): settlement preview read only;
+    // create/settle/stock/display-id mint never dual-execute.
+    // Assembled preview (or null) compared, hashed diffs only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        select: {
+          id: true,
+          displayId: true,
+          kind: true,
+          total: true,
+          trashedAt: true,
+        },
+      });
+      if (!order || order.trashedAt) return null;
+      const available = await this.availableCredit(orderId);
+      return {
+        orderId: order.id,
+        displayId: order.displayId,
+        orderTotal: Number(order.total),
+        originalPaid: available,
+        creditAvailable: available,
+      };
     };
+    const preview = await (shadowReadOrNull(
+      this.shadow,
+      'exchange.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => {
+            const read = await repo.settlementPreview(tenantId, orderId);
+            if (!read.order || read.order.trashedAt) return null;
+            const available = Math.max(
+              0,
+              Number(read.paidSum || 0) -
+                Number(read.priorCreditSum || 0) -
+                Number(read.refundedSum || 0),
+            );
+            return {
+              orderId: read.order.id,
+              displayId: read.order.displayId,
+              orderTotal: Number(read.order.total),
+              originalPaid: available,
+              creditAvailable: available,
+            };
+          }
+        : null,
+    ) ?? prismaRead());
+    if (!preview) throw new NotFoundException('Order not found');
+    return preview;
   }
 
   /**

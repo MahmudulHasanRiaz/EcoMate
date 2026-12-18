@@ -8,6 +8,7 @@ import {
   rejectDepositRow,
   rejectProofRow,
   requestRefundRow,
+  requestRefundWholeOpRow,
   runBillingWrite,
   submitProofRow,
   updateCouponRow,
@@ -265,6 +266,53 @@ describe('requestRefundRow exact amount compare', () => {
       }),
     ).rejects.toThrow('Refund amount cannot exceed the invoice total');
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe('requestRefundWholeOpRow (Packet51-E)', () => {
+  const refundRow = {
+    id: 'ref-1', tenantId: 't1', subscriptionId: 'sub-1',
+    invoiceId: 'inv-1', amount: '250.01', currency: 'BDT',
+    reason: 'closing', status: 'PENDING', reviewedById: null,
+    rejectionReason: null, decidedAt: null, createdAt: NOW,
+    updatedAt: NOW,
+  };
+  it('subscription+invoice FOR UPDATE, amount rounded once for row+audit', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 't1' }],
+      [{ id: 'sub-1' }],
+      [],
+      [{ tenantId: 't1', total: '1000.00' }],
+      [refundRow],
+    ]);
+    const result = await requestRefundWholeOpRow(tx, 't1', {
+      subscriptionId: 'sub-1', invoiceId: 'inv-1', amount: 250.005,
+      reason: ' closing ',
+    });
+    expect(calls[1].text).toContain('FROM "Subscription"');
+    expect(calls[1].text).toContain('FOR UPDATE');
+    expect(calls[3].text).toContain('FROM "Invoice"');
+    expect(calls[3].text).toContain('FOR UPDATE');
+    expect(calls[1].text).not.toContain('secret');
+    expect(calls[3].text).not.toContain('secret');
+    // Stored bind and audit amountText are the same exact text.
+    expect(calls[4].params).toContain('250.01');
+    expect(result.amountText).toBe('250.01');
+    expect(String(result.request.amount)).toBe('250.01');
+  });
+  it('pending under subscription lock is 409 before invoice/insert', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 't1' }],
+      [{ id: 'sub-1' }],
+      [{ id: 'ref-old' }],
+    ]);
+    await expect(
+      requestRefundWholeOpRow(tx, 't1', {
+        subscriptionId: 'sub-1', invoiceId: 'inv-1', amount: 10,
+        reason: 'again',
+      }),
+    ).rejects.toThrow('already has a pending refund request');
+    expect(calls).toHaveLength(3);
   });
 });
 

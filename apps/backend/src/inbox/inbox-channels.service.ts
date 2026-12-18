@@ -1710,9 +1710,12 @@ window.fbAsyncInit=function(){
         // Includes Packet49-D 'held_approval' (pending/
         // rejected stamp; only a human approval flipping
         // the stamp + re-enqueue sends it) and Packet50-D
-        // 'exhausted' (D8 budget spent; sweep alert-only):
-        // both no-op here — job completes, row stays
-        // QUEUED, no attempt burned, no second budget.
+        // 'exhausted' (D8 budget spent; sweep alert-only)
+        // and Packet51-D 'deferred' (future nextAttemptAt
+        // backoff stamp; the delayed retry job / D4 sweep
+        // after expiry recovers it): all no-op here — job
+        // completes, row stays QUEUED, no attempt burned,
+        // no second budget, no early provider attempt.
         return true;
       }
       message = claimed.message;

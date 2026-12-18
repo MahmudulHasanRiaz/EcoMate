@@ -723,7 +723,34 @@ export async function rejectDepositRow(
   return mapRow(PREPAID_DEPOSIT_COLS, rows[0]);
 }
 
-export async function requestRefundRow(
+export interface RequestRefundWholeOpResult {
+  request: BillingRow;
+  /** Exact 2dp text bound into the row; audit descriptor reuses it. */
+  amountText: string;
+}
+
+/**
+ * Packet51-E: RefundService.requestRefund whole-op deepen. The
+ * subscription row is read FOR UPDATE inside the billing.writes
+ * tx before the PENDING probe, so two concurrent requests for
+ * one subscription serialise and exactly one PENDING request can
+ * land (no partial-unique backstop exists on RefundRequest;
+ * previously unlocked probe-then-insert let both through). The
+ * invoice row is likewise FOR UPDATE for the total cap check
+ * (serialises vs settle/approve whole-ops locking the same row).
+ * The amount is rounded ONCE (exact bignumber HALF_UP 2dp,
+ * moneyText) and that same text drives the cap compare, is
+ * bound into the row AND returned for the caller's D1 audit
+ * descriptor in-tx fail-closed — previously the audit carried
+ * input.amount raw (250.005 audited, 250.01 stored). A missing
+ * subscription row keeps the old shape: probe/cap run, insert
+ * fails FK (P2003-shaped). Existing billing.writes
+ * closure/purpose only, flag OFF; no secret columns selected
+ * (tenant/subscription id only, invoice tenantId/total only).
+ * Prisma leg byte-identical. Validation order/messages kept:
+ * tenant 404, pending 409, invoice 400/cap 400.
+ */
+export async function requestRefundWholeOpRow(
   tx: PlatformTx,
   tenantId: string,
   input: {
@@ -732,9 +759,16 @@ export async function requestRefundRow(
     amount: number;
     reason: string;
   },
-): Promise<BillingRow> {
+): Promise<RequestRefundWholeOpResult> {
   await assertTenantExists(tx, tenantId);
+  // Rounded once, lazily so pending/invoice error order is kept.
+  let amountText: string | undefined;
   if (input.subscriptionId) {
+    await query(
+      tx,
+      'SELECT id FROM "Subscription" WHERE id = $1 LIMIT 1 FOR UPDATE',
+      [input.subscriptionId],
+    );
     const pending = await query(
       tx,
       'SELECT id FROM "RefundRequest" WHERE "subscriptionId" = $1 ' +
@@ -754,20 +788,22 @@ export async function requestRefundRow(
     }>(
       tx,
       'SELECT "tenantId", total::text AS total FROM "Invoice" ' +
-        'WHERE id = $1 LIMIT 1',
+        'WHERE id = $1 LIMIT 1 FOR UPDATE',
       [input.invoiceId],
     );
     const invoice = invoices[0];
     if (!invoice || invoice.tenantId !== tenantId) {
       throw new BadRequestException('Invoice not found for this tenant');
     }
+    amountText = moneyText(input.amount);
     // Exact decimal compare (bignumber), never Number(total).
-    if (new BigNumber(moneyText(input.amount)).isGreaterThan(invoice.total)) {
+    if (new BigNumber(amountText).isGreaterThan(invoice.total)) {
       throw new BadRequestException(
         'Refund amount cannot exceed the invoice total',
       );
     }
   }
+  amountText ??= moneyText(input.amount);
   const now = wallTime(new Date());
   const rows = await query(
     tx,
@@ -782,7 +818,7 @@ export async function requestRefundRow(
       tenantId,
       input.subscriptionId ?? null,
       input.invoiceId ?? null,
-      moneyText(input.amount),
+      amountText,
       'BDT',
       input.reason.trim(),
       'PENDING',
@@ -790,7 +826,22 @@ export async function requestRefundRow(
       now,
     ],
   );
-  return mapRow(REFUND_REQUEST_COLS, rows[0]);
+  return { request: mapRow(REFUND_REQUEST_COLS, rows[0]), amountText };
+}
+
+/** Row-only shape kept for existing golden callers (P5-A). */
+export async function requestRefundRow(
+  tx: PlatformTx,
+  tenantId: string,
+  input: {
+    subscriptionId?: string;
+    invoiceId?: string;
+    amount: number;
+    reason: string;
+  },
+): Promise<BillingRow> {
+  const { request } = await requestRefundWholeOpRow(tx, tenantId, input);
+  return request;
 }
 
 export async function rejectRefundRow(

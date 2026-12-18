@@ -184,8 +184,11 @@ GRANT USAGE ON SCHEMA public TO platform_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   "PaymentMethod","PaymentProof","Coupon","PrepaidDeposit",
   "RefundRequest","Quote","PostpaidGrant" TO platform_app;
-GRANT SELECT ON "Tenant","Invoice","Payment","Plan","PlanVersion"
+GRANT SELECT ON "Tenant","Payment","Plan","PlanVersion"
   TO platform_app;
+-- Packet50-E/51-E whole-ops read Invoice FOR UPDATE; locking
+-- requires UPDATE privilege (harness grant was SELECT-only).
+GRANT SELECT, UPDATE ON "Invoice" TO platform_app;
 GRANT INSERT ON "AuditLog" TO platform_app;
 `;
 

@@ -175,6 +175,16 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		msg.Send.ClaimUntil != nil && msg.Send.ClaimUntil.After(now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
+	// Packet51-D deferred-backoff gate (Node parity): the
+	// sweep does not relay a row before its nextAttemptAt
+	// backoff expires (Packet46-D); an early/duplicate job
+	// must not claim it either and burn an attempt early.
+	// Malformed stamps decode as absent (Packet47/48-D), so
+	// only a real future time defers. DB clock (now).
+	if msg.Send != nil && msg.Send.NextAttemptAt != nil &&
+		msg.Send.NextAttemptAt.After(now) {
+		return SendContext{}, ClaimDeferred, nil
+	}
 	leaseUntil := leaseUntilDB(now, stamp.LeaseUntil)
 	next := &domain.SendStamp{
 		Version:        1,
@@ -206,7 +216,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 		 AND m.attempts < $5
-		 AND `+approvalEligibleSQL+`
+		 AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		 AND NOT (jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
 		   AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 		   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL

@@ -54,7 +54,11 @@
 // whitespace-name mint self-revokes) + packet 50 batch F (folded/
 // comma-joined Set-Cookie: a session-like segment after a comma
 // in one header line refused instead of classified by the first
-// cookie only; a folded mint self-revokes). Runbook:
+// cookie only; a folded mint self-revokes) + packet 51 batch F
+// (/health session-cookie divergence: health runs first in every
+// phase and sets no cookie in src/server.ts, yet its Set-Cookie
+// went uninspected — any session cookie there now refuses proof).
+// Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
 // PREP ONLY. This file changes no flags, restarts nothing and touches
@@ -808,6 +812,23 @@ function countedSessionCookies(
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   const r = await call(fetchFn, url, '/health');
+  // 51 F: /health was the one counted response whose Set-Cookie
+  // went uninspected (48 F counted get-session/sign-out). The
+  // real /health (src/server.ts) sets no cookie, and health runs
+  // first in every phase — a live rotated token, a clearing
+  // cookie, or a chunked/dont_remember/whitespace/folded session
+  // segment here was silently dropped while the replayed old
+  // cookie kept passing, so cleanup could PASS and delete state
+  // with an untracked live (or browser-cleared) session in the
+  // jar. Any session cookie on /health refuses proof; non-
+  // session cookies and an emptied dont_remember stay ignored
+  // (countedSessionCookies/parser rules, 46-50 F).
+  const healthCookies = countedSessionCookies(r.setCookie, url);
+  if (healthCookies.length > 0) {
+    throw new Error(
+      `/health set a session cookie (${healthCookies[0].name}); the real /health sets none — proxy/wrong service, refusing proof, state kept`,
+    );
+  }
   // 47 F: 46 F's JSON pin extended to /health — a proxy text page
   // embedding {"status":"ok","db":"ok"} is not the auth service.
   if (r.status === 200 && !r.isJson) {

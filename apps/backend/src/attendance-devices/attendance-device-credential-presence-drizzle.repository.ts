@@ -33,10 +33,12 @@ import { getTenantContext } from '../tenancy/tenant-context';
  *
  * Scope is exactly those three write legs, taking
  * precedence over 'attendance-devices.crud' for them when
- * this flag is on; list/mappings/events/settings and the
- * testConnection/syncDevice requireDevice read stay on
- * their existing paths (findDevice still selects the
- * ciphertext under crud — a separate leg, pinned here).
+ * this flag is on; list/mappings/events/settings stay on
+ * their existing paths. The testConnection/syncDevice
+ * requireDevice read pinned here converted in packet51-C
+ * ('attendance-devices.sync-status-presence'); the
+ * mappings/events/ingest requireDevice existence reads on
+ * the Prisma path remain pinned there.
  * Update keeps today's surface exactly: a supplied
  * credentialsEncrypted is stripped by the service on both
  * paths, so rotation stays impossible until a designed

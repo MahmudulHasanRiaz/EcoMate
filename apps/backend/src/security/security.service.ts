@@ -21,6 +21,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { SecurityDrizzleRepository } from './security-drizzle.repository';
 
 @Injectable()
@@ -53,6 +58,9 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new SecurityDrizzleRepository(database)
@@ -382,20 +390,33 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
           drizzle.tenantId,
         );
       }
-      const [ipActive, ipAuto, phoneActive, phoneAuto] = await Promise.all([
-        this.prisma.blockedIp.count({ where: { isActive: true } }),
-        this.prisma.blockedIp.count({
-          where: { isActive: true, autoBlocked: true },
-        }),
-        this.prisma.blockedPhone.count({ where: { isActive: true } }),
-        this.prisma.blockedPhone.count({
-          where: { isActive: true, autoBlocked: true },
-        }),
-      ]);
-      return {
-        ipBlocks: { total: ipActive, auto: ipAuto },
-        phoneBlocks: { total: phoneActive, auto: phoneAuto },
+      // Packet51-G shadow (OFF): stats counts only; record/block/
+      // cleanup writes never dual-execute.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = async () => {
+        const [ipActive, ipAuto, phoneActive, phoneAuto] = await Promise.all([
+          this.prisma.blockedIp.count({ where: { isActive: true } }),
+          this.prisma.blockedIp.count({
+            where: { isActive: true, autoBlocked: true },
+          }),
+          this.prisma.blockedPhone.count({ where: { isActive: true } }),
+          this.prisma.blockedPhone.count({
+            where: { isActive: true, autoBlocked: true },
+          }),
+        ]);
+        return {
+          ipBlocks: { total: ipActive, auto: ipAuto },
+          phoneBlocks: { total: phoneActive, auto: phoneAuto },
+        };
       };
+      return await (shadowReadOrNull(
+        this.shadow,
+        'security.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.getAutoBlockStats(tenantId) : null,
+      ) ?? prismaRead());
     } catch (err: any) {
       this.logger.error(`Failed to fetch auto-block stats: ${err.message}`);
       return {

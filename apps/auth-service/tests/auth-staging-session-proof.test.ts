@@ -1437,3 +1437,94 @@ test('50F folded/comma-joined Set-Cookie session segment refused', async () => {
     assert.equal(m.get(), null);
   }
 });
+
+test('51F /health session-cookie divergence refused', async () => {
+  // /health is the one counted response whose Set-Cookie the
+  // harness never inspected (48 F counted get-session/sign-out,
+  // 49/50 F hardened the parser those share). The real /health
+  // (src/server.ts) sets no cookie at all, and health runs FIRST
+  // in every phase: a live rotated token, a clearing cookie, a
+  // chunked/live-dont_remember/whitespace/folded session segment
+  // on /health was silently dropped while the replayed old
+  // cookie kept passing — cleanup could PASS and delete state
+  // with an untracked live session (or a browser-cleared one)
+  // in the jar. Any session cookie on /health refuses proof.
+  const tokenAttrs = 'Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax';
+  const diverging = [
+    `__Secure-better-auth.session_token=rotated.sig; ${tokenAttrs}`,
+    '__Secure-better-auth.session_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+    '__Secure-better-auth.session_data=cachevalue; Max-Age=300; Path=/; HttpOnly; Secure; SameSite=Lax',
+    '__Secure-better-auth.session_data.0=chunk; Max-Age=300; Path=/',
+    '__Secure-better-auth.dont_remember=true; Path=/',
+    `__Secure-better-auth.session_token =rotated.sig; ${tokenAttrs}`,
+    `foo=bar; Path=/, __Secure-better-auth.session_token=rotated.sig; ${tokenAttrs}`,
+  ];
+  const withHealthCookie = (
+    fetchFn: typeof fetch,
+    setCookie: string | string[],
+  ) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/health')) {
+        const headers = new Headers(res.headers);
+        for (const sc of Array.isArray(setCookie) ? setCookie : [setCookie]) {
+          headers.append('set-cookie', sc);
+        }
+        return new Response(await res.text(), { status: res.status, headers });
+      }
+      return res;
+    }) as typeof fetch;
+  for (const setCookie of diverging) {
+    const { fetchFn, sessions, seen } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const before = seen.length;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), withHealthCookie(fetchFn, setCookie), m.io, { nowMs: NOW }),
+      /\/health .*session cookie|folded\/comma-joined|non-canonical|chunked|dont_remember/,
+    );
+    assert.ok(m.get(), 'state kept on /health session cookie');
+    assert.equal(sessions.size, 1, 'session not falsely handled');
+    assert.deepEqual(seen.slice(before), ['/health'], 'no get-session/sign-out behind a diverging /health');
+  }
+  // Baseline/preflight too: no mint behind a diverging /health.
+  {
+    const bad = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        withHealthCookie(bad.fetchFn, diverging[0]),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /\/health .*session cookie/,
+    );
+    assert.equal(m.get(), null);
+    assert.deepEqual(bad.seen, ['/health'], 'no sign-in behind a diverging /health');
+    assert.equal(bad.sessions.size, 0, 'nothing minted');
+  }
+  // Positive controls: non-session cookies (incl. an Expires
+  // comma and a folded non-session pair) and an emptied
+  // dont_remember on /health are still ignored.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    sessions.clear();
+    const out = await runPhase(
+      'cleanup',
+      baseEnv('prisma'),
+      withHealthCookie(fetchFn, [
+        'other_app=x; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/',
+        'foo=bar; Path=/, baz=qux; Path=/',
+        '__Secure-better-auth.dont_remember=false; Path=/',
+      ]),
+      m.io,
+      { nowMs: NOW },
+    );
+    assert.match(out, /PASS cleanup.*already unresolved/);
+    assert.equal(m.get(), null);
+  }
+});

@@ -144,7 +144,17 @@ func TestPostgresSendRetryAndFail(t *testing.T) {
 	if err := s.ReleaseSendForRetry(ctx, c.TenantA, msgID, "w1", "boom", next); err != nil {
 		t.Fatal(err)
 	}
-	// Claim released: another worker can claim; attempts/lastError kept.
+	// Packet51-D: claim released but backoff not expired —
+	// an early re-claim is deferred, not a provider attempt.
+	if _, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp("w-early")); err != nil ||
+		outcome != ClaimDeferred {
+		t.Fatalf("early re-claim = %s %v, want deferred", outcome, err)
+	}
+	// Backoff expires: another worker can claim;
+	// attempts/lastError kept.
+	adminSetSendStamp(t, c, c.TenantA, msgID,
+		`{"actor":{"kind":"staff"},"approvalState":"approved","reason":"boom","nextAttemptAt":"`+
+			time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)+`"}`)
 	sendCtx, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp("w2"))
 	if err != nil || outcome != ClaimWon {
 		t.Fatalf("re-claim = %s %v", outcome, err)

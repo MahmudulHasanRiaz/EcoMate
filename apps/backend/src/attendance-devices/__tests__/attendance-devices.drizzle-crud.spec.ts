@@ -50,6 +50,12 @@ const REGISTRY = {
     description: 'test registry entry',
     expiry: 'test',
   },
+  // Packet51-C: testConnection/syncDevice check this selector first.
+  'attendance-devices.sync-status-presence': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

@@ -713,9 +713,12 @@ test('45H planted: dollar-quote/nested-comment cannot create; DROP TABLE kills i
   assert.deepEqual(indexDrift(schema, [
     'CREATE INDEX "m_id_idx" ON m(id); DROP TABLE m; CREATE TABLE m (id text);',
   ]).missing.map((x) => x.name), ['m_id_idx']);
-  assert.deepEqual(indexDrift(schema, [
-    'CREATE TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
-  ]).missing, []);
+  // 51H: inline UNIQUE constraint registers -- against a declared
+  // @@unique (kind must match now; @@index + UNIQUE is missing).
+  assert.deepEqual(indexDrift(
+    'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}', [
+      'CREATE TABLE m (id text, CONSTRAINT "m_id_key" UNIQUE(id));',
+    ]).missing, []);
   // Table rename moves ownership; dropping the new name kills it.
   assert.deepEqual(indexDrift(schema, [
     'CREATE INDEX "m_id_idx" ON m(id); ALTER TABLE m RENAME TO m2;',
@@ -847,15 +850,19 @@ test('47H planted: schema/case/truncation identifier semantics; allowlist app/du
     `CREATE INDEX "${longName}" ON m(id); DROP INDEX "${longName}";`,
   ]).missing.map((x) => x.name), ['a'.repeat(63)]);
   // Bare ADD/DROP CONSTRAINT inherits the ALTER TABLE schema.
-  assert.deepEqual(missing([
-    'ALTER TABLE other.m ADD CONSTRAINT x UNIQUE(id), ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
-  ]), ['m_id_idx']);
-  assert.deepEqual(missing([
-    'ALTER TABLE public.m ADD CONSTRAINT x UNIQUE(id), ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
+  // (51H: declared @@unique so kind matches the UNIQUE vehicle.)
+  const uniqMissing = (sql) => indexDrift(
+    'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}',
+    sql).missing.map((x) => x.name);
+  assert.deepEqual(uniqMissing([
+    'ALTER TABLE other.m ADD CONSTRAINT x UNIQUE(id), ADD CONSTRAINT "m_id_key" UNIQUE(id);',
+  ]), ['m_id_key']);
+  assert.deepEqual(uniqMissing([
+    'ALTER TABLE public.m ADD CONSTRAINT x UNIQUE(id), ADD CONSTRAINT "m_id_key" UNIQUE(id);',
   ]), []);
-  assert.deepEqual(missing([
-    'ALTER TABLE public.m ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
-    'ALTER TABLE other.m DROP CONSTRAINT "m_id_idx";',
+  assert.deepEqual(uniqMissing([
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE(id);',
+    'ALTER TABLE other.m DROP CONSTRAINT "m_id_key";',
   ]), []);
   // Unknown-app and duplicate allowlist entries sat silent before.
   const typo = applyAllowlist([], [{
@@ -1126,14 +1133,18 @@ test('49H planted: alter-schema rename, drop-column cascade, matview, temp', () 
   ]), ['m_id_idx']);
   // TEMP-table inline constraint lives in pg_temp, not public;
   // plain/unlogged inline constraints still register.
-  assert.deepEqual(missing([
-    'CREATE TEMP TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
-  ]), ['m_id_idx']);
-  assert.deepEqual(missing([
-    'CREATE UNLOGGED TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+  // (51H: declared @@unique so kind matches the UNIQUE vehicle.)
+  const uniqMissing = (sql) => indexDrift(
+    'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}',
+    sql).missing.map((x) => x.name);
+  assert.deepEqual(uniqMissing([
+    'CREATE TEMP TABLE m (id text, CONSTRAINT "m_id_key" UNIQUE(id));',
+  ]), ['m_id_key']);
+  assert.deepEqual(uniqMissing([
+    'CREATE UNLOGGED TABLE m (id text, CONSTRAINT "m_id_key" UNIQUE(id));',
   ]), []);
-  assert.deepEqual(missing([
-    'CREATE TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
+  assert.deepEqual(uniqMissing([
+    'CREATE TABLE m (id text, CONSTRAINT "m_id_key" UNIQUE(id));',
   ]), []);
 });
 
@@ -1168,13 +1179,18 @@ test('50H planted: declared index on the wrong table is missing', () => {
     assert.deepEqual(missing([sql]).map((x) => x.name), ['m_id_idx']);
     assert.equal(missing([sql])[0].liveOwner, 'public.other');
   }
-  // Correct owner passes in each form.
+  // Correct owner passes for the plain-index form. (51H: the two
+  // UNIQUE-constraint forms on the correct table are now missing by
+  // KIND -- declared @@index is not a unique constraint -- with the
+  // owner proven public.m, so owner and shape stay separable.)
+  assert.deepEqual(missing(['CREATE INDEX "m_id_idx" ON public.m(id);']), []);
   for (const sql of [
-    'CREATE INDEX "m_id_idx" ON public.m(id);',
     'CREATE TABLE m (id text, CONSTRAINT "m_id_idx" UNIQUE(id));',
     'ALTER TABLE public.m ADD CONSTRAINT "m_id_idx" UNIQUE(id);',
   ]) {
-    assert.deepEqual(missing([sql]), []);
+    assert.deepEqual(missing([sql]).map((x) => x.name), ['m_id_idx']);
+    assert.equal(missing([sql])[0].liveOwner, 'public.m');
+    assert.equal(missing([sql])[0].liveUnique, true);
   }
   // Owner follows table renames in both directions.
   assert.deepEqual(missing([
@@ -1192,7 +1208,134 @@ test('50H planted: declared index on the wrong table is missing', () => {
     ' CREATE INDEX "m_id_idx" ON public.m(id);',
   ]), []);
   // Unknown owner (bare fragment, no ALTER TABLE context) cannot be
-  // proven wrong and stays present -- documented, not a silent pass
-  // for a known-wrong owner.
-  assert.deepEqual(missing(['ADD CONSTRAINT "m_id_idx" UNIQUE(id);']), []);
+  // proven wrong by OWNER -- but 51H shape is known from the
+  // fragment itself: UNIQUE kind vs declared @@index is missing
+  // with liveOwner undefined. A bare fragment whose shape matches
+  // the declared unique stays present (owner unproven, documented).
+  const bare = missing(['ADD CONSTRAINT "m_id_idx" UNIQUE(id);']);
+  assert.deepEqual(bare.map((x) => x.name), ['m_id_idx']);
+  assert.equal(bare[0].liveOwner, undefined);
+  const uniqSchema = 'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}';
+  assert.deepEqual(
+    indexDrift(uniqSchema, ['ADD CONSTRAINT "m_id_key" UNIQUE(id);']).missing,
+    []);
+});
+
+// --- Packet 51 batch H: live index shape (columns/kind/partial) ---
+test('51H planted: wrong columns, order, expression, extra column fail', () => {
+  const schema = 'model M {\n  id String @id\n  x String\n  @@index([id, x])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing;
+  // Name+owner correct in every case; the declared index still does
+  // not exist. All passed before 51H.
+  for (const sql of [
+    'CREATE INDEX "m_id_x_idx" ON public.m(x, id);', // order swapped
+    'CREATE INDEX "m_id_x_idx" ON public.m(id);', // column dropped
+    'CREATE INDEX "m_id_x_idx" ON public.m(id, x, id);', // extra key
+    'CREATE INDEX "m_id_x_idx" ON public.m(lower(id), x);', // expression
+    'CREATE INDEX "m_id_x_idx" ON public.m((id::text), x);',
+    'CREATE TABLE m (id text, x text, CONSTRAINT "m_id_x_idx" UNIQUE(x, id));',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_x_idx" UNIQUE(x);',
+    'ADD CONSTRAINT "m_id_x_idx" UNIQUE(x, id);', // bare fragment
+  ]) {
+    assert.deepEqual(missing([sql]).map((d) => d.name), ['m_id_x_idx'], sql);
+  }
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_x_idx" ON public.m(x, id);',
+  ])[0].liveColumns, ['x', 'id']);
+  // Correct shape passes in each creation form; INCLUDE columns are
+  // not key columns, USING method and DESC/NULLS ordering accepted.
+  for (const sql of [
+    'CREATE INDEX "m_id_x_idx" ON public.m(id, x);',
+    'CREATE INDEX "m_id_x_idx" ON public.m USING btree (id, x) INCLUDE (id);',
+    'CREATE INDEX "m_id_x_idx" ON public.m(id DESC NULLS LAST, x ASC);',
+    'CREATE INDEX "m_id_x_idx" ON public.m((id), (x));',
+  ]) {
+    assert.deepEqual(missing([sql]), [], sql);
+  }
+  // Opclass element: semantics unproven here, stays present
+  // (documented residual, Gate A verify) -- never silently equal.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_x_idx" ON public.m(id text_pattern_ops, x);',
+  ]), []);
+});
+
+test('51H planted: uniqueness kind and partiality must match declared', () => {
+  const idx = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const uniq = 'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}';
+  const field = 'model M {\n  id String @unique\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, [sql]).missing.map((d) => d.name);
+  // Declared plain index created UNIQUE / partial / unique-constraint.
+  assert.deepEqual(miss(idx,
+    'CREATE UNIQUE INDEX "m_id_idx" ON public.m(id);'), ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m(id) WHERE id IS NOT NULL;'),
+  ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m(id) WITH (fillfactor=70) WHERE id > \'\';'),
+  ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_idx" UNIQUE(id);'),
+  ['m_id_idx']);
+  // Declared unique created non-unique / partial-unique.
+  assert.deepEqual(miss(uniq,
+    'CREATE INDEX "m_id_key" ON public.m(id);'), ['m_id_key']);
+  assert.deepEqual(miss(uniq,
+    'CREATE UNIQUE INDEX "m_id_key" ON public.m(id) WHERE id IS NOT NULL;'),
+  ['m_id_key']);
+  assert.deepEqual(miss(field,
+    'CREATE INDEX "m_id_key" ON public.m(id);'), ['m_id_key']);
+  // Correct kind passes; WHERE in the NEXT statement is not partial.
+  assert.deepEqual(miss(uniq,
+    'CREATE UNIQUE INDEX "m_id_key" ON public.m(id);'), []);
+  assert.deepEqual(miss(uniq,
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE NULLS NOT DISTINCT (id);'),
+  []);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m(id); SELECT * FROM m WHERE id = \'\';'),
+  []);
+  const partial = indexDrift(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m(id) WHERE id IS NOT NULL;',
+  ]).missing[0];
+  assert.equal(partial.livePartial, true);
+  assert.equal(partial.liveUnique, false);
+});
+
+test('51H planted: shape survives rename/set-schema; drop+recreate heals', () => {
+  const schema = 'model M {\n  id String @id\n  x String\n  @@index([id])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Wrong-shape index renamed onto the declared name stays missing;
+  // correct-shape rename passes.
+  assert.deepEqual(missing([
+    'CREATE INDEX other_idx ON public.m(x);' +
+    ' ALTER INDEX other_idx RENAME TO "m_id_idx";',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX other_idx ON public.m(id);' +
+    ' ALTER INDEX other_idx RENAME TO "m_id_idx";',
+  ]), []);
+  // Shape travels through SET SCHEMA away and back, and through
+  // ALTER SCHEMA RENAME into public.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(x);' +
+    ' ALTER INDEX "m_id_idx" SET SCHEMA other;' +
+    ' ALTER INDEX other."m_id_idx" SET SCHEMA public;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON other.m(x);' +
+    ' ALTER SCHEMA other RENAME TO public;',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON other.m(id);' +
+    ' ALTER TABLE other.m SET SCHEMA public;',
+  ]), []);
+  // Dropped wrong-shape and recreated correctly heals; recreated
+  // wrong-shape after a correct drop does not inherit the old shape.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(x); DROP INDEX "m_id_idx";' +
+    ' CREATE INDEX "m_id_idx" ON public.m(id);',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id); DROP INDEX "m_id_idx";' +
+    ' CREATE UNIQUE INDEX "m_id_idx" ON public.m(id);',
+  ]), ['m_id_idx']);
 });

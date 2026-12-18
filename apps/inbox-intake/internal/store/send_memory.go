@@ -83,6 +83,11 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
+	// Packet51-D deferred-backoff gate (PG/Node parity).
+	if m.Send != nil && m.Send.NextAttemptAt != nil &&
+		m.Send.NextAttemptAt.After(now) {
+		return SendContext{}, ClaimDeferred, nil
+	}
 	conv := s.conversations[m.ConversationID]
 	if conv == nil || conv.TenantID != tenantID {
 		return SendContext{}, ClaimNotFound, nil

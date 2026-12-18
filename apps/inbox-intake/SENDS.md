@@ -320,6 +320,24 @@ release/complete/fail), so attempts=4 still claims. Row
 stays QUEUED for the exhausted alert / markFailed leg.
 Flag OFF, Go still 0 live traffic, standalone only.
 
+## Deferred-backoff claim gate (Packet51-D)
+
+The sweep excluded rows deferred by a future
+`metadata.send.nextAttemptAt` (Packet46-D), but the claim
+did not: a stray/duplicate/early job claimed the row
+before its release-for-retry backoff expired, deleted the
+stamp, and burned a provider attempt early. Both engines
+now refuse the claim (`deferred` / `ClaimDeferred`, DB
+clock, no stamp write, no attempt burn), with
+`NOT_DEFERRED` in the conditional claim UPDATE too.
+Malformed/non-string `nextAttemptAt` is not a deferral
+(Packet46-48-D). The delayed retry job that stamped it,
+or the D4 sweep after expiry, recovers the row; the early
+job simply completes (no duplicate defer spin). Node's
+own release never stamps `nextAttemptAt` (BullMQ owns
+its timing), so Node-only rows are unaffected. Flag OFF,
+Go still 0 live traffic, standalone only.
+
 ## Unverified
 
 Real provider APIs are **untested** — all provider tests run

@@ -51,7 +51,9 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * refunds/purchases), packet49-G the ops tranche
  * (delivery-areas/referrals/order-sms/dispatch/packing/returns),
  * packet50-G the admin/identity/ops tranche (channel-entities/
- * scanner/dashboard/users/feed/backup).
+ * scanner/dashboard/users/feed/backup), packet51-G the
+ * finance/ops tranche (accounting/analytics/customer-credit/
+ * payroll/security/exchange).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -121,6 +123,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'users.reads',
   'feed.reads',
   'backup.reads',
+  'accounting.reads',
+  'analytics.reads',
+  'customer-credit.reads',
+  'payroll.reads',
+  'security.reads',
+  'exchange.reads',
 ];
 
 export interface PublicRouteClosure {

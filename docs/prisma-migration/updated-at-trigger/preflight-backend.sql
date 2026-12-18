@@ -332,6 +332,15 @@ counts AS (
         AND pg_get_expr(pol.polqual, pol.polrelid) = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)'
         AND pg_get_expr(pol.polwithcheck, pol.polrelid)
             = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)')) AS unexpected_policies,
+    (SELECT count(*) FROM (SELECT DISTINCT relname FROM expected) e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      WHERE (EXISTS (SELECT 1 FROM pg_policy pol WHERE pol.polrelid = c.oid)
+             AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
+         OR (c.relrowsecurity
+             AND NOT EXISTS (SELECT 1 FROM pg_policy pol
+                             WHERE pol.polrelid = c.oid))) AS unexpected_rls,
     (SELECT count(*) FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
         AND n.nspname = 'public'
@@ -385,14 +394,14 @@ SELECT current_user AS run_as,
   existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   unexpected_inheritance, unexpected_checks, unexpected_policies,
-  conflicting_guard_functions,
+  unexpected_rls, conflicting_guard_functions,
   unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + default_mismatches
     + notnull_mismatches
     + conflicting_triggers
     + unexpected_inheritance + unexpected_checks + unexpected_policies
-    + conflicting_guard_functions
+    + unexpected_rls + conflicting_guard_functions
     + unexpected_touch_triggers + unexpected_rules
     + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers

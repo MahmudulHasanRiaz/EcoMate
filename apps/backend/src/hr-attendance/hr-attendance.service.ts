@@ -43,6 +43,10 @@ import {
   type HistoryDayRow,
 } from './hr-attendance-history-drizzle.repository';
 import {
+  HrAttendanceSettingsModeDrizzleRepository,
+  selectHrAttendanceSettingsMode,
+} from './hr-attendance-settings-mode-drizzle.repository';
+import {
   SHADOW_COMPARE,
   shadowReadOrNull,
   type ShadowCompareService,
@@ -86,6 +90,7 @@ export class HrAttendanceService {
   private readonly dailyOverviewRepo?: HrAttendanceDailyOverviewDrizzleRepository;
   private readonly reportRepo?: HrAttendanceReportDrizzleRepository;
   private readonly historyRepo?: HrAttendanceHistoryDrizzleRepository;
+  private readonly settingsModeRepo?: HrAttendanceSettingsModeDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -118,6 +123,9 @@ export class HrAttendanceService {
     this.historyRepo = database
       ? new HrAttendanceHistoryDrizzleRepository(database)
       : undefined;
+    this.settingsModeRepo = database
+      ? new HrAttendanceSettingsModeDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -131,14 +139,16 @@ export class HrAttendanceService {
    * the closure flag off.
    *
    * Scope is the two bounded paginated list reads ONLY (findAll/
-   * listAdjustments). All writes + internal checks,
-   * getSettings/effectiveMethod/getDayState (write gates + shift
-   * metrics) stay on Prisma; dailyOverview converted packet46-B
-   * under its own closure ('hr-attendance.daily-overview', flag
-   * OFF), report converted packet47-B under its own closure
-   * ('hr-attendance.report', flag OFF), history converted
-   * packet48-B under its own closure ('hr-attendance.history',
-   * flag OFF).
+   * listAdjustments). All writes + internal checks and
+   * getDayState (shift metrics) stay on Prisma; dailyOverview
+   * converted packet46-B under its own closure
+   * ('hr-attendance.daily-overview', flag OFF), report converted
+   * packet47-B under its own closure ('hr-attendance.report',
+   * flag OFF), history converted packet48-B under its own
+   * closure ('hr-attendance.history', flag OFF), getSettings
+   * mode leg converted packet51-B under its own closure
+   * ('hr-attendance.settings-mode', flag OFF; effectiveMethod
+   * derivation shared, write gates' write paths stay Prisma).
    * See hr-attendance-drizzle.repository.ts header.
    *
    * The cohort check uses the tenant from request context when
@@ -291,9 +301,20 @@ export class HrAttendanceService {
   // ------------------------------------------------------------------
 
   async getSettings(): Promise<{ mode: 'APP' | 'MACHINE' | 'BOTH' }> {
-    const settings = await this.prisma.attendanceSettings.findFirst({
-      where: { id: 'global' },
-    });
+    // Packet51-B whole-op dual-path ('hr-attendance.settings-mode',
+    // flag OFF = exact Prisma leg below): the mode lookup only;
+    // effectiveMethod/enforceMachinePath derivation and every
+    // write it gates stay shared/Prisma on both paths.
+    // Context-less stays Prisma; enabled-but-unwired throws.
+    const drizzle = selectHrAttendanceSettingsMode(
+      this.flags,
+      this.settingsModeRepo,
+    );
+    const settings = drizzle
+      ? await drizzle.repository.findMode(drizzle.tenantId)
+      : await this.prisma.attendanceSettings.findFirst({
+          where: { id: 'global' },
+        });
     return { mode: settings?.mode ?? 'APP' };
   }
 

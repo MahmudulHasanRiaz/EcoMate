@@ -100,7 +100,18 @@ import {
  * create/restore/download/queue) are NOT shadowed/dual-executed.
  * settings.reads deliberately deferred: its repo legs INSERT
  * create-if-missing, so dual-running it would dual-execute a
- * write.
+ * write. Packet51-G adds the finance/ops tranche (accounting/
+ * analytics/customer-credit/payroll/security/exchange pure
+ * reads), same wiring — 92 companions / 276 env names, OFF.
+ * Their write/money/stock legs (journal posting/delete,
+ * credit grant/apply, payroll generate/approve/status/salary
+ * writes, security record/block/cleanup, exchange create/
+ * settle/display-id mint) are NOT shadowed/dual-executed;
+ * analytics cache writes stay live-only outside the compared
+ * aggregates. settings.reads stays deferred (write-in-read).
+ * The +18 env names are reported to the packet51 coordinator
+ * for the shared surfaces (append empty/OFF); this batch does
+ * NOT edit env surfaces, so surfaces still carry 258.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -334,6 +345,32 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
     'feed config/log lists (config writes/token/generation excluded)',
   ),
   dual('backup.reads', 'backup job list/detail (create/restore excluded)'),
+  // Packet51-G tranche: finance/ops pure reads (assembled shapes
+  // compared; write/money/stock legs excluded, see header).
+  dual(
+    'accounting.reads',
+    'journal entry list/detail (posting/delete/reports excluded)',
+  ),
+  dual(
+    'analytics.reads',
+    'sales/marketing KPI + trend/sources aggregates (cache excluded)',
+  ),
+  dual(
+    'customer-credit.reads',
+    'credit balance/profile ledger (grant/apply excluded)',
+  ),
+  dual(
+    'payroll.reads',
+    'payslip/structure/payment reads (generate/approve/writes excluded)',
+  ),
+  dual(
+    'security.reads',
+    'auto-block stats counts (record/block/cleanup excluded)',
+  ),
+  dual(
+    'exchange.reads',
+    'settlement preview (create/settle/mint/readiness excluded)',
+  ),
 ];
 
 const BY_KEY: ReadonlyMap<string, ShadowCompanion> = new Map(

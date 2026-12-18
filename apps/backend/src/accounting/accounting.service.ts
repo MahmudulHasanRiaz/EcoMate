@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
   Injectable,
   BadRequestException,
@@ -9,6 +9,11 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   AccountingDrizzleRepository,
   selectAccountingJournalPosting,
@@ -26,6 +31,9 @@ export class AccountingService {
     // Drizzle read path (packet11-E, 'accounting.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new AccountingDrizzleRepository(database)
@@ -157,23 +165,40 @@ export class AccountingService {
     if (periodId) where.periodId = periodId;
 
     const d = this.drizzleRead();
+    // Packet51-G shadow (OFF): entry list/detail reads only;
+    // journal posting/delete + reports never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      Promise.all([
+        this.prisma.journalEntry.findMany({
+          where,
+          include: {
+            lines: { include: { account: true } },
+            period: true,
+          },
+          orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
+          skip: (page - 1) * perPage,
+          take: perPage,
+        }),
+        this.prisma.journalEntry.count({ where }),
+      ]);
     const [data, total] = d
       ? await d.repository
           .listEntries(d.tenantId, page, perPage, periodId)
           .then((r) => [r.data, r.total] as const)
-      : await Promise.all([
-          this.prisma.journalEntry.findMany({
-            where,
-            include: {
-              lines: { include: { account: true } },
-              period: true,
-            },
-            orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
-            skip: (page - 1) * perPage,
-            take: perPage,
-          }),
-          this.prisma.journalEntry.count({ where }),
-        ]);
+      : await (shadowReadOrNull(
+          this.shadow,
+          'accounting.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () =>
+                repo
+                  .listEntries(tenantId, page, perPage, periodId)
+                  .then((r) => [r.data, r.total] as const)
+            : null,
+        ) ?? prismaRead());
 
     return {
       data,
@@ -186,15 +211,25 @@ export class AccountingService {
 
   async getEntry(id: string) {
     const d = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.journalEntry.findFirst({
+        where: { id },
+        include: {
+          lines: { include: { account: true } },
+          period: true,
+        },
+      });
     const entry = d
       ? await d.repository.getEntry(d.tenantId, id)
-      : await this.prisma.journalEntry.findFirst({
-          where: { id },
-          include: {
-            lines: { include: { account: true } },
-            period: true,
-          },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'accounting.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.getEntry(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!entry)
       throw new NotFoundException(`Journal entry with ID ${id} not found`);
     return entry;

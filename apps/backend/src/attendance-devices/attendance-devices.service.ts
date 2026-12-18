@@ -27,6 +27,10 @@ import {
   AttendanceDeviceCredentialPresenceDrizzleRepository,
   selectAttendanceDeviceCredentialPresence,
 } from './attendance-device-credential-presence-drizzle.repository';
+import {
+  AttendanceDeviceSyncStatusPresenceDrizzleRepository,
+  selectAttendanceDeviceSyncStatusPresence,
+} from './attendance-device-sync-status-presence-drizzle.repository';
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
@@ -80,6 +84,7 @@ export class AttendanceDevicesService {
   private readonly probeTimeoutMs = 3000;
   private readonly drizzleCrud?: AttendanceDevicesDrizzleRepository;
   private readonly drizzleCredentialPresence?: AttendanceDeviceCredentialPresenceDrizzleRepository;
+  private readonly drizzleSyncStatusPresence?: AttendanceDeviceSyncStatusPresenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -103,6 +108,9 @@ export class AttendanceDevicesService {
       : undefined;
     this.drizzleCredentialPresence = database
       ? new AttendanceDeviceCredentialPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleSyncStatusPresence = database
+      ? new AttendanceDeviceSyncStatusPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -172,6 +180,23 @@ export class AttendanceDevicesService {
   private drizzleCredentialPresenceSel() {
     return selectAttendanceDeviceCredentialPresence(
       this.drizzleCredentialPresence,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet51-C 'attendance-devices.sync-status-presence'
+   * (flag OFF, fail-to-Prisma): testConnection/syncDevice
+   * whole operations only, taking precedence over
+   * 'attendance-devices.crud' for them — device read and
+   * status writes presence-only, stored credential never
+   * selected; the TCP probe stays shared outside any tx.
+   * Context-less / flags-unwired stays Prisma;
+   * enabled-but-unwired throws (selector).
+   */
+  private drizzleSyncStatusPresenceSel() {
+    return selectAttendanceDeviceSyncStatusPresence(
+      this.drizzleSyncStatusPresence,
       this.flags,
     );
   }
@@ -366,8 +391,11 @@ export class AttendanceDevicesService {
   }
 
   async testConnection(id: string) {
-    const drizzle = this.drizzle();
-    const device = await this.requireDevice(id, drizzle);
+    const presence = this.drizzleSyncStatusPresenceSel();
+    const drizzle = presence ? null : this.drizzle();
+    const device = presence
+      ? await this.requireDevicePresence(id, presence)
+      : await this.requireDevice(id, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
         'Device must have host and port configured before testing the connection.',
@@ -377,46 +405,59 @@ export class AttendanceDevicesService {
       await this.probeTcp(device.host, device.port);
     } catch (err: any) {
       const error = err?.message ?? 'Connection failed';
-      await this.writeSyncState(id, drizzle, {
-        syncStatus: 'DISCONNECTED',
-        lastSyncError: error,
-      });
+      await this.writeSyncState(
+        id,
+        drizzle,
+        { syncStatus: 'DISCONNECTED', lastSyncError: error },
+        presence,
+      );
       return { syncStatus: 'DISCONNECTED', error };
     }
-    await this.writeSyncState(id, drizzle, {
-      syncStatus: 'CONNECTED',
-      lastSyncError: null,
-    });
+    await this.writeSyncState(
+      id,
+      drizzle,
+      { syncStatus: 'CONNECTED', lastSyncError: null },
+      presence,
+    );
     return { syncStatus: 'CONNECTED', lastSyncAt: device.lastSyncAt };
   }
 
   async syncDevice(id: string) {
-    const drizzle = this.drizzle();
-    const device = await this.requireDevice(id, drizzle);
+    const presence = this.drizzleSyncStatusPresenceSel();
+    const drizzle = presence ? null : this.drizzle();
+    const device = presence
+      ? await this.requireDevicePresence(id, presence)
+      : await this.requireDevice(id, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
         'Device must have host and port configured before syncing.',
       );
     }
-    await this.writeSyncState(id, drizzle, {
-      syncStatus: 'SYNCING',
-      lastSyncError: null,
-    });
+    await this.writeSyncState(
+      id,
+      drizzle,
+      { syncStatus: 'SYNCING', lastSyncError: null },
+      presence,
+    );
     try {
       await this.probeTcp(device.host, device.port);
     } catch (err: any) {
       const error = err?.message ?? 'Connection failed';
-      await this.writeSyncState(id, drizzle, {
-        syncStatus: 'FAILED',
-        lastSyncError: error,
-      });
+      await this.writeSyncState(
+        id,
+        drizzle,
+        { syncStatus: 'FAILED', lastSyncError: error },
+        presence,
+      );
       return { syncStatus: 'FAILED', error };
     }
     const lastSyncAt = new Date(Date.now());
-    await this.writeSyncState(id, drizzle, {
-      syncStatus: 'CONNECTED',
-      lastSyncAt,
-    });
+    await this.writeSyncState(
+      id,
+      drizzle,
+      { syncStatus: 'CONNECTED', lastSyncAt },
+      presence,
+    );
     return { syncStatus: 'CONNECTED', lastSyncAt };
   }
 
@@ -746,6 +787,23 @@ export class AttendanceDevicesService {
     return device;
   }
 
+  /** Packet51-C requireDevice leg: presence-only read or 404. */
+  private async requireDevicePresence(
+    id: string,
+    presence: NonNullable<
+      ReturnType<AttendanceDevicesService['drizzleSyncStatusPresenceSel']>
+    >,
+  ) {
+    const device = await presence.repository.findDeviceForSync(
+      presence.tenantId,
+      id,
+    );
+    if (!device) {
+      throw new NotFoundException('Attendance device not found');
+    }
+    return device;
+  }
+
   /**
    * testConnection/syncDevice status write on the selected path.
    * The TCP probe runs between the device read and this write,
@@ -759,8 +817,22 @@ export class AttendanceDevicesService {
       lastSyncError?: string | null;
       lastSyncAt?: Date;
     },
+    presence?: ReturnType<
+      AttendanceDevicesService['drizzleSyncStatusPresenceSel']
+    >,
   ) {
-    if (drizzle) {
+    if (presence) {
+      const updated = await presence.repository.updateSyncState(
+        presence.tenantId,
+        id,
+        fields,
+      );
+      if (!updated) {
+        // Deleted between read and write: pinned packet51-C
+        // divergence (Prisma P2025 / crud silent no-op).
+        throw new NotFoundException('Attendance device not found');
+      }
+    } else if (drizzle) {
       await drizzle.repository.updateSyncState(drizzle.tenantId, id, fields);
     } else {
       await this.prisma.attendanceDevice.update({

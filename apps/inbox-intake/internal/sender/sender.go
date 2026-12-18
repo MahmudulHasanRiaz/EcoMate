@@ -198,16 +198,17 @@ func (w *Worker) loop(ctx context.Context) {
 type Outcome string
 
 const (
-	OutcomeSent        Outcome = "sent"
-	OutcomeFailed      Outcome = "failed"
-	OutcomeRetry       Outcome = "retry_scheduled"
-	OutcomeDeferred    Outcome = "deferred_fairness"
-	OutcomeNotQueued   Outcome = "not_queued"
-	OutcomeClaimedElse Outcome = "claimed_elsewhere"
-	OutcomeNotFound    Outcome = "not_found"
-	OutcomeUnapproved  Outcome = "unapproved"
-	OutcomeExhausted   Outcome = "exhausted"
-	OutcomeError       Outcome = "error"
+	OutcomeSent            Outcome = "sent"
+	OutcomeFailed          Outcome = "failed"
+	OutcomeRetry           Outcome = "retry_scheduled"
+	OutcomeDeferred        Outcome = "deferred_fairness"
+	OutcomeNotQueued       Outcome = "not_queued"
+	OutcomeClaimedElse     Outcome = "claimed_elsewhere"
+	OutcomeNotFound        Outcome = "not_found"
+	OutcomeUnapproved      Outcome = "unapproved"
+	OutcomeExhausted       Outcome = "exhausted"
+	OutcomeDeferredBackoff Outcome = "deferred_backoff"
+	OutcomeError           Outcome = "error"
 )
 
 // Process handles one job end to end. It never panics on provider
@@ -290,6 +291,17 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 			"attempt", attempt)
 		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeExhausted)})
 		return OutcomeExhausted
+	case store.ClaimDeferred:
+		// Packet51-D: backoff stamp not expired — row stays
+		// QUEUED, no attempt burned. No queue defer here:
+		// the delayed retry job that stamped nextAttemptAt
+		// is already scheduled (or the D4 sweep relays after
+		// expiry); deferring this early copy too would only
+		// spin duplicates until the backoff ends.
+		w.log().Info("inbox send deferred (backoff not expired)", "messageId", job.MessageID,
+			"attempt", attempt)
+		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeDeferredBackoff)})
+		return OutcomeDeferredBackoff
 	case store.ClaimAlreadyClaimed:
 		// Another worker owns it; if that worker dies, the lease +
 		// reaper redeliver. Defer briefly so this job copy does not

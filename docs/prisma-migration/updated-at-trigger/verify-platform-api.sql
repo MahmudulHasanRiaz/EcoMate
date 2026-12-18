@@ -162,7 +162,15 @@ SELECT
         AND pol.polroles::text = '{0}'
         AND pg_get_expr(pol.polqual, pol.polrelid) = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)'
         AND pg_get_expr(pol.polwithcheck, pol.polrelid)
-            = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)')) + (SELECT count(*) FROM pg_proc p
+            = '(tenant_id = (NULLIF(current_setting(''app.tenant_id''::text, true), ''''::text))::uuid)')) + (SELECT count(*) FROM (SELECT DISTINCT relname FROM expected) e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      WHERE (EXISTS (SELECT 1 FROM pg_policy pol WHERE pol.polrelid = c.oid)
+             AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
+         OR (c.relrowsecurity
+             AND NOT EXISTS (SELECT 1 FROM pg_policy pol
+                             WHERE pol.polrelid = c.oid))) + (SELECT count(*) FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
         AND n.nspname = 'public'
       WHERE p.proname IN ('enforce_tenant_id',

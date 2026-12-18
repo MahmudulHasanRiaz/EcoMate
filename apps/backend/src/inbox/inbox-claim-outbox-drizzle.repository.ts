@@ -177,6 +177,25 @@ import {
  * 5th send runs at attempts=4). The row stays QUEUED for
  * the sweep's exhausted alert / markFailed leg.
  *
+ * Packet51-D deferred-backoff claim gate (Node + standalone
+ * Go, flag OFF): the sweep excludes rows deferred by a
+ * future metadata.send.nextAttemptAt (Packet46-D, Go
+ * release-for-retry backoff stamp, D8), but the CLAIM did
+ * not — a stray/duplicate/early job (duplicate BullMQ copy,
+ * Go redelivery, sweep race) claimed the row before its
+ * backoff expired, deleted the stamp, and burned a provider
+ * attempt early, defeating the retry timing the stamp
+ * exists to enforce. claimSend now refuses a future
+ * nextAttemptAt (DB clock) with outcome 'deferred', no
+ * stamp write, no attempt burn; NOT_DEFERRED rides the
+ * conditional claim UPDATE too. Malformed/non-string
+ * nextAttemptAt is not a deferral (Packet46-48-D parity:
+ * JS Date.parse + jsonb_typeof guard agree). The delayed
+ * retry job that stamped it, or the D4 sweep after expiry,
+ * is the recovery path — the early job simply completes.
+ * Node's own release never stamps nextAttemptAt (BullMQ
+ * owns its timing), so Node-only rows are unaffected.
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -281,7 +300,9 @@ export type InboxClaimOutcome =
   /** Packet49-D: stamp approval held; no claim, no send. */
   | 'held_approval'
   /** Packet50-D: D8 budget spent; no claim, no 2nd budget. */
-  | 'exhausted';
+  | 'exhausted'
+  /** Packet51-D: backoff not expired; no claim, no early burn. */
+  | 'deferred';
 
 export interface InboxClaimResult {
   outcome: InboxClaimOutcome;
@@ -586,6 +607,21 @@ export class InboxClaimOutboxDrizzleRepository {
         ) {
           return { outcome: 'already_claimed' as const };
         }
+        // Packet51-D deferred-backoff gate (Go ClaimSend
+        // parity): sweep eligibility must also bind the
+        // claim, or an early job defeats D8 backoff. Only a
+        // string, parseable, future stamp defers (malformed
+        // = sweepable/claimable, Packet46-48-D).
+        const nextAttemptAt =
+          typeof send.nextAttemptAt === 'string'
+            ? Date.parse(send.nextAttemptAt)
+            : NaN;
+        if (
+          Number.isFinite(nextAttemptAt) &&
+          nextAttemptAt > dbNow.getTime()
+        ) {
+          return { outcome: 'deferred' as const };
+        }
         const convRows = await tx.query(
           `SELECT ${CONVERSATION_COLUMNS} FROM "InboxConversation" c ` +
             `WHERE c.tenant_id = $1 AND c.id = $2`,
@@ -625,7 +661,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
             `AND m.attempts < $5 ` +
-            `AND ${APPROVAL_ELIGIBLE} ` +
+            `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `AND NOT (${LIVE_CLAIM} ` +
             `AND m.metadata -> 'send' ->> 'claimOwner' <> $4) ` +
             `RETURNING m.id`,

@@ -6,6 +6,7 @@ import { BlockSettingsModule } from '../block-settings/block-settings.module';
 import { SecurityDashboardModule } from '../security-dashboard/security-dashboard.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule imported for the
@@ -20,6 +21,7 @@ import { ClosureFlagsModule } from '../database/flags';
     SecurityDashboardModule,
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
   ],
   controllers: [SecurityController],
   providers: [SecurityService],

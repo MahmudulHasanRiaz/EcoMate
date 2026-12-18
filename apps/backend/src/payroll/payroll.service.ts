@@ -10,6 +10,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   PayrollDrizzleRepository,
   selectPayrollMoney,
   selectPayrollReads,
@@ -33,6 +39,9 @@ export class PayrollService {
     // Drizzle read path (packet11-E, 'payroll.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new PayrollDrizzleRepository(database)
@@ -177,11 +186,26 @@ export class PayrollService {
 
   async getSalaryStructure(employeeId: string) {
     const d = this.drizzleRead();
+    // Packet51-G shadow (OFF): payslip/structure/payment reads
+    // only; generate/approve/status/salary money writes never
+    // dual-execute. Identity assembly stays live-only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaStructure = () =>
+      this.prisma.salaryStructure.findFirst({
+        where: { employeeId, isActive: true },
+      });
     const structure = d
       ? await d.repository.activeStructure(d.tenantId, employeeId)
-      : await this.prisma.salaryStructure.findFirst({
-          where: { employeeId, isActive: true },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payroll.reads',
+          tenantId,
+          prismaStructure,
+          repo && tenantId
+            ? () => repo.activeStructure(tenantId, employeeId)
+            : null,
+        ) ?? prismaStructure());
     if (!structure)
       throw new NotFoundException(
         `No active salary structure for employee ${employeeId}`,
@@ -499,6 +523,28 @@ export class PayrollService {
     if (periodKey) where.periodKey = periodKey;
     if (employeeId) where.employeeId = employeeId;
     const d = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaList = () =>
+      Promise.all([
+        this.prisma.payslip.findMany({
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          where,
+          include: {
+            employee: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+              },
+            },
+          },
+        }),
+        this.prisma.payslip.count({ where }),
+        this.buildPayslipSummary(where),
+      ]);
     const [data, total, summary] = d
       ? await d.repository
           .listPayslips(d.tenantId, page, perPage, periodKey, employeeId)
@@ -510,25 +556,25 @@ export class PayrollService {
                 this.shapePayslipSummary(r.summaryRaw),
               ] as const,
           )
-      : await Promise.all([
-          this.prisma.payslip.findMany({
-            skip: (page - 1) * perPage,
-            take: perPage,
-            orderBy: { createdAt: 'desc' },
-            where,
-            include: {
-              employee: {
-                select: {
-                  id: true,
-                  employeeId: true,
-                  betterAuthUserId: true,
-                },
-              },
-            },
-          }),
-          this.prisma.payslip.count({ where }),
-          this.buildPayslipSummary(where),
-        ]);
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payroll.reads',
+          tenantId,
+          prismaList,
+          repo && tenantId
+            ? () =>
+                repo
+                  .listPayslips(tenantId, page, perPage, periodKey, employeeId)
+                  .then(
+                    (r) =>
+                      [
+                        r.data,
+                        r.total,
+                        this.shapePayslipSummary(r.summaryRaw),
+                      ] as const,
+                  )
+            : null,
+        ) ?? prismaList());
 
     // Names/emails live on UserProfile now — re-attach the
     // `employee.betterAuthUser.{name,email}` shape the admin payslip
@@ -631,12 +677,22 @@ export class PayrollService {
 
   async findPayslip(id: string) {
     const d = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaPayslip = () =>
+      this.prisma.payslip.findFirst({
+        where: { id },
+        include: { items: true, employee: true },
+      });
     const payslip = d
       ? await d.repository.findPayslip(d.tenantId, id)
-      : await this.prisma.payslip.findFirst({
-          where: { id },
-          include: { items: true, employee: true },
-        });
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payroll.reads',
+          tenantId,
+          prismaPayslip,
+          repo && tenantId ? () => repo.findPayslip(tenantId, id) : null,
+        ) ?? prismaPayslip());
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
     return payslip;
@@ -798,10 +854,22 @@ export class PayrollService {
   async getPayments(payslipId: string) {
     const d = this.drizzleRead();
     if (d) return d.repository.getPayments(d.tenantId, payslipId);
-    return this.prisma.payrollPayment.findMany({
-      where: { payslipId },
-      orderBy: { paidAt: 'desc' },
-    });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaPayments = () =>
+      this.prisma.payrollPayment.findMany({
+        where: { payslipId },
+        orderBy: { paidAt: 'desc' },
+      });
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'payroll.reads',
+        tenantId,
+        prismaPayments,
+        repo && tenantId ? () => repo.getPayments(tenantId, payslipId) : null,
+      ) ?? prismaPayments()
+    );
   }
 
   async getSalaryStructureHistory(employeeId: string) {
@@ -815,17 +883,31 @@ export class PayrollService {
         throw new NotFoundException(`Employee with ID ${employeeId} not found`);
       return history;
     }
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-      select: { id: true },
-    });
-    if (!employee)
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaHistory = async () => {
+      const employee = await this.prisma.employee.findFirst({
+        where: { id: employeeId },
+        select: { id: true },
+      });
+      if (!employee) return null;
+      return this.prisma.salaryStructure.findMany({
+        where: { employeeId },
+        orderBy: { effectiveFrom: 'desc' },
+      });
+    };
+    const history = await (shadowReadOrNull(
+      this.shadow,
+      'payroll.reads',
+      tenantId,
+      prismaHistory,
+      repo && tenantId
+        ? () => repo.structureHistory(tenantId, employeeId)
+        : null,
+    ) ?? prismaHistory());
+    if (!history)
       throw new NotFoundException(`Employee with ID ${employeeId} not found`);
-
-    return this.prisma.salaryStructure.findMany({
-      where: { employeeId },
-      orderBy: { effectiveFrom: 'desc' },
-    });
+    return history;
   }
 
   async getSummary(employeeId: string) {

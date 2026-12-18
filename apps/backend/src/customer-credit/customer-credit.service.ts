@@ -18,6 +18,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { CustomerCreditDrizzleRepository } from './customer-credit-drizzle.repository';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -71,6 +76,9 @@ export class CustomerCreditService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new CustomerCreditDrizzleRepository(database)
@@ -189,11 +197,29 @@ export class CustomerCreditService {
       );
       return round2(Number(sumText));
     }
-    const agg = await this.prisma.customerCreditEntry.aggregate({
-      where: { customerId },
-      _sum: { amount: true },
-    });
-    return round2(Number(agg._sum.amount ?? 0));
+    // Packet51-G shadow (OFF): balance/profile reads only;
+    // grant/apply money legs never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const agg = await this.prisma.customerCreditEntry.aggregate({
+        where: { customerId },
+        _sum: { amount: true },
+      });
+      return round2(Number(agg._sum.amount ?? 0));
+    };
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'customer-credit.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              round2(Number(await repo.balanceSumText(tenantId, customerId)))
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   /**
@@ -352,16 +378,37 @@ export class CustomerCreditService {
       );
       return { balance: round2(Number(read.sumText)), entries: read.entries };
     }
-    const [agg, entries] = await Promise.all([
-      this.prisma.customerCreditEntry.aggregate({
-        where: { customerId },
-        _sum: { amount: true },
-      }),
-      this.prisma.customerCreditEntry.findMany({
-        where: { customerId },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
-    return { balance: round2(Number(agg._sum.amount ?? 0)), entries };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const [agg, entries] = await Promise.all([
+        this.prisma.customerCreditEntry.aggregate({
+          where: { customerId },
+          _sum: { amount: true },
+        }),
+        this.prisma.customerCreditEntry.findMany({
+          where: { customerId },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
+      return { balance: round2(Number(agg._sum.amount ?? 0)), entries };
+    };
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'customer-credit.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const read = await repo.profile(tenantId, customerId);
+              return {
+                balance: round2(Number(read.sumText)),
+                entries: read.entries,
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 }

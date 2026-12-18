@@ -25,7 +25,7 @@ import {
 import {
   billingWritesEnabled,
   rejectRefundRow,
-  requestRefundRow,
+  requestRefundWholeOpRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
 import {
@@ -89,19 +89,24 @@ export class RefundService {
     ) {
       throw new BadRequestException('Refund amount must be a positive number');
     }
+    // Packet51-E whole-op: subscription + invoice FOR UPDATE,
+    // exact amountText shared by cap check, row and D1 audit in
+    // one tx (fail-closed); exactly one PENDING per subscription,
+    // no raw-float audit amount. Prisma leg below unchanged.
     if (billingWritesEnabled(this.readDeps())) {
-      return runBillingWrite(
+      const { request } = await runBillingWrite(
         this.readDeps(),
         { systemJob: 'billing.refund-request' },
-        (request) => ({
+        (result) => ({
           tenantId,
           action: 'billing.refund.requested',
           entity: 'RefundRequest',
-          entityId: request.id,
-          after: { amount: input.amount, reason: input.reason.trim() },
+          entityId: result.request.id,
+          after: { amount: result.amountText, reason: input.reason.trim() },
         }),
-        (tx) => requestRefundRow(tx, tenantId, input),
+        (tx) => requestRefundWholeOpRow(tx, tenantId, input),
       );
+      return request;
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },

@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -144,7 +144,10 @@ folded/comma-joined Set-Cookie line carrying a session segment
 after the comma — `foo=bar; Path=/, session_token=…` — refuses
 the mint/counted response instead of being classified by the
 first cookie only, and a folded mint self-revokes; BA emits one
-Set-Cookie header per cookie, never a folded line).
+Set-Cookie header per cookie, never a folded line; 51 F: any
+session cookie on `/health` — which sets none and runs first in
+every phase — refuses proof instead of being silently dropped
+while the replayed cookie passes).
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -173,6 +176,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (different session_token / live session cookie on bare-null or sign-out / duplicate session cookies on a counted response) | get-session/sign-out set a session cookie the proof never tracked (rotation, proxy, or wrong app): browser jar diverged from the replay, dead/revoked NOT proven | state kept; investigate staging cookie/session config and routing, re-run the same phase; if a live untracked session may exist, revoke the proof account's sessions via internal ops first |
 | any FAIL (non-canonical session cookie) | whitespace/bare session-cookie name a browser still honours (proxy/header rewriting or wrong app): jar would rotate/clear while the replay passes | mint self-revoked / state kept as the message says; investigate staging cookie/header handling and routing, re-run the same phase |
 | any FAIL (folded/comma-joined session cookie) | session segment folded after a comma into one Set-Cookie line (proxy/header folding or wrong app): agents that split folded headers store a session the replay never tracked | mint self-revoked / state kept as the message says; investigate staging cookie/header handling and routing, re-run the same phase |
+| any FAIL (`/health` set a session cookie) | live/clearing/chunked/dont_remember/whitespace/folded session cookie on `/health` (proxy or wrong service; the real `/health` sets none): jar would rotate/clear before the counted responses even run | state kept, nothing minted/signed out behind it; investigate staging routing, re-run the same phase; if a live untracked session may exist, revoke the proof account's sessions via internal ops first |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

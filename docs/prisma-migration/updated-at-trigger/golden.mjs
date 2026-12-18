@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 51H: verify/preflight also count RLS activation mismatch
+// on expected tables -- DISABLE / NO FORCE with the exact
+// tenant_isolation policy still present (policy inactive, owner
+// bypass) and ENABLE with no policy at all (deny-all, stamped
+// UPDATEs affect 0 rows); policy shape alone passed all three.
+// Planted per DB (backend disable+no-force, platform/auth enable).
 // Packet 49H: verify/preflight also count legacy-inheritance
 // children of expected tables (parent updates do not fire the
 // parent row trigger for child rows -- measured), CHECK constraints
@@ -891,6 +897,31 @@ async function plantedBlockers(db, app, table) {
       Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
   }
 
+  // 51H planted: RLS activation off under an exact policy.
+  const planted51 = [
+    ['RLS NO FORCE under tenant_isolation',
+     'ALTER TABLE public."Department" NO FORCE ROW LEVEL SECURITY',
+     'ALTER TABLE public."Department" FORCE ROW LEVEL SECURITY'],
+    ['RLS DISABLE under tenant_isolation',
+     'ALTER TABLE public."Department" DISABLE ROW LEVEL SECURITY',
+     'ALTER TABLE public."Department" ENABLE ROW LEVEL SECURITY'],
+  ];
+  for (const [label, plant, cleanup] of planted51) {
+    await db.exec(plant);
+    const v = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify planted ${label} fails`,
+      Number(v.extra) >= 1 && Number(v.missing) === 0, v);
+    const pre = await one(db, sql('preflight-backend.sql'));
+    ok(`backend preflight planted ${label} blocks`,
+      Number(pre.unexpected_rls) === 1 && Number(pre.blockers) >= 1, pre);
+    await db.exec(cleanup);
+    // DISABLE may clear FORCE in PG; restore both, then prove clean.
+    await db.exec('ALTER TABLE public."Department" FORCE ROW LEVEL SECURITY');
+    const clean = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify clean after ${label} restore`,
+      Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
+  }
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1165,6 +1196,18 @@ async function plantedBlockers(db, app, table) {
       && Number(pChkPre.blockers) >= 1, pChkPre);
   await db.exec(
     'ALTER TABLE public."PlatformSetting" DROP CONSTRAINT p49_chk');
+  // 51H planted: ENABLE RLS with no policy = deny-all (post-rollback).
+  await db.exec(
+    'ALTER TABLE public."PlatformSetting" ENABLE ROW LEVEL SECURITY');
+  const pRlsVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted RLS enable without policy fails',
+    Number(pRlsVerify.extra) >= 1, pRlsVerify);
+  const pRlsPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted RLS enable without policy blocks',
+    Number(pRlsPre.unexpected_rls) === 1 && Number(pRlsPre.blockers) >= 1,
+    pRlsPre);
+  await db.exec(
+    'ALTER TABLE public."PlatformSetting" DISABLE ROW LEVEL SECURITY');
   await db.close();
 }
 
@@ -1456,6 +1499,16 @@ async function plantedBlockers(db, app, table) {
     Number(aInhPre.unexpected_inheritance) === 1
       && Number(aInhPre.blockers) >= 1, aInhPre);
   await db.exec('DROP TABLE public.p49_lockout_child');
+  // 51H planted: ENABLE RLS with no policy = deny-all (post-rollback).
+  await db.exec('ALTER TABLE public.login_lockout ENABLE ROW LEVEL SECURITY');
+  const aRlsVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted RLS enable without policy fails',
+    Number(aRlsVerify.extra) >= 1, aRlsVerify);
+  const aRlsPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted RLS enable without policy blocks',
+    Number(aRlsPre.unexpected_rls) === 1 && Number(aRlsPre.blockers) >= 1,
+    aRlsPre);
+  await db.exec('ALTER TABLE public.login_lockout DISABLE ROW LEVEL SECURITY');
   await db.close();
 }
 

@@ -65,6 +65,15 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 51 batch H: index-drift checks the live index's SHAPE --
+ * key columns (order included), uniqueness kind and partiality.
+ * Name+owner alone false-passed a declared @@index([id]) created
+ * on (other_col), as UNIQUE, or partial (WHERE ...), and a declared
+ * @@unique created as a plain non-unique index: the declared index
+ * does not exist in any of those, yet the gate passed. Expression
+ * key elements are provably not the declared field; opclass/
+ * collation elements stay unknown (Gate A verify territory).
+ * Adoption NOT-READY.
  * Packet 50 batch H: index-drift checks the live index's OWNER
  * table, not just its name -- a declared index created on the wrong
  * table (CREATE INDEX / ADD CONSTRAINT / inline constraint) counted
@@ -356,6 +365,35 @@ const qualParts = (m, off) => ({
 const identAt = (m, off) => pgIdent(m[off], m[off + 1]);
 
 /**
+ * 51H: key columns of an index/constraint column list, or null when
+ * any element cannot be proven a plain column (opclass/collation --
+ * Gate A verify territory, unknown stays present like unknown
+ * owner). An expression element (function call, cast, operator) is
+ * provably NOT the declared field, so it yields a sentinel that
+ * never equals a declared column list. ASC/DESC/NULLS ordering is
+ * accepted (Prisma sort/nulls args are not parsed into declared
+ * columns -- ordering residual, Gate A verify).
+ */
+function parseKeyColumns(listText) {
+  if (listText == null) return null;
+  const cols = [];
+  for (const el of splitTopLevel(listText)) {
+    const plain = el.match(new RegExp(
+      String.raw`^${IDENT}(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$`, 'i'));
+    if (plain) { cols.push(identAt(plain, 1)); continue; }
+    const paren = el.match(new RegExp(String.raw`^\(\s*${IDENT}\s*\)$`));
+    if (paren) { cols.push(identAt(paren, 1)); continue; }
+    // ident + opclass/collation: column named but semantics unproven.
+    if (new RegExp(String.raw`^${IDENT}\s+\S`, 'i').test(el)
+        && !/[()=+<>!~@#%^&*|/-]/.test(el.replace(/^"[^"]+"/, ''))) {
+      return null;
+    }
+    cols.push('<expr>');
+  }
+  return cols;
+}
+
+/**
  * LIVE index/unique-constraint names after replaying migration history
  * in order (44H). Previously created/dropped were independent sets and
  * indexDrift checked only `created`, so an index created in one
@@ -385,6 +423,10 @@ export function parseMigrationIndexes(sqlTexts) {
   // it -- both directions were invisible (moved-away stayed live:
   // false pass; moved-in stayed missing).
   const away = new Map();
+  // 51H: shape per live/away object: { unique, columns, partial }.
+  // unique/columns null = unknown (cannot be proven wrong).
+  const detail = new Map();
+  const awayDetail = new Map();
   const events = [];
   for (const sql of sqlTexts) {
     const clean = stripSqlNoise(sql);
@@ -397,19 +439,19 @@ export function parseMigrationIndexes(sqlTexts) {
     // the real auto-named index. Unnamed now registers nothing
     // (fail-closed: declared stays missing until named in history).
     scan(new RegExp(
-      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?(?:${QUAL_IDENT}\s+)?ON\s+(?:ONLY\s+)?${QUAL_IDENT}`, 'gi'),
+      String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?(?:${QUAL_IDENT}\s+)?ON\s+(?:ONLY\s+)?${QUAL_IDENT}(?:\s+USING\s+[A-Za-z_]\w*)?\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)`, 'gi'),
     'create');
     scan(new RegExp(
-      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+ADD CONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?(?:\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\))?`, 'gi'),
     'add-constraint');
     // Multi-action ALTER TABLE: later ADD CONSTRAINT has no table prefix.
     scan(new RegExp(
-      String.raw`ADD CONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'), 'add-constraint-bare');
+      String.raw`ADD CONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?(?:\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\))?`, 'gi'), 'add-constraint-bare');
     // Inline table constraint: CREATE TABLE m (..., CONSTRAINT x UNIQUE(..))
     // 49H: TEMP marker captured -- a temp table's constraint lives in
     // pg_temp, not public, and previously false-passed as live.
     scan(new RegExp(
-      String.raw`CREATE\s+(?:UNLOGGED\s+|(TEMP(?:ORARY)?)\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\((?:[^();]|\([^()]*\))*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE`, 'gi'),
+      String.raw`CREATE\s+(?:UNLOGGED\s+|(TEMP(?:ORARY)?)\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\((?:[^();]|\([^()]*\))*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?(?:\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\))?`, 'gi'),
     'create-table-constraint');
     // 46H: DROP INDEX takes a name LIST -- only the first name was
     // removed before, so `DROP INDEX a, b` left b live forever.
@@ -476,12 +518,23 @@ export function parseMigrationIndexes(sqlTexts) {
         const tblSchema = tbl.schema ?? 'public';
         // Index lives in its table's schema unless explicitly qualified.
         const idxSchema = idx.schema ?? tblSchema;
+        // 51H shape: UNIQUE keyword, key columns (group 9), and a
+        // trailing WHERE in the same statement = partial index.
+        const tail = clean.slice(at + m[0].length);
+        const stmtTail = tail.slice(0, tail.indexOf(';') === -1 ? tail.length : tail.indexOf(';'));
+        const shape = {
+          unique: /^CREATE\s+UNIQUE\s+INDEX/i.test(m[0]),
+          columns: parseKeyColumns(m[9]),
+          partial: /\bWHERE\b/i.test(stmtTail),
+        };
         if (idx.name && idxSchema === 'public') {
           live.add(idx.name); dropped.delete(idx.name);
+          detail.set(idx.name, shape);
           if (tbl.name) owner.set(idx.name, `${tblSchema}.${tbl.name}`);
         } else if (idx.name) {
           away.set(`${idxSchema}.${idx.name}`,
             tbl.name ? `${tblSchema}.${tbl.name}` : null);
+          awayDetail.set(`${idxSchema}.${idx.name}`, shape);
         }
       } else if (kind === 'drop-index') {
         const list = m[0].replace(
@@ -492,9 +545,11 @@ export function parseMigrationIndexes(sqlTexts) {
           if (name === 'cascade' || name === 'restrict') continue;
           if ((schema ?? 'public') !== 'public') {
             away.delete(`${schema}.${name}`);
+            awayDetail.delete(`${schema}.${name}`);
             continue;
           }
           live.delete(name);
+          detail.delete(name);
           owner.delete(name);
           dropped.add(name);
         }
@@ -504,33 +559,49 @@ export function parseMigrationIndexes(sqlTexts) {
         const isTemp = kind === 'create-table-constraint' && Boolean(m[1]);
         const tbl = qualParts(m, isTemp || kind === 'create-table-constraint' ? 2 : 1);
         const name = identAt(m, kind === 'create-table-constraint' ? 6 : 5);
+        const shape = {
+          unique: true,
+          columns: parseKeyColumns(
+            m[kind === 'create-table-constraint' ? 8 : 7]),
+          partial: false,
+        };
         if (isTemp) {
           away.set(`pg_temp.${name}`, `pg_temp.${tbl.name}`);
+          awayDetail.set(`pg_temp.${name}`, shape);
           continue;
         }
         if ((tbl.schema ?? 'public') !== 'public') {
           away.set(`${tbl.schema}.${name}`, `${tbl.schema}.${tbl.name}`);
+          awayDetail.set(`${tbl.schema}.${name}`, shape);
           continue;
         }
         live.add(name); dropped.delete(name);
+        detail.set(name, shape);
         owner.set(name, `public.${tbl.name}`);
       } else if (kind === 'add-constraint-bare') {
         const ctx = alterContext(at);
         const name = identAt(m, 1);
+        const shape = {
+          unique: true, columns: parseKeyColumns(m[3]), partial: false,
+        };
         if (ctx && ctx.schema !== 'public') {
           away.set(`${ctx.schema}.${name}`, `${ctx.schema}.${ctx.table}`);
+          awayDetail.set(`${ctx.schema}.${name}`, shape);
           continue;
         }
         live.add(name); dropped.delete(name);
+        detail.set(name, shape);
         if (ctx) owner.set(name, `public.${ctx.table}`);
       } else if (kind === 'drop') {
         const ctx = alterContext(at);
         const name = identAt(m, 1);
         if (ctx && ctx.schema !== 'public') {
           away.delete(`${ctx.schema}.${name}`);
+          awayDetail.delete(`${ctx.schema}.${name}`);
           continue;
         }
         live.delete(name);
+        detail.delete(name);
         owner.delete(name);
         dropped.add(name);
       } else if (kind === 'rename-index') {
@@ -541,11 +612,18 @@ export function parseMigrationIndexes(sqlTexts) {
           if (away.has(key)) {
             away.set(`${from.schema}.${to}`, away.get(key));
             away.delete(key);
+            if (awayDetail.has(key)) {
+              awayDetail.set(`${from.schema}.${to}`, awayDetail.get(key));
+              awayDetail.delete(key);
+            }
           }
           continue;
         }
         if (live.delete(from.name)) {
           live.add(to);
+          if (detail.has(from.name)) {
+            detail.set(to, detail.get(from.name)); detail.delete(from.name);
+          }
           if (owner.has(from.name)) {
             owner.set(to, owner.get(from.name)); owner.delete(from.name);
           }
@@ -559,11 +637,18 @@ export function parseMigrationIndexes(sqlTexts) {
           if (away.has(key)) {
             away.set(`${tbl.schema}.${to}`, away.get(key));
             away.delete(key);
+            if (awayDetail.has(key)) {
+              awayDetail.set(`${tbl.schema}.${to}`, awayDetail.get(key));
+              awayDetail.delete(key);
+            }
           }
           continue;
         }
         if (live.delete(from)) {
           live.add(to);
+          if (detail.has(from)) {
+            detail.set(to, detail.get(from)); detail.delete(from);
+          }
           if (owner.has(from)) { owner.set(to, owner.get(from)); owner.delete(from); }
         }
         dropped.delete(to);
@@ -587,12 +672,15 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const [idx, table] of [...owner]) {
           if (tables.includes(table)) {
             live.delete(idx);
+            detail.delete(idx);
             owner.delete(idx);
             dropped.add(idx);
           }
         }
         for (const [key, table] of [...away]) {
-          if (tables.includes(table)) away.delete(key);
+          if (tables.includes(table)) {
+            away.delete(key); awayDetail.delete(key);
+          }
         }
       } else if (kind === 'index-set-schema') {
         const from = qualParts(m, 1);
@@ -602,6 +690,10 @@ export function parseMigrationIndexes(sqlTexts) {
         if (fromSchema === 'public') {
           if (live.delete(from.name)) {
             away.set(`${toSchema}.${from.name}`, owner.get(from.name) ?? null);
+            if (detail.has(from.name)) {
+              awayDetail.set(`${toSchema}.${from.name}`, detail.get(from.name));
+              detail.delete(from.name);
+            }
             owner.delete(from.name);
             dropped.add(from.name);
           }
@@ -609,10 +701,16 @@ export function parseMigrationIndexes(sqlTexts) {
           const key = `${fromSchema}.${from.name}`;
           const own = away.get(key);
           away.delete(key);
+          const shape = awayDetail.get(key);
+          awayDetail.delete(key);
           if (toSchema === 'public') {
             live.add(from.name); dropped.delete(from.name);
+            if (shape) detail.set(from.name, shape);
             if (own) owner.set(from.name, own);
-          } else away.set(`${toSchema}.${from.name}`, own ?? null);
+          } else {
+            away.set(`${toSchema}.${from.name}`, own ?? null);
+            if (shape) awayDetail.set(`${toSchema}.${from.name}`, shape);
+          }
         }
       } else if (kind === 'table-set-schema') {
         const tbl = qualParts(m, 1);
@@ -626,6 +724,10 @@ export function parseMigrationIndexes(sqlTexts) {
             if (table !== fromOwner) continue;
             live.delete(idx); owner.delete(idx); dropped.add(idx);
             away.set(`${toSchema}.${idx}`, toOwner);
+            if (detail.has(idx)) {
+              awayDetail.set(`${toSchema}.${idx}`, detail.get(idx));
+              detail.delete(idx);
+            }
           }
         } else if (toSchema === 'public') {
           for (const [key, table] of [...away]) {
@@ -633,6 +735,9 @@ export function parseMigrationIndexes(sqlTexts) {
             const idx = key.slice(fromSchema.length + 1);
             away.delete(key);
             live.add(idx); dropped.delete(idx); owner.set(idx, toOwner);
+            if (awayDetail.has(key)) {
+              detail.set(idx, awayDetail.get(key)); awayDetail.delete(key);
+            }
           }
         } else {
           for (const [key, table] of [...away]) {
@@ -640,6 +745,10 @@ export function parseMigrationIndexes(sqlTexts) {
             const idx = key.slice(fromSchema.length + 1);
             away.delete(key);
             away.set(`${toSchema}.${idx}`, toOwner);
+            if (awayDetail.has(key)) {
+              awayDetail.set(`${toSchema}.${idx}`, awayDetail.get(key));
+              awayDetail.delete(key);
+            }
           }
         }
       } else if (kind === 'rename-schema') {
@@ -654,6 +763,10 @@ export function parseMigrationIndexes(sqlTexts) {
             owner.delete(idx);
             away.set(`${to}.${idx}`,
               own ? `${to}.${own.slice('public.'.length)}` : null);
+            if (detail.has(idx)) {
+              awayDetail.set(`${to}.${idx}`, detail.get(idx));
+              detail.delete(idx);
+            }
           }
         } else if (to === 'public') {
           for (const [key, table] of [...away]) {
@@ -661,6 +774,9 @@ export function parseMigrationIndexes(sqlTexts) {
             const idx = key.slice(from.length + 1);
             away.delete(key);
             live.add(idx); dropped.delete(idx);
+            if (awayDetail.has(key)) {
+              detail.set(idx, awayDetail.get(key)); awayDetail.delete(key);
+            }
             if (table) {
               owner.set(idx, table.startsWith(`${from}.`)
                 ? `public.${table.slice(from.length + 1)}` : table);
@@ -673,6 +789,10 @@ export function parseMigrationIndexes(sqlTexts) {
             away.delete(key);
             away.set(`${to}.${idx}`, table?.startsWith(`${from}.`)
               ? `${to}.${table.slice(from.length + 1)}` : table);
+            if (awayDetail.has(key)) {
+              awayDetail.set(`${to}.${idx}`, awayDetail.get(key));
+              awayDetail.delete(key);
+            }
           }
         }
       } else if (kind === 'drop-column-cascade') {
@@ -689,10 +809,13 @@ export function parseMigrationIndexes(sqlTexts) {
           for (const [idx, table] of [...owner]) {
             if (table !== target) continue;
             live.delete(idx); owner.delete(idx); dropped.add(idx);
+            detail.delete(idx);
           }
         }
         for (const [key, table] of [...away]) {
-          if (table === target) away.delete(key);
+          if (table === target) {
+            away.delete(key); awayDetail.delete(key);
+          }
         }
       } else if (kind === 'drop-owned-by') {
         // 49H: DROP OWNED BY drops every object the role owns; the
@@ -700,6 +823,7 @@ export function parseMigrationIndexes(sqlTexts) {
         // fail-closed rather than keep counting dropped indexes.
         for (const idx of live) dropped.add(idx);
         live.clear(); owner.clear(); away.clear();
+        detail.clear(); awayDetail.clear();
       } else if (kind === 'drop-schema') {
         // 48H: DROP SCHEMA public CASCADE removed every live index
         // invisibly -- declared indexes stayed "created" forever.
@@ -709,10 +833,12 @@ export function parseMigrationIndexes(sqlTexts) {
           if (!name || name === 'cascade' || name === 'restrict') continue;
           if (name === 'public') {
             for (const idx of live) dropped.add(idx);
-            live.clear(); owner.clear();
+            live.clear(); owner.clear(); detail.clear();
           }
           for (const key of [...away.keys()]) {
-            if (key.startsWith(`${name}.`)) away.delete(key);
+            if (key.startsWith(`${name}.`)) {
+              away.delete(key); awayDetail.delete(key);
+            }
           }
         }
       }
@@ -721,12 +847,12 @@ export function parseMigrationIndexes(sqlTexts) {
   // 50H: expose the owner map (live name -> `schema.table`, absent =
   // owner unknown) so indexDrift can compare it with the declared
   // table instead of trusting the name alone.
-  return { created: live, dropped, owners: owner };
+  return { created: live, dropped, owners: owner, details: detail };
 }
 
 export function indexDrift(schemaText, sqlTexts) {
   const declared = parsePrismaIndexes(schemaText);
-  const { created, dropped, owners } = parseMigrationIndexes(sqlTexts);
+  const { created, dropped, owners, details } = parseMigrationIndexes(sqlTexts);
   // 50H: name-only presence false-passed a declared index created on
   // the WRONG table -- index names are schema-unique, so the wrong-
   // table index also blocks creating the right one under that name,
@@ -736,14 +862,35 @@ export function indexDrift(schemaText, sqlTexts) {
   // owner (bare ADD CONSTRAINT fragment with no ALTER TABLE context;
   // in a real migration file the context is always present) stays
   // present -- it cannot be proven wrong from the fragment.
+  // 51H: shape too -- key columns in order, uniqueness kind and
+  // partiality. A declared @@index created UNIQUE/partial/on other
+  // columns (or a declared @@unique created non-unique) is not the
+  // declared index; name+owner alone passed all of those. Unknown
+  // columns (opclass/collation/USING INDEX) stay present, documented
+  // residual for Gate A verify, like unknown owner above.
+  const shapeMismatch = (d) => {
+    const live = details.get(d.name);
+    if (!live) return false;
+    if (live.partial) return true;
+    if (live.unique != null && live.unique !== (d.kind !== 'index')) return true;
+    return live.columns != null
+      && JSON.stringify(live.columns) !== JSON.stringify(d.columns);
+  };
   const missing = declared
     .filter((d) => {
       if (!created.has(d.name)) return true;
       const liveOwner = owners.get(d.name);
-      return liveOwner != null && liveOwner !== `public.${d.table}`;
+      if (liveOwner != null && liveOwner !== `public.${d.table}`) return true;
+      return shapeMismatch(d);
     })
     .map((d) => (created.has(d.name)
-      ? { ...d, liveOwner: owners.get(d.name) }
+      ? {
+          ...d,
+          liveOwner: owners.get(d.name),
+          liveColumns: details.get(d.name)?.columns ?? null,
+          liveUnique: details.get(d.name)?.unique ?? null,
+          livePartial: details.get(d.name)?.partial ?? false,
+        }
       : d));
   const declaredNames = new Set(declared.map((d) => d.name));
   const sqlOnly = [...created]

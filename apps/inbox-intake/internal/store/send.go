@@ -50,6 +50,15 @@ const (
 	// write, no attempt burn, no second provider budget
 	// from a stray/duplicate job. Node 'exhausted' parity.
 	ClaimExhausted ClaimOutcome = "exhausted"
+	// ClaimDeferred: Packet51-D deferred-backoff gate — a
+	// future metadata.send.nextAttemptAt (release-for-retry
+	// backoff stamp, D8) is sweep-ineligible (Packet46-D),
+	// so the claim refuses too: no stamp write, no attempt
+	// burn, no early provider attempt from a stray/
+	// duplicate/early job. The delayed retry job, or the
+	// D4 sweep after expiry, recovers the row. Node
+	// 'deferred' parity.
+	ClaimDeferred ClaimOutcome = "deferred"
 )
 
 // SendContext is everything one send attempt needs, loaded under the
@@ -88,7 +97,9 @@ type SendStore interface {
 	// stamp is the approval authority, a job stamped approved
 	// never overwrites a held stamp) + exhausted-budget gate
 	// (Packet50-D: attempts >= SendMaxAttempts ->
-	// ClaimExhausted) + live-lease check + stamp
+	// ClaimExhausted) + live-lease check + deferred-backoff
+	// gate (Packet51-D: future nextAttemptAt ->
+	// ClaimDeferred) + stamp
 	// metadata.send (actor, approval state, claim lease) in one
 	// transaction. Two workers racing the same message: exactly one
 	// wins; the loser sees ClaimAlreadyClaimed and must not send.

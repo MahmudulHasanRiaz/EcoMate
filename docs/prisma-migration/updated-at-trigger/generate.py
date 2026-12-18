@@ -346,6 +346,24 @@ POLICY_COUNT = f"""(SELECT count(*) FROM expected e
         AND pg_get_expr(pol.polqual, pol.polrelid) = '{TENANT_EXPR}'
         AND pg_get_expr(pol.polwithcheck, pol.polrelid)
             = '{TENANT_EXPR}'))"""
+# 51H: policy SHAPE was pinned (49H) but RLS activation was not --
+# DISABLE ROW LEVEL SECURITY / NO FORCE on a tenant_isolation table
+# left the exact policy in place yet inactive (owner bypass), and
+# ENABLE ROW LEVEL SECURITY with no policy at all is deny-all for
+# non-owners (stamped UPDATEs affect 0 rows); both passed verify +
+# preflight. History measured clean (scratch catalog): backend 151
+# expected tables policy+enabled+forced, 1 with none of the three;
+# platform/auth none -- so the pin is conditional, never a blanket
+# FORCE requirement on global tables.
+RLS_COUNT = """(SELECT count(*) FROM (SELECT DISTINCT relname FROM expected) e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      WHERE (EXISTS (SELECT 1 FROM pg_policy pol WHERE pol.polrelid = c.oid)
+             AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
+         OR (c.relrowsecurity
+             AND NOT EXISTS (SELECT 1 FROM pg_policy pol
+                             WHERE pol.polrelid = c.oid)))"""
 GUARD_FUNCTION_SHAPE_COUNT = f"""(SELECT count(*) FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
         AND n.nspname = 'public'
@@ -421,7 +439,7 @@ SELECT
                         AND e.fnname = a.proname AND a.shape_ok)
   ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {COLUMN_SHAPE_COUNT}
     + {FUNCTION_SHAPE_COUNT} + {INHERITANCE_COUNT} + {CHECK_COUNT}
-    + {POLICY_COUNT} + {GUARD_FUNCTION_SHAPE_COUNT} AS extra;
+    + {POLICY_COUNT} + {RLS_COUNT} + {GUARD_FUNCTION_SHAPE_COUNT} AS extra;
 """
     )
 
@@ -513,6 +531,7 @@ counts AS (
     {INHERITANCE_COUNT} AS unexpected_inheritance,
     {CHECK_COUNT} AS unexpected_checks,
     {POLICY_COUNT} AS unexpected_policies,
+    {RLS_COUNT} AS unexpected_rls,
     {GUARD_FUNCTION_SHAPE_COUNT} AS conflicting_guard_functions,
     {RULE_COUNT} AS unexpected_rules,
     {EVENT_TRIGGER_COUNT} AS unexpected_event_triggers,
@@ -541,14 +560,14 @@ SELECT current_user AS run_as,
   existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   unexpected_inheritance, unexpected_checks, unexpected_policies,
-  conflicting_guard_functions,
+  unexpected_rls, conflicting_guard_functions,
   unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + default_mismatches
     + notnull_mismatches
     + conflicting_triggers
     + unexpected_inheritance + unexpected_checks + unexpected_policies
-    + conflicting_guard_functions
+    + unexpected_rls + conflicting_guard_functions
     + unexpected_touch_triggers + unexpected_rules
     + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers

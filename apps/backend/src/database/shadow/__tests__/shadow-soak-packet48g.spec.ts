@@ -102,8 +102,8 @@ describe('packet48-G companions + surfaces (coordinator append pending)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(86);
-    expect(allShadowCompanionEnvNames()).toHaveLength(258);
+    expect(SHADOW_COMPANIONS).toHaveLength(92); // +6 packet51-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(276); // +18 packet51-G, surfaces pending coordinator
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -147,8 +147,7 @@ describe('packet48-G companions + surfaces (coordinator append pending)', () => 
     }
     for (const name of allShadowCompanionEnvNames().slice(186, 204)) {
       const found = stack.env.find((e) => e.name === name) as
-        | { default?: string; value?: string }
-        | undefined;
+        { default?: string; value?: string } | undefined;
       expect(found).toBeDefined();
       expect(found?.default ?? found?.value).toBe('');
     }
@@ -203,8 +202,7 @@ describe('packet48-G service wiring (Prisma live truth)', () => {
       shadowOn,
     );
     const repoPublic = { findAll: jest.fn(async () => [row]) };
-    (svcPublic as never as { drizzleReads: unknown }).drizzleReads =
-      repoPublic;
+    (svcPublic as never as { drizzleReads: unknown }).drizzleReads = repoPublic;
     await svcPublic.findAll();
     await shadowOn.drain();
     expect(repoPublic.findAll).not.toHaveBeenCalled();
