@@ -40,7 +40,17 @@ function makeDatabase(handler: Handler) {
     options.push(opts);
     return (fn as (tx: { query: typeof query }) => Promise<unknown>)({ query });
   });
-  return { database: { withTenant }, withTenant, calls, options };
+  const readTenantPipelined = jest.fn(
+    async (_t: string, q: { text: string; params?: unknown[] }) =>
+      query(q.text, q.params),
+  );
+  return {
+    database: { withTenant, readTenantPipelined },
+    withTenant,
+    readTenantPipelined,
+    calls,
+    options,
+  };
 }
 function makePrisma() {
   return {

@@ -365,7 +365,8 @@ describe('DepartmentsService closure-flag read selection', () => {
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([rawRow]);
+    const { database, withTenant, readTenantPipelined } =
+      makeDatabase([rawRow]);
     const service = new DepartmentsService(
       prisma as never,
       database as never,
@@ -378,7 +379,8 @@ describe('DepartmentsService closure-flag read selection', () => {
     await expect(inTenant(() => service.findOne('dept-1'))).resolves.toEqual(
       rawRow,
     );
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(readTenantPipelined).toHaveBeenCalledTimes(1);
+    expect(withTenant).not.toHaveBeenCalled();
     expect(prisma.department.findFirst).not.toHaveBeenCalled();
   });
 
@@ -456,7 +458,10 @@ describe('DepartmentsService closure-flag read selection', () => {
   it('enabled: Drizzle error surfaces, never falls back to Prisma', async () => {
     const prisma = makePrisma();
     const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
+    const database = {
+      withTenant: jest.fn().mockRejectedValue(boom),
+      readTenantPipelined: jest.fn().mockRejectedValue(boom),
+    };
     const service = new DepartmentsService(
       prisma as never,
       database as never,
@@ -533,7 +538,8 @@ describe('DepartmentsService closure-flag read selection', () => {
       delete process.env.DRIZZLE_CLOSURE_DEPARTMENTS_READS;
       delete process.env.DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS;
       const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase([rawRow]);
+      const { database, withTenant, readTenantPipelined } =
+        makeDatabase([rawRow]);
       const moduleRef = await Test.createTestingModule({
         imports: [prismaStubModule(prisma), DepartmentsModule],
       })
@@ -545,7 +551,8 @@ describe('DepartmentsService closure-flag read selection', () => {
         await expect(
           inTenant(() => service.findOne('dept-1')),
         ).resolves.toEqual(rawRow);
-        expect(withTenant).toHaveBeenCalledTimes(1);
+        expect(readTenantPipelined).toHaveBeenCalledTimes(1);
+        expect(withTenant).not.toHaveBeenCalled();
         expect(prisma.department.findFirst).not.toHaveBeenCalled();
       } finally {
         await moduleRef.close();
