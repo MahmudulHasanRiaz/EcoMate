@@ -45,6 +45,25 @@ export class TlsAskController {
     if (!host) {
       throw new NotFoundException('Host is not allowed');
     }
+    // Exact platform hosts served by this edge (Boss 2026-12-18):
+    // www.staging.ecomate.bd also matches the staging tenant
+    // wildcard *.staging.ecomate.bd, and staging.ecomate.bd matches
+    // the :443 on-demand catch-all, so Caddy's first-matching
+    // automation policy can route both through this ask endpoint
+    // even though their site blocks are exact plain-TLS vhosts.
+    // Denying them here = no certificate = ERR_SSL_PROTOCOL_ERROR,
+    // with no ACME attempt ever logged. Allow ONLY the exact hosts
+    // named in EDGE_TLS_ASK_ALLOW_HOSTS (compose wires the staging
+    // landing + apex hosts from the same stack env the Caddyfile
+    // reads) — never a suffix, or invented tenant slugs could burn
+    // the Let's Encrypt quota.
+    const exactAllowHosts = (process.env.EDGE_TLS_ASK_ALLOW_HOSTS || '')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    if (exactAllowHosts.includes(host)) {
+      return { allow: true, domain: host };
+    }
     try {
       if (await this.domains.isTlsHostAllowed(String(domain))) {
         return { allow: true, domain: host };
