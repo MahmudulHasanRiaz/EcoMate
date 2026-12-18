@@ -31,6 +31,7 @@ import { useEntitlementsStore } from '@/stores/entitlements-store'
 export function Products() {
   const queryClient = useQueryClient()
   const canImport = useEntitlementsStore((s) => s.hasFeature('admin_import'))
+  const canPriceTags = useEntitlementsStore((s) => s.hasFeature('admin_price_tags'))
   // Persisted page size: with thousands of products operators pick 50/100
   // once and expect it to stick across visits — a reset-to-10 on every mount
   // reads as "rows-per-page doesn't work".
@@ -470,15 +471,17 @@ export function Products() {
                 </Button>
               )
             })()}
-            <Button
-              variant='outline'
-              size='sm'
-              className='h-8 text-xs rounded-lg gap-1.5 border-border/70 shadow-2xs'
-              onClick={() => setPriceLabelModalOpen(true)}
-              disabled={isBulkPending}
-            >
-              <Printer className='h-3.5 w-3.5 text-muted-foreground' /> Price Label
-            </Button>
+            {canPriceTags && (
+              <Button
+                variant='outline'
+                size='sm'
+                className='h-8 text-xs rounded-lg gap-1.5 border-border/70 shadow-2xs'
+                onClick={() => setPriceLabelModalOpen(true)}
+                disabled={isBulkPending}
+              >
+                <Printer className='h-3.5 w-3.5 text-muted-foreground' /> Price Label
+              </Button>
+            )}
             <div className='h-4 w-px bg-border/60' />
             <Button
               variant='outline'

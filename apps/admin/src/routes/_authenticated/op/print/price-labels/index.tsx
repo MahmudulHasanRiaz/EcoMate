@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { requireFeature } from '@/lib/require-feature'
 import { usePriceLabelProducts, usePriceLabelSettings, getVariantAttributes } from '@/features/print/hooks'
 import { PriceLabelTemplate } from '@/features/print/price-label-template'
 import { Button } from '@/components/ui/button'
@@ -14,6 +15,13 @@ type SearchParams = {
 }
 
 export const Route = createFileRoute('/_authenticated/op/print/price-labels/')({
+  // Direct-URL gate: printing is the admin_price_tags add-on (child of
+  // admin_products). The settings route/nav were already gated; this
+  // print surface and the products bulk button were not.
+  beforeLoad: () => {
+    requireFeature('admin_products')
+    requireFeature('admin_price_tags')
+  },
   component: PriceLabelsPrint,
   validateSearch: (search: Record<string, unknown>): SearchParams => ({
     ids: (search.ids as string) || '',

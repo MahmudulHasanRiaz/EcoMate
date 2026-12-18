@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Image from 'next/image';
 import { PLACEHOLDER_IMAGE } from "@/lib/constants";
 import { prefersReducedMotion } from "@/hooks/useReducedMotion";
+import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
 
 /** P7: fly-to-cart flight time — capped at 500ms (was 850ms). */
 const FLY_DURATION_MS = 500;
@@ -18,8 +20,17 @@ interface FlyingItem {
 
 export default function FlyCartLayer() {
   const [items, setItems] = useState<FlyingItem[]>([]);
+  // Flying-cart animation is the storefront_flying_cart add-on: without
+  // it add-to-cart is a standard silent add (dispatchers still fire
+  // 'fly-to-cart', but nothing listens/renders). planFeatures is in the
+  // critical config subset and defaults to [] (fail-closed) before the
+  // tenant config loads, so this never animates for a tenant without
+  // the entitlement.
+  const { config } = useStorefrontConfig();
+  const enabled = hasPlanFeature(config, 'storefront_flying_cart');
 
   useEffect(() => {
+    if (!enabled) return;
     const handleFly = ((e: CustomEvent) => {
       setItems(prev => [
         ...prev,
@@ -29,11 +40,13 @@ export default function FlyCartLayer() {
     
     window.addEventListener('fly-to-cart', handleFly);
     return () => window.removeEventListener('fly-to-cart', handleFly);
-  }, []);
+  }, [enabled]);
 
   const removeItem = useCallback((id: number) => {
     setItems(prev => prev.filter(item => item.id !== id));
   }, []);
+
+  if (!enabled) return null;
 
   return (
     <div className="fixed inset-0 pointer-events-none z-[999999]" style={{ overflow: 'hidden' }}>

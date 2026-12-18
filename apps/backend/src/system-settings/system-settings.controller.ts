@@ -713,6 +713,9 @@ export class SystemSettingsController {
         if (key.startsWith('storage_')) delete map[key];
       }
     }
+    if (!this.canUseFeature('admin_price_tags')) {
+      delete map['price_label'];
+    }
 
     return map;
   }
@@ -1954,8 +1957,9 @@ export class SystemSettingsController {
     }
     // Feature-gated setting families: the generic key write must not
     // bypass the dedicated gated routes. smtp_* needs smtp_server,
-    // storage_* (own R2/S3) needs s3_storage, and per-platform tracking
-    // keys need that platform's integration feature.
+    // storage_* (own R2/S3) needs s3_storage, per-platform tracking
+    // keys need that platform's integration feature, and the exact
+    // price_label key (sticker dimensions) needs admin_price_tags.
     const gatedKeyFeature = key.startsWith('smtp_')
       ? 'smtp_server'
       : key.startsWith('storage_')
@@ -1971,7 +1975,9 @@ export class SystemSettingsController {
                 : key.startsWith('tracking_google_ads') ||
                     key.startsWith('google_ads')
                   ? 'integration_google_ads'
-                  : null;
+                  : key === 'price_label'
+                    ? 'admin_price_tags'
+                    : null;
     if (gatedKeyFeature && !this.canUseFeature(gatedKeyFeature)) {
       throw new ForbiddenException({
         statusCode: 403,

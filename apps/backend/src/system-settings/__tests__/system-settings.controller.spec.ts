@@ -793,4 +793,74 @@ describe('SystemSettingsController', () => {
       expect(res['store_name']).toBe('EcoMate');
     });
   });
+
+  describe('price_label key gate (admin_price_tags)', () => {
+    function mockPriceLabelController(canUsePriceTags: boolean) {
+      const prisma = {
+        systemSetting: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue([
+            { key: 'price_label', value: '{"width":50,"height":30}' },
+            { key: 'store_name', value: 'EcoMate' },
+          ]),
+          upsert: jest
+            .fn()
+            .mockImplementation(async ({ create }: any) => create),
+        },
+      };
+      const cache = { delete: jest.fn().mockResolvedValue(undefined) };
+      const featureFlags = {
+        canUse: jest.fn((f: string) =>
+          f === 'admin_price_tags' ? canUsePriceTags : true,
+        ),
+      };
+      const ctrl = new SystemSettingsController(
+        prisma as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        cache as any,
+        featureFlags as any,
+        {
+          revalidateStorefront: jest.fn().mockResolvedValue({
+            status: 'purged',
+            detail: '',
+          }),
+        } as any,
+      );
+      return { ctrl, prisma };
+    }
+
+    it('write without admin_price_tags → 403, no upsert', async () => {
+      const { ctrl, prisma } = mockPriceLabelController(false);
+      await expect(
+        ctrl.set('price_label', { value: '{"width":60,"height":40}' }, {
+          role: 'admin',
+        } as any),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+    });
+
+    it('write with admin_price_tags → ok', async () => {
+      const { ctrl, prisma } = mockPriceLabelController(true);
+      const res = await ctrl.set(
+        'price_label',
+        { value: '{"width":60,"height":40}' },
+        { role: 'admin' } as any,
+      );
+      expect(res).toEqual({
+        key: 'price_label',
+        value: '{"width":60,"height":40}',
+      });
+      expect(prisma.systemSetting.upsert).toHaveBeenCalled();
+    });
+
+    it('getAll hides price_label without admin_price_tags, keeps it with', async () => {
+      const denied: any = await mockPriceLabelController(false).ctrl.getAll();
+      expect(denied['price_label']).toBeUndefined();
+      expect(denied['store_name']).toBe('EcoMate');
+      const allowed: any = await mockPriceLabelController(true).ctrl.getAll();
+      expect(allowed['price_label']).toBe('{"width":50,"height":30}');
+    });
+  });
 });
