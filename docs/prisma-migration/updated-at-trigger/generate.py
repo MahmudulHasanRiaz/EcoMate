@@ -364,6 +364,40 @@ RLS_COUNT = """(SELECT count(*) FROM (SELECT DISTINCT relname FROM expected) e
          OR (c.relrowsecurity
              AND NOT EXISTS (SELECT 1 FROM pg_policy pol
                              WHERE pol.polrelid = c.oid)))"""
+# 52H: unique/exclusion/PK constraints and FKs referencing the
+# expected column were invisible -- a UNIQUE index/constraint on
+# updatedAt (or an FK from/to it) makes stamped UPDATEs collide or
+# violate the FK, defeating DEC-5/6/7, while verify/preflight
+# passed. History carries none (no @@unique/FK on an @updatedAt
+# column in any schema, measured); adjudicate-first like CHECK.
+UNIQUE_COUNT = """(SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.conrelid = c.oid
+                      AND con.contype IN ('u', 'x', 'p')
+                      AND a.attnum = ANY (con.conkey))
+         OR EXISTS (SELECT 1 FROM pg_index i
+                    WHERE i.indrelid = c.oid AND i.indisunique
+                      AND (a.attnum = ANY
+                             (string_to_array(i.indkey::text, ' ')::int[])
+                           OR EXISTS (SELECT 1 FROM pg_depend d
+                                      WHERE d.objid = i.indexrelid
+                                        AND d.refobjid = c.oid
+                                        AND d.refobjsubid = a.attnum))))"""
+FK_COUNT = """(SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.contype = 'f'
+                      AND ((con.conrelid = c.oid
+                            AND a.attnum = ANY (con.conkey))
+                           OR (con.confrelid = c.oid
+                               AND a.attnum = ANY (con.confkey)))))"""
 GUARD_FUNCTION_SHAPE_COUNT = f"""(SELECT count(*) FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
         AND n.nspname = 'public'
@@ -439,7 +473,8 @@ SELECT
                         AND e.fnname = a.proname AND a.shape_ok)
   ) + {RULE_COUNT} + {EVENT_TRIGGER_COUNT} + {COLUMN_SHAPE_COUNT}
     + {FUNCTION_SHAPE_COUNT} + {INHERITANCE_COUNT} + {CHECK_COUNT}
-    + {POLICY_COUNT} + {RLS_COUNT} + {GUARD_FUNCTION_SHAPE_COUNT} AS extra;
+    + {POLICY_COUNT} + {RLS_COUNT} + {UNIQUE_COUNT} + {FK_COUNT}
+    + {GUARD_FUNCTION_SHAPE_COUNT} AS extra;
 """
     )
 
@@ -532,6 +567,8 @@ counts AS (
     {CHECK_COUNT} AS unexpected_checks,
     {POLICY_COUNT} AS unexpected_policies,
     {RLS_COUNT} AS unexpected_rls,
+    {UNIQUE_COUNT} AS unexpected_unique_constraints,
+    {FK_COUNT} AS unexpected_fk_constraints,
     {GUARD_FUNCTION_SHAPE_COUNT} AS conflicting_guard_functions,
     {RULE_COUNT} AS unexpected_rules,
     {EVENT_TRIGGER_COUNT} AS unexpected_event_triggers,
@@ -560,14 +597,16 @@ SELECT current_user AS run_as,
   existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   unexpected_inheritance, unexpected_checks, unexpected_policies,
-  unexpected_rls, conflicting_guard_functions,
+  unexpected_rls, unexpected_unique_constraints,
+  unexpected_fk_constraints, conflicting_guard_functions,
   unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + default_mismatches
     + notnull_mismatches
     + conflicting_triggers
     + unexpected_inheritance + unexpected_checks + unexpected_policies
-    + unexpected_rls + conflicting_guard_functions
+    + unexpected_rls + unexpected_unique_constraints
+    + unexpected_fk_constraints + conflicting_guard_functions
     + unexpected_touch_triggers + unexpected_rules
     + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers

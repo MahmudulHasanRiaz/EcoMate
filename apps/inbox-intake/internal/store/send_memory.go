@@ -446,11 +446,17 @@ func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, rea
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.messages[messageID]
+	now := nowMS()
+	// Packet52-D ownerless-markFailed gate (PG/Node parity):
+	// OUTBOUND only, not held for approval, not deferred
+	// by a future nextAttemptAt; exhausted still flips.
 	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued ||
-		liveClaimed(m, nowMS()) {
+		m.Direction != domain.DirectionOutbound ||
+		liveClaimed(m, now) || !approvalEligible(m) ||
+		(m.Send != nil && m.Send.NextAttemptAt != nil &&
+			m.Send.NextAttemptAt.After(now)) {
 		return false, nil
 	}
-	now := nowMS()
 	m.Status = domain.StatusFailed
 	m.LastError = &reason
 	if countAttempt {

@@ -341,6 +341,34 @@ counts AS (
          OR (c.relrowsecurity
              AND NOT EXISTS (SELECT 1 FROM pg_policy pol
                              WHERE pol.polrelid = c.oid))) AS unexpected_rls,
+    (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.conrelid = c.oid
+                      AND con.contype IN ('u', 'x', 'p')
+                      AND a.attnum = ANY (con.conkey))
+         OR EXISTS (SELECT 1 FROM pg_index i
+                    WHERE i.indrelid = c.oid AND i.indisunique
+                      AND (a.attnum = ANY
+                             (string_to_array(i.indkey::text, ' ')::int[])
+                           OR EXISTS (SELECT 1 FROM pg_depend d
+                                      WHERE d.objid = i.indexrelid
+                                        AND d.refobjid = c.oid
+                                        AND d.refobjsubid = a.attnum)))) AS unexpected_unique_constraints,
+    (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.contype = 'f'
+                      AND ((con.conrelid = c.oid
+                            AND a.attnum = ANY (con.conkey))
+                           OR (con.confrelid = c.oid
+                               AND a.attnum = ANY (con.confkey))))) AS unexpected_fk_constraints,
     (SELECT count(*) FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
         AND n.nspname = 'public'
@@ -394,14 +422,16 @@ SELECT current_user AS run_as,
   existing_expected_triggers,
   conflicting_triggers, unexpected_touch_triggers, unexpected_rules,
   unexpected_inheritance, unexpected_checks, unexpected_policies,
-  unexpected_rls, conflicting_guard_functions,
+  unexpected_rls, unexpected_unique_constraints,
+  unexpected_fk_constraints, conflicting_guard_functions,
   unexpected_event_triggers, generated_columns,
   functions_present, conflicting_functions,
   (missing_columns + type_mismatches + default_mismatches
     + notnull_mismatches
     + conflicting_triggers
     + unexpected_inheritance + unexpected_checks + unexpected_policies
-    + unexpected_rls + conflicting_guard_functions
+    + unexpected_rls + unexpected_unique_constraints
+    + unexpected_fk_constraints + conflicting_guard_functions
     + unexpected_touch_triggers + unexpected_rules
     + unexpected_event_triggers + generated_columns
     + conflicting_functions) AS blockers

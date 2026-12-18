@@ -110,8 +110,19 @@ import {
  * analytics cache writes stay live-only outside the compared
  * aggregates. settings.reads stays deferred (write-in-read).
  * The +18 env names are reported to the packet51 coordinator
- * for the shared surfaces (append empty/OFF); this batch does
- * NOT edit env surfaces, so surfaces still carry 258.
+ * for the shared surfaces (append empty/OFF); packet51
+ * integration appended them (surfaces carry 276).
+ * Packet52-G adds the ops/identity tranche (cache-purge/
+ * security-dashboard/rtn/tracking/entitlements/feature-flags
+ * pure reads), same wiring — 98 companions / 294 env names,
+ * OFF, appended empty/OFF to all 4 surfaces in this batch.
+ * Their write/money/stock legs (cache purge/version-bump/
+ * revalidate, retention update, RTN create/finalize stock
+ * restore, tracking capture/dispatch/replay/DLQ, limit
+ * enforcement decisions, quota cache writes) are NOT
+ * shadowed/dual-executed; feature-flags quota count compares
+ * on cache miss only, cache set stays live-only.
+ * settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -370,6 +381,32 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'exchange.reads',
     'settlement preview (create/settle/mint/readiness excluded)',
+  ),
+  // Packet52-G tranche: ops/identity pure reads (assembled shapes
+  // compared; write/money/stock legs excluded, see header).
+  dual(
+    'cache-purge.reads',
+    'cache version setting read (purge/bump/revalidate excluded)',
+  ),
+  dual(
+    'security-dashboard.reads',
+    'summary/trend aggregates (retention update excluded)',
+  ),
+  dual(
+    'rtn.reads',
+    'RTN lookup/list/detail (create/finalize stock excluded)',
+  ),
+  dual(
+    'tracking.reads',
+    'monitoring volume/funnel/histogram/failures (dispatch excluded)',
+  ),
+  dual(
+    'entitlements.reads',
+    'orders breakdown + courier counts (enforcement excluded)',
+  ),
+  dual(
+    'feature-flags.reads',
+    'quota order count on cache miss (cache write excluded)',
   ),
 ];
 

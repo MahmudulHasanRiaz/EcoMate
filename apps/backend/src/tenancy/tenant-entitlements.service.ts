@@ -9,6 +9,11 @@ import {
 } from '../feature-flags/feature-flags-drizzle.repository';
 import { getTenantContext } from './tenant-context';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   TenantRegistryRecord,
   TenantRegistryService,
   type TrustedPostpaidState,
@@ -107,6 +112,9 @@ export class TenantEntitlementsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly closureFlags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new FeatureFlagsDrizzleRepository(database)
@@ -242,25 +250,36 @@ export class TenantEntitlementsService {
       this.drizzleReads,
       record.id,
     );
+    // Packet52-G shadow (OFF): quota count on cache miss only;
+    // quota cache write below stays live-only, never dual-run.
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.order.count({
+        where: {
+          trashedAt: null,
+          ...(from || to
+            ? {
+                createdAt: {
+                  ...(from ? { gte: from } : {}),
+                  ...(to ? { lt: to } : {}),
+                },
+              }
+            : {}),
+        },
+      });
     const used = drizzle
       ? await drizzle.repository.countQuotaOrders(
           drizzle.tenantId,
           from,
           to,
         )
-      : await this.prisma.order.count({
-          where: {
-            trashedAt: null,
-            ...(from || to
-              ? {
-                  createdAt: {
-                    ...(from ? { gte: from } : {}),
-                    ...(to ? { lt: to } : {}),
-                  },
-                }
-              : {}),
-          },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'feature-flags.reads',
+          record.id,
+          prismaRead,
+          repo ? () => repo.countQuotaOrders(record.id, from, to) : null,
+        )) ?? (await prismaRead()));
     const over = Math.max(0, used - platform.included);
     const state: QuotaState = {
       included: platform.included,

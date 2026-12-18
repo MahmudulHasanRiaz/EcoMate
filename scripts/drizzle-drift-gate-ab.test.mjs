@@ -1243,11 +1243,12 @@ test('51H planted: wrong columns, order, expression, extra column fail', () => {
     'CREATE INDEX "m_id_x_idx" ON public.m(x, id);',
   ])[0].liveColumns, ['x', 'id']);
   // Correct shape passes in each creation form; INCLUDE columns are
-  // not key columns, USING method and DESC/NULLS ordering accepted.
+  // not key columns. (52H: USING method + DESC/NULLS ordering are
+  // now checked against the declaration -- see 52H planted.)
   for (const sql of [
     'CREATE INDEX "m_id_x_idx" ON public.m(id, x);',
     'CREATE INDEX "m_id_x_idx" ON public.m USING btree (id, x) INCLUDE (id);',
-    'CREATE INDEX "m_id_x_idx" ON public.m(id DESC NULLS LAST, x ASC);',
+    'CREATE INDEX "m_id_x_idx" ON public.m(id ASC NULLS LAST, x);',
     'CREATE INDEX "m_id_x_idx" ON public.m((id), (x));',
   ]) {
     assert.deepEqual(missing([sql]), [], sql);
@@ -1287,9 +1288,8 @@ test('51H planted: uniqueness kind and partiality must match declared', () => {
   // Correct kind passes; WHERE in the NEXT statement is not partial.
   assert.deepEqual(miss(uniq,
     'CREATE UNIQUE INDEX "m_id_key" ON public.m(id);'), []);
-  assert.deepEqual(miss(uniq,
-    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE NULLS NOT DISTINCT (id);'),
-  []);
+  // (52H: UNIQUE NULLS NOT DISTINCT no longer passes a declared
+  // Prisma unique -- see 52H planted.)
   assert.deepEqual(miss(idx,
     'CREATE INDEX "m_id_idx" ON public.m(id); SELECT * FROM m WHERE id = \'\';'),
   []);
@@ -1337,5 +1337,108 @@ test('51H planted: shape survives rename/set-schema; drop+recreate heals', () =>
   assert.deepEqual(missing([
     'CREATE INDEX "m_id_idx" ON public.m(id); DROP INDEX "m_id_idx";' +
     ' CREATE UNIQUE INDEX "m_id_idx" ON public.m(id);',
+  ]), ['m_id_idx']);
+});
+
+// --- Packet 52 batch H: index semantics (method/ordering/nulls) ---
+test('52H planted: access method must match declared type', () => {
+  const idx = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const gin = 'model M {\n  id String @id\n  @@index([id(ops: raw("gin_trgm_ops"))], type: Gin, map: "m_id_idx")\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, [sql]).missing.map((d) => d.name);
+  // Declared btree (default) created hash/gin: no range/order scans.
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m USING hash (id);'), ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (id);'), ['m_id_idx']);
+  // Declared Gin created btree / hash.
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m (id);'), ['m_id_idx']);
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING hash (id);'), ['m_id_idx']);
+  // Correct method passes; opclass columns stay unknown-residual.
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m USING btree (id);'), []);
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING GIN (id gin_trgm_ops);'), []);
+  const wrong = indexDrift(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m USING hash (id);',
+  ]).missing[0];
+  assert.equal(wrong.liveMethod, 'hash');
+  assert.equal(wrong.method, 'btree');
+});
+
+test('52H planted: sort/nulls ordering, NULLS NOT DISTINCT, DEFERRABLE', () => {
+  const idx = 'model M {\n  id String @id\n  x String\n  @@index([id, x])\n  @@map("m")\n}';
+  const desc = 'model M {\n  id String @id\n  x String\n  @@index([id, x(sort: Desc, nulls: Last)])\n  @@map("m")\n}';
+  const uniq = 'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, [sql]).missing.map((d) => d.name);
+  // Declared asc created DESC / NULLS FIRST (51H accepted both).
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_x_idx" ON public.m(id DESC, x);'), ['m_id_x_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_x_idx" ON public.m(id NULLS FIRST, x);'),
+  ['m_id_x_idx']);
+  // Declared Desc+nulls Last: bare DESC defaults nulls FIRST.
+  assert.deepEqual(miss(desc,
+    'CREATE INDEX "m_id_x_idx" ON public.m(id, x DESC);'), ['m_id_x_idx']);
+  assert.deepEqual(miss(desc,
+    'CREATE INDEX "m_id_x_idx" ON public.m(id, x ASC NULLS LAST);'),
+  ['m_id_x_idx']);
+  assert.deepEqual(miss(desc,
+    'CREATE INDEX "m_id_x_idx" ON public.m(id, x DESC NULLS LAST);'), []);
+  // Prisma unique is nulls-distinct + immediate.
+  assert.deepEqual(miss(uniq,
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE NULLS NOT DISTINCT (id);'),
+  ['m_id_key']);
+  assert.deepEqual(miss(uniq,
+    'CREATE UNIQUE INDEX "m_id_key" ON public.m(id) NULLS NOT DISTINCT;'),
+  ['m_id_key']);
+  assert.deepEqual(miss(uniq,
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE(id) DEFERRABLE INITIALLY DEFERRED;'),
+  ['m_id_key']);
+  assert.deepEqual(miss(uniq,
+    'ADD CONSTRAINT "m_id_key" UNIQUE(id) INITIALLY DEFERRED;'), ['m_id_key']);
+  // Immediate/distinct forms pass, incl. explicit NOT DEFERRABLE.
+  assert.deepEqual(miss(uniq,
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE NULLS DISTINCT (id) NOT DEFERRABLE;'),
+  []);
+  const def = indexDrift(uniq, [
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE(id) DEFERRABLE;',
+  ]).missing[0];
+  assert.equal(def.liveDeferrable, true);
+});
+
+test('52H planted: IF NOT EXISTS re-create does not heal wrong shape', () => {
+  const schema = 'model M {\n  id String @id\n  x String\n  @@index([id])\n  @@map("m")\n}';
+  const missing = (sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Wrong-shape first, correct IF NOT EXISTS second: PG no-ops the
+  // second, the wrong index is still live. Passed before 52H.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(x);' +
+    ' CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m(id);',
+  ]), ['m_id_idx']);
+  assert.deepEqual(missing([
+    'CREATE UNIQUE INDEX "m_id_idx" ON public.m(id);' +
+    ' CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m(id);',
+  ]), ['m_id_idx']);
+  // Correct first, wrong IF NOT EXISTS second: still correct.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(id);' +
+    ' CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m(x);',
+  ]), []);
+  // IF NOT EXISTS as the first creation registers normally; after a
+  // DROP it registers again.
+  assert.deepEqual(missing([
+    'CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m(id);',
+  ]), []);
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON public.m(x); DROP INDEX "m_id_idx";' +
+    ' CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m(id);',
+  ]), []);
+  // Away-schema IF NOT EXISTS no-op keeps the away wrong shape.
+  assert.deepEqual(missing([
+    'CREATE INDEX "m_id_idx" ON other.m(x);' +
+    ' CREATE INDEX IF NOT EXISTS "m_id_idx" ON other.m(id);' +
+    ' ALTER TABLE other.m SET SCHEMA public;',
   ]), ['m_id_idx']);
 });

@@ -7,6 +7,7 @@ import {
   moneyText,
   rejectDepositRow,
   rejectProofRow,
+  requestDepositWholeOpRow,
   requestRefundRow,
   requestRefundWholeOpRow,
   runBillingWrite,
@@ -313,6 +314,57 @@ describe('requestRefundWholeOpRow (Packet51-E)', () => {
       }),
     ).rejects.toThrow('already has a pending refund request');
     expect(calls).toHaveLength(3);
+  });
+});
+
+describe('requestDepositWholeOpRow (Packet52-E)', () => {
+  const depositRow = {
+    id: 'dep-1', tenantId: 't1', amount: '2500.01', currency: 'BDT',
+    methodId: 'm1', transactionId: 'tx-1', status: 'PENDING',
+    reviewedById: null, rejectionReason: null, decidedAt: null,
+    creditNoteId: null, createdAt: NOW, updatedAt: NOW,
+  };
+  it('method FOR UPDATE, amount rounded once for row+audit, no secret cols', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 't1' }],
+      [{ isActive: true, visibility: 'PUBLIC' }],
+      [depositRow],
+    ]);
+    const result = await requestDepositWholeOpRow(
+      tx, 't1',
+      { amount: 2500.005, methodId: 'm1', transactionId: 'tx-1' },
+      2000,
+    );
+    expect(calls[1].text).toContain('FROM "PaymentMethod"');
+    expect(calls[1].text).toContain('FOR UPDATE');
+    expect(calls[1].text).not.toContain('accountNumber');
+    // Stored bind and audit amountText are the same exact text.
+    expect(calls[2].params).toContain('2500.01');
+    expect(result.amountText).toBe('2500.01');
+    expect(String(result.deposit.amount)).toBe('2500.01');
+  });
+  it('rounded below exact minimum fails closed, no insert', async () => {
+    const { tx, calls } = fakeTx([[{ id: 't1' }]]);
+    // Raw 500.004 passes a 500.003 float minimum; rounded
+    // 500.00 is below it exact — must not land.
+    await expect(
+      requestDepositWholeOpRow(tx, 't1', { amount: 500.004 }, 500.003),
+    ).rejects.toThrow('Deposit amount must be at least');
+    expect(calls).toHaveLength(1);
+  });
+  it('inactive / ADMIN_ONLY method under lock is 400, no insert', async () => {
+    for (const method of [
+      { isActive: false, visibility: 'PUBLIC' },
+      { isActive: true, visibility: 'ADMIN_ONLY' },
+    ]) {
+      const { tx, calls } = fakeTx([[{ id: 't1' }], [method]]);
+      await expect(
+        requestDepositWholeOpRow(
+          tx, 't1', { amount: 2500, methodId: 'm1' }, 2000,
+        ),
+      ).rejects.toThrow('Payment method not found or inactive');
+      expect(calls).toHaveLength(2);
+    }
   });
 });
 

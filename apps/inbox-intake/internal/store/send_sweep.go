@@ -54,6 +54,17 @@ import (
 // via ->>); actor projections type-guarded; merge bases
 // require JSON objects. Domain stamp decode sanitizes
 // the same shapes instead of erroring/wedging the claim.
+//
+// Packet52-D ownerless-markFailed gate (Node identical,
+// flag OFF, Go 0 live): MarkSendFailed was fenced only by
+// NOT liveClaimSQL, so a stale exhausted job flipped a
+// QUEUED row FAILED even after it was re-held for human
+// approval or released with a future nextAttemptAt and a
+// delayed retry scheduled — killing the approval/retry
+// path Packet46/49/51-D protect at claim/sweep. It now
+// also requires OUTBOUND + approvalEligibleSQL +
+// notDeferredSQL; exhausted rows still flip (this leg's
+// purpose, attempts deliberately not gated).
 
 // StuckQueuedSeconds is D4=A: QUEUED older than this with no
 // live claim is stuck (Node INBOX_STUCK_QUEUED_SECONDS).
@@ -122,11 +133,14 @@ type SweepStore interface {
 	StuckExhaustedCount(ctx context.Context, tenantID string, olderThanSeconds int) (int, error)
 
 	// MarkSendFailed is Node failSend(owner=null): QUEUED ->
-	// FAILED, tenant-scoped, refusing rows under a live
-	// claim (a stale exhausted job must not flip a row a
-	// new owner is sending). applied=false when fenced out,
-	// not QUEUED, or cross-tenant. Stamp merge preserves
-	// parts/actor/unknown keys exactly like Node.
+	// FAILED, tenant-scoped, OUTBOUND only, refusing rows
+	// under a live claim, held for approval, or deferred
+	// by a future nextAttemptAt (Packet52-D: a stale
+	// exhausted job must not flip a row a new owner is
+	// sending, a human is about to approve, or a delayed
+	// retry is scheduled for). applied=false when fenced
+	// out, not QUEUED, or cross-tenant. Stamp merge
+	// preserves parts/actor/unknown keys exactly like Node.
 	MarkSendFailed(ctx context.Context, tenantID, messageID, reason string, countAttempt bool) (applied bool, err error)
 }
 
@@ -308,7 +322,9 @@ func (s *PostgresStore) MarkSendFailed(ctx context.Context, tenantID, messageID,
 				'{send,updatedAt}', to_jsonb(now())),
 			"updatedAt" = (now() AT TIME ZONE 'UTC')
 		WHERE m.tenant_id = $1::uuid AND m.id = $2
-			AND m.status = 'QUEUED' AND NOT `+liveClaimSQL,
+			AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
+			AND NOT `+liveClaimSQL+`
+			AND `+approvalEligibleSQL+` AND `+notDeferredSQL,
 		tenantID, messageID, reason, countAttempt, patch)
 	if err != nil {
 		return false, fmt.Errorf("mark send failed: %w", err)

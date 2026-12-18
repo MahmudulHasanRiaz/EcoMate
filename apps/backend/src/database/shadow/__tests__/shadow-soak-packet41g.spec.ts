@@ -74,8 +74,8 @@ describe('packet41-G pos.customer-lookup-create companion', () => {
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_SAMPLE_RATE',
     ]);
-    expect(SHADOW_COMPANIONS).toHaveLength(92); // +6 packet51-G // +6 packet47-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(276); // +18 packet51-G, surfaces pending coordinator // packet47-G, +18 pending coordinator surfaces
+    expect(SHADOW_COMPANIONS).toHaveLength(98); // +6 packet51-G // +6 packet47-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(294); // +18 packet51-G, surfaces pending coordinator // packet47-G, +18 pending coordinator surfaces
   });
 
   it('204 companions OFF verbatim on all four surfaces (packet48-G +18 pending)', () => {

@@ -56,6 +56,12 @@ const REGISTRY = {
     description: 'test registry entry',
     expiry: 'test',
   },
+  // Packet52-C: mappings/events/ingest existence gate selector.
+  'attendance-devices.device-existence-presence': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

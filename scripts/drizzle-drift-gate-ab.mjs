@@ -65,6 +65,15 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 52 batch H: index-drift checks index SEMANTICS beyond the
+ * 51H shape -- access method (declared type: Gin/Hash/... vs live
+ * USING, default btree), per-key sort/nulls ordering (declared
+ * sort:/nulls: vs live ASC/DESC/NULLS, defaults resolved), NULLS
+ * NOT DISTINCT and DEFERRABLE unique constraints (Prisma uniques
+ * are nulls-distinct and immediate), and CREATE INDEX IF NOT
+ * EXISTS is a no-op when the name is already live (a wrong-shape
+ * index followed by a correct IF NOT EXISTS re-create previously
+ * overwrote the tracked shape and passed). Adoption NOT-READY.
  * Packet 51 batch H: index-drift checks the live index's SHAPE --
  * key columns (order included), uniqueness kind and partiality.
  * Name+owner alone false-passed a declared @@index([id]) created
@@ -237,16 +246,32 @@ export function parsePrismaIndexes(schemaText) {
     for (const im of body.matchAll(/@@(index|unique)\s*\(/g)) {
       const args = balancedArgs(body, im.index + im[0].length - 1);
       const colsRaw = args.match(/\[([^\]]+)\]/)?.[1] ?? '';
-      const columns = colsRaw
-        .split(',')
-        .map((c) => c.trim().split('(')[0].trim())
-        .filter(Boolean)
-        .map((c) => fieldMap[c] ?? c);
+      // 52H: top-level split -- field(sort: Desc, nulls: First)
+      // contains a comma the old split(',') turned into a bogus
+      // column. Ordering defaults resolved (asc, nulls last for
+      // asc / first for desc, PostgreSQL btree defaults).
+      const entries = splitTopLevel(colsRaw).map((c) => c.trim()).filter(Boolean);
+      const columns = entries.map((c) => {
+        const field = c.split('(')[0].trim();
+        return fieldMap[field] ?? field;
+      });
+      const ordering = entries.map((c) => {
+        const sort = /sort:\s*Desc/i.test(c) ? 'desc' : 'asc';
+        const nulls = /nulls:\s*First/i.test(c) ? 'first'
+          : /nulls:\s*Last/i.test(c) ? 'last'
+          : sort === 'desc' ? 'first' : 'last';
+        return { sort, nulls };
+      });
       const mapName = args.match(/map:\s*"([^"]+)"/)?.[1];
       const name =
         mapName ??
         `${table}_${columns.join('_')}_${im[1] === 'unique' ? 'key' : 'idx'}`;
-      declared.push({ name: truncate63(name), table, columns, kind: im[1] });
+      // 52H: declared access method (type: Gin/Hash/Gist/Brin/
+      // SpGist; absent = btree, unique constraints are always btree).
+      const method = (args.match(/type:\s*(\w+)/)?.[1] ?? 'btree').toLowerCase();
+      declared.push({
+        name: truncate63(name), table, columns, kind: im[1], method, ordering,
+      });
     }
     for (const line of body.split('\n')) {
       if (line.includes('@@')) continue;
@@ -259,6 +284,8 @@ export function parsePrismaIndexes(schemaText) {
         table,
         columns: [column],
         kind: 'unique-field',
+        method: 'btree',
+        ordering: [{ sort: 'asc', nulls: 'last' }],
       });
     }
   }
@@ -394,6 +421,33 @@ function parseKeyColumns(listText) {
 }
 
 /**
+ * 52H: per-key ordering of a live index column list, defaults
+ * resolved like the declared side; null when any element is an
+ * expression/opclass (ordering unproven, stays present).
+ */
+function parseKeyOrdering(listText) {
+  if (listText == null) return null;
+  const ordering = [];
+  for (const el of splitTopLevel(listText)) {
+    const plain = el.match(new RegExp(
+      String.raw`^${IDENT}(?:\s+(ASC|DESC))?(?:\s+NULLS\s+(FIRST|LAST))?$`, 'i'));
+    if (plain) {
+      const sort = (plain[3] ?? 'asc').toLowerCase();
+      const nulls = plain[4]?.toLowerCase()
+        ?? (sort === 'desc' ? 'first' : 'last');
+      ordering.push({ sort, nulls });
+      continue;
+    }
+    if (new RegExp(String.raw`^\(\s*${IDENT}\s*\)$`).test(el)) {
+      ordering.push({ sort: 'asc', nulls: 'last' });
+      continue;
+    }
+    return null;
+  }
+  return ordering;
+}
+
+/**
  * LIVE index/unique-constraint names after replaying migration history
  * in order (44H). Previously created/dropped were independent sets and
  * indexDrift checked only `created`, so an index created in one
@@ -526,7 +580,25 @@ export function parseMigrationIndexes(sqlTexts) {
           unique: /^CREATE\s+UNIQUE\s+INDEX/i.test(m[0]),
           columns: parseKeyColumns(m[9]),
           partial: /\bWHERE\b/i.test(stmtTail),
+          // 52H semantics: access method (absent USING = btree),
+          // per-key ordering, NULLS NOT DISTINCT in the tail.
+          method: (m[0].match(/\bUSING\s+([A-Za-z_]\w*)/i)?.[1] ?? 'btree')
+            .toLowerCase(),
+          ordering: parseKeyOrdering(m[9]),
+          nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(stmtTail),
+          deferrable: false,
         };
+        // 52H: CREATE INDEX IF NOT EXISTS with the name already
+        // live is a PostgreSQL no-op -- it must not overwrite the
+        // tracked owner/shape of the existing (wrong) index.
+        if (idx.name
+            && /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF NOT EXISTS\b/i
+              .test(m[0])
+            && (idxSchema === 'public'
+              ? live.has(idx.name)
+              : away.has(`${idxSchema}.${idx.name}`))) {
+          continue;
+        }
         if (idx.name && idxSchema === 'public') {
           live.add(idx.name); dropped.delete(idx.name);
           detail.set(idx.name, shape);
@@ -559,12 +631,25 @@ export function parseMigrationIndexes(sqlTexts) {
         const isTemp = kind === 'create-table-constraint' && Boolean(m[1]);
         const tbl = qualParts(m, isTemp || kind === 'create-table-constraint' ? 2 : 1);
         const name = identAt(m, kind === 'create-table-constraint' ? 6 : 5);
+        const colsText = m[kind === 'create-table-constraint' ? 8 : 7];
         const shape = {
           unique: true,
-          columns: parseKeyColumns(
-            m[kind === 'create-table-constraint' ? 8 : 7]),
+          columns: parseKeyColumns(colsText),
           partial: false,
+          method: 'btree',
+          ordering: parseKeyOrdering(colsText),
+          // 52H: NULLS NOT DISTINCT is inside the match; DEFERRABLE
+          // / INITIALLY DEFERRED immediately follows it.
+          nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
+          deferrable: /^\s*(?:DEFERRABLE\b|INITIALLY\s+DEFERRED\b)/i
+            .test(clean.slice(at + m[0].length)),
         };
+        // 52H: CREATE TABLE IF NOT EXISTS re-declaring a live
+        // constraint name is a no-op for that constraint.
+        if (kind === 'create-table-constraint'
+            && /\bIF NOT EXISTS\b/i.test(m[0]) && live.has(name)) {
+          continue;
+        }
         if (isTemp) {
           away.set(`pg_temp.${name}`, `pg_temp.${tbl.name}`);
           awayDetail.set(`pg_temp.${name}`, shape);
@@ -583,6 +668,10 @@ export function parseMigrationIndexes(sqlTexts) {
         const name = identAt(m, 1);
         const shape = {
           unique: true, columns: parseKeyColumns(m[3]), partial: false,
+          method: 'btree', ordering: parseKeyOrdering(m[3]),
+          nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
+          deferrable: /^\s*(?:DEFERRABLE\b|INITIALLY\s+DEFERRED\b)/i
+            .test(clean.slice(at + m[0].length)),
         };
         if (ctx && ctx.schema !== 'public') {
           away.set(`${ctx.schema}.${name}`, `${ctx.schema}.${ctx.table}`);
@@ -873,8 +962,19 @@ export function indexDrift(schemaText, sqlTexts) {
     if (!live) return false;
     if (live.partial) return true;
     if (live.unique != null && live.unique !== (d.kind !== 'index')) return true;
-    return live.columns != null
-      && JSON.stringify(live.columns) !== JSON.stringify(d.columns);
+    if (live.columns != null
+        && JSON.stringify(live.columns) !== JSON.stringify(d.columns)) {
+      return true;
+    }
+    // 52H semantics: method, nulls-distinctness, deferrability and
+    // (plain indexes only -- ordering does not change uniqueness)
+    // per-key sort/nulls ordering must match the declaration.
+    if (live.method != null && d.method != null && live.method !== d.method) {
+      return true;
+    }
+    if (live.nullsNotDistinct || live.deferrable) return true;
+    return d.kind === 'index' && live.ordering != null && d.ordering != null
+      && JSON.stringify(live.ordering) !== JSON.stringify(d.ordering);
   };
   const missing = declared
     .filter((d) => {
@@ -890,6 +990,10 @@ export function indexDrift(schemaText, sqlTexts) {
           liveColumns: details.get(d.name)?.columns ?? null,
           liveUnique: details.get(d.name)?.unique ?? null,
           livePartial: details.get(d.name)?.partial ?? false,
+          liveMethod: details.get(d.name)?.method ?? null,
+          liveOrdering: details.get(d.name)?.ordering ?? null,
+          liveNullsNotDistinct: details.get(d.name)?.nullsNotDistinct ?? false,
+          liveDeferrable: details.get(d.name)?.deferrable ?? false,
         }
       : d));
   const declaredNames = new Set(declared.map((d) => d.name));

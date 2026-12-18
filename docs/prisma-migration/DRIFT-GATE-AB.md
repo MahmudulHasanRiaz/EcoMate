@@ -652,3 +652,63 @@ catalog self-diff OK. Trigger golden 213/213.
 `generate-diff` and `adoption-report` still exit **3 NOT-READY**
 (journal + drizzle-kit Boss-gated) — hardening is not adoption, no
 push in this batch.
+
+## Packet 51 batch H — live index shape closure (still NOT-READY)
+
+index-drift checked name + owner table only: a declared `@@index([id])`
+created on `(other_col)`, in swapped order, as UNIQUE, or partial
+(`WHERE ...`), and a declared `@@unique` created non-unique, all
+passed. Live shape (key columns in order, uniqueness kind,
+partiality) is now tracked per object through rename / SET SCHEMA /
+schema-rename replay and compared; expression keys are provably not
+the declared field, opclass/collation elements stay unknown-residual
+(Gate A verify territory). Proof: planted 58 → 61, Gate A full
+242/242+65/65+12/12, trigger golden 223/223 (RLS activation counts),
+index-drift strict unchanged (765/775, 147/155, 24/23, same 3
+allowlisted). Adoption still NOT-READY, no push in that batch.
+
+## Packet 52 batch H — index semantics + trigger constraint closure (still NOT-READY)
+
+Next false-pass paths, all name+owner+51H-shape correct:
+
+1. **Access method.** Declared `@@index` (btree default) created
+   `USING hash/gin`, or declared `type: Gin` created btree, passed —
+   the declared scan semantics do not exist. Declared `type:` is now
+   parsed and compared with live `USING` (absent = btree; constraints
+   are btree).
+2. **Per-key ordering.** Declared asc created `DESC`/`NULLS FIRST`,
+   and declared `sort: Desc, nulls: Last` created bare `DESC`
+   (nulls-first default), passed. Ordering defaults are resolved on
+   both sides and compared for plain indexes (ordering does not
+   change uniqueness, so uniques are exempt). Declared-column parsing
+   now splits top-level, so `field(sort: Desc, nulls: Last)` no
+   longer yields a bogus column.
+3. **NULLS NOT DISTINCT / DEFERRABLE uniques.** Prisma uniques are
+   nulls-distinct and immediate; both forms passed (51H even pinned
+   NULLS NOT DISTINCT as passing — expectation updated).
+4. **`CREATE INDEX IF NOT EXISTS` no-op.** A wrong-shape index
+   followed by a correct `IF NOT EXISTS` re-create overwrote the
+   tracked shape and passed; PostgreSQL no-ops the second statement.
+   Replay now keeps the first object (public and away-schema;
+   `CREATE TABLE IF NOT EXISTS` inline constraint likewise).
+5. **Trigger verify/preflight constraint blindness.** Unique/
+   exclusion/PK constraints, unique indexes and FKs referencing an
+   `@updatedAt` column were invisible — stamped UPDATEs collide or
+   violate the FK. Both now count them (`unexpected_unique_constraints`
+   / `unexpected_fk_constraints`, adjudicate-first like CHECK; history
+   carries none, measured). Department behaviour rows sharing one
+   stamp made a single-column unique index un-creatable in the
+   golden — the collision itself, noted there.
+
+Proof: planted tests 61 → 64 (drift 45 + verifier 19). Real-repo
+index-drift strict unchanged: backend 765 declared/775 live, platform
+147/155, auth 24/23, same 3 allowlisted, remaining 0. Gate A full
+verify OK all three DBs on fresh scratch catalogs (PGlite PG17.5;
+rows backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, 9 exact intentional diffs.
+Trigger golden 223 → 233/233. `generate.py --check` OK,
+drizzle-drift-check OK (303+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch.

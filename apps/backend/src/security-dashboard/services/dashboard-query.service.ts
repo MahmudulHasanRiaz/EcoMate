@@ -9,6 +9,11 @@ import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
+import {
   SecurityDashboardDrizzleRepository,
   selectSecurityDashboardReads,
   selectSecurityWrites,
@@ -51,6 +56,9 @@ export class DashboardQueryService {
     // Drizzle read path (packet12-D, 'security-dashboard.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new SecurityDashboardDrizzleRepository(database)
@@ -76,9 +84,13 @@ export class DashboardQueryService {
       );
       return { ...summary, redisStatus: 'connected' };
     }
-
-    const [
-      totalEvents1h,
+    // Packet52-G shadow (OFF): summary/trend aggregates only;
+    // retention update never dual-executes.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaSummary = async (): Promise<DashboardSummary> => {
+      const [
+        totalEvents1h,
       totalEvents24h,
       activeBlocks,
       autoBlocks24h,
@@ -102,15 +114,30 @@ export class DashboardQueryService {
       this.getTopEventType24h(oneDayAgo),
     ]);
 
-    return {
-      totalEvents1h,
-      totalEvents24h,
-      activeBlocks,
-      autoBlocks24h,
-      criticalEvents24h,
-      topEventType: topEventTypeResult,
-      redisStatus: 'connected', // Gateway will override this from RateLimitCounterService
+      return {
+        totalEvents1h,
+        totalEvents24h,
+        activeBlocks,
+        autoBlocks24h,
+        criticalEvents24h,
+        topEventType: topEventTypeResult,
+        redisStatus: 'connected', // Gateway will override this from RateLimitCounterService
+      };
     };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'security-dashboard.reads',
+        tenantId,
+        prismaSummary,
+        repo && tenantId
+          ? async () => ({
+              ...(await repo.summary(tenantId, oneHourAgo, oneDayAgo)),
+              redisStatus: 'connected' as const,
+            })
+          : null,
+      )) ?? prismaSummary()
+    );
   }
 
   private async getActiveBlockCount(): Promise<number> {
@@ -255,17 +282,29 @@ export class DashboardQueryService {
     if (filters?.category) where.category = filters.category;
 
     const d = this.drizzleRead();
-    const data: any[] = d
-      ? await d.repository.trends(d.tenantId, interval, from, to, filters)
-      : interval === 'hourly'
-        ? await this.prisma.securityEventHourly.findMany({
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaTrends = (): Promise<any[]> =>
+      interval === 'hourly'
+        ? this.prisma.securityEventHourly.findMany({
             where,
             orderBy: { bucket: 'asc' },
           })
-        : await this.prisma.securityEventDaily.findMany({
+        : this.prisma.securityEventDaily.findMany({
             where,
             orderBy: { date: 'asc' },
           });
+    const data: any[] = d
+      ? await d.repository.trends(d.tenantId, interval, from, to, filters)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'security-dashboard.reads',
+          tenantId,
+          prismaTrends,
+          repo && tenantId
+            ? () => repo.trends(tenantId, interval, from, to, filters)
+            : null,
+        )) ?? (await prismaTrends()));
 
     return {
       data: data.map((d) => ({

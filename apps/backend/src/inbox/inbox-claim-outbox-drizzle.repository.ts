@@ -196,6 +196,25 @@ import {
  * Node's own release never stamps nextAttemptAt (BullMQ
  * owns its timing), so Node-only rows are unaffected.
  *
+ * Packet52-D ownerless-markFailed gate (Node + standalone
+ * Go, flag OFF): claim/sweep now refuse held-approval and
+ * backoff-deferred rows (Packet46/49/51-D), but the
+ * ownerless terminal flip did not — a stale BullMQ job
+ * whose own budget ran out (processor markFailed) flipped
+ * a QUEUED row FAILED even after it was re-held for human
+ * approval or released by Go with a future nextAttemptAt
+ * and a delayed retry already scheduled, killing the
+ * approval/retry path the gates exist to protect (live
+ * claim was the only fence). failSend(owner=null) now
+ * also requires OUTBOUND + APPROVAL_ELIGIBLE +
+ * NOT_DEFERRED, the identical predicates; exhausted rows
+ * still flip (that is this leg's purpose — attempts is
+ * deliberately not gated: a job budget can run out on
+ * pre-claim errors at attempts < 5). Malformed approval
+ * is held, malformed nextAttemptAt is not a deferral
+ * (Packet48-D). Owner-fenced failSend is unchanged: the
+ * claiming worker already passed every gate.
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -762,8 +781,10 @@ export class InboxClaimOutboxDrizzleRepository {
 
   /**
    * QUEUED -> FAILED. With owner: owner-fenced terminal fail.
-   * owner=null: markFailed leg — tenant-scoped, refuses rows
-   * under a live claim. Returns whether a row flipped.
+   * owner=null: markFailed leg — tenant-scoped, OUTBOUND
+   * only, refuses rows under a live claim, held for
+   * approval, or deferred by a future nextAttemptAt
+   * (Packet52-D). Returns whether a row flipped.
    */
   async failSend(
     tenantId: string,
@@ -782,7 +803,10 @@ export class InboxClaimOutboxDrizzleRepository {
       ...(parts ? { parts } : {}),
     });
     const fence =
-      owner !== null ? OWNER_FENCE : `NOT ${LIVE_CLAIM}`;
+      owner !== null
+        ? OWNER_FENCE
+        : `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
+          `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED}`;
     const params: unknown[] =
       owner !== null
         ? [tenantId, messageId, owner, reason, countAttempt, patch]

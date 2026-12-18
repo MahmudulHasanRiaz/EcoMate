@@ -1528,3 +1528,105 @@ test('51F /health session-cookie divergence refused', async () => {
     assert.equal(m.get(), null);
   }
 });
+
+test('52F Clear-Site-Data cookies divergence refused', async () => {
+  // Set-Cookie is not the only way a counted response moves the
+  // browser jar: `Clear-Site-Data: "cookies"` (or "*") makes a
+  // browser delete every cookie for the origin, while the
+  // harness fetch ignores the header and replays the saved
+  // cookie from state — the 47/48/51 F jar divergence with no
+  // Set-Cookie at all. The real auth service never sends it
+  // (no src/ emitter). Refused on /health (runs first), on
+  // get-session (resolved = browser dropped what the body
+  // proved; bare-null = the tamper control would clear the
+  // REAL cookie origin-wide while the replay passes), and on
+  // sign-in (order vs the mint's Set-Cookie is not pinned, so
+  // the mint self-revokes like any other invalid mint).
+  // Cache/storage-only values do not touch cookies and stay
+  // ignored; sign-out is the one counted response whose whole
+  // job is clearing, so Clear-Site-Data there is the clearing
+  // shape 48 F already allows and revocation is still proven
+  // by the bare-null read after it.
+  const withClearSiteData = (
+    fetchFn: typeof fetch,
+    pathPart: string,
+    value: string,
+  ) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        const headers = new Headers(res.headers);
+        headers.set('clear-site-data', value);
+        return new Response(await res.text(), { status: res.status, headers });
+      }
+      return res;
+    }) as typeof fetch;
+  // /health: refused before anything else in the phase.
+  for (const value of ['"cookies"', '"cache", "*"']) {
+    const { fetchFn, sessions, seen } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const before = seen.length;
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), withClearSiteData(fetchFn, '/health', value), m.io, { nowMs: NOW }),
+      /\/health sent Clear-Site-Data/,
+    );
+    assert.ok(m.get(), 'state kept on /health Clear-Site-Data');
+    assert.equal(sessions.size, 1, 'session not falsely handled');
+    assert.deepEqual(seen.slice(before), ['/health'], 'nothing behind a diverging /health');
+  }
+  // get-session resolved + Clear-Site-Data: body proves a
+  // session the browser just dropped.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), withClearSiteData(fetchFn, 'get-session', '"cookies"'), m.io, { nowMs: NOW }),
+      /get-session sent Clear-Site-Data/,
+    );
+    assert.ok(m.get(), 'state kept on get-session Clear-Site-Data');
+    assert.equal(sessions.size, 1, 'nothing signed out behind it');
+  }
+  // get-session bare-null + Clear-Site-Data: not already-dead
+  // proof — state must not be deleted on it.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    sessions.clear();
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), withClearSiteData(fetchFn, 'get-session', '"cookies"'), m.io, { nowMs: NOW }),
+      /get-session sent Clear-Site-Data/,
+    );
+    assert.ok(m.get(), 'state kept, not deleted as already-dead');
+  }
+  // Sign-in mint + Clear-Site-Data: refused, mint self-revoked.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), withClearSiteData(fetchFn, 'sign-in/email', '"cookies"'), m.io, { nowMs: NOW }),
+      /sign-in sent Clear-Site-Data.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Positive controls: cache/storage-only on /health ignored;
+  // Clear-Site-Data on sign-out is clearing, revocation still
+  // proven by bare-null.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const wrapped = withClearSiteData(
+      withClearSiteData(fetchFn, '/health', '"cache", "storage"'),
+      'sign-out',
+      '"cookies"',
+    );
+    const out = await runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW });
+    assert.match(out, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

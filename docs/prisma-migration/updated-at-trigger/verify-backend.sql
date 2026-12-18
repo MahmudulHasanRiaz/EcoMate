@@ -184,7 +184,34 @@ SELECT
              AND NOT (c.relrowsecurity AND c.relforcerowsecurity))
          OR (c.relrowsecurity
              AND NOT EXISTS (SELECT 1 FROM pg_policy pol
-                             WHERE pol.polrelid = c.oid))) + (SELECT count(*) FROM pg_proc p
+                             WHERE pol.polrelid = c.oid))) + (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.conrelid = c.oid
+                      AND con.contype IN ('u', 'x', 'p')
+                      AND a.attnum = ANY (con.conkey))
+         OR EXISTS (SELECT 1 FROM pg_index i
+                    WHERE i.indrelid = c.oid AND i.indisunique
+                      AND (a.attnum = ANY
+                             (string_to_array(i.indkey::text, ' ')::int[])
+                           OR EXISTS (SELECT 1 FROM pg_depend d
+                                      WHERE d.objid = i.indexrelid
+                                        AND d.refobjid = c.oid
+                                        AND d.refobjsubid = a.attnum)))) + (SELECT count(*) FROM expected e
+      JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+        AND n.nspname = 'public'
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.attname
+      WHERE EXISTS (SELECT 1 FROM pg_constraint con
+                    WHERE con.contype = 'f'
+                      AND ((con.conrelid = c.oid
+                            AND a.attnum = ANY (con.conkey))
+                           OR (con.confrelid = c.oid
+                               AND a.attnum = ANY (con.confkey)))))
+    + (SELECT count(*) FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
         AND n.nspname = 'public'
       WHERE p.proname IN ('enforce_tenant_id',

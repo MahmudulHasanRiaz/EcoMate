@@ -103,8 +103,8 @@ describe('packet51-G companions + surfaces (OFF, +18 pending coordinator)', () =
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(92);
-    expect(allShadowCompanionEnvNames()).toHaveLength(276);
+    expect(SHADOW_COMPANIONS).toHaveLength(98);
+    expect(allShadowCompanionEnvNames()).toHaveLength(294);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -125,19 +125,19 @@ describe('packet51-G companions + surfaces (OFF, +18 pending coordinator)', () =
     expect(shadowCompanionFor('settings.reads')).toBeUndefined();
   });
 
-  it('first 258 OFF verbatim on surfaces; +18 pending, none =true', () => {
+  it('first 276 OFF verbatim on surfaces; tranche appended, none =true', () => {
     expect(read('docker-compose.yml')).toContain(
-      renderComposeCompanions().split('\n').slice(0, 258).join('\n'),
+      renderComposeCompanions().split('\n').slice(0, 276).join('\n'),
     );
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(
-        renderEnvExampleCompanions().split('\n').slice(0, 258).join('\n'),
+        renderEnvExampleCompanions().split('\n').slice(0, 276).join('\n'),
       );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; value?: string }>;
     };
-    for (const name of allShadowCompanionEnvNames().slice(0, 258)) {
+    for (const name of allShadowCompanionEnvNames().slice(0, 276)) {
       const found = stack.env.find((e) => e.name === name);
       expect(found).toBeDefined();
       expect(found?.default ?? found?.value).toBe('');
@@ -164,8 +164,8 @@ describe('packet51-G companions + surfaces (OFF, +18 pending coordinator)', () =
       'DRIZZLE_SHADOW_CLOSURE_EXCHANGE_READS_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_EXCHANGE_READS_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(258)).toEqual(pending);
-    for (const entry of renderPortainerCompanions().slice(258)) {
+    expect(allShadowCompanionEnvNames().slice(258, 276)).toEqual(pending);
+    for (const entry of renderPortainerCompanions().slice(258, 276)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -177,7 +177,7 @@ describe('packet51-G companions + surfaces (OFF, +18 pending coordinator)', () =
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(258);
+      expect(distinct.size).toBe(294);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(ACCOUNTING|ANALYTICS|CUSTOMER_CREDIT|PAYROLL|SECURITY|EXCHANGE)_READS[=:] ?true/,
       );

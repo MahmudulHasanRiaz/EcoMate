@@ -39,15 +39,13 @@ import { getTenantContext } from '../tenancy/tenant-context';
  * as separate as the Prisma statements were. syncDevice
  * keeps its SYNCING write before the probe.
  *
- * Scope is exactly testConnection/syncDevice. PINNED
- * remainder: requireDevice existence reads for
- * listMappings/createMapping/listEvents on the Prisma
- * path (crud listMappings/listEvents already check
- * existence by id only; createMapping's crud tx likewise)
- * and ingestEvents' requireDevice (ingest stays Prisma
- * whole-op, PLAN-v3 §3.6) still load the full row incl.
- * ciphertext; list/create/update/delete are packet50-C /
- * crud territory. Credential rotation/reveal do not exist
+ * Scope is exactly testConnection/syncDevice. The
+ * requireDevice existence reads for listMappings /
+ * createMapping / listEvents on the Prisma path and
+ * ingestEvents pinned here converted in packet52-C
+ * ('attendance-devices.device-existence-presence');
+ * list/create/update/delete are packet50-C / crud
+ * territory. Credential rotation/reveal do not exist
  * today and are not widened here.
  *
  * Parity / pinned divergences (flag-ON only):

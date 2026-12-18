@@ -100,8 +100,8 @@ describe('packet49-G companions + surfaces (all 4 OFF)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(92); // +6 packet51-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(276); // +18 packet51-G, surfaces pending coordinator
+    expect(SHADOW_COMPANIONS).toHaveLength(98); // +6 packet51-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(294); // +18 packet51-G, surfaces pending coordinator
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -158,7 +158,7 @@ describe('packet49-G companions + surfaces (all 4 OFF)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(258);
+      expect(distinct.size).toBe(294);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(DELIVERY_AREAS|REFERRALS|ORDER_SMS|DISPATCH|PACKING|RETURNS)_READS[=:] ?true/,
       );

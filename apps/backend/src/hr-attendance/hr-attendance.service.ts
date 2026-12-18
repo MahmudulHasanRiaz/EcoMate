@@ -47,6 +47,10 @@ import {
   selectHrAttendanceSettingsMode,
 } from './hr-attendance-settings-mode-drizzle.repository';
 import {
+  HrAttendanceDayStateDrizzleRepository,
+  selectHrAttendanceDayState,
+} from './hr-attendance-day-state-drizzle.repository';
+import {
   SHADOW_COMPARE,
   shadowReadOrNull,
   type ShadowCompareService,
@@ -64,6 +68,13 @@ type DayWithSessions = Prisma.AttendanceDayGetPayload<{
 }>;
 
 const STATUS_VALUES: string[] = Object.values(AttendanceStatus);
+
+/** Structural punch shape shared by Prisma + packet52-B SQL rows. */
+type PunchSession = {
+  checkInAt: Date;
+  checkOutAt: Date | null;
+  breaks: { startedAt: Date; endedAt: Date | null }[];
+};
 
 type TransactionClient = Prisma.TransactionClient;
 
@@ -91,6 +102,7 @@ export class HrAttendanceService {
   private readonly reportRepo?: HrAttendanceReportDrizzleRepository;
   private readonly historyRepo?: HrAttendanceHistoryDrizzleRepository;
   private readonly settingsModeRepo?: HrAttendanceSettingsModeDrizzleRepository;
+  private readonly dayStateRepo?: HrAttendanceDayStateDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -126,6 +138,9 @@ export class HrAttendanceService {
     this.settingsModeRepo = database
       ? new HrAttendanceSettingsModeDrizzleRepository(database)
       : undefined;
+    this.dayStateRepo = database
+      ? new HrAttendanceDayStateDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -148,7 +163,11 @@ export class HrAttendanceService {
    * closure ('hr-attendance.history', flag OFF), getSettings
    * mode leg converted packet51-B under its own closure
    * ('hr-attendance.settings-mode', flag OFF; effectiveMethod
-   * derivation shared, write gates' write paths stay Prisma).
+   * derivation shared, write gates' write paths stay Prisma),
+   * getDayState employee-method + day/sessions/breaks legs
+   * converted packet52-B under its own closure
+   * ('hr-attendance.day-state', flag OFF; metrics derivation
+   * shared, runDayTx state machine stays Prisma).
    * See hr-attendance-drizzle.repository.ts header.
    *
    * The cohort check uses the tenant from request context when
@@ -460,16 +479,16 @@ export class HrAttendanceService {
     }
   }
 
-  private openSessionOf(day: DayWithSessions) {
+  private openSessionOf(day: { sessions: PunchSession[] }) {
     return day.sessions.find((s) => !s.checkOutAt);
   }
 
-  private openBreakOf(session: DayWithSessions['sessions'][number]) {
+  private openBreakOf(session: PunchSession) {
     return session.breaks.find((b) => !b.endedAt);
   }
 
   /** worked = Σ(checkIn→checkOut per session, open counted to `at`) − Σ(break durations, running counted to `at`). */
-  private computeMinutes(sessions: DayWithSessions['sessions'], at: Date) {
+  private computeMinutes(sessions: PunchSession[], at: Date) {
     let workedMs = 0;
     let breakMs = 0;
     for (const s of sessions) {
@@ -498,7 +517,7 @@ export class HrAttendanceService {
   private async metricsFor(
     employeeId: string,
     day: Date,
-    sessions: DayWithSessions['sessions'],
+    sessions: PunchSession[],
     workedMinutes: number,
     at: Date,
   ) {
@@ -835,7 +854,19 @@ export class HrAttendanceService {
     const d = date ? this.resolveDate(date) : dhakaRangeForToday(now).from;
     // Expose the app-path gate so any client can hide/disable check-in instead of
     // rendering a live button that is guaranteed to 400 under MACHINE mode.
-    const employee = await this.loadEmployee(employeeId);
+    // Packet52-B whole-op dual-path ('hr-attendance.day-state',
+    // flag OFF = exact Prisma legs): employee-method leg, then
+    // effectiveMethod/getSettings shared, then day leg — original
+    // statement order; metrics derivation shared, writes Prisma.
+    // Context-less stays Prisma; enabled-but-unwired throws.
+    const drizzle = selectHrAttendanceDayState(this.flags, this.dayStateRepo);
+    const employee = drizzle
+      ? await drizzle.repository.employeeAttendanceMethod(
+          drizzle.tenantId,
+          employeeId,
+        )
+      : await this.loadEmployee(employeeId);
+    if (!employee) throw new NotFoundException('Employee not found');
     const access = await this.effectiveMethod(employee);
     const gate = {
       appAllowed: access.allowed,
@@ -844,10 +875,12 @@ export class HrAttendanceService {
         ? { appBlockedReason: access.blockedReason }
         : {}),
     };
-    const day = await this.prisma.attendanceDay.findFirst({
-      where: { employeeId, date: d },
-      include: DAY_INCLUDE,
-    });
+    const day: HistoryDayRow | null = drizzle
+      ? await drizzle.repository.dayState(drizzle.tenantId, employeeId, d)
+      : await this.prisma.attendanceDay.findFirst({
+          where: { employeeId, date: d },
+          include: DAY_INCLUDE,
+        });
     const nowDate = new Date();
 
     // Shift metrics are resolved for EVERY state, including before any punch.

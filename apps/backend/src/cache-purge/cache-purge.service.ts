@@ -6,6 +6,11 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   CachePurgeDrizzleRepository,
   selectCachePurgeReads,
   selectCachePurgeWrites,
@@ -153,6 +158,9 @@ export class CachePurgeService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleWrites = database
       ? new CachePurgeDrizzleRepository(database)
@@ -161,10 +169,11 @@ export class CachePurgeService {
 
   /** Current cache version, or null when no purge has ever run. */
   async getCacheVersion(): Promise<{ version: string | null }> {
+    const tenantId = this.currentTenantId();
     const drizzle = selectCachePurgeReads(
       this.flags,
       this.drizzleWrites,
-      this.currentTenantId(),
+      tenantId,
     );
     if (drizzle) {
       return {
@@ -174,10 +183,31 @@ export class CachePurgeService {
         ),
       };
     }
-    const row = await this.prisma.systemSetting.findFirst({
-      where: { key: CACHE_VERSION_KEY },
-    });
-    return { version: row?.value ?? null };
+    // Packet52-G shadow (OFF): cache-version read only; purge/
+    // version-bump/revalidate never dual-execute.
+    const repo = this.drizzleWrites;
+    const prismaRead = async () => {
+      const row = await this.prisma.systemSetting.findFirst({
+        where: { key: CACHE_VERSION_KEY },
+      });
+      return { version: row?.value ?? null };
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'cache-purge.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => ({
+              version: await repo.getSettingValue(
+                tenantId,
+                CACHE_VERSION_KEY,
+              ),
+            })
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /**

@@ -24,6 +24,7 @@ import { TrackingEligibilityGate } from './tracking-eligibility-gate';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { processorsEnabled } from '../common/worker-mode';
 
 @Module({
@@ -37,6 +38,7 @@ import { processorsEnabled } from '../common/worker-mode';
     // so flag-off boot is unchanged.
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
     BullModule.registerQueue({ name: 'tracking' }),
     // DLQ mirror of DEAD outbox rows (design §7.3) — no worker: jobs are a
     // bounded ops-visibility mirror; the DB DEAD rows are the durable record.

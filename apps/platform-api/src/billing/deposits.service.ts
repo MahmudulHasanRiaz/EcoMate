@@ -25,7 +25,7 @@ import {
 import {
   billingWritesEnabled,
   rejectDepositRow,
-  requestDepositRow,
+  requestDepositWholeOpRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
 import {
@@ -79,19 +79,24 @@ export class DepositService {
         `Deposit amount must be at least ৳${min.toLocaleString('en-US')}`,
       );
     }
+    // Packet52-E whole-op: payment method FOR UPDATE, exact
+    // amountText shared by minimum check, row and D1 audit in
+    // one tx (fail-closed); no raw-float audit amount. Prisma
+    // leg below unchanged.
     if (billingWritesEnabled(this.readDeps())) {
-      return runBillingWrite(
+      const { deposit } = await runBillingWrite(
         this.readDeps(),
         { systemJob: 'billing.deposit-request' },
-        (deposit) => ({
+        (result) => ({
           tenantId,
           action: 'billing.deposit.requested',
           entity: 'PrepaidDeposit',
-          entityId: deposit.id,
-          after: { amount: input.amount },
+          entityId: result.deposit.id,
+          after: { amount: result.amountText },
         }),
-        (tx) => requestDepositRow(tx, tenantId, input),
+        (tx) => requestDepositWholeOpRow(tx, tenantId, input, min),
       );
+      return deposit;
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },

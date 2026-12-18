@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { CachePurgeController } from './cache-purge.controller';
 import { CachePurgeService } from './cache-purge.service';
 
@@ -14,7 +15,7 @@ import { CachePurgeService } from './cache-purge.service';
  * deploy hook) can trigger a purge programmatically.
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [CachePurgeController],
   providers: [CachePurgeService],
   exports: [CachePurgeService],

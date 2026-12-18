@@ -18,6 +18,12 @@ import {
   EntitlementsDrizzleRepository,
   selectEntitlementsReads,
 } from './entitlements-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
 
 export interface LimitUsageRow {
   key: LimitKey;
@@ -175,6 +181,9 @@ export class TenantLimitsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new EntitlementsDrizzleRepository(database)
@@ -361,21 +370,48 @@ export class TenantLimitsService {
         other: counts.total - counts.storefront - counts.imported,
       };
     }
-    const [total, storefront, imported] = await Promise.all([
-      this.prisma.order.count({ where: base }),
-      this.prisma.order.count({
-        where: { ...base, storeId: null, source: 'ECOMMERCE' },
-      }),
-      this.prisma.order.count({
-        where: { ...base, storeId: { not: null } },
-      }),
-    ]);
-    return {
-      total,
-      storefront,
-      imported,
-      other: total - storefront - imported,
+    // Packet52-G shadow (OFF): usage counts only; limit
+    // enforcement decisions never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async (): Promise<OrdersBreakdown> => {
+      const [total, storefront, imported] = await Promise.all([
+        this.prisma.order.count({ where: base }),
+        this.prisma.order.count({
+          where: { ...base, storeId: null, source: 'ECOMMERCE' },
+        }),
+        this.prisma.order.count({
+          where: { ...base, storeId: { not: null } },
+        }),
+      ]);
+      return {
+        total,
+        storefront,
+        imported,
+        other: total - storefront - imported,
+      };
     };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'entitlements.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const counts = await repo.ordersBreakdown(
+                tenantId,
+                window?.from ?? startOfDhakaMonth(),
+                window?.to ?? null,
+              );
+              return {
+                ...counts,
+                other: counts.total - counts.storefront - counts.imported,
+              };
+            }
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /**
@@ -497,14 +533,41 @@ export class TenantLimitsService {
         maxPerCourier: groups.reduce((max, g) => Math.max(max, g.count), 0),
       };
     }
-    const groups = await this.prisma.courierCredentialSet.groupBy({
-      by: ['courier'],
-      _count: { _all: true },
-    });
-    return {
-      total: groups.reduce((sum, g) => sum + g._count._all, 0),
-      maxPerCourier: groups.reduce((max, g) => Math.max(max, g._count._all), 0),
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const groups = await this.prisma.courierCredentialSet.groupBy({
+        by: ['courier'],
+        _count: { _all: true },
+      });
+      return {
+        total: groups.reduce((sum, g) => sum + g._count._all, 0),
+        maxPerCourier: groups.reduce(
+          (max, g) => Math.max(max, g._count._all),
+          0,
+        ),
+      };
     };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'entitlements.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const groups = await repo.courierGroupCounts(tenantId);
+              return {
+                total: groups.reduce((sum, g) => sum + g.count, 0),
+                maxPerCourier: groups.reduce(
+                  (max, g) => Math.max(max, g.count),
+                  0,
+                ),
+              };
+            }
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   async assertWithinLimit(key: LimitKey, amount = 1): Promise<void> {

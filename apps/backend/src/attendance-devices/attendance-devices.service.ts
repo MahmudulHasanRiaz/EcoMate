@@ -31,6 +31,10 @@ import {
   AttendanceDeviceSyncStatusPresenceDrizzleRepository,
   selectAttendanceDeviceSyncStatusPresence,
 } from './attendance-device-sync-status-presence-drizzle.repository';
+import {
+  AttendanceDeviceExistencePresenceDrizzleRepository,
+  selectAttendanceDeviceExistencePresence,
+} from './attendance-device-existence-presence-drizzle.repository';
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
@@ -85,6 +89,7 @@ export class AttendanceDevicesService {
   private readonly drizzleCrud?: AttendanceDevicesDrizzleRepository;
   private readonly drizzleCredentialPresence?: AttendanceDeviceCredentialPresenceDrizzleRepository;
   private readonly drizzleSyncStatusPresence?: AttendanceDeviceSyncStatusPresenceDrizzleRepository;
+  private readonly drizzleExistencePresence?: AttendanceDeviceExistencePresenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -111,6 +116,9 @@ export class AttendanceDevicesService {
       : undefined;
     this.drizzleSyncStatusPresence = database
       ? new AttendanceDeviceSyncStatusPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleExistencePresence = database
+      ? new AttendanceDeviceExistencePresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -201,6 +209,23 @@ export class AttendanceDevicesService {
     );
   }
 
+  /**
+   * Packet52-C 'attendance-devices.device-existence-presence'
+   * (flag OFF, fail-to-Prisma): the requireDevice existence
+   * gate for listMappings/createMapping/listEvents on the
+   * Prisma path (crud checks id-only in its own tx and
+   * keeps precedence there) and ingestEvents (Prisma
+   * whole-op) — presence boolean in SQL, stored credential
+   * never selected. Context-less / flags-unwired stays
+   * Prisma; enabled-but-unwired throws (selector).
+   */
+  private drizzleExistencePresenceSel() {
+    return selectAttendanceDeviceExistencePresence(
+      this.drizzleExistencePresence,
+      this.flags,
+    );
+  }
+
   async listDevices() {
     const drizzle = this.drizzle();
     if (drizzle) {
@@ -276,9 +301,7 @@ export class AttendanceDevicesService {
         port: data.port as number | undefined,
         enabled: data.enabled as boolean | undefined,
         syncStatus: data.syncStatus as string,
-        credentialsEncrypted: data.credentialsEncrypted as
-          | string
-          | undefined,
+        credentialsEncrypted: data.credentialsEncrypted as string | undefined,
         createdById: data.createdById as string | undefined,
       });
     }
@@ -485,7 +508,7 @@ export class AttendanceDevicesService {
           ]),
       );
     } else {
-      await this.requireDevice(deviceId);
+      await this.requireDeviceGate(deviceId);
       mappings = await this.prisma.deviceEmployeeMapping.findMany({
         where: { deviceId },
         include: {
@@ -559,7 +582,7 @@ export class AttendanceDevicesService {
         throw err;
       }
     }
-    await this.requireDevice(deviceId);
+    await this.requireDeviceGate(deviceId);
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
       select: { id: true, attendanceMethod: true },
@@ -632,7 +655,7 @@ export class AttendanceDevicesService {
   }
 
   async ingestEvents(deviceId: string, body: { events?: any[] } | string) {
-    await this.requireDevice(deviceId);
+    await this.requireDeviceGate(deviceId);
     const { events, malformed } = this.parseEvents(body);
     const counters: IngestCounters = {
       total: events.length + malformed,
@@ -751,7 +774,7 @@ export class AttendanceDevicesService {
         perPage: safePerPage,
       };
     }
-    await this.requireDevice(deviceId);
+    await this.requireDeviceGate(deviceId);
     const where: Prisma.RawAttendanceEventWhereInput = { deviceId };
     if (status) where.status = status as any;
     const [items, total] = await Promise.all([
@@ -795,6 +818,24 @@ export class AttendanceDevicesService {
     >,
   ) {
     const device = await presence.repository.findDeviceForSync(
+      presence.tenantId,
+      id,
+    );
+    if (!device) {
+      throw new NotFoundException('Attendance device not found');
+    }
+    return device;
+  }
+
+  /**
+   * Packet52-C existence gate: presence-only read when the
+   * closure is on, exact Prisma requireDevice otherwise.
+   * Callers consume no device field beyond existence.
+   */
+  private async requireDeviceGate(id: string) {
+    const presence = this.drizzleExistencePresenceSel();
+    if (!presence) return this.requireDevice(id);
+    const device = await presence.repository.findDeviceExistence(
       presence.tenantId,
       id,
     );

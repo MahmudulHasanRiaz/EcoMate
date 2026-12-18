@@ -2005,6 +2005,21 @@ export const CLOSURE_REGISTRY = {
       'attendance-devices.sync-status-presence dual-path (packet51, pure parameterized SQL withTenant explicit tenant_id, testConnection/syncDevice presence boolean in SQL ciphertext never selected, TCP probe shared outside tx, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the attendance-devices.sync-status-presence Prisma path at L3.',
   },
+  'hr-attendance.day-state': {
+    owner: 'drizzle-migration',
+    packetId: 'packet52',
+    description:
+      'hr-attendance.day-state dual-path (packet52, pure parameterized SQL withTenant explicit tenant_id, getDayState employee attendanceMethod-only + day/sessions/breaks parent-first, metrics derivation shared, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-attendance.day-state Prisma path at L3.',
+  },
+  'attendance-devices.device-existence-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet52',
+    description:
+      'attendance-devices.device-existence-presence dual-path (packet52, pure parameterized SQL withTenant explicit tenant_id, listMappings/createMapping/listEvents Prisma-path + ingestEvents existence gate presence boolean in SQL ciphertext never selected, crud keeps precedence, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the attendance-devices.device-existence-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

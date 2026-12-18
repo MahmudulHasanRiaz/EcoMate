@@ -5369,6 +5369,22 @@
       "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_SYNC_STATUS_PRESENCE_TENANTS",
       "value": ""
     },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_DAY_STATE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_ATTENDANCE_DAY_STATE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_DEVICE_EXISTENCE_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_DEVICE_EXISTENCE_PRESENCE_TENANTS",
+      "value": ""
+    },
 
     {
       "default": "",
@@ -5639,6 +5655,96 @@
       "default": "",
       "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_EXCHANGE_READS_SAMPLE_RATE (dual-read shadow, packet51)",
       "name": "DRIZZLE_SHADOW_CLOSURE_EXCHANGE_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_CACHE_PURGE_READS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_CACHE_PURGE_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_CACHE_PURGE_READS_TENANTS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_CACHE_PURGE_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_CACHE_PURGE_READS_SAMPLE_RATE (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_CACHE_PURGE_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_SECURITY_DASHBOARD_READS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_SECURITY_DASHBOARD_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_SECURITY_DASHBOARD_READS_TENANTS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_SECURITY_DASHBOARD_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_SECURITY_DASHBOARD_READS_SAMPLE_RATE (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_SECURITY_DASHBOARD_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_RTN_READS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_RTN_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_RTN_READS_TENANTS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_RTN_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_RTN_READS_SAMPLE_RATE (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_RTN_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TRACKING_READS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TRACKING_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TRACKING_READS_TENANTS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TRACKING_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TRACKING_READS_SAMPLE_RATE (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TRACKING_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_ENTITLEMENTS_READS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ENTITLEMENTS_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_ENTITLEMENTS_READS_TENANTS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ENTITLEMENTS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_ENTITLEMENTS_READS_SAMPLE_RATE (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ENTITLEMENTS_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS_TENANTS (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS_SAMPLE_RATE (dual-read shadow, packet52)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS_SAMPLE_RATE"
     }
   ]
 }

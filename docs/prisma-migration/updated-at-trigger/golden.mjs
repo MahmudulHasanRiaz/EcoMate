@@ -25,6 +25,11 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 52H: verify/preflight also count unique/exclusion/PK
+// constraints + unique indexes and FKs referencing the expected
+// column -- a UNIQUE on updatedAt or an FK from/to it makes stamped
+// UPDATEs collide/violate, yet both passed. Planted per DB
+// (backend unique index + FK, platform unique index, auth FK).
 // Packet 51H: verify/preflight also count RLS activation mismatch
 // on expected tables -- DISABLE / NO FORCE with the exact
 // tenant_isolation policy still present (policy inactive, owner
@@ -922,6 +927,35 @@ async function plantedBlockers(db, app, table) {
       Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
   }
 
+  // 52H planted: unique index / FK on the expected column.
+  const planted52 = [
+    // (updatedAt, id): Department behaviour rows share a stamp, so
+    // a single-column unique cannot even be created -- which is
+    // exactly the collision a stamped UPDATE would hit.
+    ['unique index including updatedAt', 'unexpected_unique_constraints',
+     'CREATE UNIQUE INDEX p52_uq ON public."Department" ("updatedAt", id)',
+     'DROP INDEX public.p52_uq'],
+    ['FK from updatedAt', 'unexpected_fk_constraints',
+     `CREATE TABLE public.p52_ref (u timestamp(3) PRIMARY KEY);
+      ALTER TABLE public."Department" ADD CONSTRAINT p52_fk
+        FOREIGN KEY ("updatedAt") REFERENCES public.p52_ref (u) NOT VALID`,
+     `ALTER TABLE public."Department" DROP CONSTRAINT p52_fk;
+      DROP TABLE public.p52_ref`],
+  ];
+  for (const [label, field, plant, cleanup] of planted52) {
+    await db.exec(plant);
+    const v = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify planted ${label} fails`,
+      Number(v.extra) >= 1 && Number(v.missing) === 0, v);
+    const pre = await one(db, sql('preflight-backend.sql'));
+    ok(`backend preflight planted ${label} blocks`,
+      Number(pre[field]) === 1 && Number(pre.blockers) >= 1, pre);
+    await db.exec(cleanup);
+    const clean = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify clean after ${label} restore`,
+      Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
+  }
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1208,6 +1242,17 @@ async function plantedBlockers(db, app, table) {
     pRlsPre);
   await db.exec(
     'ALTER TABLE public."PlatformSetting" DISABLE ROW LEVEL SECURITY');
+  // 52H planted: unique index including updatedAt (post-rollback).
+  await db.exec(
+    'CREATE UNIQUE INDEX p52_uq ON public."PlatformSetting" ("updatedAt", key)');
+  const pUqVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted unique index including updatedAt fails',
+    Number(pUqVerify.extra) >= 1, pUqVerify);
+  const pUqPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted unique index including updatedAt blocks',
+    Number(pUqPre.unexpected_unique_constraints) === 1
+      && Number(pUqPre.blockers) >= 1, pUqPre);
+  await db.exec('DROP INDEX public.p52_uq');
   await db.close();
 }
 
@@ -1509,6 +1554,19 @@ async function plantedBlockers(db, app, table) {
     Number(aRlsPre.unexpected_rls) === 1 && Number(aRlsPre.blockers) >= 1,
     aRlsPre);
   await db.exec('ALTER TABLE public.login_lockout DISABLE ROW LEVEL SECURITY');
+  // 52H planted: FK from updatedAt (post-rollback state).
+  await db.exec(`CREATE TABLE public.p52_ref (u timestamp(3) PRIMARY KEY);
+    ALTER TABLE public.login_lockout ADD CONSTRAINT p52_fk
+      FOREIGN KEY ("updatedAt") REFERENCES public.p52_ref (u) NOT VALID`);
+  const aFkVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted FK from updatedAt fails',
+    Number(aFkVerify.extra) >= 1, aFkVerify);
+  const aFkPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted FK from updatedAt blocks',
+    Number(aFkPre.unexpected_fk_constraints) === 1
+      && Number(aFkPre.blockers) >= 1, aFkPre);
+  await db.exec(`ALTER TABLE public.login_lockout DROP CONSTRAINT p52_fk;
+    DROP TABLE public.p52_ref`);
   await db.close();
 }
 

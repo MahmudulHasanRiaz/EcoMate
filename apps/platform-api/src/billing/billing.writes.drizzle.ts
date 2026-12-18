@@ -647,23 +647,60 @@ export async function submitProofRow(
 
 // ── deposits / refunds: request + reject branch ─────────────────────
 
-export async function requestDepositRow(
+export interface RequestDepositWholeOpResult {
+  deposit: BillingRow;
+  /** Exact 2dp text bound into the row; audit descriptor reuses it. */
+  amountText: string;
+}
+
+/**
+ * Packet52-E: DepositService.requestDeposit whole-op deepen
+ * (mirror of Packet51-E requestRefund). The payment-method row
+ * is read FOR UPDATE inside the billing.writes tx, so a method
+ * deactivated / made ADMIN_ONLY / deleted concurrently
+ * serialises against the request instead of the unlocked
+ * check-then-insert accepting a just-disabled method. The
+ * amount is rounded ONCE (exact bignumber HALF_UP 2dp,
+ * moneyText); that same text is exact-compared against the
+ * configured minimum (a raw amount passing the service float
+ * check can round below a non-integer minimum — fail closed,
+ * same message), bound into the row AND returned for the
+ * caller's D1 audit descriptor in-tx fail-closed — previously
+ * the audit carried input.amount raw (2500.005 audited,
+ * 2500.01 stored). Existing billing.writes closure/purpose
+ * only, flag OFF; no secret columns selected (method
+ * isActive/visibility only, never accountNumber). Prisma leg
+ * byte-identical. Validation order/messages kept: tenant 404,
+ * method 400, minimum 400 (service raw-minimum check still
+ * runs first, before either leg).
+ */
+export async function requestDepositWholeOpRow(
   tx: PlatformTx,
   tenantId: string,
   input: { amount: number; methodId?: string; transactionId?: string },
-): Promise<BillingRow> {
+  minDepositBdt?: number,
+): Promise<RequestDepositWholeOpResult> {
   await assertTenantExists(tx, tenantId);
   if (input.methodId) {
     const methods = await query<{ isActive: boolean; visibility: string }>(
       tx,
       'SELECT "isActive", visibility::text AS visibility ' +
-        'FROM "PaymentMethod" WHERE id = $1 LIMIT 1',
+        'FROM "PaymentMethod" WHERE id = $1 LIMIT 1 FOR UPDATE',
       [input.methodId],
     );
     const method = methods[0];
     if (!method || !method.isActive || method.visibility === 'ADMIN_ONLY') {
       throw new BadRequestException('Payment method not found or inactive');
     }
+  }
+  const amountText = moneyText(input.amount);
+  if (
+    minDepositBdt !== undefined &&
+    new BigNumber(amountText).isLessThan(String(minDepositBdt))
+  ) {
+    throw new BadRequestException(
+      `Deposit amount must be at least ৳${minDepositBdt.toLocaleString('en-US')}`,
+    );
   }
   const now = wallTime(new Date());
   const rows = await query(
@@ -677,7 +714,7 @@ export async function requestDepositRow(
     [
       randomUUID(),
       tenantId,
-      moneyText(input.amount),
+      amountText,
       'BDT',
       input.methodId ?? null,
       input.transactionId ?? null,
@@ -686,7 +723,17 @@ export async function requestDepositRow(
       now,
     ],
   );
-  return mapRow(PREPAID_DEPOSIT_COLS, rows[0]);
+  return { deposit: mapRow(PREPAID_DEPOSIT_COLS, rows[0]), amountText };
+}
+
+/** Row-only shape kept for existing golden callers (P5-A). */
+export async function requestDepositRow(
+  tx: PlatformTx,
+  tenantId: string,
+  input: { amount: number; methodId?: string; transactionId?: string },
+): Promise<BillingRow> {
+  const { deposit } = await requestDepositWholeOpRow(tx, tenantId, input);
+  return deposit;
 }
 
 export async function rejectDepositRow(

@@ -57,7 +57,12 @@
 // cookie only; a folded mint self-revokes) + packet 51 batch F
 // (/health session-cookie divergence: health runs first in every
 // phase and sets no cookie in src/server.ts, yet its Set-Cookie
-// went uninspected — any session cookie there now refuses proof).
+// went uninspected — any session cookie there now refuses proof)
+// + packet 52 batch F (Clear-Site-Data cookies divergence: the
+// one counted-response header that clears the browser jar with
+// no Set-Cookie at all — refused on /health, get-session and
+// sign-in, mint self-revoking; cache/storage-only ignored,
+// sign-out clearing allowed).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -506,6 +511,8 @@ async function call(
   bareNull: boolean;
   /** 46 F: response declared a JSON content-type. */
   isJson: boolean;
+  /** 52 F: Clear-Site-Data named cookies/* (browser jar wipe). */
+  clearSiteDataCookies: boolean;
 }> {
   const headers: Record<string, string> = {
     origin: url.origin,
@@ -537,6 +544,23 @@ async function call(
   const isJson = /\bapplication\/json\b/i.test(
     res.headers.get('content-type') ?? '',
   );
+  // 52 F: Clear-Site-Data is the one response header that moves
+  // the browser jar with no Set-Cookie at all: "cookies" (or
+  // "*") makes a browser delete every cookie for the origin,
+  // while this fetch ignores the header and the harness keeps
+  // replaying the saved cookie — the 47/48/51 F divergence in
+  // header form. The real auth service never sends it (no src/
+  // emitter). Parsed here, judged by each caller: sign-in must
+  // self-revoke its mint first, sign-out clearing is allowed.
+  // Cache/storage-only values never touch cookies. Tokens are
+  // spec-quoted strings; unquoted/single-quoted forms are
+  // refused too (fail closed on a header no real emitter sends).
+  const clearSiteDataCookies = (res.headers.get('clear-site-data') ?? '')
+    .split(',')
+    .some((t) => {
+      const v = t.trim().replace(/^["']|["']$/g, '').toLowerCase();
+      return v === 'cookies' || v === '*';
+    });
   return {
     status: res.status,
     json,
@@ -545,6 +569,7 @@ async function call(
     // shape and must not fake unresolved/revoked.
     bareNull: isJson && text.trim() === 'null',
     isJson,
+    clearSiteDataCookies,
   };
 }
 
@@ -812,6 +837,14 @@ function countedSessionCookies(
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   const r = await call(fetchFn, url, '/health');
+  // 52 F: health runs first in every phase; a cookie wipe here
+  // drops the browser session before the counted responses run
+  // while the replayed cookie keeps passing (51 F, header form).
+  if (r.clearSiteDataCookies) {
+    throw new Error(
+      '/health sent Clear-Site-Data cookies header (browser jar wipe; the real /health sends none) — proxy/wrong service, refusing proof, state kept',
+    );
+  }
   // 51 F: /health was the one counted response whose Set-Cookie
   // went uninspected (48 F counted get-session/sign-out). The
   // real /health (src/server.ts) sets no cookie, and health runs
@@ -866,6 +899,17 @@ async function getSessionRaw(
     '/api/better-auth/get-session?disableCookieCache=true',
     { cookie },
   );
+  // 52 F: resolved + cookie wipe = body proves a session the
+  // browser just dropped (47 F clearing shape); bare-null +
+  // wipe on the tamper control would clear the REAL cookie
+  // origin-wide while the replay passes. Either way state kept.
+  // (In revokeMinted this throw still triggers the fallback
+  // sign-out attempt; revocation then stands unproven.)
+  if (r.clearSiteDataCookies) {
+    throw new Error(
+      'get-session sent Clear-Site-Data cookies header (browser jar wipe); state kept',
+    );
+  }
   if (r.status === 200 && r.bareNull) {
     // 48 F: bare-null is BA's session-less shape ONLY together
     // with clearing cookies (deleteSessionCookie). A live
@@ -1126,7 +1170,11 @@ async function signIn(
   const r = await call(fetchFn, url, '/api/better-auth/sign-in/email', {
     body: { email, password },
   });
-  if (r.status !== 200 || !r.isJson) {
+  if (r.status !== 200 || !r.isJson || r.clearSiteDataCookies) {
+    // 52 F: a mint beside a cookie wipe — whether the browser
+    // stores the new cookie or the wipe lands after it is not
+    // pinned, and the real sign-in never sends the header.
+    // Same self-revoke as a non-200/non-JSON mint below.
     // 46 F: a 200 non-JSON sign-in (proxy/maintenance page) can
     // still carry a minted cookie; same self-revoke as non-200.
     // 45 F: a non-200 sign-in can still carry a minted
@@ -1136,14 +1184,18 @@ async function signIn(
     const cookies = revocableCookies(r.setCookie);
     if (cookies.length === 0) {
       throw new Error(
-        r.status === 200
-          ? 'sign-in 200 with non-JSON content-type, expected BA JSON'
-          : `sign-in status ${r.status}, expected 200`,
+        r.clearSiteDataCookies && r.status === 200 && r.isJson
+          ? 'sign-in sent Clear-Site-Data cookies header (browser jar wipe); refusing proof'
+          : r.status === 200
+            ? 'sign-in 200 with non-JSON content-type, expected BA JSON'
+            : `sign-in status ${r.status}, expected 200`,
       );
     }
     const proven = await revokeMinted(fetchFn, url, cookies);
     throw new Error(
-      `sign-in status ${r.status}${r.isJson ? '' : ' non-JSON'}, expected 200 JSON, but it carried a session cookie${revokeNote(proven)}`,
+      r.clearSiteDataCookies && r.status === 200 && r.isJson
+        ? `sign-in sent Clear-Site-Data cookies header (browser jar wipe), but it carried a session cookie${revokeNote(proven)}`
+        : `sign-in status ${r.status}${r.isJson ? '' : ' non-JSON'}, expected 200 JSON, but it carried a session cookie${revokeNote(proven)}`,
     );
   }
   // 44 F: from here a session may exist server-side; any validation

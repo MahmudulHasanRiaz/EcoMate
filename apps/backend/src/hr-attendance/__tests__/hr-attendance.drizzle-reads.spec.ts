@@ -36,11 +36,11 @@ import {
  * the production selection logic, not a stub.
  *
  * Scope under test: ONLY findAll/listAdjustments flip. Writes +
- * internal checks and getDayState stay on Prisma even with the
- * closure enabled — asserted below; dailyOverview (packet46-B),
- * report (packet47-B), history (packet48-B) and getSettings
- * (packet51-B) likewise stay Prisma because their own closures
- * are not enabled here. The
+ * internal checks stay on Prisma even with the closure
+ * enabled — asserted below; dailyOverview (packet46-B),
+ * report (packet47-B), history (packet48-B), getSettings
+ * (packet51-B) and getDayState (packet52-B) likewise stay
+ * Prisma because their own closures are not enabled here. The
  * employee name attach (loadProfileDisplays via Prisma) and
  * missingCheckout derivation run on both paths.
  *
@@ -268,6 +268,13 @@ const REGISTERED = {
   // Packet51-B key, same reason: getSettings stays Prisma
   // here because its own closure is not enabled.
   'hr-attendance.settings-mode': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
+  // Packet52-B key, same reason: getDayState stays Prisma
+  // here because its own closure is not enabled.
+  'hr-attendance.day-state': {
     owner: 'drizzle-migration',
     description: 't',
     expiry: 't',

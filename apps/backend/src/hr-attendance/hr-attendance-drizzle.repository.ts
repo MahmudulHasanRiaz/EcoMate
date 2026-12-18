@@ -24,9 +24,11 @@ import type { DatabaseService } from '../database/database.service';
  *   payroll-adjacent). A write closure must never split across
  *   pools.
  * - getSettings/effectiveMethod/getDayState: reads, but they gate
- *   the write paths (APP/MACHINE mode) and getDayState derives
- *   live shift metrics via ShiftService (Prisma) — pinned with
- *   the writes they serve.
+ *   the write paths (APP/MACHINE mode) — getSettings converted
+ *   packet51-B ('hr-attendance.settings-mode'), getDayState
+ *   packet52-B ('hr-attendance.day-state'); neither is served
+ *   by 'hr-attendance.reads', and the writes they gate stay
+ *   pinned Prisma.
  * - history: unbounded nested days/sessions/breaks for one
  *   employee — converted packet48-B as its own closure
  *   ('hr-attendance.history', see

@@ -34,8 +34,9 @@ import { getTenantContext } from '../tenancy/tenant-context';
  * surface: mode is the AttendanceModeSetting enum label
  * (APP/MACHINE/BOTH), returned verbatim, never recomputed.
  *
- * REFUSED / still pinned Prisma: getDayState (employee +
- * day include + shift metrics), runDayTx state machine,
+ * REFUSED / still pinned Prisma: runDayTx state machine
+ * (getDayState converted packet52-B as
+ * 'hr-attendance.day-state'),
  * and the sibling AttendanceSettings sites outside this
  * service (attendance-devices settings read/update,
  * employees mode lookup) — separate closures if ever.
