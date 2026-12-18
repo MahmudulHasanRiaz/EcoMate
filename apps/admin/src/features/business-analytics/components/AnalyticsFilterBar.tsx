@@ -58,16 +58,24 @@ const PRESET_LABELS_BN: Record<string, string> = {
 
 /** Drop null/blank/duplicate options — API rows with null name/slug must
  * never reach Radix Select (null value crashes / renders "null"). */
+/** Literal "null"/"undefined" strings (stringified empty values from
+ * URL/state round-trips) are empty filters, never displayable values. */
+export function cleanFilterValue(v?: string | null): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const t = v.trim()
+  return !t || t === 'null' || t === 'undefined' ? undefined : v
+}
+
 export function sanitizeOptions(
   options: { value?: string | null; label?: string | null }[],
 ): { value: string; label: string }[] {
   const seen = new Set<string>()
   const out: { value: string; label: string }[] = []
   for (const o of options ?? []) {
-    const value = typeof o?.value === 'string' ? o.value.trim() : ''
+    const value = cleanFilterValue(o?.value)?.trim() ?? ''
     if (!value || seen.has(value)) continue
     seen.add(value)
-    const label = typeof o?.label === 'string' && o.label.trim() ? o.label.trim() : value
+    const label = cleanFilterValue(o?.label)?.trim() ?? value
     out.push({ value, label })
   }
   return out
@@ -106,7 +114,7 @@ function DimSelect({
     // triggers stay bottom-aligned even when a label wraps to two lines.
     <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
       <span className="leading-tight">{label}</span>
-      <Select value={value ?? '__all'} disabled={disabled || loading} onValueChange={(v) => onPick(v === '__all' ? undefined : v)}>
+      <Select value={cleanFilterValue(value) ?? '__all'} disabled={disabled || loading} onValueChange={(v) => onPick(v === '__all' ? undefined : v)}>
         <SelectTrigger className="tap-h h-10 w-full min-w-0 cursor-pointer rounded-[4px] text-xs sm:w-36">
           <SelectValue placeholder={loading ? loadingLabel : placeholder} />
         </SelectTrigger>
@@ -138,8 +146,8 @@ function FreeInput({
     <label className="flex min-w-0 flex-col justify-end gap-1 text-xs text-muted-foreground">
       <span className="leading-tight">{label}</span>
       <input
-        value={value ?? ''}
-        onChange={(e) => onPick(e.target.value || undefined)}
+        value={cleanFilterValue(value) ?? ''}
+        onChange={(e) => onPick(cleanFilterValue(e.target.value))}
         placeholder={placeholder}
         className="tap-h h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground sm:w-36"
       />
@@ -224,9 +232,9 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
     value.channel === 'WEBSITE' ? L('Website', 'ওয়েবসাইট') : value.channel === 'POS' ? L('Showroom', 'শোরুম') : L('Page / Account', 'পেজ / অ্যাকাউন্ট')
 
   const presets = DATE_PRESETS.filter((p) => (PRESET_KEYS as readonly string[]).includes(p.key) && p.key !== 'custom')
-  const activeCount = [value.channel, value.channelEntity, value.sourceSlug, value.acquisitionType, value.source, value.salesChannel, value.marketingSource, value.paymentMethod, value.categoryId, value.location, value.customerSegment, value.deliveryOutcome, value.collectionStatus].filter(Boolean).length
+  const activeCount = [value.channel, value.channelEntity, value.sourceSlug, value.acquisitionType, value.source, value.salesChannel, value.marketingSource, value.paymentMethod, value.categoryId, value.location, value.customerSegment, value.deliveryOutcome, value.collectionStatus].map(cleanFilterValue).filter(Boolean).length
   // Secondary dims live behind "More filters" — their active count badges the trigger.
-  const hiddenActive = [value.source, value.collectionStatus, value.categoryId, value.marketingSource, value.paymentMethod, value.location].filter(Boolean).length
+  const hiddenActive = [value.source, value.collectionStatus, value.categoryId, value.marketingSource, value.paymentMethod, value.location].map(cleanFilterValue).filter(Boolean).length
 
   return (
     <div data-testid="analytics-filter-bar" data-no-translate className="flex min-w-0 flex-col gap-2">

@@ -57,7 +57,7 @@ export function buildOverviewQuery(filters: AnalyticsFilters): Record<string, st
   const params: Record<string, string> = {}
   for (const key of FILTER_KEYS) {
     const v = filters[key]
-    if (v !== undefined && v !== null && v !== '') {
+    if (v !== undefined && v !== null && v !== '' && v !== 'null' && v !== 'undefined') {
       params[key] = v
     }
   }
@@ -165,7 +165,7 @@ export function buildProductsQuery(filters: ProductAnalyticsFilters): Record<str
   const params = buildOverviewQuery(filters)
   for (const key of ['search', 'sort', 'dir'] as const) {
     const v = filters[key]
-    if (v !== undefined && v !== null && v !== '') {
+    if (v !== undefined && v !== null && v !== '' && v !== 'null' && v !== 'undefined') {
       params[key] = v
     }
   }
@@ -249,7 +249,7 @@ export function buildInventoryQuery(filters: AnalyticsFilters): Record<string, s
   const params: Record<string, string> = {}
   for (const key of INVENTORY_FILTER_KEYS) {
     const v = filters[key]
-    if (v !== undefined && v !== null && v !== '') {
+    if (v !== undefined && v !== null && v !== '' && v !== 'null' && v !== 'undefined') {
       params[key] = v
     }
   }
@@ -304,7 +304,7 @@ export function buildExpensesQuery(filters: AnalyticsFilters): Record<string, st
   const params: Record<string, string> = {}
   for (const key of EXPENSES_FILTER_KEYS) {
     const v = filters[key]
-    if (v !== undefined && v !== null && v !== '') {
+    if (v !== undefined && v !== null && v !== '' && v !== 'null' && v !== 'undefined') {
       params[key] = v
     }
   }
