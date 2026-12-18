@@ -32,6 +32,13 @@ const REGISTERED = {
     description: 'Warehouses read closure served by Drizzle.',
     expiry: 'Remove with the warehouses Prisma read path at L3.',
   },
+  // packet18: write selection consulted on warehouse writes;
+  // never enabled in this spec (reads ON keeps writes Prisma).
+  'warehouses.writes': {
+    owner: 'drizzle-migration',
+    description: 'Warehouses write closure served by Drizzle.',
+    expiry: 'Remove with the warehouses Prisma write path at L3.',
+  },
   'suppliers.reads': {
     owner: 'drizzle-migration',
     description: 'Suppliers read closure served by Drizzle.',

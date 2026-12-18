@@ -186,6 +186,13 @@ const REGISTERED = {
   // packet66-C: listChannels consults the presence
   // selection; never enabled in this spec (inbox.reads
   // ON alone must keep listChannels on Prisma).
+  // packet36: residue selection consulted by customerSummary;
+  // never enabled in this spec.
+  'inbox.residue-ops': {
+    owner: 'drizzle-migration',
+    description: 'Inbox residue ops closure (packet36).',
+    expiry: 'Remove with the inbox Prisma residue path at L3.',
+  },
   'inbox.list-channels-presence': {
     owner: 'drizzle-migration',
     description: 'Inbox listChannels presence view (packet66).',

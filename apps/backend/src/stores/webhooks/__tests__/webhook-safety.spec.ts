@@ -202,7 +202,7 @@ describe('P6 courier/marketing/bKash verifiers unchanged', () => {
     expect(marketing).toMatch(/Buffer\.isBuffer\(req\?\.rawBody\)/);
     expect(marketing).toMatch(/\.update\(raw \?\? Buffer\.alloc\(0\)\)/);
     expect(marketing).toMatch(/timingSafeEqualText\(provided\.toLowerCase\(\), expected\)/);
-    expect(marketing).toMatch(/!appSecret\?\.value \|\|\s*!raw \|\|\s*!provided/);
+    expect(marketing).toMatch(/appSecret\?\.value &&\s*raw &&\s*provided &&/);
     expect(marketing).not.toMatch(/JSON\.stringify\(payload\)/);
     const courier = readSource('courier-manager/webhook-verifier.ts');
     expect(courier).toMatch(/verifyRawHmacSha256Hex\(\s*rawBody/);

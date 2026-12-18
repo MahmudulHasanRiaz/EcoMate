@@ -198,6 +198,7 @@ describe('packet59-C service parity', () => {
     );
     const out = await inTenant(() => svc.verifyEmail('123456'));
     expect(findFirst).toHaveBeenCalledWith({
+      select: { id: true, email: true },
       where: {
         token: hashed('123456'),
         type: 'EMAIL_VERIFICATION',
