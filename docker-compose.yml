@@ -90,11 +90,6 @@ volumes:
   # (Let's Encrypt rate limits) and drops all cached certificates.
   caddy-data:
   caddy-config:
-  # Shopify app encrypted shop registry (apps/shopify-app). Holds every
-  # installed shop's access token + EcoMate bridge secret, AES-256-GCM
-  # encrypted with SHOP_REGISTRY_KEY (stack env, backed up separately).
-  # Losing this volume or the key loses every shop link — back up both.
-  shopify-app-data:
 
 services:
   postgres:
@@ -700,51 +695,6 @@ services:
         reservations:
           memory: 64M
 
-  # Shopify app server (COD popup/native, thank-you block, tracking,
-  # guards): separate small service, NOT part of the tenant API — own
-  # encrypted registry file, public storefront endpoints, fail-open.
-  # DARK by default (0 replicas): staging raises SHOPIFY_APP_REPLICAS=1
-  # only after its env is set in the stack (SHOP_REGISTRY_KEY is
-  # REQUIRED — the server refuses to boot without a 32-byte key;
-  # SHOPIFY_API_KEY/SECRET come from the Dev Dashboard, Boss-side).
-  # No published host port: the production edge Caddy routes
-  # shopifyapp.commercians.com to the staging-shopify-app alias over
-  # ecomate-edge (portainer/Caddyfile). Single replica only — the
-  # registry is one file; scaling needs a real DB first.
-  shopify-app:
-    image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-shopify-app:${SHOPIFY_APP_IMAGE_TAG:-latest}
-    restart: unless-stopped
-    networks:
-      ecomate-network:
-      ecomate-edge:
-        aliases:
-          - ${DEPLOYMENT_ENV:-staging}-shopify-app
-    volumes:
-      - shopify-app-data:/app/data
-    environment:
-      PORT: 3000
-      APP_URL: ${SHOPIFY_APP_URL:-https://shopifyapp.commercians.com}
-      SHOPIFY_API_KEY: ${SHOPIFY_API_KEY:-}
-      SHOPIFY_API_SECRET: ${SHOPIFY_API_SECRET:-}
-      SHOP_REGISTRY_KEY: ${SHOP_REGISTRY_KEY:-}
-      SHOP_REGISTRY_FILE: /app/data/shops.enc.json
-      FAIL_CLOSED: ${SHOPIFY_APP_FAIL_CLOSED:-false}
-      SYNC_INTERVAL_MS: ${SHOPIFY_APP_SYNC_INTERVAL_MS:-21600000}
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    deploy:
-      replicas: ${SHOPIFY_APP_REPLICAS:-0}
-      resources:
-        limits:
-          cpus: '0.5'
-          memory: 256M
-        reservations:
-          memory: 64M
-
   tenant-storefront:
     image: ghcr.io/${DOCKER_REGISTRY_OWNER:-mahmudulhasanriaz}/ecomate-saas-storefront:${STOREFRONT_IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -926,6 +876,14 @@ services:
       EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
       EDGE_TLS_ASK_DELEGATE_URL: http://staging-saas-api:4100/api/internal/tls/allow
       EDGE_TLS_ASK_DELEGATE_SUFFIXES: .staging.faah.net,.staging.ecomate.bd
+      # Exact platform hosts the ask endpoint always allows: the
+      # staging landing + apex exact vhosts also match the tenant
+      # wildcard / :443 on-demand catch-all automation policies, so
+      # Caddy may ask before issuing their certs (denied ask = SSL
+      # protocol error, no ACME attempt). Same stack env values the
+      # Caddyfile reads; empty on staging (localhost defaults are
+      # internal-TLS and never asked). Exact hosts only, no suffix.
+      EDGE_TLS_ASK_ALLOW_HOSTS: ${EDGE_STAGING_LANDING_HOST:-},${EDGE_STAGING_APEX_HOST:-}
       # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
       # rest. REQUIRED (64 hex chars) — encryption fails closed without
       # it. Same key material as the backend's APP_ENCRYPTION_KEY.
