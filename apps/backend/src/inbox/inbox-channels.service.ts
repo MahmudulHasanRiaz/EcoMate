@@ -79,6 +79,10 @@ import {
   InboxLinkConnectionPresenceDrizzleRepository,
   selectInboxLinkConnectionPresence,
 } from './inbox-link-connection-presence-drizzle.repository';
+import {
+  InboxConnectIntentPresenceDrizzleRepository,
+  selectInboxConnectIntentPresence,
+} from './inbox-connect-intent-presence-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -278,6 +282,7 @@ export class InboxChannelsService {
   private readonly drizzleResidueRepo?: InboxResidueDrizzleRepository;
   private readonly drizzleDisconnectPresenceRepo?: InboxDisconnectPresenceDrizzleRepository;
   private readonly drizzleLinkConnectionPresenceRepo?: InboxLinkConnectionPresenceDrizzleRepository;
+  private readonly drizzleConnectIntentPresenceRepo?: InboxConnectIntentPresenceDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -337,6 +342,9 @@ export class InboxChannelsService {
       : undefined;
     this.drizzleLinkConnectionPresenceRepo = database
       ? new InboxLinkConnectionPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleConnectIntentPresenceRepo = database
+      ? new InboxConnectIntentPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -473,6 +481,23 @@ export class InboxChannelsService {
   private drizzleLinkConnectionPresence() {
     return selectInboxLinkConnectionPresence(
       this.drizzleLinkConnectionPresenceRepo,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet61-C 'inbox.connect-intent-presence'
+   * (flag OFF, fail-to-Prisma): connectIntent
+   * existing-accounts probe only — channelView fields +
+   * token-presence booleans in SQL, ciphertext never
+   * selected. Channel/feature/entity asserts, apps
+   * config and OAuth URL/state legs stay Prisma/service
+   * either way. See
+   * inbox-connect-intent-presence-drizzle.repository.ts.
+   */
+  private drizzleConnectIntentPresence() {
+    return selectInboxConnectIntentPresence(
+      this.drizzleConnectIntentPresenceRepo,
       this.flags,
     );
   }
@@ -862,18 +887,25 @@ export class InboxChannelsService {
     }
     const apps = await this.apps.getApps();
     const configured = this.oauthConfiguredFor(channel, apps);
-    const existingRows = await this.prisma.inboxChannelConnection.findMany({
-      where: { tenantId, channel },
-      orderBy: { createdAt: 'asc' },
-      include: {
-        salesChannelEntity: {
-          select: {
-            id: true, name: true, platform: true, username: true,
-            phone: true, link: true, isActive: true, logoUrl: true,
+    // Packet61-C probe leg (flag OFF = exact Prisma findMany).
+    const presence = this.drizzleConnectIntentPresence();
+    const existingRows = presence
+      ? await presence.repository.findChannelConnections(
+          presence.tenantId,
+          channel,
+        )
+      : await this.prisma.inboxChannelConnection.findMany({
+          where: { tenantId, channel },
+          orderBy: { createdAt: 'asc' },
+          include: {
+            salesChannelEntity: {
+              select: {
+                id: true, name: true, platform: true, username: true,
+                phone: true, link: true, isActive: true, logoUrl: true,
+              },
+            },
           },
-        },
-      },
-    });
+        });
     const existing = existingRows[0] ?? null;
     const accounts = existingRows.map((row) =>
       this.channelView(channel, row as never, configured),
@@ -1096,14 +1128,40 @@ export class InboxChannelsService {
     }
     // Packet60-C probe leg (flag OFF = exact Prisma findFirst).
     const presence = this.drizzleLinkConnectionPresence();
+    // Packet61-G shadow (OFF): existence + token-presence
+    // dual-read compare (Prisma leg projected/redacted
+    // before compare, stored tokens never compared); entity
+    // assert/clash/link update/audit never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.inboxChannelConnection.findFirst({
+        where: { tenantId, id: connectionId },
+      });
+      return row
+        ? {
+            id: row.id,
+            channel: row.channel,
+            status: row.status,
+            metadata: row.metadata ?? null,
+            hasAccessToken: Boolean(row.accessTokenEnc),
+            hasRefreshToken: Boolean(row.refreshTokenEnc),
+          }
+        : null;
+    };
+    const repo = this.drizzleLinkConnectionPresenceRepo;
     const connection = presence
       ? await presence.repository.findConnectionExistence(
           presence.tenantId,
           connectionId,
         )
-      : await this.prisma.inboxChannelConnection.findFirst({
-          where: { tenantId, id: connectionId },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'inbox.link-connection-presence',
+          tenantId,
+          prismaLeg,
+          repo
+            ? () => repo.findConnectionExistence(tenantId, connectionId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!connection) throw new NotFoundException('Connection not found');
     const channel = this.assertChannel(connection.channel);
     if (salesChannelEntityId) this.assertChannelFeature(channel);

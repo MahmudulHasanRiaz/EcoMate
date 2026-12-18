@@ -113,7 +113,16 @@
 // fields, so the real inner keys are exactly the adapter
 // row's scalar fields, core + platformRole + registered
 // plugin schema fields; anything else refuses proof /
-// self-revokes the mint, subsets still allowed).
+// self-revokes the mint, subsets still allowed) + packet
+// 61 batch F (inner session/user field-type exactness: 60 F
+// pinned the inner key sets but not the values, so
+// emailVerified:"true", banned:"false" (truthy string),
+// platformRole:["superadmin"], createdAt:123/"Dec 18 2026"
+// or ipAddress:{} beside the checked id/email/token still
+// passed — readers disagreeing on truthiness/type attest a
+// different user/session than the proof; the prisma
+// User/Session column types are exact, dates serialize as
+// ISO instants, null only where the column is nullable).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -341,6 +350,71 @@ function hasOnlyKeys(value: unknown, keys: string[]): boolean {
     typeof value === 'object' &&
     !Array.isArray(value) &&
     Object.keys(value).every((k) => keys.includes(k))
+  );
+}
+
+/**
+ * 61 F: inner field-TYPE exactness. 60 F pinned which inner
+ * keys may appear; the values were still open, so a body
+ * with emailVerified:"true", banned:"false" (a truthy
+ * string), twoFactorEnabled:0, platformRole:["superadmin"],
+ * image:42, ipAddress:{} or createdAt:123/"Dec 18 2026"
+ * beside the checked id/email/token passed — while any
+ * consumer reading those fields by truthiness/type sees a
+ * different user/session than the proof attests (the
+ * 56-58 F reader-disagreement class, value side). The real
+ * types are the prisma User/Session column types: String /
+ * Boolean / DateTime (JSON-serialized ISO instant — the
+ * same contract expiresAt is already pinned to), null only
+ * where the column is nullable. Absent stays allowed
+ * (60 F subsets); present-but-wrong-typed refuses proof.
+ */
+type FieldKind = 'string' | 'boolean' | 'date';
+const SESSION_FIELD_TYPES: Record<string, [FieldKind, boolean]> = {
+  // [kind, nullable]
+  id: ['string', false],
+  expiresAt: ['date', false],
+  token: ['string', false],
+  createdAt: ['date', false],
+  updatedAt: ['date', false],
+  ipAddress: ['string', true],
+  userAgent: ['string', true],
+  userId: ['string', false],
+  activeOrganizationId: ['string', true],
+  impersonatedBy: ['string', true],
+};
+const USER_FIELD_TYPES: Record<string, [FieldKind, boolean]> = {
+  id: ['string', false],
+  name: ['string', false],
+  email: ['string', false],
+  emailVerified: ['boolean', false],
+  image: ['string', true],
+  createdAt: ['date', false],
+  updatedAt: ['date', false],
+  twoFactorEnabled: ['boolean', true],
+  phoneNumber: ['string', true],
+  phoneNumberVerified: ['boolean', false],
+  platformRole: ['string', true],
+  role: ['string', true],
+  banned: ['boolean', true],
+  banReason: ['string', true],
+  banExpires: ['date', true],
+};
+function hasExactFieldTypes(
+  value: unknown,
+  spec: Record<string, [FieldKind, boolean]>,
+): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  return Object.entries(value as Record<string, unknown>).every(
+    ([k, v]) => {
+      const field = spec[k];
+      if (!field) return false; // 60 F key pin, defence in depth
+      if (v === null) return field[1];
+      if (field[0] === 'date') return Number.isFinite(parseIsoStrict(v));
+      return typeof v === field[0];
+    },
   );
 }
 
@@ -1354,6 +1428,17 @@ async function getSessionRaw(
       'get-session session/user carries fields outside the BA output shape; state kept',
     );
   }
+  // 61 F: inner values too — banned:"false" / createdAt:123
+  // beside the exact keys is not the BA row shape either
+  // (see SESSION_FIELD_TYPES).
+  if (
+    !hasExactFieldTypes(r.json.session, SESSION_FIELD_TYPES) ||
+    !hasExactFieldTypes(r.json.user, USER_FIELD_TYPES)
+  ) {
+    throw new Error(
+      'get-session session/user carries field types outside the BA output shape; state kept',
+    );
+  }
   return {
     token,
     expiresAt: new Date(expMs).toISOString(),
@@ -1657,6 +1742,14 @@ async function validateMint(
   if (!hasOnlyKeys(body.user, USER_OUTPUT_KEYS)) {
     throw new Error(
       'sign-in body user carries fields outside the BA output shape; refusing proof',
+    );
+  }
+  // 61 F: inner user values too — emailVerified:"true" /
+  // platformRole:["superadmin"] beside the matching id/email
+  // is not the BA mint body (see USER_FIELD_TYPES).
+  if (!hasExactFieldTypes(body.user, USER_FIELD_TYPES)) {
+    throw new Error(
+      'sign-in body user carries field types outside the BA output shape; refusing proof',
     );
   }
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {

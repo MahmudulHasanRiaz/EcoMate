@@ -166,11 +166,28 @@ export class MarketingConnectionsService {
     const secret = this.drizzleConnectionSecret(
       (MARKETING_PLATFORM_SLUGS as readonly string[]).includes(dto.provider),
     );
+    // Packet61-G shadow (OFF): platform id/slug read leg
+    // only; connection create/update/remove + token values
+    // never shadowed/dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.marketingPlatform.findFirst({
+        where: { slug: dto.provider as any },
+      });
+      return row ? { id: row.id, slug: row.slug as string } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleConnectionSecretRepo;
     const platform = secret
       ? await secret.repository.platformBySlug(secret.tenantId, dto.provider)
-      : await this.prisma.marketingPlatform.findFirst({
-          where: { slug: dto.provider as any },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'marketing.connection-secret',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.platformBySlug(tenantId, dto.provider)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!platform) {
       const supported = MARKETING_PLATFORMS.map((p) => p.slug).join(', ');
       throw new BadRequestException(

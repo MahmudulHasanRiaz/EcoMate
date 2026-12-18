@@ -112,6 +112,27 @@ import (
 // is then claim-refused and markFailed-cleaned.
 // deletedAt-null rows behave exactly as before.
 //
+// Packet61-D malformed-channel conversation fence
+// (Node identical, flag OFF, Go 0 live): claim/sweep/
+// markFailed keyed only on the message row, never the
+// conversation channel shape — channel is TEXT with
+// no CHECK, so ''/lowercase/garbage (corrupt/import/
+// manual edit) claimed normally: Node fell through to
+// its TikTok send (feature gate skipped), Go failed
+// 'unsupported channel' only after claiming, and the
+// sweep relayed such rows every tick (bounded-batch
+// starvation) with both alert counts including them.
+// Canonical: the conversation must exist in the
+// message tenant with a canonical channel (the five
+// domain.Channel* values) — the same EXISTS predicate
+// fences a cross-tenant conversationId (FK is
+// id-only) or an orphan. Claim refuses
+// ClaimNotQueued (no stamp, no attempt burn), sweep
+// relay + both counts exclude it, MarkSendFailed
+// flips it FAILED even when held/deferred, still
+// refused under a live claim. Owner-fenced ledger
+// unchanged. Canonical-channel rows behave as before.
+//
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
 // only on createdAt < now-300s and cast
@@ -289,6 +310,20 @@ const liveClaimSQL = `(
 		<= now() + make_interval(secs => 300)
 )`
 
+// validChannelConversationSQL is Node
+// VALID_CHANNEL_CONVERSATION verbatim (Packet61-D,
+// alias m): the message's conversation exists in its
+// own tenant with a canonical channel. NOT EXISTS =
+// malformed channel, cross-tenant conversationId, or
+// orphan.
+const validChannelConversationSQL = `EXISTS (
+	SELECT 1 FROM "InboxConversation" c
+	WHERE c.tenant_id = m.tenant_id
+		AND c.id = m."conversationId"
+		AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
+			'TIKTOK', 'WEBSITE')
+)`
+
 // Packet48-D merge bases (Node METADATA_BASE/SEND_BASE
 // verbatim): non-object metadata/send = empty object, so
 // a stamp merge never buries the stamp inside an array.
@@ -350,6 +385,7 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 			FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
+			AND `+validChannelConversationSQL+`
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -391,6 +427,7 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
+			AND `+validChannelConversationSQL+`
 			AND `+stuckAgeSQL+`
 			AND (m.attempts < 0 OR m.attempts >= $3)
 		AND NOT `+liveClaimSQL,
@@ -415,6 +452,7 @@ func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID str
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
+			AND `+validChannelConversationSQL+`
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -461,6 +499,7 @@ func (s *PostgresStore) MarkSendFailed(ctx context.Context, tenantID, messageID,
 			AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 			AND NOT `+liveClaimSQL+`
 			AND (m."deletedAt" IS NOT NULL OR
+				NOT `+validChannelConversationSQL+` OR
 				(`+approvalEligibleSQL+` AND `+notDeferredSQL+`))`,
 		tenantID, messageID, reason, countAttempt, patch)
 	if err != nil {

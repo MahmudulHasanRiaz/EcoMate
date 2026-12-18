@@ -65,6 +65,14 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 61 batch H: index-drift tracks COMPOSITE TYPE relations
+ * -- CREATE TYPE x AS (...) owns a pg_class relation (relkind c)
+ * and squats CREATE INDEX/TABLE IF NOT EXISTS exactly like a
+ * table/view/sequence, yet replay registered the squatted
+ * creation live; auto-names also dedup around it. Enum/domain/
+ * range types own no relation (measured) and never squat.
+ * DROP/ALTER TYPE rename/set-schema move the squat.
+ * Adoption NOT-READY.
  * Packet 60 batch H: index-drift tracks UNNAMED CREATE INDEX
  * auto-names (the 46H documented residual) -- PostgreSQL names it
  * <table>_<cols>_idx (unique too, expression element expr, INCLUDE
@@ -856,14 +864,20 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`CREATE\s+(FOREIGN)\s+TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
     'create-relation');
+    // 61H: composite type relation (relkind c) squats IF NOT
+    // EXISTS; enum/domain/range own no relation and must not
+    // register (all measured). Marker group 1 = TYPE.
     scan(new RegExp(
-      String.raw`DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
+      String.raw`CREATE\s+(TYPE)\s+${QUAL_IDENT}\s+AS\s*\(`, 'gi'),
+    'create-relation');
+    scan(new RegExp(
+      String.raw`DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE|TYPE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
     'drop-relation');
     scan(new RegExp(
-      String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
+      String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE|TYPE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
     'rename-relation');
     scan(new RegExp(
-      String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
+      String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE|TYPE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
     'relation-set-schema');
     events.sort((a, b) => a.at - b.at);
     // 47H statement context for bare ADD/DROP CONSTRAINT: the table
@@ -1544,7 +1558,7 @@ export function parseMigrationIndexes(sqlTexts) {
         }
       } else if (kind === 'drop-relation') {
         const list = m[0].replace(
-          /^DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?/i, '');
+          /^DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE|TYPE)\s+(?:IF EXISTS\s+)?/i, '');
         for (const mm of list.matchAll(new RegExp(QUAL_IDENT, 'g'))) {
           const { schema, name } = qualParts(mm, 1);
           if (!name || name === 'cascade' || name === 'restrict') continue;

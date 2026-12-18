@@ -240,6 +240,28 @@ import {
  * presence, id/host/port/lastSyncAt/hasCredentials, id-only,
  * id/email/hasToken, setting value hashed-diff only).
  * settings.reads stays deferred (write-in-read).
+ * Packet61-G adds the gate/presence/scan tranche
+ * (hr-leave.overlap-gate existence boolean/inbox.link-
+ * connection-presence/marketing.connection-secret
+ * platform read leg only/accounting.backfill-scan scan
+ * read only/attendance-devices.credential-presence
+ * existing-probe read leg only/courier-manager.legacy-
+ * credential-secret masked-list read leg only, no seed
+ * insert), same wiring — 152 companions / 456 env
+ * names, OFF. Their write/money/stock/secret legs
+ * (leave create/approve, entity link update/audit,
+ * connection create/update/remove + token values,
+ * journal posters/posting, device create/update/delete
+ * + credential value, credential seed/upsert/toggle/
+ * reveal + secret values) are NOT shadowed/dual-
+ * executed; compare shapes are secret-free projections
+ * only (existence boolean, id/channel/status/metadata +
+ * token presence, platform id/slug, candidate id/amount
+ * strings, id/hasCredentials, masked fieldsPresent
+ * list). settings.reads stays deferred (write-in-read).
+ * The +18 env names are reported to the packet61
+ * coordinator for the shared surfaces (append empty/
+ * OFF); surfaces still carry 438 in this batch.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -726,6 +748,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'courier-settlement.settings',
     'raw setting value read leg only (ensure-account/finalize excluded)',
+  ),
+  // Packet61-G tranche: gate/presence/scan pure reads
+  // (secret-free projections compared; write/money/stock/
+  // secret legs excluded, see header).
+  dual(
+    'hr-leave.overlap-gate',
+    'overlap existence boolean gate (leave create/approve excluded)',
+  ),
+  dual(
+    'inbox.link-connection-presence',
+    'connection existence + token presence probe (link update excluded)',
+  ),
+  dual(
+    'marketing.connection-secret',
+    'platform id/slug read leg only (connection writes/tokens excluded)',
+  ),
+  dual(
+    'accounting.backfill-scan',
+    'backfill candidate scan rows only (journal posters excluded)',
+  ),
+  dual(
+    'attendance-devices.credential-presence',
+    'device id/hasCredentials probe leg only (device writes excluded)',
+  ),
+  dual(
+    'courier-manager.legacy-credential-secret',
+    'masked credential list read leg only (seed/upsert/reveal excluded)',
   ),
 ];
 

@@ -213,6 +213,29 @@ type SendStore interface {
 	RefreshConnectionToken(ctx context.Context, tenantID, connectionID string, refreshBefore time.Time, refresh TokenRefreshFunc) (*Connection, error)
 }
 
+// validSendChannel is the Packet61-D malformed-channel
+// fence predicate (Node INBOX_SEND_CHANNELS parity, flag
+// OFF, Go 0 live): exactly the five canonical channels
+// (domain.Channel*). InboxConversation.channel is TEXT
+// with no CHECK, so ”, lowercase, trailing-space or
+// garbage values (corrupt/import/manual edit) claimed
+// normally — Node attemptSend skipped its plan-feature
+// gate and fell through to the TikTok text send with
+// whatever connection the row pointed at, Go planned
+// its default branch and failed 'unsupported channel'
+// only after claiming. A non-canonical channel is
+// terminal in effect: claim refuses ClaimNotQueued,
+// sweep/counts exclude, MarkSendFailed cleans up.
+func validSendChannel(channel string) bool {
+	switch channel {
+	case domain.ChannelMessenger, domain.ChannelInstagram,
+		domain.ChannelWhatsApp, domain.ChannelTikTok,
+		domain.ChannelWebsite:
+		return true
+	}
+	return false
+}
+
 // approvalHeld is the Packet49-D claim gate predicate
 // (Node claimSend parity): absent/empty/approved may claim;
 // pending/rejected/any other stamp or caller value is held.

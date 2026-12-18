@@ -74,6 +74,13 @@ const WRITE_OPTIONS = {
   operationClass: 'write',
 } as const;
 
+// Packet61-G shadow read leg only: read-only tx, presence
+// boolean in SQL, credential value never selected.
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
 function ts(column: string): string {
   return `(d."${column}" AT TIME ZONE 'UTC') AS "${column}"`;
 }
@@ -198,6 +205,36 @@ export function selectAttendanceDeviceCredentialPresence(
 
 export class AttendanceDeviceCredentialPresenceDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+
+  /**
+   * Packet61-G shadow (OFF): update/delete existing-probe
+   * read leg only — id + hasCredentials presence boolean;
+   * device writes are never dual-executed through this.
+   */
+  async findDevicePresence(
+    tenantId: string,
+    id: string,
+  ): Promise<{ id: string; hasCredentials: boolean } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = (await tx.query(
+          `SELECT d.id, (d."credentialsEncrypted" IS NOT NULL AND ` +
+            `d."credentialsEncrypted" <> '') AS "hasCredentials" ` +
+            `FROM "AttendanceDevice" d ` +
+            `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
+          [tenantId, id],
+        )) as Row[];
+        return rows.length === 0
+          ? null
+          : {
+              id: rows[0].id as string,
+              hasCredentials: rows[0].hasCredentials === true,
+            };
+      },
+      READ_OPTIONS,
+    );
+  }
 
   /** Write-only credential insert; RETURNING is presence-only. */
   async createDevice(

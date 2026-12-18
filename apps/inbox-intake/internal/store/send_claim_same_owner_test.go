@@ -47,6 +47,7 @@ func TestMemoryClaimSameOwnerLiveLease(t *testing.T) {
 	}
 	s.conversations["conv-1"] = &domain.Conversation{
 		ID: "conv-1", TenantID: "tenant-a",
+		Channel: domain.ChannelWhatsApp, // Packet61-D canonical fixture
 	}
 	seed("live-same", "go:p53", &future)
 	seed("live-foreign", "go:other", &future)

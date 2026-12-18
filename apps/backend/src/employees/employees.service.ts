@@ -56,6 +56,10 @@ import {
   EmployeesEmployeeExistenceDrizzleRepository,
   selectEmployeesEmployeeExistence,
 } from './employees-employee-existence-drizzle.repository';
+import {
+  EmployeesDefaultPresetResolutionDrizzleRepository,
+  selectEmployeesDefaultPresetResolution,
+} from './employees-default-preset-resolution-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -205,6 +209,7 @@ export class EmployeesService {
   private readonly drizzleReads?: EmployeesDrizzleRepository;
   private readonly attendanceMethodGateRepo?: EmployeesAttendanceMethodGateDrizzleRepository;
   private readonly employeeExistenceRepo?: EmployeesEmployeeExistenceDrizzleRepository;
+  private readonly defaultPresetResolutionRepo?: EmployeesDefaultPresetResolutionDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
@@ -234,6 +239,9 @@ export class EmployeesService {
       : undefined;
     this.employeeExistenceRepo = database
       ? new EmployeesEmployeeExistenceDrizzleRepository(database)
+      : undefined;
+    this.defaultPresetResolutionRepo = database
+      ? new EmployeesDefaultPresetResolutionDrizzleRepository(database)
       : undefined;
   }
 
@@ -457,6 +465,23 @@ export class EmployeesService {
    * the employee is created exactly as before rather than failing.
    */
   private async resolveDefaultPresetId(): Promise<string | undefined> {
+    // Packet61-B dual-path ('employees.default-preset-
+    // resolution', flag OFF = exact Prisma legs below):
+    // the two id-only probes only; every create leg it
+    // feeds stays shared/Prisma on both paths.
+    // Context-less stays Prisma; enabled-but-unwired
+    // throws. See employees-default-preset-resolution-
+    // drizzle.repository.ts.
+    const drizzle = selectEmployeesDefaultPresetResolution(
+      this.flags,
+      this.defaultPresetResolutionRepo,
+    );
+    if (drizzle) {
+      return drizzle.repository.resolveDefaultPresetId(
+        drizzle.tenantId,
+        DEFAULT_ACCESS_PRESET_ID,
+      );
+    }
     const legacy = await this.prisma.accessPreset.findFirst({
       where: { id: DEFAULT_ACCESS_PRESET_ID },
       select: { id: true },

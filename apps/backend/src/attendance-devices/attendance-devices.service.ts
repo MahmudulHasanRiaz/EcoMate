@@ -372,12 +372,7 @@ export class AttendanceDevicesService {
       const { credentialsEncrypted: _omit, ...safe } = updated as any;
       return safe;
     }
-    const existing = await this.prisma.attendanceDevice.findFirst({
-      where: { id },
-    });
-    if (!existing) {
-      throw new NotFoundException('Attendance device not found');
-    }
+    await this.requireExistingDevicePresence(id);
     const {
       syncStatus: _omitStatus,
       credentialsEncrypted: _omitCreds,
@@ -414,12 +409,7 @@ export class AttendanceDevicesService {
       }
       return deleted;
     }
-    const existing = await this.prisma.attendanceDevice.findFirst({
-      where: { id },
-    });
-    if (!existing) {
-      throw new NotFoundException('Attendance device not found');
-    }
+    await this.requireExistingDevicePresence(id);
     return this.prisma.attendanceDevice.delete({ where: { id } });
   }
 
@@ -878,6 +868,41 @@ export class AttendanceDevicesService {
       throw new NotFoundException('Attendance device not found');
     }
     return device;
+  }
+
+  /**
+   * Packet61-G shadow (OFF): update/delete existing-probe
+   * read leg only — id/hasCredentials dual-read compare
+   * (Prisma leg projected/redacted, stored credential
+   * never compared); device create/update/delete writes
+   * never dual-executed. Presence/crud selections return
+   * before this probe, exactly as before.
+   */
+  private async requireExistingDevicePresence(id: string) {
+    const prismaLeg = async () => {
+      const row = await this.prisma.attendanceDevice.findFirst({
+        where: { id },
+      });
+      return row
+        ? { id: row.id, hasCredentials: Boolean(row.credentialsEncrypted) }
+        : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleCredentialPresence;
+    const existing =
+      (await shadowReadOrNull(
+        this.shadow,
+        'attendance-devices.credential-presence',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.findDevicePresence(tenantId, id)
+          : null,
+      )) ?? (await prismaLeg());
+    if (!existing) {
+      throw new NotFoundException('Attendance device not found');
+    }
+    return existing;
   }
 
   /**

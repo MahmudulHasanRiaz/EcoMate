@@ -110,8 +110,8 @@ describe('packet60-G companions (OFF, +18 appended all surfaces)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(146);
-    expect(allShadowCompanionEnvNames()).toHaveLength(438);
+    expect(SHADOW_COMPANIONS).toHaveLength(152) // +6 packet61-G;;
+    expect(allShadowCompanionEnvNames()).toHaveLength(456) // +18 packet61-G, surfaces pending coordinator;;
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -120,7 +120,6 @@ describe('packet60-G companions (OFF, +18 appended all surfaces)', () => {
     // Write/money/stock/secret legs of this tranche + deferred.
     for (const key of [
       'storage.external-config',
-      'attendance-devices.credential-presence',
       'job-postings.writes',
       'tracking.dispatcher',
       'courier-settlement.finalize',
@@ -134,7 +133,7 @@ describe('packet60-G companions (OFF, +18 appended all surfaces)', () => {
     expect(shadowCompanionFor('settings.reads')).toBeUndefined();
   });
 
-  it('tranche +18 exact names; surfaces 438 appended OFF', () => {
+  it('tranche +18 exact names; surfaces 456 appended OFF', () => {
     const tranche = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(tranche).toEqual([
       'DRIZZLE_SHADOW_CLOSURE_STORAGE_CONFIG_PRESENCE',
@@ -156,8 +155,8 @@ describe('packet60-G companions (OFF, +18 appended all surfaces)', () => {
       'DRIZZLE_SHADOW_CLOSURE_COURIER_SETTLEMENT_SETTINGS_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_COURIER_SETTLEMENT_SETTINGS_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(420)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(420)) {
+    expect(allShadowCompanionEnvNames().slice(420, 438)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(420, 438)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -169,7 +168,7 @@ describe('packet60-G companions (OFF, +18 appended all surfaces)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(438);
+      expect(distinct.size).toBe(456);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

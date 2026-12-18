@@ -973,7 +973,7 @@ export interface RejectDepositWholeOpResult {
  * deepen (mirror of Packet56-E rejectProof). The deposit row is
  * read FOR UPDATE inside the billing.writes tx with narrowed
  * columns only (never transactionId/methodId/creditNoteId), so a
- * concurrent approveDepositRow conditional claim (billing.money,
+ * concurrent approveDepositWholeOpRow claim (billing.money,
  * same row) blocks on the lock and then re-evaluates PENDING to
  * the already-decided 409 instead of racing this reject — and
  * vice versa — previously an unlocked full-row read (transactionId

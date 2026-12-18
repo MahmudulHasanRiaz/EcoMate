@@ -84,7 +84,12 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * tranche (storage.config-presence/attendance-devices.
  * sync-status-presence/job-postings.department-designation-
  * existence/auth.verify-email-token-presence/tracking.
- * settings-read/courier-settlement.settings).
+ * settings-read/courier-settlement.settings), packet61-G
+ * the gate/presence/scan tranche (hr-leave.overlap-gate/
+ * inbox.link-connection-presence/marketing.connection-
+ * secret/accounting.backfill-scan/attendance-devices.
+ * credential-presence/courier-manager.legacy-credential-
+ * secret).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -214,6 +219,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'auth.verify-email-token-presence',
   'tracking.settings-read',
   'courier-settlement.settings',
+  'hr-leave.overlap-gate',
+  'inbox.link-connection-presence',
+  'marketing.connection-secret',
+  'accounting.backfill-scan',
+  'attendance-devices.credential-presence',
+  'courier-manager.legacy-credential-secret',
 ];
 
 export interface PublicRouteClosure {

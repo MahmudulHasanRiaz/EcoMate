@@ -85,6 +85,13 @@ const WRITE_OPTIONS = {
   operationClass: 'write',
 } as const;
 
+// Packet61-G shadow read leg only (seedCouriers empty):
+// read-only tx, masked projection, secrets never selected.
+const READ_OPTIONS = {
+  accessMode: 'read-only',
+  operationClass: 'read',
+} as const;
+
 const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 
 /**
@@ -230,7 +237,9 @@ export class CourierLegacyCredentialSecretDrizzleRepository {
         )) as Row[];
         return rows.map(mapMasked);
       },
-      WRITE_OPTIONS,
+      // Empty seed list = pure masked read (packet61-G
+      // shadow leg); seeding stays a write tx.
+      seedCouriers.length > 0 ? WRITE_OPTIONS : READ_OPTIONS,
     );
   }
 

@@ -2573,3 +2573,134 @@ test('60F inner session/user key exactness refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('61F inner session/user field-type exactness refused', async () => {
+  // 60 F pinned the inner session/user KEY sets; the values
+  // were still open, so emailVerified:"true", banned:"false"
+  // (truthy string), platformRole:["superadmin"],
+  // createdAt:123/"Dec 18 2026" or ipAddress:{} beside the
+  // checked id/email/token passed — while any consumer
+  // reading those fields by truthiness/type sees a different
+  // user/session than the proof attests. Real types are the
+  // prisma User/Session column types (String/Boolean/
+  // DateTime-as-ISO-instant), null only where nullable;
+  // absent stays allowed (60 F subsets).
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  const session = {
+    token: 'token-1',
+    expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(),
+    userId: 'u1',
+  };
+  // Sign-in mint whose user carries wrong-typed fields:
+  // refused, mint self-revoked, no state.
+  for (const extra of [
+    { emailVerified: 'true' },
+    { banned: 'false' },
+    { platformRole: ['superadmin'] },
+    { createdAt: 123 },
+    { image: 42 },
+    { phoneNumberVerified: null },
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/sign-in/email', JSON.stringify({
+          redirect: false,
+          token: 'token-1',
+          user: { ...goodUser, ...extra },
+        })),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-in body user carries field types outside the BA output shape.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session wrong-typed inside session or user: cleanup
+  // keeps state, nothing signed out behind the fake body.
+  for (const body of [
+    JSON.stringify({ session: { ...session, createdAt: 'Dec 18 2026' }, user: goodUser }),
+    JSON.stringify({ session: { ...session, ipAddress: {} }, user: goodUser }),
+    JSON.stringify({ session: { ...session, id: 7 }, user: goodUser }),
+    JSON.stringify({ session, user: { ...goodUser, twoFactorEnabled: 0 } }),
+    JSON.stringify({ session, user: { ...goodUser, banExpires: 'tomorrow' } }),
+    JSON.stringify({ session, user: { ...goodUser, name: null } }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), rewrite(fetchFn, '/get-session', body), m.io, { nowMs: NOW }),
+      /get-session session\/user carries field types outside the BA output shape; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on wrong-typed get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind a fake body');
+  }
+  // Positive control: nullable columns as null, banExpires
+  // as a real ISO instant, booleans as booleans — passes
+  // baseline + cleanup.
+  {
+    const fullUser = {
+      ...goodUser,
+      name: 'Proof',
+      emailVerified: false,
+      image: null,
+      createdAt: bootAt(-86_400_000),
+      updatedAt: bootAt(-60_000),
+      twoFactorEnabled: null,
+      phoneNumber: null,
+      phoneNumberVerified: true,
+      platformRole: 'user',
+      role: null,
+      banned: null,
+      banReason: null,
+      banExpires: bootAt(86_400_000),
+    };
+    const fullSession = {
+      ...session,
+      id: 's1',
+      createdAt: bootAt(0),
+      updatedAt: bootAt(0),
+      ipAddress: null,
+      userAgent: null,
+      activeOrganizationId: 'org-1',
+      impersonatedBy: null,
+    };
+    const { fetchFn, sessions } = mockFetch();
+    const both = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-in/email')) {
+        return new Response(
+          JSON.stringify({ redirect: false, token: 'token-1', user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      if (String(input).includes('/get-session') && sessions.size > 0) {
+        return new Response(
+          JSON.stringify({ session: fullSession, user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      return res;
+    }) as typeof fetch;
+    const m = memIo();
+    const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), both, m.io, { nowMs: NOW });
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), both, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

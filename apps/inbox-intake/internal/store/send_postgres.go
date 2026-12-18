@@ -224,6 +224,25 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		stampTimeWithinHorizon(msg.Send.NextAttemptAt, now) {
 		return SendContext{}, ClaimDeferred, nil
 	}
+	// Packet61-D malformed-channel fence (Node parity):
+	// the conversation must exist in this tenant with a
+	// canonical channel, read BEFORE the stamp write —
+	// a non-canonical channel has no provider dispatch
+	// (Node fell through to its TikTok send, Go failed
+	// unsupported after claiming). Terminal: refuse
+	// ClaimNotQueued, no stamp, no attempt burn.
+	conv, err := scanConversation(tx.QueryRow(ctx, `
+		SELECT `+conversationCols+` FROM "InboxConversation"
+		WHERE tenant_id = $1::uuid AND id = $2`, tenantID, msg.ConversationID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SendContext{}, ClaimNotFound, nil
+	}
+	if err != nil {
+		return SendContext{}, "", fmt.Errorf("claim send conversation: %w", err)
+	}
+	if !validSendChannel(conv.Channel) {
+		return SendContext{}, ClaimNotQueued, nil
+	}
 	leaseUntil := leaseUntilDB(now, stamp.LeaseUntil)
 	next := &domain.SendStamp{
 		Version:        1,
@@ -257,6 +276,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 		 AND m."deletedAt" IS NULL
+		 AND `+validChannelConversationSQL+`
 		 AND m.attempts >= 0 AND m.attempts < $4
 		 AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		 AND NOT `+liveClaimSQL,
@@ -268,16 +288,6 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
 	msg.Send = next
-
-	conv, err := scanConversation(tx.QueryRow(ctx, `
-		SELECT `+conversationCols+` FROM "InboxConversation"
-		WHERE tenant_id = $1::uuid AND id = $2`, tenantID, msg.ConversationID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return SendContext{}, ClaimNotFound, nil
-	}
-	if err != nil {
-		return SendContext{}, "", fmt.Errorf("claim send conversation: %w", err)
-	}
 
 	out := SendContext{Message: msg, Conversation: conv}
 	if msg.ReplyToMessageID != nil {

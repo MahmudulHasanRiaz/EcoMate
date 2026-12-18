@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 61H: same squat form with a COMPOSITE TYPE as the
+// squatter (CREATE TYPE p61_squat_x_idx AS (...), relkind c):
+// CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
+// no-op -- verify/preflight must stay clean, and after dropping
+// the type the identical statement must block exactly like the
+// direct form. Planted per DB.
 // Packet 60H: same squat form with an UNNAMED CREATE INDEX as the
 // squatter (auto-named p60_squat_x_idx): CREATE UNIQUE INDEX
 // IF NOT EXISTS under that name is a NOTICE no-op --
@@ -1185,6 +1191,40 @@ async function plantedBlockers(db, app, table) {
       && Number(bUnnamedClean.missing) === 0,
     bUnnamedClean);
 
+  // 61H planted: composite type squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (relkind c relation p61_squat_x_idx).
+  await db.exec(`CREATE TYPE public.p61_squat_x_idx AS (a text);
+    CREATE UNIQUE INDEX IF NOT EXISTS p61_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bCompositeVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify composite-type-squatted unique index stays clean',
+    Number(bCompositeVerify.extra) === 0
+      && Number(bCompositeVerify.missing) === 0,
+    bCompositeVerify);
+  const bCompositePre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight composite-type-squatted unique index stays clean',
+    Number(bCompositePre.unexpected_unique_constraints) === 0,
+    bCompositePre);
+  await db.exec(`DROP TYPE public.p61_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p61_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bCompositeRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted composite-name unique index fails',
+    Number(bCompositeRealVerify.extra) >= 1
+      && Number(bCompositeRealVerify.missing) === 0,
+    bCompositeRealVerify);
+  const bCompositeRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted composite-name unique index blocks',
+    Number(bCompositeRealPre.unexpected_unique_constraints) === 1
+      && Number(bCompositeRealPre.blockers) >= 1,
+    bCompositeRealPre);
+  await db.exec('DROP INDEX public.p61_squat_x_idx');
+  const bCompositeClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after composite-type-squat restore',
+    Number(bCompositeClean.extra) === 0
+      && Number(bCompositeClean.missing) === 0,
+    bCompositeClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1657,6 +1697,37 @@ async function plantedBlockers(db, app, table) {
   ok('platform verify clean after unnamed-index-squat restore',
     Number(pUnnamedClean.extra) === 0,
     pUnnamedClean);
+
+  // 61H planted: composite type squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (relkind c relation p61_squat_x_idx).
+  await db.exec(`CREATE TYPE public.p61_squat_x_idx AS (a text);
+    CREATE UNIQUE INDEX IF NOT EXISTS p61_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pCompositeVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify composite-type-squatted unique index stays clean',
+    Number(pCompositeVerify.extra) === 0,
+    pCompositeVerify);
+  const pCompositePre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight composite-type-squatted unique index stays clean',
+    Number(pCompositePre.unexpected_unique_constraints) === 0,
+    pCompositePre);
+  await db.exec(`DROP TYPE public.p61_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p61_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pCompositeRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted composite-name unique index fails',
+    Number(pCompositeRealVerify.extra) >= 1,
+    pCompositeRealVerify);
+  const pCompositeRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted composite-name unique index blocks',
+    Number(pCompositeRealPre.unexpected_unique_constraints) === 1
+      && Number(pCompositeRealPre.blockers) >= 1,
+    pCompositeRealPre);
+  await db.exec('DROP INDEX public.p61_squat_x_idx');
+  const pCompositeClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after composite-type-squat restore',
+    Number(pCompositeClean.extra) === 0,
+    pCompositeClean);
   await db.close();
 }
 
@@ -2144,6 +2215,37 @@ async function plantedBlockers(db, app, table) {
   ok('auth verify clean after unnamed-index-squat restore',
     Number(aUnnamedClean.extra) === 0,
     aUnnamedClean);
+
+  // 61H planted: composite type squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (relkind c relation p61_squat_x_idx).
+  await db.exec(`CREATE TYPE public.p61_squat_x_idx AS (a text);
+    CREATE UNIQUE INDEX IF NOT EXISTS p61_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aCompositeVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify composite-type-squatted unique index stays clean',
+    Number(aCompositeVerify.extra) === 0,
+    aCompositeVerify);
+  const aCompositePre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight composite-type-squatted unique index stays clean',
+    Number(aCompositePre.unexpected_unique_constraints) === 0,
+    aCompositePre);
+  await db.exec(`DROP TYPE public.p61_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p61_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aCompositeRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted composite-name unique index fails',
+    Number(aCompositeRealVerify.extra) >= 1,
+    aCompositeRealVerify);
+  const aCompositeRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted composite-name unique index blocks',
+    Number(aCompositeRealPre.unexpected_unique_constraints) === 1
+      && Number(aCompositeRealPre.blockers) >= 1,
+    aCompositeRealPre);
+  await db.exec('DROP INDEX public.p61_squat_x_idx');
+  const aCompositeClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after composite-type-squat restore',
+    Number(aCompositeClean.extra) === 0,
+    aCompositeClean);
   await db.close();
 }
 

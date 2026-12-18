@@ -4,6 +4,7 @@ import {
   TrustedNotEnabledError,
   applyPaidInvoiceEffectsWholeOpRow,
   approveDepositRow,
+  approveDepositWholeOpRow,
   approveRefundRow,
   billingMoneyEnabled,
   createOpenCreditNoteRow,
@@ -123,6 +124,10 @@ describe('approveDepositRow', () => {
       [{ ...decided, creditNoteId: 'cn-1' }],
     ]);
     const { deposit, creditNote } = await approveDepositRow(tx, 'dep-1', 'op-1');
+    // Packet61-E: locked narrowed pre-read, never transactionId.
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('transactionId');
+    expect(calls[0].text).not.toContain('methodId');
     expect(calls[1].text).toContain('status = $6');
     expect(calls[1].params).toContain('PENDING');
     // Credit-note amount bind is exact text, never a JS number.
@@ -146,6 +151,36 @@ describe('approveDepositRow', () => {
     await expect(approveDepositRow(tx, 'dep-x', 'op-1')).rejects.toThrow(
       'Deposit not found',
     );
+  });
+  it('whole-op: exact amountText rounded once HALF_UP, shared credit bind', async () => {
+    const decided = {
+      id: 'dep-2', tenantId: 't1', amount: '2500.01', currency: 'BDT',
+      methodId: null, transactionId: null, status: 'APPROVED',
+      reviewedById: 'op-1', rejectionReason: null, decidedAt: NOW,
+      creditNoteId: null, createdAt: NOW, updatedAt: NOW,
+    };
+    const { tx, calls } = fakeTx([
+      [{ tenantId: 't1', amount: '2500.005', currency: 'BDT', status: 'PENDING' }],
+      [decided],
+      [{ ...NOTE, amount: '2500.01' }],
+      [{ ...decided, creditNoteId: 'cn-1' }],
+    ]);
+    const result = await approveDepositWholeOpRow(tx, 'dep-2', 'op-1');
+    // 2500.005 exact HALF_UP once -> 2500.01 (float would give 2500.00/1).
+    expect(result.amountText).toBe('2500.01');
+    expect(result.currency).toBe('BDT');
+    expect(calls[2].params[2]).toBe('2500.01');
+    expect(result.deposit.creditNoteId).toBe('cn-1');
+  });
+  it('whole-op: already decided 409s on locked read, no claim/mint', async () => {
+    const { tx, calls } = fakeTx([
+      [{ tenantId: 't1', amount: '500.00', currency: 'BDT', status: 'REJECTED' }],
+    ]);
+    await expect(
+      approveDepositWholeOpRow(tx, 'dep-1', 'op-1'),
+    ).rejects.toThrow('This deposit has already been decided');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).toContain('FOR UPDATE');
   });
 });
 

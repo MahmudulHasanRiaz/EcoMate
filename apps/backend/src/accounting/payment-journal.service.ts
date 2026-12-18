@@ -589,9 +589,19 @@ export class PaymentJournalService {
     const scanned = scan
       ? await scan.repository.backfillScan(scan.tenantId, perKind)
       : null;
-    const payroll = scanned
-      ? scanned.payroll
-      : await this.prisma.payrollPayment.findMany({
+    // Packet61-G shadow (OFF): candidate scan rows only
+    // (id + exact amount string) dual-read compare; journal
+    // posters/posting money legs never dual-executed. Equal-
+    // timestamp order is Prisma-unspecified vs Drizzle id
+    // desc tiebreaker (repo header) — a tie diff is soak
+    // evidence, hashed only.
+    const project = (
+      rows: Array<{ id: string; amount: unknown }>,
+    ): Array<{ id: string; amount: string }> =>
+      rows.map((r) => ({ id: r.id, amount: String(r.amount) }));
+    const prismaLeg = async () => ({
+      payroll: project(
+        await this.prisma.payrollPayment.findMany({
           where: {
             journalEntryId: null,
             voidedAt: null,
@@ -600,18 +610,18 @@ export class PaymentJournalService {
           select: { id: true, amount: true },
           orderBy: { paidAt: 'desc' },
           take: perKind,
-        });
-    const supplier = scanned
-      ? scanned.supplier
-      : await this.prisma.supplierPayment.findMany({
+        }),
+      ),
+      supplier: project(
+        await this.prisma.supplierPayment.findMany({
           where: { journalEntryId: null, accountId: { not: null } },
           select: { id: true, amount: true },
           orderBy: { paidAt: 'desc' },
           take: perKind,
-        });
-    const receipts = scanned
-      ? scanned.receipts
-      : await this.prisma.payment.findMany({
+        }),
+      ),
+      receipts: project(
+        await this.prisma.payment.findMany({
           where: {
             journalEntryId: null,
             status: PaymentStatus.PAID,
@@ -621,7 +631,36 @@ export class PaymentJournalService {
           select: { id: true, amount: true },
           orderBy: { recordedAt: 'desc' },
           take: perKind,
-        });
+        }),
+      ),
+    });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleJournalRepo;
+    const shadowScanned = scanned
+      ? {
+          payroll: project(scanned.payroll),
+          supplier: project(scanned.supplier),
+          receipts: project(scanned.receipts),
+        }
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'accounting.backfill-scan',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () => {
+                const rows = await repo.backfillScan(tenantId, perKind);
+                return {
+                  payroll: project(rows.payroll),
+                  supplier: project(rows.supplier),
+                  receipts: project(rows.receipts),
+                };
+              }
+            : null,
+        )) ?? (await prismaLeg()));
+    const payroll = shadowScanned.payroll;
+    const supplier = shadowScanned.supplier;
+    const receipts = shadowScanned.receipts;
 
     const items: PaymentJournalBackfillItem[] = [];
     const candidates: Array<{

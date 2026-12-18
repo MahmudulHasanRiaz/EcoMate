@@ -70,7 +70,9 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  * CONVERTED (whole-op, no external-service logic inside the tx):
  * - DepositService.review APPROVED: PENDING claim + open-credit
  *   mint + creditNoteId link (amount/currency copied DB-text ->
- *   DB, no JS arithmetic at all).
+ *   DB, no JS arithmetic at all; Packet61-E deepens it into a
+ *   FOR UPDATE whole-op with exact amountText row=credit-note=
+ *   audit before/after, mirror of Packet57-E rejectDeposit).
  * - RefundService.review APPROVED: PENDING claim + open-credit
  *   mint (same DB-text copy).
  * - BillingService.createCreditNote OPEN branch (no
@@ -314,11 +316,42 @@ async function insertCreditNote(
 
 // ── deposit / refund APPROVED (claim + open-credit mint) ─────────────
 
-export async function approveDepositRow(
+export interface ApproveDepositWholeOpResult {
+  deposit: BillingRow;
+  creditNote: BillingRow;
+  /** Exact 2dp text of the locked row amount; audit reuses it. */
+  amountText: string;
+  currency: string;
+}
+
+/**
+ * Packet61-E: DepositService.review APPROVED branch whole-op
+ * deepen (mirror of Packet57-E rejectDeposit, its counterpart).
+ * The deposit row is read FOR UPDATE inside the billing.money
+ * tx with narrowed columns only (never transactionId/methodId/
+ * creditNoteId/rejectionReason), so a concurrent rejectDeposit
+ * whole-op (billing.writes, same row) blocks on the lock and
+ * then re-evaluates PENDING to the already-decided 409 instead
+ * of racing this approve — and vice versa — previously an
+ * unlocked pre-read then conditional claim. The stored amount
+ * (numeric(12,2)) is taken as exact bignumber text rounded
+ * ONCE HALF_UP 2dp; that same text is bound into the minted
+ * credit note (identical to the DB-text copy for a 12,2 column)
+ * and returned for the caller's D1 audit descriptor in-tx
+ * fail-closed (row amount = credit-note amount = audit amount,
+ * before/after status + currency) — previously the audit
+ * carried Number(deposit.amount) float, no before/status/
+ * currency. The PENDING conditional claim is kept as defence
+ * in depth; RETURNING keeps the existing response row shapes.
+ * Existing billing.money closure/purpose only, flag OFF.
+ * Prisma leg byte-identical. Validation order/messages kept:
+ * 404, already-decided 409.
+ */
+export async function approveDepositWholeOpRow(
   tx: PlatformTx,
   id: string,
   reviewerId: string | undefined,
-): Promise<{ deposit: BillingRow; creditNote: BillingRow }> {
+): Promise<ApproveDepositWholeOpResult> {
   const existing = await query<{
     tenantId: string;
     amount: string;
@@ -327,7 +360,7 @@ export async function approveDepositRow(
   }>(
     tx,
     'SELECT "tenantId", amount::text AS amount, currency, status ' +
-      'FROM "PrepaidDeposit" WHERE id = $1 LIMIT 1',
+      'FROM "PrepaidDeposit" WHERE id = $1 LIMIT 1 FOR UPDATE',
     [id],
   );
   const deposit = existing[0];
@@ -335,6 +368,7 @@ export async function approveDepositRow(
   if (deposit.status !== 'PENDING') {
     throw new ConflictException('This deposit has already been decided');
   }
+  const amountText = text2(bn(deposit.amount));
   const now = wallTime(new Date());
   const claimed = await query(
     tx,
@@ -346,10 +380,10 @@ export async function approveDepositRow(
   if (claimed.length === 0) {
     throw new ConflictException('This deposit has already been decided');
   }
-  // Amount/currency copied DB-text -> DB: no JS arithmetic.
+  // Exact amountText (above) bound DB-text -> DB: no float.
   const creditNote = await insertCreditNote(tx, {
     tenantId: deposit.tenantId,
-    amountText: deposit.amount,
+    amountText,
     currency: deposit.currency,
     reason: `Flexible deposit approved (${id})`,
     appliedInvoiceId: null,
@@ -364,7 +398,23 @@ export async function approveDepositRow(
   return {
     deposit: mapRow(PREPAID_DEPOSIT_COLS, linked[0]),
     creditNote,
+    amountText,
+    currency: deposit.currency,
   };
+}
+
+/** Row-only shape kept for existing golden callers (P6-A). */
+export async function approveDepositRow(
+  tx: PlatformTx,
+  id: string,
+  reviewerId: string | undefined,
+): Promise<{ deposit: BillingRow; creditNote: BillingRow }> {
+  const { deposit, creditNote } = await approveDepositWholeOpRow(
+    tx,
+    id,
+    reviewerId,
+  );
+  return { deposit, creditNote };
 }
 
 export async function approveRefundRow(

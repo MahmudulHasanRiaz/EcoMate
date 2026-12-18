@@ -2146,6 +2146,22 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the inbox.link-connection-presence Prisma path at L3.',
   },
+  'employees.default-preset-resolution': {
+    owner: 'drizzle-migration',
+    packetId: 'packet61',
+    description:
+      'employees.default-preset-resolution dual-path (packet61, pure parameterized SQL withTenant explicit tenant_id, resolveDefaultPresetId legacy/system-Manager probes id-only permissions/name/description never selected, employee create legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the employees.default-preset-resolution Prisma path at L3.',
+  },
+  'inbox.connect-intent-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet61',
+    description:
+      'inbox.connect-intent-presence dual-path (packet61, pure parameterized SQL withTenant explicit tenant_id, connectIntent existing-accounts probe channelView fields + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, channel/feature/entity asserts + apps/OAuth legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the inbox.connect-intent-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

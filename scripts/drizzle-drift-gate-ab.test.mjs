@@ -2345,3 +2345,104 @@ test('60H planted: unnamed index dedup + lifecycle', () => {
     + ' ALTER TABLE public.m RENAME COLUMN x TO y;',
   ]), ['m_x_idx']);
 });
+
+test('61H planted: composite type squats CREATE INDEX IF NOT EXISTS', () => {
+  const idx = (name, cols = 'id') => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([${cols}], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // A composite type owns a pg_class relation (relkind c, measured
+  // in PostgreSQL via PGlite), so it squats IF NOT EXISTS exactly
+  // like a table/view/sequence -- replay registered the index live.
+  for (const squatter of [
+    'CREATE TYPE public.m_x_idx AS (a text);',
+    'CREATE TYPE m_x_idx AS (a text, b int);',
+    'CREATE TYPE public."m_x_idx" AS (a text);',
+  ]) {
+    assert.deepEqual(miss(idx('m_x_idx'), [
+      `${squatter} CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);`,
+    ]), ['m_x_idx'], squatter);
+    assert.deepEqual(miss(idx('m_x_idx'), [
+      `${squatter} CREATE UNIQUE INDEX IF NOT EXISTS m_x_idx ON public.m (id);`,
+    ]), ['m_x_idx'], squatter);
+  }
+  // Enum/domain/range types own no relation (measured): the index
+  // creation takes the name normally and must not false-missing.
+  for (const nonSquatter of [
+    "CREATE TYPE public.m_x_idx AS ENUM ('a');",
+    'CREATE DOMAIN public.m_x_idx AS text;',
+    'CREATE TYPE public.m_x_idx AS RANGE (subtype = int4);',
+  ]) {
+    assert.deepEqual(miss(idx('m_x_idx'), [
+      `${nonSquatter} CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);`,
+    ]), [], nonSquatter);
+  }
+  // Away-schema composite does not block public.
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TYPE other.m_x_idx AS (a text);'
+    + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);',
+  ]), []);
+});
+
+test('61H planted: composite squats CREATE TABLE; auto-names dedup', () => {
+  const decl = (kind, name, cols = 'x') => 'model M {\n'
+    + '  id String @id\n  x String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Squatted CREATE TABLE IF NOT EXISTS: inline unique never exists.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TYPE public.m AS (a text);'
+    + ' CREATE TABLE IF NOT EXISTS public.m (id text, x text,'
+    + ' CONSTRAINT m_x_key UNIQUE (x));',
+  ]), ['m_x_key']);
+  // Unnamed index auto-name dedups around the composite (measured:
+  // m_x_idx1), so it satisfies that declared name, not m_x_idx.
+  assert.deepEqual(miss(decl('index', 'm_x_idx1'), [
+    'CREATE TYPE public.m_x_idx AS (a text);'
+    + ' CREATE INDEX ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    'CREATE TYPE public.m_x_idx AS (a text);'
+    + ' CREATE INDEX ON public.m (x);',
+  ]), ['m_x_idx']);
+  // Enum of the same name does not dedup the auto-name (measured).
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    "CREATE TYPE public.m_x_idx AS ENUM ('a');"
+    + ' CREATE INDEX ON public.m (x);',
+  ]), []);
+});
+
+test('61H planted: composite lifecycle (drop/rename/set-schema)', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([id], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const create = 'CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);';
+  // Dropping / renaming away / moving away heals the creation.
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TYPE public.m_x_idx AS (a text);', create,
+    'DROP TYPE public.m_x_idx;', create,
+  ]), []);
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TYPE public.m_x_idx AS (a text);'
+    + ' ALTER TYPE public.m_x_idx RENAME TO other_type;', create,
+  ]), []);
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TYPE public.m_x_idx AS (a text);'
+    + ' ALTER TYPE public.m_x_idx SET SCHEMA other;', create,
+  ]), []);
+  // Renaming / moving a composite INTO the name blocks creation.
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TYPE public.squatter AS (a text);'
+    + ' ALTER TYPE public.squatter RENAME TO m_x_idx;', create,
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TYPE other.m_x_idx AS (a text);'
+    + ' ALTER TYPE other.m_x_idx SET SCHEMA public;', create,
+  ]), ['m_x_idx']);
+  // DROP TYPE of an enum sharing a live index's name (they coexist,
+  // measured) must not kill the index.
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    "CREATE TYPE public.m_x_idx AS ENUM ('a');"
+    + ' CREATE INDEX m_x_idx ON public.m (id);'
+    + ' DROP TYPE public.m_x_idx;',
+  ]), []);
+});

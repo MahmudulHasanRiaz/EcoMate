@@ -41,6 +41,7 @@ func TestMemoryMalformedCreatedAt(t *testing.T) {
 	}
 	s.conversations["conv-1"] = &domain.Conversation{
 		ID: "conv-1", TenantID: "tenant-a",
+		Channel: domain.ChannelWhatsApp, // Packet61-D canonical fixture
 	}
 	approved := func() *domain.SendStamp {
 		return &domain.SendStamp{

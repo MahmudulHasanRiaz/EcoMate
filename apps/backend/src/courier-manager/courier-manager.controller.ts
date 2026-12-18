@@ -205,9 +205,28 @@ export class CourierManagerController {
       );
       return rows.filter((r) => this.courierEntitled(r.courier));
     }
-    const existing = await this.prisma.courierCredentials.findMany({
-      orderBy: { courier: 'asc' },
-    });
+    // Packet61-G shadow (OFF): masked-list read leg only,
+    // pre-seed (drizzle leg seeds nothing: empty seed list,
+    // read-only tx; Prisma leg masked before compare,
+    // secret values never compared). Seed-create/upsert/
+    // toggle/reveal writes never dual-executed; the live
+    // seed logic below is unchanged.
+    const prismaLeg = async () => {
+      const rows = await this.prisma.courierCredentials.findMany({
+        orderBy: { courier: 'asc' },
+      });
+      return rows.map((r) => this.maskCredentials(r));
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleLegacyCredentialRepo;
+    const existing =
+      (await shadowReadOrNull(
+        this.shadow,
+        'courier-manager.legacy-credential-secret',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.listMasked(tenantId, []) : null,
+      )) ?? (await prismaLeg());
 
     const defaults = ['steadfast', 'pathao', 'redx', 'carrybee'].filter(
       (c) => this.courierEntitled(c),
@@ -235,9 +254,7 @@ export class CourierManagerController {
         .map((r) => this.maskCredentials(r));
     }
 
-    return existing
-      .filter((r) => this.courierEntitled(r.courier))
-      .map((r) => this.maskCredentials(r));
+    return existing.filter((r) => this.courierEntitled(r.courier));
   }
 
   /**

@@ -12,6 +12,10 @@ import (
 // predicates (live claim excluded/fenced, exhausted split).
 func TestMemorySendSweepParity(t *testing.T) {
 	s := NewMemoryStore()
+	// Packet61-D: canonical-channel conversation fixture.
+	s.conversations["conv-1"] = &domain.Conversation{
+		ID: "conv-1", TenantID: "tenant-a", Channel: domain.ChannelWhatsApp,
+	}
 	ctx := context.Background()
 	now := nowMS()
 	old := now.Add(-600 * time.Second)

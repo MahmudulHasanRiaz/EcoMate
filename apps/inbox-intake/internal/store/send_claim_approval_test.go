@@ -33,6 +33,7 @@ func TestMemoryClaimApprovalGate(t *testing.T) {
 	}
 	s.conversations["conv-1"] = &domain.Conversation{
 		ID: "conv-1", TenantID: "tenant-a",
+		Channel: domain.ChannelWhatsApp, // Packet61-D canonical fixture
 	}
 	seed("held-pending", &domain.SendStamp{
 		Actor:         domain.SendActor{Kind: domain.ActorAI},

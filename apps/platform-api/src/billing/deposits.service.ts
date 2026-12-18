@@ -29,7 +29,7 @@ import {
   runBillingWrite,
 } from './billing.writes.drizzle';
 import {
-  approveDepositRow,
+  approveDepositWholeOpRow,
   billingMoneyEnabled,
   runBillingMoney,
 } from './billing.money.drizzle';
@@ -173,6 +173,10 @@ export class DepositService {
     // APPROVED mints open credit — billing.money dual-path (P6-A).
     // REJECTED is a conditional claim only — billing.writes.
     if (decision === 'APPROVED' && billingMoneyEnabled(this.readDeps())) {
+      // Packet61-E whole-op: deposit FOR UPDATE narrowed cols (no
+      // transactionId), exact amountText row=credit-note=audit
+      // before/after in one tx (fail-closed). Prisma leg below
+      // unchanged.
       const { deposit, creditNote } = await runBillingMoney(
         this.readDeps(),
         { actor },
@@ -181,12 +185,19 @@ export class DepositService {
           action: 'billing.deposit.approved',
           entity: 'PrepaidDeposit',
           entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
           after: {
-            amount: Number(result.deposit.amount),
+            status: 'APPROVED',
+            amount: result.amountText,
+            currency: result.currency,
             creditNoteId: result.creditNote.id,
           },
         }),
-        (tx) => approveDepositRow(tx, id, reviewerId),
+        (tx) => approveDepositWholeOpRow(tx, id, reviewerId),
       );
       return { deposit, creditNote };
     }

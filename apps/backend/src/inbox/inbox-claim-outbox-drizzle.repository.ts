@@ -361,6 +361,36 @@ import {
  * is then claim-refused and markFailed-cleaned.
  * deletedAt-null rows behave exactly as before.
  *
+ * Packet61-D malformed-channel conversation fence (Node +
+ * standalone Go, flag OFF): claim/sweep/markFailed keyed
+ * only on the message row, never the conversation's
+ * channel shape — but InboxConversation.channel is TEXT
+ * with no CHECK (DTO/ingest write the five canonical
+ * values; corrupt/import/manual edit can leave '',
+ * lowercase 'whatsapp', or garbage). Node attemptSend
+ * then skipped the plan-feature gate (unknown channel
+ * is not in INBOX_CHANNELS) and buildSendParts fell
+ * through to the TikTok text send with whatever
+ * connection the row pointed at — a cross-channel
+ * mis-send; Go planned its default branch and failed
+ * 'unsupported channel' only after claiming. The sweep
+ * relayed such rows every tick (bounded-batch
+ * starvation) and both alert counts included them.
+ * Canonical both engines: the conversation must exist
+ * in the message's tenant with a canonical channel
+ * (MESSENGER/INSTAGRAM/WHATSAPP/TIKTOK/WEBSITE, the
+ * INBOX_CHANNELS / Go domain set) — the same EXISTS
+ * predicate also fences a cross-tenant conversationId
+ * (FK is id-only) or an orphan. Claim refuses
+ * 'not_queued' (no stamp, no attempt burn; conditional
+ * UPDATE carries the predicate), sweep relay + both
+ * counts exclude it, ownerless markFailed flips it
+ * FAILED even when held/deferred (no approval/retry
+ * path can fix the channel shape), still refused under
+ * a live claim. Owner-fenced ledger unchanged (parts
+ * may already be delivered). Canonical-channel rows
+ * behave exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -793,6 +823,36 @@ const STUCK_AGE = `(m."createdAt" < (${NOW_UTC} - make_interval(secs => $2))
  * the stamp inside an array where no fence can read it.
  * Non-object base = empty object (malformed = absent).
  */
+/**
+ * Packet61-D canonical send channels (Node
+ * INBOX_CHANNELS / Go domain.Channel* verbatim): exactly
+ * these five, no email. A conversation channel outside
+ * the set is malformed in effect — no provider dispatch
+ * exists for it (Node fell through to TikTok, Go failed
+ * unsupported after claiming).
+ */
+export const INBOX_SEND_CHANNELS = [
+  'MESSENGER',
+  'INSTAGRAM',
+  'WHATSAPP',
+  'TIKTOK',
+  'WEBSITE',
+] as const;
+/**
+ * Packet61-D valid-channel conversation predicate (Go
+ * validChannelConversationSQL verbatim): the message's
+ * conversation exists in its own tenant with a canonical
+ * channel. NOT EXISTS = malformed channel, cross-tenant
+ * conversationId (FK is id-only), or orphan — terminal
+ * for claim/sweep, markFailed-cleanable.
+ */
+const VALID_CHANNEL_CONVERSATION = `EXISTS (
+  SELECT 1 FROM "InboxConversation" c
+  WHERE c.tenant_id = m.tenant_id
+    AND c.id = m."conversationId"
+    AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
+      'TIKTOK', 'WEBSITE')
+)`;
 const METADATA_BASE = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
   THEN m.metadata ELSE '{}'::jsonb END)`;
 const SEND_BASE = `(CASE WHEN jsonb_typeof(m.metadata -> 'send') = 'object'
@@ -934,6 +994,19 @@ export class InboxClaimOutboxDrizzleRepository {
           [tenantId, message.conversationId],
         );
         if (!convRows.length) return { outcome: 'not_found' as const };
+        // Packet61-D malformed-channel fence (Go ClaimSend
+        // parity): a non-canonical conversation channel
+        // has no provider dispatch — Node attemptSend
+        // skipped the feature gate and fell through to
+        // the TikTok send. Terminal, never claimed.
+        const conversation = mapConversationRow(convRows[0]);
+        if (
+          !(INBOX_SEND_CHANNELS as readonly string[]).includes(
+            conversation.channel,
+          )
+        ) {
+          return { outcome: 'not_queued' as const };
+        }
         const now = dbNow;
         const parts = sanitizeStampParts(send.parts);
         const stamp: Stamp = {
@@ -966,6 +1039,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
             `AND m."deletedAt" IS NULL ` +
+            `AND ${VALID_CHANNEL_CONVERSATION} ` +
             `AND m.attempts >= 0 AND m.attempts < $4 ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -981,7 +1055,7 @@ export class InboxClaimOutboxDrizzleRepository {
             ...message,
             metadata: { ...metadata, send: stamp },
           },
-          conversation: mapConversationRow(convRows[0]),
+          conversation,
         };
       },
       WRITE_OPTIONS,
@@ -1080,8 +1154,9 @@ export class InboxClaimOutboxDrizzleRepository {
    * owner=null: markFailed leg — tenant-scoped, OUTBOUND
    * only, refuses rows under a live claim, held for
    * approval, or deferred by a future nextAttemptAt
-   * (Packet52-D); a soft-deleted row flips regardless of
-   * held/deferred (Packet60-D terminal cleanup).
+   * (Packet52-D); a soft-deleted or malformed-channel /
+   * cross-tenant-conversation row flips regardless of
+   * held/deferred (Packet60/61-D terminal cleanup).
    * Returns whether a row flipped.
    */
   async failSend(
@@ -1107,8 +1182,11 @@ export class InboxClaimOutboxDrizzleRepository {
           // when held/deferred (terminal cleanup; no
           // approval/retry path to protect), still
           // refused under a live claim (Go parity).
+          // Packet61-D: same for a malformed-channel /
+          // cross-tenant-conversation row.
           `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
           `AND (m."deletedAt" IS NOT NULL OR ` +
+          `NOT ${VALID_CHANNEL_CONVERSATION} OR ` +
           `(${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED}))`;
     const params: unknown[] =
       owner !== null
@@ -1218,6 +1296,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AS "approvalState" FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
+            `AND ${VALID_CHANNEL_CONVERSATION} ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1264,6 +1343,7 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
+            `AND ${VALID_CHANNEL_CONVERSATION} ` +
             `AND ${STUCK_AGE} ` +
             `AND (m.attempts < 0 OR m.attempts >= $3) ` +
             `AND NOT ${LIVE_CLAIM}`,
@@ -1296,6 +1376,7 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
+            `AND ${VALID_CHANNEL_CONVERSATION} ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +

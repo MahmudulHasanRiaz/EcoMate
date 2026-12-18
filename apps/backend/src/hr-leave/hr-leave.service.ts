@@ -356,15 +356,13 @@ export class HrLeaveService {
     // stays Prisma; enabled-but-unwired throws. See
     // hr-leave-overlap-gate-drizzle.repository.ts.
     const drizzle = selectHrLeaveOverlapGate(this.flags, this.overlapGateRepo);
-    const overlap = drizzle
-      ? await drizzle.repository.findOverlapId(
-          drizzle.tenantId,
-          employeeId,
-          startDate,
-          endDate,
-          excludeId,
-        )
-      : await this.prisma.leaveRequest.findFirst({
+    // Packet61-G shadow (OFF): overlap existence-boolean
+    // dual-read compare only (which overlapping row matches
+    // is unobservable, so ids are never compared); leave
+    // create/approve writes never dual-executed.
+    const prismaLeg = async () => ({
+      exists: Boolean(
+        await this.prisma.leaveRequest.findFirst({
           where: {
             employeeId,
             status: { in: ['pending', 'approved'] },
@@ -373,8 +371,39 @@ export class HrLeaveService {
             ...(excludeId ? { id: { not: excludeId } } : {}),
           },
           select: { id: true },
-        });
-    if (overlap) {
+        }),
+      ),
+    });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.overlapGateRepo;
+    const overlap = drizzle
+      ? await drizzle.repository.findOverlapId(
+          drizzle.tenantId,
+          employeeId,
+          startDate,
+          endDate,
+          excludeId,
+        )
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-leave.overlap-gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () => ({
+                exists: Boolean(
+                  await repo.findOverlapId(
+                    tenantId,
+                    employeeId,
+                    startDate,
+                    endDate,
+                    excludeId,
+                  ),
+                ),
+              })
+            : null,
+        )) ?? (await prismaLeg()));
+    if (overlap && ('exists' in overlap ? overlap.exists : true)) {
       throw new ConflictException(
         'Overlapping leave request already exists for this employee.',
       );

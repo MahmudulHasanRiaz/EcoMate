@@ -1094,3 +1094,48 @@ drizzle-drift-check OK (319+78). `generate-diff` still exits
 not adoption, no push in this batch. Cautions Packet59 note
 appended (tracker ended at Packet58; sourced from
 PACKET-59-REPORT.md).
+
+## Packet 61 batch H — composite type relation closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
++59H-LIKE-copy+60H-unnamed-auto-name correct: **composite type
+relations were untracked**. `CREATE TYPE x AS (...)` owns a
+pg_class relation (relkind `c`, measured in PostgreSQL 17.5 via
+PGlite) and squats `CREATE INDEX/TABLE IF NOT EXISTS` exactly like
+a table/view/sequence, yet replay registered the squatted creation
+live (declared index passed, inline unique of a squatted table
+passed); unnamed-index auto-names also dedup around it
+(`m_x_idx1`, measured). Composite creations now enter `relations`;
+DROP TYPE / ALTER TYPE RENAME TO / SET SCHEMA move the squat.
+Enum/domain/range types own no relation (measured: the index
+creation takes the name, auto-name does not dedup, enum+index
+coexist and DROP TYPE of the enum leaves the index live) and never
+register — no false-missing. Residuals: ADD COLUMN IF NOT EXISTS
+on an existing column (column existence untracked), unknown-column/
+unknown-owner source indexes under LIKE, unnamed index with an
+unproven key element (cannot be named, registers nothing).
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under a composite type's name
+(`p61_squat_x_idx`) is planted per DB — verify/preflight must
+stay clean (no unique exists), and the identical statement after
+dropping the type must block exactly like the direct form.
+
+Proof: planted tests 88 → 91 (drift 72 + verifier 19); the 3 new
+61H tests failed before the fix and pass after. Real-repo
+index-drift unchanged: backend 765 declared/1017 live,
+platform 147/220, auth 24/35, same 3 allowlisted, remaining 0 (no
+composite TYPE in migration history). Gate A full verify OK
+all three DBs on fresh scratch catalogs (PGlite PG17.5; rows
+backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. catalog self-diff OK. Trigger golden
+324 → 339/339. `generate.py --check` OK (153/44/6),
+drizzle-drift-check OK (321+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet60 note
+appended (tracker ended at Packet59; sourced from
+PACKET-60-REPORT.md).
