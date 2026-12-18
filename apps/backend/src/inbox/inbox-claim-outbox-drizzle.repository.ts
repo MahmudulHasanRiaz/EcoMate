@@ -275,6 +275,24 @@ import {
  * whatever duration the caller hands in (claim +
  * part-progress extension, both engines).
  *
+ * Packet56-D sweep-parameter bound fence (Node + standalone
+ * Go, flag OFF): the sweep legs took olderThanSeconds/limit
+ * verbatim here while Go stuckDefaults mapped <=0 to the
+ * D4 300s/100 defaults — explicit 0 relayed every fresh
+ * QUEUED row on Node (duplicate jobs for in-flight sends)
+ * yet relayed none at limit 0, and a negative limit threw
+ * a PG error that failed the leg every tick. Both engines
+ * also honored a tiny positive threshold (premature relay
+ * of in-flight rows), a huge threshold (recovery wedged,
+ * counts silently 0), and a huge limit (bounded 100-row
+ * batch defeated, one tick re-enqueues the whole backlog).
+ * D4 fixed the stuck age at 300s and both sweep callers
+ * pass exactly 300/100, so the threshold is now exactly
+ * D4 whatever the caller hands in (Packet55-D lease
+ * precedent) and the batch is capped at 100 with
+ * <=0/non-finite falling back to 100; a smaller positive
+ * limit is honored (bounded-smaller is safe).
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -295,6 +313,8 @@ const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 export const INBOX_CLAIM_LEASE_SECONDS = 120;
 /** D4=A: QUEUED older than this with no live claim is stuck. */
 export const INBOX_STUCK_QUEUED_SECONDS = 300;
+/** Bounded relay batch per tenant per tick (Go StuckQueuedLimit). */
+export const INBOX_STUCK_QUEUED_LIMIT = 100;
 /**
  * D8=A: BullMQ/Go own the retry budget (5 attempts). A row
  * at/over it is exhausted-but-QUEUED: alert-only, the sweep
@@ -315,6 +335,33 @@ export const INBOX_SEND_MAX_ATTEMPTS = 5;
 function effectiveLeaseSeconds(leaseSeconds: number): number {
   void leaseSeconds;
   return INBOX_CLAIM_LEASE_SECONDS;
+}
+
+/**
+ * Packet56-D sweep-parameter bound (Go stuckDefaults
+ * parity): D4 fixed the stuck age at 300s — a tiny/zero/
+ * negative threshold relays in-flight rows as duplicate
+ * jobs and a huge one wedges recovery with counts
+ * silently 0, so the threshold is exactly D4 whatever
+ * the caller hands in. The batch cap is 100: <=0 or
+ * non-finite falls back to it (explicit 0 relayed none
+ * here while Go defaulted to 100; a negative LIMIT threw
+ * and failed the leg every tick), a huge limit cannot
+ * defeat the bound, and a smaller positive limit is
+ * honored.
+ */
+function effectiveStuckSeconds(olderThanSeconds: number): number {
+  void olderThanSeconds;
+  return INBOX_STUCK_QUEUED_SECONDS;
+}
+
+function effectiveStuckLimit(limit: number): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) {
+    return INBOX_STUCK_QUEUED_LIMIT;
+  }
+  const floored = Math.floor(limit);
+  if (floored < 1) return INBOX_STUCK_QUEUED_LIMIT;
+  return Math.min(floored, INBOX_STUCK_QUEUED_LIMIT);
 }
 
 export interface InboxStuckQueuedRow {
@@ -976,7 +1023,10 @@ export class InboxClaimOutboxDrizzleRepository {
 
   /**
    * Recoverable stuck rows for one tenant: OUTBOUND QUEUED,
-   * created over `olderThanSeconds` ago, no live claim,
+   * created over the D4 stuck age ago (Packet56-D: the
+   * threshold is exactly INBOX_STUCK_QUEUED_SECONDS and
+   * the batch capped at INBOX_STUCK_QUEUED_LIMIT whatever
+   * olderThanSeconds/limit the caller hands in), no live claim,
    * retry budget remaining (attempts < INBOX_SEND_MAX_ATTEMPTS,
    * D8), approval-eligible and not backoff-deferred
    * (Packet46-D — held/deferred rows never occupy the
@@ -991,7 +1041,7 @@ export class InboxClaimOutboxDrizzleRepository {
   async stuckQueued(
     tenantId: string,
     olderThanSeconds: number = INBOX_STUCK_QUEUED_SECONDS,
-    limit: number = 100,
+    limit: number = INBOX_STUCK_QUEUED_LIMIT,
   ): Promise<InboxStuckQueuedRow[]> {
     return this.database.withTenant(
       tenantId,
@@ -1017,7 +1067,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
-          [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS, limit],
+          [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS, effectiveStuckLimit(limit)],
         );
         return (rows as Array<Record<string, unknown>>).map((row) => ({
           id: String(row.id),
@@ -1055,7 +1105,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
             `AND m.attempts >= $3 AND NOT ${LIVE_CLAIM}`,
-          [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS],
+          [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS],
         );
         return Number((rows[0] as { n: unknown }).n);
       },
@@ -1087,7 +1137,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
             `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
             `AND NOT ${APPROVAL_ELIGIBLE}`,
-          [tenantId, olderThanSeconds, INBOX_SEND_MAX_ATTEMPTS],
+          [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS],
         );
         return Number((rows[0] as { n: unknown }).n);
       },

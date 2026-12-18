@@ -33,6 +33,7 @@ import { selectGatewayCredentialMerge } from './gateway-credential-merge-drizzle
 import {
   GatewayPaymentFormPresenceDrizzleRepository,
   selectGatewayPaymentFormPresence,
+  type PaymentFormGatewayRow,
 } from './gateway-payment-form-presence-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
@@ -743,23 +744,54 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     // so credential values are never selected; flag OFF is
     // the exact Prisma include leg below.
     const presence = this.drizzlePaymentFormPresence();
-    const gateways: any[] = presence
-      ? await presence.repository.findAllForPaymentForm(presence.tenantId)
-      : await this.prisma.paymentGateway.findMany({
-          where: { enabled: true },
-          orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
-          include: {
-            account: {
-              select: {
-                id: true,
-                code: true,
-                name: true,
-                type: true,
-                isActive: true,
-              },
+    // Packet56-G shadow (OFF): presence-only dual-read compare
+    // (Prisma leg projected to the payment-form row shape with
+    // pipraPayConfigured boolean; credential values never
+    // compared); gateway writes never dual-executed.
+    const prismaLeg = async (): Promise<PaymentFormGatewayRow[]> => {
+      const rows = await this.prisma.paymentGateway.findMany({
+        where: { enabled: true },
+        orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
+        include: {
+          account: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              type: true,
+              isActive: true,
             },
           },
-        });
+        },
+      });
+      return rows.map((g) => ({
+        id: g.id,
+        code: g.code,
+        name: g.name,
+        type: g.type,
+        paymentOptionType: g.paymentOptionType,
+        enabled: g.enabled,
+        showOnAdmin: g.showOnAdmin,
+        logoUrl: g.logoUrl,
+        phoneNumber: g.phoneNumber,
+        accountId: g.accountId,
+        pipraPayConfigured: isPipraPayConfigured(g.credentials),
+        account: g.account
+          ? { ...g.account, type: g.account.type as string }
+          : null,
+      }));
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzlePaymentForm;
+    const gateways: any[] = presence
+      ? await presence.repository.findAllForPaymentForm(presence.tenantId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'gateways.payment-form-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findAllForPaymentForm(tenantId) : null,
+        )) ?? (await prismaLeg()));
     return gateways
       .filter((g) => this.gatewayVisible(g))
       .map((g) => ({

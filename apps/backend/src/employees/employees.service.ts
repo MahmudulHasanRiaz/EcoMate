@@ -636,11 +636,28 @@ export class EmployeesService {
       this.flags,
       this.attendanceMethodGateRepo,
     );
+    // Packet56-G shadow (OFF): mode-only dual-read compare
+    // (Prisma leg projected to {mode}); employee writes the
+    // gate guards are never dual-executed.
+    const prismaLeg = async (): Promise<{
+      mode: 'APP' | 'MACHINE' | 'BOTH';
+    } | null> => {
+      const row = await this.prisma.attendanceSettings.findFirst({
+        where: { id: 'global' },
+      });
+      return row ? { mode: row.mode } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.attendanceMethodGateRepo;
     const settings = drizzle
       ? await drizzle.repository.findMode(drizzle.tenantId)
-      : await this.prisma.attendanceSettings.findFirst({
-          where: { id: 'global' },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'employees.attendance-method-gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findMode(tenantId) : null,
+        )) ?? (await prismaLeg()));
     const mode: AttendanceModeSetting = settings?.mode ?? 'APP';
     if (mode === 'APP' && method === 'MACHINE') {
       throw new BadRequestException(

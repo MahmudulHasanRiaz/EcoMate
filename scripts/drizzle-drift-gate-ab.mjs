@@ -65,6 +65,16 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 56 batch H: index-drift tracks relation-name SQUATTING --
+ * CREATE INDEX/TABLE IF NOT EXISTS is a PostgreSQL no-op when ANY
+ * relation (table/view/sequence/materialized view/foreign table)
+ * already owns the name, yet replay registered the index/constraint
+ * as created (52H only checked the name already live as an index).
+ * Non-index relations are now replayed (create/drop/rename/set-
+ * schema/schema-rename/drop-schema) and squatted IF NOT EXISTS
+ * creations register nothing. Auto-named relations (serial
+ * sequences, unnamed PK/unique indexes) stay untracked residual.
+ * Adoption NOT-READY.
  * Packet 54 batch H: index-drift tracks key-column IDENTITY --
  * RENAME COLUMN replay (index created on id, id renamed away and a
  * fresh id added: the index is on the renamed column, yet replay
@@ -600,6 +610,10 @@ export function parseMigrationIndexes(sqlTexts) {
   // unique/columns null = unknown (cannot be proven wrong).
   const detail = new Map();
   const awayDetail = new Map();
+  // 56H: non-index relation names (`<schema>.<name>`), so an
+  // IF NOT EXISTS creation squatted by a table/view/sequence/
+  // materialized view/foreign table registers nothing (below).
+  const relations = new Set();
   const events = [];
   for (const sql of sqlTexts) {
     const clean = stripSqlNoise(sql);
@@ -709,6 +723,41 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`\bALTER\s+CONSTRAINT\s+${IDENT}\s+((?:NOT\s+)?DEFERRABLE|INITIALLY\s+(?:DEFERRED|IMMEDIATE))(?:\s+((?:NOT\s+)?DEFERRABLE|INITIALLY\s+(?:DEFERRED|IMMEDIATE)))?`, 'gi'),
     'alter-constraint');
+    // 56H: relation-name squatting. PostgreSQL relation names are
+    // schema-unique across tables/indexes/views/sequences/etc, and
+    // IF NOT EXISTS checks only the NAME: `CREATE TABLE m_id_idx
+    // (...); CREATE INDEX IF NOT EXISTS m_id_idx ON m (id)` is a
+    // NOTICE no-op -- no index is created -- yet replay registered
+    // it live and the declared index passed. Same for CREATE TABLE
+    // IF NOT EXISTS squatted by an existing table/view/index: its
+    // inline unique constraint never exists. 52H checked only the
+    // name already live AS AN INDEX. Scanned after
+    // create-table-constraint so a first creation's constraint
+    // replays before its own table enters `relations`.
+    scan(new RegExp(
+      String.raw`CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP(?:ORARY)?)\s+|UNLOGGED\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+    'create-relation');
+    scan(new RegExp(
+      String.raw`CREATE\s+(?:OR REPLACE\s+)?(?:(TEMP(?:ORARY)?)\s+)?VIEW\s+${QUAL_IDENT}`, 'gi'),
+    'create-relation');
+    scan(new RegExp(
+      String.raw`CREATE\s+(MATERIALIZED)\s+VIEW\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+    'create-relation');
+    scan(new RegExp(
+      String.raw`CREATE\s+(?:(TEMP(?:ORARY)?)\s+)?SEQUENCE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+    'create-relation');
+    scan(new RegExp(
+      String.raw`CREATE\s+(FOREIGN)\s+TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
+    'create-relation');
+    scan(new RegExp(
+      String.raw`DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
+    'drop-relation');
+    scan(new RegExp(
+      String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
+    'rename-relation');
+    scan(new RegExp(
+      String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
+    'relation-set-schema');
     events.sort((a, b) => a.at - b.at);
     // 47H statement context for bare ADD/DROP CONSTRAINT: the table
     // of the enclosing ALTER TABLE (no ';' between), schema included.
@@ -745,12 +794,14 @@ export function parseMigrationIndexes(sqlTexts) {
         // 52H: CREATE INDEX IF NOT EXISTS with the name already
         // live is a PostgreSQL no-op -- it must not overwrite the
         // tracked owner/shape of the existing (wrong) index.
+        // 56H: same when a non-index relation squats the name.
         if (idx.name
             && /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF NOT EXISTS\b/i
               .test(m[0])
-            && (idxSchema === 'public'
-              ? live.has(idx.name)
-              : away.has(`${idxSchema}.${idx.name}`))) {
+            && (relations.has(`${idxSchema}.${idx.name}`)
+              || (idxSchema === 'public'
+                ? live.has(idx.name)
+                : away.has(`${idxSchema}.${idx.name}`)))) {
           continue;
         }
         if (idx.name && idxSchema === 'public') {
@@ -886,8 +937,19 @@ export function parseMigrationIndexes(sqlTexts) {
         };
         // 52H: CREATE TABLE IF NOT EXISTS re-declaring a live
         // constraint name is a no-op for that constraint.
+        // 56H: and when the TABLE name itself is squatted (existing
+        // table/view/sequence/index), the whole statement is a
+        // no-op -- the inline constraint never exists. This event
+        // replays before the statement's own create-relation event,
+        // so a first creation is not squatted by itself.
         if (kind === 'create-table-constraint'
-            && /\bIF NOT EXISTS\b/i.test(m[0]) && live.has(name)) {
+            && /\bIF NOT EXISTS\b/i.test(m[0])
+            && (live.has(name)
+              || relations.has(
+                `${isTemp ? 'pg_temp' : (tbl.schema ?? 'public')}.${tbl.name}`)
+              || ((tbl.schema ?? 'public') === 'public' && !isTemp
+                ? live.has(tbl.name)
+                : away.has(`${tbl.schema ?? 'pg_temp'}.${tbl.name}`)))) {
           continue;
         }
         if (isTemp) {
@@ -993,6 +1055,9 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const [key, table] of away) {
           if (table === `${schema}.${tbl.name}`) away.set(key, `${schema}.${to}`);
         }
+        if (relations.delete(`${schema}.${tbl.name}`)) {
+          relations.add(`${schema}.${to}`);
+        }
       } else if (kind === 'rename-column') {
         // 54H: key columns follow the rename for every index/
         // constraint owned by the table (live and away). Unknown
@@ -1040,6 +1105,49 @@ export function parseMigrationIndexes(sqlTexts) {
         live.add(name); dropped.delete(name);
         detail.set(name, shape);
         owner.set(name, `public.${ctx.table}`);
+      } else if (kind === 'create-relation') {
+        // 56H: group 1 is the TEMP/MATERIALIZED/FOREIGN marker
+        // (present in every create-relation regex), so the
+        // qualified name always starts at group 2.
+        const isTemp = /^temp/i.test(m[1] ?? '');
+        const rel = qualParts(m, 2);
+        if (rel.name) {
+          relations.add(
+            `${isTemp && !rel.schema ? 'pg_temp' : (rel.schema ?? 'public')}.${rel.name}`);
+        }
+      } else if (kind === 'drop-relation') {
+        const list = m[0].replace(
+          /^DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE)\s+(?:IF EXISTS\s+)?/i, '');
+        for (const mm of list.matchAll(new RegExp(QUAL_IDENT, 'g'))) {
+          const { schema, name } = qualParts(mm, 1);
+          if (!name || name === 'cascade' || name === 'restrict') continue;
+          relations.delete(`${schema ?? 'public'}.${name}`);
+        }
+      } else if (kind === 'rename-relation') {
+        const from = qualParts(m, 1);
+        const to = identAt(m, 5);
+        const schema = from.schema ?? 'public';
+        if (relations.delete(`${schema}.${from.name}`)) {
+          relations.add(`${schema}.${to}`);
+        }
+        // Materialized-view indexes follow their owner rename.
+        for (const [idx, table] of owner) {
+          if (table === `${schema}.${from.name}`) {
+            owner.set(idx, `${schema}.${to}`);
+          }
+        }
+        for (const [key, table] of away) {
+          if (table === `${schema}.${from.name}`) {
+            away.set(key, `${schema}.${to}`);
+          }
+        }
+      } else if (kind === 'relation-set-schema') {
+        const from = qualParts(m, 1);
+        const fromSchema = from.schema ?? 'public';
+        const toSchema = identAt(m, 5);
+        if (relations.delete(`${fromSchema}.${from.name}`)) {
+          relations.add(`${toSchema}.${from.name}`);
+        }
       } else if (kind === 'drop-table' || kind === 'drop-matview') {
         const list = m[0].replace(
           /^DROP (?:TABLE|MATERIALIZED VIEW)\s+(?:IF EXISTS\s+)?/i, '');
@@ -1060,6 +1168,7 @@ export function parseMigrationIndexes(sqlTexts) {
             away.delete(key); awayDetail.delete(key);
           }
         }
+        for (const table of tables) relations.delete(table);
       } else if (kind === 'index-set-schema') {
         const from = qualParts(m, 1);
         const fromSchema = from.schema ?? 'public';
@@ -1097,6 +1206,7 @@ export function parseMigrationIndexes(sqlTexts) {
         if (fromSchema === toSchema) continue;
         const fromOwner = `${fromSchema}.${tbl.name}`;
         const toOwner = `${toSchema}.${tbl.name}`;
+        if (relations.delete(fromOwner)) relations.add(toOwner);
         if (fromSchema === 'public') {
           for (const [idx, table] of [...owner]) {
             if (table !== fromOwner) continue;
@@ -1134,6 +1244,12 @@ export function parseMigrationIndexes(sqlTexts) {
         const from = identAt(m, 1);
         const to = identAt(m, 3);
         if (from === to) continue;
+        for (const key of [...relations]) {
+          if (key.startsWith(`${from}.`)) {
+            relations.delete(key);
+            relations.add(`${to}.${key.slice(from.length + 1)}`);
+          }
+        }
         if (from === 'public') {
           for (const idx of [...live]) {
             live.delete(idx); dropped.add(idx);
@@ -1201,7 +1317,7 @@ export function parseMigrationIndexes(sqlTexts) {
         // fail-closed rather than keep counting dropped indexes.
         for (const idx of live) dropped.add(idx);
         live.clear(); owner.clear(); away.clear();
-        detail.clear(); awayDetail.clear();
+        detail.clear(); awayDetail.clear(); relations.clear();
       } else if (kind === 'drop-schema') {
         // 48H: DROP SCHEMA public CASCADE removed every live index
         // invisibly -- declared indexes stayed "created" forever.
@@ -1217,6 +1333,9 @@ export function parseMigrationIndexes(sqlTexts) {
             if (key.startsWith(`${name}.`)) {
               away.delete(key); awayDetail.delete(key);
             }
+          }
+          for (const key of [...relations]) {
+            if (key.startsWith(`${name}.`)) relations.delete(key);
           }
         }
       }

@@ -647,28 +647,70 @@ export interface RejectProofResult {
   invoiceNumber: string;
 }
 
-export async function rejectProofRow(
+export interface RejectProofWholeOpResult extends RejectProofResult {
+  invoiceId: string;
+  /** Exact 2dp text of the locked row amount; audit reuses it. */
+  amountText: string;
+}
+
+/**
+ * Packet56-E: BillingService.rejectProof whole-op deepen. The
+ * proof row is read FOR UPDATE inside the billing.writes tx
+ * (narrowed columns only — never transactionId/senderNumber/
+ * screenshotUrl/note), so a concurrent approveProof conditional
+ * claim blocks on the lock and then re-evaluates PENDING to the
+ * already-reviewed 409 instead of racing this reject, and the
+ * tenant/invoice snapshot for the post-commit mail can no longer
+ * be read from a proof that flipped between read and claim —
+ * previously an unlocked join read-then-conditional-update. The
+ * stored amount (numeric(12,2)) is returned as exact bignumber
+ * text rounded ONCE HALF_UP 2dp for the caller's D1 audit
+ * descriptor in-tx fail-closed (row amount = audit amount) —
+ * previously the audit carried only the reason, no amount,
+ * status or invoice context. The PENDING conditional claim is
+ * kept as defence in depth. Existing billing.writes
+ * closure/purpose only, flag OFF. Prisma leg byte-identical.
+ * Validation order/messages kept: 404, then already-reviewed 409.
+ */
+export async function rejectProofWholeOpRow(
   tx: PlatformTx,
   id: string,
   cleanReason: string,
   actorId: string | undefined,
-): Promise<RejectProofResult> {
-  const rows = await query<{
+): Promise<RejectProofWholeOpResult> {
+  const proofs = await query<{
     tenantId: string;
+    invoiceId: string;
+    amount: string;
+    status: string;
+  }>(
+    tx,
+    'SELECT "tenantId", "invoiceId", amount::text AS amount, ' +
+      'status::text AS status FROM "PaymentProof" WHERE id = $1 ' +
+      'LIMIT 1 FOR UPDATE',
+    [id],
+  );
+  const proof = proofs[0];
+  if (!proof) {
+    throw new NotFoundException('Payment proof not found');
+  }
+  const rows = await query<{
     tenantName: string;
     ownerEmail: string;
     invoiceNumber: string;
   }>(
     tx,
-    'SELECT p."tenantId" AS "tenantId", t.name AS "tenantName", ' +
-      't."ownerEmail" AS "ownerEmail", i.number AS "invoiceNumber" ' +
-      'FROM "PaymentProof" p JOIN "Tenant" t ON t.id = p."tenantId" ' +
-      'JOIN "Invoice" i ON i.id = p."invoiceId" WHERE p.id = $1 LIMIT 1',
-    [id],
+    'SELECT t.name AS "tenantName", t."ownerEmail" AS "ownerEmail", ' +
+      'i.number AS "invoiceNumber" FROM "Tenant" t ' +
+      'JOIN "Invoice" i ON i.id = $2 WHERE t.id = $1 LIMIT 1',
+    [proof.tenantId, proof.invoiceId],
   );
   if (rows.length === 0) {
     throw new NotFoundException('Payment proof not found');
   }
+  const amountText = new BigNumber(proof.amount)
+    .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+    .toFixed(2);
   const now = wallTime(new Date());
   const claimed = await query(
     tx,
@@ -681,7 +723,25 @@ export async function rejectProofRow(
   if (claimed.length === 0) {
     throw new ConflictException('This payment proof was already reviewed');
   }
-  return { proofId: id, ...rows[0] };
+  return {
+    proofId: id,
+    tenantId: proof.tenantId,
+    invoiceId: proof.invoiceId,
+    amountText,
+    ...rows[0],
+  };
+}
+
+/** Base shape kept for existing golden callers (P5-A). */
+export async function rejectProofRow(
+  tx: PlatformTx,
+  id: string,
+  cleanReason: string,
+  actorId: string | undefined,
+): Promise<RejectProofResult> {
+  const { proofId, tenantId, tenantName, ownerEmail, invoiceNumber } =
+    await rejectProofWholeOpRow(tx, id, cleanReason, actorId);
+  return { proofId, tenantId, tenantName, ownerEmail, invoiceNumber };
 }
 
 export interface SubmitProofWriteData {

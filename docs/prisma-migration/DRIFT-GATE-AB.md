@@ -856,3 +856,49 @@ OK (309+78). `generate-diff` still exits **3 NOT-READY** (journal +
 drizzle-kit Boss-gated) — hardening is not adoption, no push in
 this batch. Cautions Packet54 note appended (tracker ended at
 Packet53; sourced from PACKET-54-REPORT.md).
+
+## Packet 56 batch H — relation-name squatting closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation correct: **`IF NOT EXISTS` checks only
+the relation NAME, and replay tracked only index names.** PostgreSQL
+relation names are schema-unique across tables, indexes, views,
+sequences, materialized views and foreign tables, so
+`CREATE TABLE m_id_idx (...); CREATE INDEX IF NOT EXISTS m_id_idx
+ON m (id)` is a NOTICE no-op — no index is created — yet replay
+registered it live and the declared index passed (52H checked only
+the name already live *as an index*). Same for a squatted
+`CREATE TABLE IF NOT EXISTS m (..., CONSTRAINT m_id_key UNIQUE
+(id))`: the whole statement no-ops and the inline unique never
+exists, but replay registered it. Non-index relations are now
+replayed (create table/view/materialized view/sequence/foreign
+table, drop, rename, SET SCHEMA, schema rename/drop, DROP OWNED
+BY) and squatted IF NOT EXISTS creations register nothing; dropping,
+renaming or moving the squatter away heals a later creation, an
+away-schema/TEMP squatter does not block public, and a first
+`CREATE TABLE IF NOT EXISTS` is not squatted by itself. Auto-named
+relations (serial sequences, unnamed PK/unique indexes) stay
+untracked, documented residual.
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under a squatting table's name
+is planted per DB — verify/preflight must stay clean (no unique
+exists), and the identical statement after dropping the squatter
+must block exactly like the direct form.
+
+Proof: planted tests 73 → 76 (drift 57 + verifier 19); the 3 new
+56H tests' squat cases passed (false-pass) before the fix and fail
+closed after. Real-repo index-drift strict unchanged: backend 765
+declared/775 live, platform 147/155, auth 24/23, same 3
+allowlisted, remaining 0. Gate A full verify OK all three DBs on
+fresh scratch catalogs (PGlite PG17.5; rows backend 5,577 /
+platform 1,296 / auth 210): backend 242/242 tables, 3093/3093
+cols, indexes 775/775, FKs 298/298, CHECKs 6/6, policies 240/240,
+enums 88/88; platform 65/65, 771/771, 155/155, 89/89, 3/3, 41/41;
+auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9 exact intentional
+diffs. catalog self-diff OK. Trigger golden 249 → 264/264.
+`generate.py --check` OK, drizzle-drift-check OK (311+78).
+`generate-diff` still exits **3 NOT-READY** (journal + drizzle-kit
+Boss-gated) — hardening is not adoption, no push in this batch.
+Cautions Packet55 note appended (tracker ended at Packet54;
+sourced from PACKET-55-REPORT.md).

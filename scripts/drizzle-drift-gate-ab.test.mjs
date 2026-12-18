@@ -1725,3 +1725,83 @@ test('55H planted: ALTER CONSTRAINT deferrable mutation', () => {
   ]).missing[0];
   assert.equal(wrong.liveDeferrable, true);
 });
+
+test('56H planted: relation name squats CREATE INDEX IF NOT EXISTS', () => {
+  const idx = 'model M {\n  id String @id\n  x String\n  @@index([id])\n  @@map("m")\n}';
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // PG relation names are schema-unique and IF NOT EXISTS checks
+  // only the name: squatted by any relation kind, the index
+  // creation is a NOTICE no-op. Replay registered it live before
+  // 56H (52H checked only the name already live as an index).
+  for (const squatter of [
+    'CREATE TABLE public."m_id_idx" (a text);',
+    'CREATE VIEW public."m_id_idx" AS SELECT 1 AS a;',
+    'CREATE MATERIALIZED VIEW public."m_id_idx" AS SELECT 1 AS a;',
+    'CREATE SEQUENCE public."m_id_idx";',
+    'CREATE FOREIGN TABLE public."m_id_idx" (a text) SERVER s;',
+  ]) {
+    assert.deepEqual(miss(idx, [squatter,
+      'CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m (id);']),
+    ['m_id_idx'], squatter);
+  }
+  assert.deepEqual(miss(uniq, [
+    'CREATE SEQUENCE public."m_id_key";',
+    'CREATE UNIQUE INDEX IF NOT EXISTS "m_id_key" ON public.m (id);',
+  ]), ['m_id_key']);
+  // Away-schema squatter blocks the away creation, not public;
+  // a TEMP squatter lives in pg_temp and blocks neither.
+  assert.deepEqual(miss(idx, [
+    'CREATE TABLE other."m_id_idx" (a text);',
+    'CREATE INDEX IF NOT EXISTS "m_id_idx" ON other.m (id);',
+  ]), ['m_id_idx']);
+  assert.deepEqual(miss(idx, [
+    'CREATE TABLE other."m_id_idx" (a text);',
+    'CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m (id);',
+  ]), []);
+  assert.deepEqual(miss(idx, [
+    'CREATE TEMP TABLE "m_id_idx" (a text);',
+    'CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m (id);',
+  ]), []);
+});
+
+test('56H planted: squatted CREATE TABLE IF NOT EXISTS constraint absent', () => {
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(uniq, sql).missing.map((d) => d.name);
+  const create = 'CREATE TABLE IF NOT EXISTS public.m (id text, x text,'
+    + ' CONSTRAINT "m_id_key" UNIQUE (id));';
+  // Table name squatted by an existing table/view/index: the whole
+  // statement no-ops, so the inline unique never exists. All
+  // passed before 56H.
+  assert.deepEqual(miss(['CREATE TABLE public.m (id text, x text);', create]),
+    ['m_id_key']);
+  assert.deepEqual(miss(['CREATE VIEW public.m AS SELECT 1 AS id;', create]),
+    ['m_id_key']);
+  assert.deepEqual(miss(['CREATE INDEX public.m ON public.other (id);', create]),
+    ['m_id_key']);
+  // First creation registers normally (not squatted by itself).
+  assert.deepEqual(miss([create]), []);
+});
+
+test('56H planted: dropping/renaming/moving squatter heals creation', () => {
+  const idx = 'model M {\n  id String @id\n  x String\n  @@index([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(idx, sql).missing.map((d) => d.name);
+  const create = 'CREATE INDEX IF NOT EXISTS "m_id_idx" ON public.m (id);';
+  assert.deepEqual(miss([
+    'CREATE TABLE public."m_id_idx" (a text);', create,
+    'DROP TABLE public."m_id_idx";', create,
+  ]), []);
+  assert.deepEqual(miss([
+    'CREATE SEQUENCE public."m_id_idx";',
+    'ALTER SEQUENCE public."m_id_idx" RENAME TO other_seq;', create,
+  ]), []);
+  assert.deepEqual(miss([
+    'CREATE VIEW public."m_id_idx" AS SELECT 1 AS a;',
+    'ALTER VIEW public."m_id_idx" SET SCHEMA other;', create,
+  ]), []);
+  // Renaming a squatter INTO the name blocks a later creation.
+  assert.deepEqual(miss([
+    'CREATE TABLE public.squatter (a text);',
+    'ALTER TABLE public.squatter RENAME TO "m_id_idx";', create,
+  ]), ['m_id_idx']);
+});

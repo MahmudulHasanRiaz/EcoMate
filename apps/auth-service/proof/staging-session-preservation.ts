@@ -76,7 +76,12 @@
 // /health {status,db}, sign-in {redirect,token,user}, get-session
 // {session,user}, sign-out {success} — smuggled extras beside the
 // checked fields, or a get-session with no user object, refuse
-// proof / self-revoke the mint).
+// proof / self-revoke the mint) + packet 56 batch F (duplicate
+// JSON keys: JSON.parse is last-wins, so a repeated key collapsed
+// to the exact 55 F set before any pin saw it, while first-wins
+// readers see the other value — a duplicate key at any depth,
+// escaped spelling included, in any counted body refuses proof /
+// self-revokes the mint; JSON.stringify emitters never send one).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -267,6 +272,104 @@ function hasExactKeys(value: unknown, keys: string[]): boolean {
     JSON.stringify(Object.keys(value).sort()) ===
       JSON.stringify([...keys].sort())
   );
+}
+
+/**
+ * 56 F: duplicate keys anywhere in a counted JSON body.
+ * JSON.parse is last-wins, so {"status":"degraded","status":
+ * "ok"} collapsed to the exact 55 F key set with the passing
+ * value before any pin saw it — while first-wins readers
+ * (some proxies/WAFs/log pipelines) read "degraded": the proof
+ * would attest a body no two readers agree on. Every real
+ * emitter here is JSON.stringify (BA/better-call, src/server.ts
+ * sendJson), which can never repeat a key. Scans the raw text
+ * (the parsed value has already lost the duplicates), decoding
+ * string escapes so "tok\u0065n" still collides with "token";
+ * key-like text inside a string value is not a key. Only run
+ * on text JSON.parse already accepted, so the grammar below
+ * may assume well-formed JSON. Over-deep nesting (>100; real
+ * bodies nest ~3) fails closed as ambiguous.
+ */
+function hasDuplicateJsonKeys(text: string): boolean {
+  let i = 0;
+  const ws = (): void => {
+    while (i < text.length && ' \t\r\n'.includes(text[i])) i++;
+  };
+  const parseString = (): string => {
+    const start = i;
+    i++; // opening quote
+    while (i < text.length) {
+      const c = text[i];
+      if (c === '\\') {
+        i += 2;
+        continue;
+      }
+      i++;
+      if (c === '"') break;
+    }
+    try {
+      return JSON.parse(text.slice(start, i)) as string;
+    } catch {
+      return text.slice(start, i);
+    }
+  };
+  const parseValue = (depth: number): boolean => {
+    if (depth > 100) return true;
+    ws();
+    const c = text[i];
+    if (c === '{') {
+      i++;
+      const keys = new Set<string>();
+      let dup = false;
+      ws();
+      if (text[i] === '}') {
+        i++;
+        return false;
+      }
+      for (;;) {
+        ws();
+        const key = parseString();
+        if (keys.has(key)) dup = true;
+        keys.add(key);
+        ws();
+        i++; // ':'
+        if (parseValue(depth + 1)) dup = true;
+        ws();
+        if (text[i] === ',') {
+          i++;
+          continue;
+        }
+        i++; // '}'
+        return dup;
+      }
+    }
+    if (c === '[') {
+      i++;
+      let dup = false;
+      ws();
+      if (text[i] === ']') {
+        i++;
+        return false;
+      }
+      for (;;) {
+        if (parseValue(depth + 1)) dup = true;
+        ws();
+        if (text[i] === ',') {
+          i++;
+          continue;
+        }
+        i++; // ']'
+        return dup;
+      }
+    }
+    if (c === '"') {
+      parseString();
+      return false;
+    }
+    while (i < text.length && !',}] \t\r\n'.includes(text[i])) i++;
+    return false;
+  };
+  return parseValue(0);
 }
 
 export function expectedAdapter(
@@ -550,6 +653,8 @@ async function call(
   isJson: boolean;
   /** 52 F: Clear-Site-Data named cookies/* (browser jar wipe). */
   clearSiteDataCookies: boolean;
+  /** 56 F: raw body repeats a JSON key (parse is last-wins). */
+  duplicateJsonKeys: boolean;
 }> {
   const headers: Record<string, string> = {
     origin: url.origin,
@@ -619,6 +724,10 @@ async function call(
     bareNull: isJson && /^[ \t\r\n]*null[ \t\r\n]*$/.test(text),
     isJson,
     clearSiteDataCookies,
+    // 56 F: only meaningful once JSON.parse accepted the body
+    // (json null = bare-null or unparseable, both pinned
+    // elsewhere); judged by each caller like Clear-Site-Data.
+    duplicateJsonKeys: json !== null && hasDuplicateJsonKeys(text),
   };
 }
 
@@ -919,6 +1028,12 @@ async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   if (r.status !== 200 || r.json?.status !== 'ok' || r.json?.db !== 'ok') {
     throw new Error(`/health status ${r.status} db=${String(r.json?.db)}, expected 200 ok/ok`);
   }
+  // 56 F: {"status":"degraded","status":"ok",...} collapses to
+  // the exact set under last-wins parse; sendJson never repeats
+  // a key, so this is not the real /health either.
+  if (r.duplicateJsonKeys) {
+    throw new Error('/health body carries duplicate JSON keys; wrong service/proxy, state kept');
+  }
   // 55 F: src/server.ts sendJson(200, {status, db}) is the whole
   // body; an extra field (e.g. a smuggled adapter attestation a
   // proxy added) is not the real /health.
@@ -964,6 +1079,14 @@ async function getSessionRaw(
     throw new Error(
       'get-session sent Clear-Site-Data cookies header (browser jar wipe); state kept',
     );
+  }
+  // 56 F: a duplicated session.token/user.id collapses to the
+  // passing value under last-wins parse; BA's JSON.stringify
+  // body never repeats a key, so neither resolution nor
+  // unresolved may be read from it. (In revokeMinted this throw
+  // still triggers the fallback sign-out attempt.)
+  if (r.duplicateJsonKeys) {
+    throw new Error('get-session body carries duplicate JSON keys; state kept');
   }
   if (r.status === 200 && r.bareNull) {
     // 48 F: bare-null is BA's session-less shape ONLY together
@@ -1134,6 +1257,13 @@ async function signOutAndProveRevoked(
     body: {},
     cookie,
   });
+  // 56 F: {"success":false,"success":true} is success only
+  // under last-wins parse; BA never repeats a key.
+  if (r.duplicateJsonKeys) {
+    throw new Error(
+      `${label} sign-out body carries duplicate JSON keys; state kept for retry`,
+    );
+  }
   // 47 F: BA sign-out is 200 JSON {success:true}; a proxy 200
   // HTML/{success:false} must not ride on the bare-null check
   // alone (that check can pass for an already-dead session while
@@ -1252,7 +1382,10 @@ async function signIn(
   const r = await call(fetchFn, url, '/api/better-auth/sign-in/email', {
     body: { email, password },
   });
-  if (r.status !== 200 || !r.isJson || r.clearSiteDataCookies) {
+  if (r.status !== 200 || !r.isJson || r.clearSiteDataCookies || r.duplicateJsonKeys) {
+    // 56 F: a mint body repeating token/user.id is the passing
+    // session only under last-wins parse; BA never repeats a
+    // key. Same self-revoke as the shapes below.
     // 52 F: a mint beside a cookie wipe — whether the browser
     // stores the new cookie or the wipe lands after it is not
     // pinned, and the real sign-in never sends the header.
@@ -1266,18 +1399,22 @@ async function signIn(
     const cookies = revocableCookies(r.setCookie);
     if (cookies.length === 0) {
       throw new Error(
-        r.clearSiteDataCookies && r.status === 200 && r.isJson
-          ? 'sign-in sent Clear-Site-Data cookies header (browser jar wipe); refusing proof'
-          : r.status === 200
-            ? 'sign-in 200 with non-JSON content-type, expected BA JSON'
-            : `sign-in status ${r.status}, expected 200`,
+        r.duplicateJsonKeys && r.status === 200 && r.isJson
+          ? 'sign-in body carries duplicate JSON keys; refusing proof'
+          : r.clearSiteDataCookies && r.status === 200 && r.isJson
+            ? 'sign-in sent Clear-Site-Data cookies header (browser jar wipe); refusing proof'
+            : r.status === 200
+              ? 'sign-in 200 with non-JSON content-type, expected BA JSON'
+              : `sign-in status ${r.status}, expected 200`,
       );
     }
     const proven = await revokeMinted(fetchFn, url, cookies);
     throw new Error(
-      r.clearSiteDataCookies && r.status === 200 && r.isJson
-        ? `sign-in sent Clear-Site-Data cookies header (browser jar wipe), but it carried a session cookie${revokeNote(proven)}`
-        : `sign-in status ${r.status}${r.isJson ? '' : ' non-JSON'}, expected 200 JSON, but it carried a session cookie${revokeNote(proven)}`,
+      r.duplicateJsonKeys && r.status === 200 && r.isJson
+        ? `sign-in body carries duplicate JSON keys, but it carried a session cookie${revokeNote(proven)}`
+        : r.clearSiteDataCookies && r.status === 200 && r.isJson
+          ? `sign-in sent Clear-Site-Data cookies header (browser jar wipe), but it carried a session cookie${revokeNote(proven)}`
+          : `sign-in status ${r.status}${r.isJson ? '' : ' non-JSON'}, expected 200 JSON, but it carried a session cookie${revokeNote(proven)}`,
     );
   }
   // 44 F: from here a session may exist server-side; any validation

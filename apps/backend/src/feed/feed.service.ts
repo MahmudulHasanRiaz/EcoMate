@@ -39,6 +39,10 @@ import {
   FeedUpdateConfigPresenceDrizzleRepository,
   selectFeedUpdateConfigPresence,
 } from './feed-update-config-presence-drizzle.repository';
+import {
+  FeedCreateConfigPresenceDrizzleRepository,
+  selectFeedCreateConfigPresence,
+} from './feed-create-config-presence-drizzle.repository';
 
 /** Per-platform product-feed micro add-on keys (packaging slice C).
  * Each key gates feed generation for that platform only (public
@@ -134,6 +138,7 @@ export class FeedService {
   private readonly drizzleReads?: FeedDrizzleRepository;
   private readonly drizzleRegenerateTokenPresence?: FeedRegenerateTokenPresenceDrizzleRepository;
   private readonly drizzleUpdateConfigPresence?: FeedUpdateConfigPresenceDrizzleRepository;
+  private readonly drizzleCreateConfigPresence?: FeedCreateConfigPresenceDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -154,6 +159,9 @@ export class FeedService {
       : undefined;
     this.drizzleUpdateConfigPresence = database
       ? new FeedUpdateConfigPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleCreateConfigPresence = database
+      ? new FeedCreateConfigPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -934,9 +942,24 @@ export class FeedService {
 
   async createConfig(dto: any) {
     this.assertFeedFeature(dto.platform);
-    const existing = await this.prisma.productFeedConfig.findFirst({
-      where: { platform: dto.platform },
-    });
+    // Packet56-C 'feed.create-config-presence' (flag OFF):
+    // duplicate probe only — id/platform + hasSecureToken
+    // presence boolean in SQL, stored secureToken never
+    // selected. Feature assert above stays first; token
+    // generation + Prisma create leg below unchanged.
+    // Flag OFF / context-less = exact pre-packet findFirst.
+    const presence = selectFeedCreateConfigPresence(
+      this.drizzleCreateConfigPresence,
+      this.flags,
+    );
+    const existing = presence
+      ? await presence.repository.findConfigExistenceByPlatform(
+          presence.tenantId,
+          dto.platform,
+        )
+      : await this.prisma.productFeedConfig.findFirst({
+          where: { platform: dto.platform },
+        });
     if (existing)
       throw new BadRequestException(
         `Feed config for ${dto.platform} already exists`,
@@ -986,11 +1009,35 @@ export class FeedService {
         this.drizzleUpdateConfigPresence,
         this.flags,
       );
+      // Packet56-G shadow (OFF): presence-only dual-read
+      // compare (Prisma leg projected to id/platform/
+      // hasSecureToken; stored token never compared); the
+      // config update write is never dual-executed.
+      const prismaLeg = async () => {
+        const row = await this.prisma.productFeedConfig.findFirst({
+          where: { id },
+        });
+        return row
+          ? {
+              id: row.id,
+              platform: row.platform,
+              hasSecureToken: Boolean(row.secureToken),
+            }
+          : null;
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleUpdateConfigPresence;
       const config = presence
         ? await presence.repository.findConfigExistence(presence.tenantId, id)
-        : await this.prisma.productFeedConfig.findFirst({
-            where: { id },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'feed.update-config-presence',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.findConfigExistence(tenantId, id)
+              : null,
+          )) ?? (await prismaLeg()));
       if (config) this.assertFeedFeature(config.platform);
     }
     return this.prisma.productFeedConfig.update({
@@ -1011,11 +1058,35 @@ export class FeedService {
       this.drizzleRegenerateTokenPresence,
       this.flags,
     );
+    // Packet56-G shadow (OFF): presence-only dual-read
+    // compare (Prisma leg projected to id/platform/
+    // hasSecureToken; stored token never compared); token
+    // generation + update write are never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.productFeedConfig.findFirst({
+        where: { id },
+      });
+      return row
+        ? {
+            id: row.id,
+            platform: row.platform,
+            hasSecureToken: Boolean(row.secureToken),
+          }
+        : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRegenerateTokenPresence;
     const config = presence
       ? await presence.repository.findConfigExistence(presence.tenantId, id)
-      : await this.prisma.productFeedConfig.findFirst({
-          where: { id },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'feed.regenerate-token-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findConfigExistence(tenantId, id)
+            : null,
+        )) ?? (await prismaLeg()));
     if (config) this.assertFeedFeature(config.platform);
     const token = crypto.randomBytes(32).toString('hex');
     return this.prisma.productFeedConfig.update({

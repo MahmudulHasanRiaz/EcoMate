@@ -55,6 +55,25 @@ import (
 // require JSON objects. Domain stamp decode sanitizes
 // the same shapes instead of erroring/wedging the claim.
 //
+// Packet56-D sweep-parameter bound fence (Node identical,
+// flag OFF, Go 0 live): stuckDefaults mapped <=0 to the
+// D4 300s/100 defaults here while Node took the params
+// verbatim — explicit 0 relayed every fresh QUEUED row
+// on Node (duplicate jobs for in-flight sends) yet
+// relayed none at limit 0, and a negative limit threw a
+// PG error that failed the leg every tick. Both engines
+// also honored a tiny positive threshold (premature
+// relay of in-flight rows), a huge threshold (recovery
+// wedged, counts silently 0), and a huge limit (bounded
+// 100-row batch defeated, one tick re-enqueues the whole
+// backlog). D4 fixed the stuck age at 300s and both
+// sweep callers pass exactly 300/100, so the threshold
+// is now exactly D4 whatever the caller hands in
+// (Packet55-D lease precedent) and the batch is capped
+// at StuckQueuedLimit with <=0 falling back to it; a
+// smaller positive limit is honored (bounded-smaller
+// is safe).
+//
 // Packet52-D ownerless-markFailed gate (Node identical,
 // flag OFF, Go 0 live): MarkSendFailed was fenced only by
 // NOT liveClaimSQL, so a stale exhausted job flipped a
@@ -69,6 +88,10 @@ import (
 // StuckQueuedSeconds is D4=A: QUEUED older than this with no
 // live claim is stuck (Node INBOX_STUCK_QUEUED_SECONDS).
 const StuckQueuedSeconds = 300
+
+// StuckQueuedLimit bounds one tenant's relay batch per
+// tick (Node INBOX_STUCK_QUEUED_LIMIT; sender SweepBatch).
+const StuckQueuedLimit = 100
 
 // SendMaxAttempts is the D8 retry budget (Node
 // INBOX_SEND_MAX_ATTEMPTS; sender MaxAttempts default).
@@ -108,12 +131,16 @@ type StuckQueuedRow struct {
 // PostgresStore and MemoryStore implement it.
 type SweepStore interface {
 	// StuckQueued lists recoverable stuck rows for one
-	// tenant: OUTBOUND QUEUED, created over olderThanSeconds
-	// ago (<=0 = StuckQueuedSeconds), no live claim, retry
-	// budget remaining, approval-eligible and not
-	// backoff-deferred (Packet46-D — held/deferred rows
-	// never occupy the bounded relay batch). Oldest first,
-	// bounded by limit (<=0 = 100). The caller re-enqueues
+	// tenant: OUTBOUND QUEUED, created over the D4 stuck
+	// age ago (Packet56-D: the threshold is exactly
+	// StuckQueuedSeconds and the batch capped at
+	// StuckQueuedLimit whatever olderThanSeconds/limit
+	// the caller hands in; <=0 limit = StuckQueuedLimit,
+	// a smaller positive limit is honored), no live
+	// claim, retry budget remaining, approval-eligible
+	// and not backoff-deferred (Packet46-D — held/
+	// deferred rows never occupy the bounded relay
+	// batch). Oldest first. The caller re-enqueues
 	// each to the tenant's single target; the claim fence
 	// makes a duplicate job a no-op.
 	StuckQueued(ctx context.Context, tenantID string, olderThanSeconds, limit int) ([]StuckQueuedRow, error)
@@ -188,14 +215,22 @@ const metadataBaseSQL = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
 const sendBaseSQL = `(CASE WHEN jsonb_typeof(m.metadata -> 'send') = 'object'
 	THEN m.metadata -> 'send' ELSE '{}'::jsonb END)`
 
+// stuckDefaults is the Packet56-D sweep-parameter bound
+// (Node effectiveStuckSeconds/effectiveStuckLimit
+// parity): D4 fixed the stuck age at 300s — a tiny/zero/
+// negative threshold relays in-flight rows as duplicate
+// jobs and a huge one wedges recovery with counts
+// silently 0, so the threshold is exactly D4 whatever
+// the caller hands in. The batch cap is
+// StuckQueuedLimit: <=0 falls back to it, a huge limit
+// cannot defeat the bound, and a smaller positive limit
+// is honored.
 func stuckDefaults(olderThanSeconds, limit int) (int, int) {
-	if olderThanSeconds <= 0 {
-		olderThanSeconds = StuckQueuedSeconds
+	_ = olderThanSeconds
+	if limit <= 0 || limit > StuckQueuedLimit {
+		limit = StuckQueuedLimit
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	return olderThanSeconds, limit
+	return StuckQueuedSeconds, limit
 }
 
 func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderThanSeconds, limit int) ([]StuckQueuedRow, error) {

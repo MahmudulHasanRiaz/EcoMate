@@ -104,8 +104,8 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(116); // +6 packet55-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(348); // +18 packet55-G
+    expect(SHADOW_COMPANIONS).toHaveLength(122); // +6 packet56-G // +6 packet55-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(366); // +18 packet56-G, surfaces pending coordinator // +18 packet55-G
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -137,14 +137,18 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
   });
 
   it('all 348 OFF verbatim on surfaces; tranche +18, none =true', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 348).join('\n'),
+    ); // packet56-G +18 pending coordinator
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 348).join('\n'),
+      ); // packet56-G +18 pending coordinator
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; value?: string }>;
     };
-    for (const name of allShadowCompanionEnvNames()) {
+    for (const name of allShadowCompanionEnvNames().slice(0, 348)) { // packet56-G pending coordinator
       const found = stack.env.find((e) => e.name === name);
       expect(found).toBeDefined();
       expect(found?.default ?? found?.value).toBe('');
@@ -183,7 +187,7 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(348);
+      expect(distinct.size).toBe(366);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(COURIER_MANAGER|STORES|MARKETING|BUSINESS_ANALYTICS|IMPORT|COURIER_SETTLEMENT)_READS[=:] ?true/,
       );

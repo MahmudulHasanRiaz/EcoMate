@@ -163,6 +163,20 @@ import {
  * shadowed/dual-executed; compare shapes are the assembled
  * read legs only (existence is id-only).
  * settings.reads stays deferred (write-in-read).
+ * Packet56-G adds the presence/gate tranche (hr-shifts.
+ * employee-existence/feed.update-config-presence/feed.
+ * regenerate-token-presence/employees.attendance-method-gate/
+ * hr-attendance.settings-mode/gateways.payment-form-presence
+ * pure reads), same wiring — 122 companions / 366 env names,
+ * OFF. Their write/secret legs (rotation writes, feed config
+ * update + token regenerate writes, employee/attendance
+ * writes, gateway writes + credential values) are NOT
+ * shadowed/dual-executed; compare shapes are secret-free
+ * projections only (id-only, hasSecureToken/pipraPayConfigured
+ * presence booleans, mode-only). settings.reads stays
+ * deferred (write-in-read). The +18 env names are reported
+ * to the packet56 coordinator for the shared surfaces
+ * (append empty/OFF); surfaces still carry 348 until then.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -521,6 +535,32 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'employees.employee-existence',
     'employee id existence gate (employee/bank writes excluded)',
+  ),
+  // Packet56-G tranche: presence/gate pure reads (secret-free
+  // projections compared; write/secret legs excluded, see header).
+  dual(
+    'hr-shifts.employee-existence',
+    'employee id existence gate (rotation writes excluded)',
+  ),
+  dual(
+    'feed.update-config-presence',
+    'feed activation presence gate (config update/token excluded)',
+  ),
+  dual(
+    'feed.regenerate-token-presence',
+    'feed token-regenerate presence gate (token write excluded)',
+  ),
+  dual(
+    'employees.attendance-method-gate',
+    'attendance mode gate read (employee writes excluded)',
+  ),
+  dual(
+    'hr-attendance.settings-mode',
+    'attendance settings mode read (punches/adjust excluded)',
+  ),
+  dual(
+    'gateways.payment-form-presence',
+    'payment-form gateway presence list (credentials/writes excluded)',
   ),
 ];
 

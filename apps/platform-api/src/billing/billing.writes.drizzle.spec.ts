@@ -9,6 +9,7 @@ import {
   moneyText,
   rejectDepositRow,
   rejectProofRow,
+  rejectProofWholeOpRow,
   requestDepositWholeOpRow,
   requestRefundRow,
   requestRefundWholeOpRow,
@@ -308,18 +309,58 @@ describe('rejectProofRow conditional claim', () => {
       [
         {
           tenantId: 't1',
-          tenantName: 'T',
-          ownerEmail: 'o@example.com',
-          invoiceNumber: 'INV-1',
+          invoiceId: 'inv-1',
+          amount: '250.01',
+          status: 'APPROVED',
         },
       ],
+      [{ tenantName: 'T', ownerEmail: 'o@example.com', invoiceNumber: 'INV-1' }],
       [],
     ]);
     await expect(
       rejectProofRow(tx, 'proof-1', 'bad slip', 'op-1'),
     ).rejects.toThrow('This payment proof was already reviewed');
-    expect(calls[1].text).toContain('status = $7::"PaymentProofStatus"');
-    expect(calls[1].params).toContain('PENDING');
+    expect(calls[2].text).toContain('status = $7::"PaymentProofStatus"');
+    expect(calls[2].params).toContain('PENDING');
+  });
+});
+
+describe('rejectProofWholeOpRow (Packet56-E)', () => {
+  it('proof FOR UPDATE narrowed, exact amountText for audit, claim kept', async () => {
+    const { tx, calls } = fakeTx([
+      [
+        {
+          tenantId: 't1',
+          invoiceId: 'inv-1',
+          amount: '250.005',
+          status: 'PENDING',
+        },
+      ],
+      [{ tenantName: 'T', ownerEmail: 'o@example.com', invoiceNumber: 'INV-1' }],
+      [{ id: 'proof-1' }],
+    ]);
+    const result = await rejectProofWholeOpRow(
+      tx,
+      'proof-1',
+      'bad slip',
+      'op-1',
+    );
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('transactionId');
+    expect(calls[0].text).not.toContain('senderNumber');
+    // Stored amount rounded once HALF_UP; audit reuses this text.
+    expect(result.amountText).toBe('250.01');
+    expect(result.invoiceId).toBe('inv-1');
+    expect(result.invoiceNumber).toBe('INV-1');
+    expect(calls[2].params).toContain('REJECTED');
+  });
+  it('missing proof is 404 under lock probe, no further queries', async () => {
+    const { tx, calls } = fakeTx([[]]);
+    await expect(
+      rejectProofWholeOpRow(tx, 'proof-x', 'bad slip', 'op-1'),
+    ).rejects.toThrow('Payment proof not found');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).toContain('FOR UPDATE');
   });
 });
 

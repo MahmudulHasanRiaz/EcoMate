@@ -1925,3 +1925,131 @@ test('55F counted-response body key exactness refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('56F duplicate JSON keys in counted bodies refused', async () => {
+  // 53-55 F pinned media type, bare-null, required fields and the
+  // exact top-level key SET — but JSON.parse is last-wins, so a
+  // body repeating a key collapses to the exact set before any
+  // pin sees it: {"status":"degraded","status":"ok",...} passed
+  // /health, a sign-in naming token-other then token-1 passed as
+  // the mint, get-session/sign-out likewise. First-wins parsers
+  // (some proxies/WAFs/log pipelines) read the OTHER value, so
+  // the proof would attest a body no two readers agree on. Every
+  // real emitter here is JSON.stringify (BA/better-call,
+  // src/server.ts sendJson), which can never emit a duplicate
+  // key — at any depth, including an escaped spelling of the
+  // same key ("tok\u0065n"). Key-like text inside a string
+  // VALUE is not a duplicate and must still pass.
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  // /health duplicate status: last-wins ok, first-wins degraded.
+  {
+    const { fetchFn, seen } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/health', '{"status":"degraded","status":"ok","db":"ok"}'),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /\/health body carries duplicate JSON keys/,
+    );
+    assert.deepEqual(seen, ['/health'], 'no sign-in behind a duplicate-key health');
+    assert.equal(m.get(), null, 'no state written');
+  }
+  // Sign-in mint with a duplicated token (plain, escaped-key and
+  // inner user.id spellings): refused, mint self-revoked.
+  for (const body of [
+    '{"redirect":false,"token":"token-other","token":"token-1","user":{"id":"u1","email":"proof@example.test"}}',
+    '{"redirect":false,"tok\\u0065n":"token-other","token":"token-1","user":{"id":"u1","email":"proof@example.test"}}',
+    '{"redirect":false,"token":"token-1","user":{"id":"u2","id":"u1","email":"proof@example.test"}}',
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), rewrite(fetchFn, '/sign-in/email', body), m.io, { nowMs: NOW }),
+      /sign-in body carries duplicate JSON keys.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session resolving with a duplicated inner session.token:
+  // cleanup keeps state, nothing signed out behind it.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const expiresAt = new Date(NOW + 7 * 24 * 3600_000).toISOString();
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(
+          fetchFn,
+          '/get-session',
+          `{"session":{"token":"token-other","token":"token-1","expiresAt":"${expiresAt}","userId":"u1"},"user":{"id":"u1","email":"proof@example.test"}}`,
+        ),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /get-session body carries duplicate JSON keys; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on duplicate-key get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind a duplicate-key body');
+  }
+  // Sign-out duplicate success: not BA sign-out proof, state kept.
+  {
+    const { fetchFn } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(fetchFn, '/sign-out', '{"success":false,"success":true}'),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-out body carries duplicate JSON keys; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on duplicate-key sign-out');
+  }
+  // Positive control: key-like text and braces inside string
+  // values are not duplicate keys; exact shapes still pass.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    const out = await runPhase(
+      'baseline-prisma',
+      baseEnv('prisma', -60_000),
+      rewrite(
+        fetchFn,
+        '/sign-in/email',
+        JSON.stringify({
+          redirect: false,
+          token: 'token-1',
+          user: {
+            id: 'u1',
+            email: 'proof@example.test',
+            name: '{"token":"a","token":"b"} \\"session\\":{}}',
+          },
+        }),
+      ),
+      m.io,
+      { nowMs: NOW },
+    );
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), fetchFn, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

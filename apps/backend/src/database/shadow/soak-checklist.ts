@@ -64,7 +64,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * HR/tasks/employees tranche (reconciliation.reads/
  * size-charts.product-resolution/hr-attendance.history/
  * hr-attendance.daily-overview/tasks.reports/
- * employees.employee-existence).
+ * employees.employee-existence), packet56-G the presence/gate
+ * tranche (hr-shifts.employee-existence/feed.update-config-
+ * presence/feed.regenerate-token-presence/employees.
+ * attendance-method-gate/hr-attendance.settings-mode/gateways.
+ * payment-form-presence).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -164,6 +168,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'hr-attendance.daily-overview',
   'tasks.reports',
   'employees.employee-existence',
+  'hr-shifts.employee-existence',
+  'feed.update-config-presence',
+  'feed.regenerate-token-presence',
+  'employees.attendance-method-gate',
+  'hr-attendance.settings-mode',
+  'gateways.payment-form-presence',
 ];
 
 export interface PublicRouteClosure {

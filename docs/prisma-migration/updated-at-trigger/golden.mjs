@@ -25,6 +25,11 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 56H: CREATE UNIQUE INDEX IF NOT EXISTS on the expected
+// column squatted by an existing table of the same name is a
+// PostgreSQL NOTICE no-op -- verify/preflight must stay clean
+// (no unique exists), and the same statement after dropping the
+// squatter must block exactly like the direct form. Planted per DB.
 // Packet 55H: unique constraint on the expected column created by
 // USING INDEX adoption (index renamed to the constraint) planted
 // per DB -- catalog counting must see it exactly once, like the
@@ -996,6 +1001,34 @@ async function plantedBlockers(db, app, table) {
       Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
   }
 
+  // 56H planted: squatted CREATE UNIQUE INDEX IF NOT EXISTS.
+  await db.exec(`CREATE TABLE public.p56_squat (a text);
+    CREATE UNIQUE INDEX IF NOT EXISTS p56_squat
+      ON public."Department" ("updatedAt", id)`);
+  const bSquatVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify squatted unique index IF NOT EXISTS stays clean',
+    Number(bSquatVerify.missing) === 0 && Number(bSquatVerify.extra) === 0,
+    bSquatVerify);
+  const bSquatPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight squatted unique index IF NOT EXISTS stays clean',
+    Number(bSquatPre.unexpected_unique_constraints) === 0, bSquatPre);
+  await db.exec(`DROP TABLE public.p56_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p56_squat
+      ON public."Department" ("updatedAt", id)`);
+  const bRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted unique index IF NOT EXISTS fails',
+    Number(bRealVerify.extra) >= 1 && Number(bRealVerify.missing) === 0,
+    bRealVerify);
+  const bRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted unique index IF NOT EXISTS blocks',
+    Number(bRealPre.unexpected_unique_constraints) === 1
+      && Number(bRealPre.blockers) >= 1, bRealPre);
+  await db.exec('DROP INDEX public.p56_squat');
+  const bSquatClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after squatted-index restore',
+    Number(bSquatClean.missing) === 0 && Number(bSquatClean.extra) === 0,
+    bSquatClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1325,6 +1358,31 @@ async function plantedBlockers(db, app, table) {
   const pAdoptClean = await one(db, sql('verify-platform-api.sql'));
   ok('platform verify clean after USING INDEX adoption restore',
     Number(pAdoptClean.extra) === 0, pAdoptClean);
+  // 56H planted: squatted CREATE UNIQUE INDEX IF NOT EXISTS
+  // (post-rollback).
+  await db.exec(`CREATE TABLE public.p56_squat (a text);
+    CREATE UNIQUE INDEX IF NOT EXISTS p56_squat
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pSquatVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify squatted unique index IF NOT EXISTS stays clean',
+    Number(pSquatVerify.extra) === 0, pSquatVerify);
+  const pSquatPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight squatted unique index IF NOT EXISTS stays clean',
+    Number(pSquatPre.unexpected_unique_constraints) === 0, pSquatPre);
+  await db.exec(`DROP TABLE public.p56_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p56_squat
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted unique index IF NOT EXISTS fails',
+    Number(pRealVerify.extra) >= 1, pRealVerify);
+  const pRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted unique index IF NOT EXISTS blocks',
+    Number(pRealPre.unexpected_unique_constraints) === 1
+      && Number(pRealPre.blockers) >= 1, pRealPre);
+  await db.exec('DROP INDEX public.p56_squat');
+  const pSquatClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after squatted-index restore',
+    Number(pSquatClean.extra) === 0, pSquatClean);
   await db.close();
 }
 
@@ -1669,6 +1727,31 @@ async function plantedBlockers(db, app, table) {
   const aAdoptClean = await one(db, sql('verify-auth-service.sql'));
   ok('auth verify clean after USING INDEX adoption restore',
     Number(aAdoptClean.extra) === 0, aAdoptClean);
+  // 56H planted: squatted CREATE UNIQUE INDEX IF NOT EXISTS
+  // (post-rollback).
+  await db.exec(`CREATE TABLE public.p56_squat (a text);
+    CREATE UNIQUE INDEX IF NOT EXISTS p56_squat
+      ON public.login_lockout ("updatedAt", email)`);
+  const aSquatVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify squatted unique index IF NOT EXISTS stays clean',
+    Number(aSquatVerify.extra) === 0, aSquatVerify);
+  const aSquatPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight squatted unique index IF NOT EXISTS stays clean',
+    Number(aSquatPre.unexpected_unique_constraints) === 0, aSquatPre);
+  await db.exec(`DROP TABLE public.p56_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p56_squat
+      ON public.login_lockout ("updatedAt", email)`);
+  const aRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted unique index IF NOT EXISTS fails',
+    Number(aRealVerify.extra) >= 1, aRealVerify);
+  const aRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted unique index IF NOT EXISTS blocks',
+    Number(aRealPre.unexpected_unique_constraints) === 1
+      && Number(aRealPre.blockers) >= 1, aRealPre);
+  await db.exec('DROP INDEX public.p56_squat');
+  const aSquatClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after squatted-index restore',
+    Number(aSquatClean.extra) === 0, aSquatClean);
   await db.close();
 }
 

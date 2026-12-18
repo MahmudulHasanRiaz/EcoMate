@@ -329,11 +329,28 @@ export class HrAttendanceService {
       this.flags,
       this.settingsModeRepo,
     );
+    // Packet56-G shadow (OFF): mode-only dual-read compare
+    // (Prisma leg projected to {mode}); attendance writes
+    // are never dual-executed.
+    const prismaLeg = async (): Promise<{
+      mode: 'APP' | 'MACHINE' | 'BOTH';
+    } | null> => {
+      const row = await this.prisma.attendanceSettings.findFirst({
+        where: { id: 'global' },
+      });
+      return row ? { mode: row.mode } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.settingsModeRepo;
     const settings = drizzle
       ? await drizzle.repository.findMode(drizzle.tenantId)
-      : await this.prisma.attendanceSettings.findFirst({
-          where: { id: 'global' },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-attendance.settings-mode',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findMode(tenantId) : null,
+        )) ?? (await prismaLeg()));
     return { mode: settings?.mode ?? 'APP' };
   }
 

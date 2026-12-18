@@ -31,6 +31,10 @@ import {
   selectHrShiftsEmployeeExistence,
 } from './hr-shifts-employee-existence-drizzle.repository';
 import {
+  HrShiftsPresetAssignmentGateDrizzleRepository,
+  selectHrShiftsPresetAssignmentGate,
+} from './hr-shifts-preset-assignment-gate-drizzle.repository';
+import {
   detectOvernight,
   parseWallClock,
   type DerivableShift,
@@ -48,6 +52,7 @@ export class ShiftService {
   private readonly drizzleReads?: HrShiftsDrizzleRepository;
   private readonly rotationResolutionRepo?: HrShiftsRotationResolutionDrizzleRepository;
   private readonly employeeExistenceRepo?: HrShiftsEmployeeExistenceDrizzleRepository;
+  private readonly presetAssignmentGateRepo?: HrShiftsPresetAssignmentGateDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -74,6 +79,9 @@ export class ShiftService {
       : undefined;
     this.employeeExistenceRepo = database
       ? new HrShiftsEmployeeExistenceDrizzleRepository(database)
+      : undefined;
+    this.presetAssignmentGateRepo = database
+      ? new HrShiftsPresetAssignmentGateDrizzleRepository(database)
       : undefined;
   }
 
@@ -475,12 +483,26 @@ export class ShiftService {
       this.flags,
       this.employeeExistenceRepo,
     );
+    // Packet56-G shadow (OFF): id-only existence dual-read
+    // compare; rotation writes never dual-executed.
+    const prismaLeg = () =>
+      this.prisma.employee.findFirst({
+        where: { id: employeeId },
+        select: { id: true },
+      });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.employeeExistenceRepo;
     const employee = drizzle
       ? await drizzle.repository.findEmployeeId(drizzle.tenantId, employeeId)
-      : await this.prisma.employee.findFirst({
-          where: { id: employeeId },
-          select: { id: true },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-shifts.employee-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findEmployeeId(tenantId, employeeId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }
@@ -531,6 +553,37 @@ export class ShiftService {
     };
   }
 
+  private async ensureAssignablePreset(shiftPresetId: string) {
+    // Packet56-B dual-path ('hr-shifts.preset-assignment-gate',
+    // flag OFF = exact Prisma leg below): the preset
+    // existence/active read only, standalone before the
+    // Prisma $transaction it gates; the 404/retired throws
+    // and every assignment/history leg stay shared/Prisma on
+    // both paths. The bulkSetRotation in-transaction preset
+    // read stays pinned Prisma. Context-less stays Prisma;
+    // enabled-but-unwired throws. See
+    // hr-shifts-preset-assignment-gate-drizzle.repository.ts.
+    const drizzle = selectHrShiftsPresetAssignmentGate(
+      this.flags,
+      this.presetAssignmentGateRepo,
+    );
+    const preset = drizzle
+      ? await drizzle.repository.findPresetGate(
+          drizzle.tenantId,
+          shiftPresetId,
+        )
+      : await this.prisma.shiftPreset.findFirst({
+          where: { id: shiftPresetId },
+        });
+    if (!preset) throw new NotFoundException('Shift preset not found');
+    if (!preset.isActive) {
+      throw new BadRequestException(
+        'That shift preset is retired and cannot be assigned',
+      );
+    }
+    return preset;
+  }
+
   /**
    * Replace one weekday's shift, effective-dated. Closes the current row and
    * opens a new one, so historical attendance days keep the shift that was in
@@ -553,15 +606,7 @@ export class ShiftService {
       );
     }
     await this.ensureEmployee(employeeId);
-    const preset = await this.prisma.shiftPreset.findFirst({
-      where: { id: shiftPresetId },
-    });
-    if (!preset) throw new NotFoundException('Shift preset not found');
-    if (!preset.isActive) {
-      throw new BadRequestException(
-        'That shift preset is retired and cannot be assigned',
-      );
-    }
+    const preset = await this.ensureAssignablePreset(shiftPresetId);
 
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {

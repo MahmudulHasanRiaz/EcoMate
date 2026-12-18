@@ -52,7 +52,7 @@ import {
   createCouponWholeOpRow,
   createPaymentMethod,
   deletePaymentMethodWholeOpRow,
-  rejectProofRow,
+  rejectProofWholeOpRow,
   runBillingWrite,
   submitProofRow,
   updateCouponWholeOpRow,
@@ -1191,6 +1191,10 @@ export class BillingService {
       throw new BadRequestException('A rejection reason is required');
     }
     if (billingWritesEnabled(this.readDeps())) {
+      // Packet56-E whole-op: proof FOR UPDATE, exact amountText
+      // from the locked row shared by row and D1 audit in one tx
+      // (fail-closed); no transactionId/senderNumber selected.
+      // Prisma leg below unchanged.
       const rejected = await runBillingWrite(
         this.readDeps(),
         { actor },
@@ -1199,9 +1203,21 @@ export class BillingService {
           action: 'billing.proof.reject',
           entity: 'PaymentProof',
           entityId: id,
-          after: { reason: cleanReason },
+          before: {
+            status: 'PENDING',
+            amount: rejected.amountText,
+            invoiceId: rejected.invoiceId,
+            invoiceNumber: rejected.invoiceNumber,
+          },
+          after: {
+            status: 'REJECTED',
+            reason: cleanReason,
+            amount: rejected.amountText,
+            invoiceId: rejected.invoiceId,
+            invoiceNumber: rejected.invoiceNumber,
+          },
         }),
-        (tx) => rejectProofRow(tx, id, cleanReason, actorId),
+        (tx) => rejectProofWholeOpRow(tx, id, cleanReason, actorId),
       );
       try {
         await this.mail.sendPaymentRejected({
