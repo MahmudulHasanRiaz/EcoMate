@@ -5,7 +5,7 @@ import { escapeLikePattern } from '../packing/packing-drizzle.repository';
 
 /**
  * Drizzle read path for global search (packet12-C, dual-path
- * flag-off, pos pattern). READ-ONLY — the 3 $queryRawUnsafe
+ * flag-off, pos pattern). READ-ONLY — the 3 raw-unsafe Prisma query
  * sites in SearchService (orders / products / customers).
  *
  * The Prisma raw SQL carried NO tenant predicate (RLS only, per

@@ -107,13 +107,13 @@ describe('inventory drizzle reads (packet15-G)', () => {
     const { database } = makeDb((sql) =>
       sql.includes('count(*)') ? [{ total: '1' }]
       : sql.includes('StockTransferItem')
-        ? [{ tenantId: TENANT, id: 'i1', transferId: 't1', productId: 'p1',
+        ? [{ tenant_id: TENANT, id: 'i1', transferId: 't1', productId: 'p1',
              variantId: null, quantity: 3, createdAt: new Date(),
              prod__id: 'p1', prod__name: 'Panjabi', prod__sku: 'S1', var__id: null }]
-      : sql.includes('UserProfile')
+      : sql.includes('FROM "User"')
         ? [{ id: 'u1', firstName: 'A', lastName: 'B', email: 'a@b.c' }]
       : sql.includes('"StockTransfer"')
-        ? [{ tenantId: TENANT, id: 't1', idempotencyKey: 'POS_TRF_1',
+        ? [{ tenant_id: TENANT, id: 't1', idempotencyKey: 'POS_TRF_1',
              sourceWarehouseId: 'w1', destWarehouseId: 'w2', status: 'REQUESTED',
              notes: null, performedBy: null, requestedBy: 'u1', orderId: null,
              createdAt: new Date(), completedAt: null,

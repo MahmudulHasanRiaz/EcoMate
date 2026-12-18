@@ -220,8 +220,11 @@ export class DistributionService {
     const stores: any[] = inputs.stores;
     const assignments: any[] = inputs.assignments;
     const rules: any[] = inputs.rules;
-    const parentOf = new Map(
-      inputs.categories.map((c: any) => [c.id, c.parentId]),
+    const parentOf = new Map<string, string | null>(
+      inputs.categories.map((c: any): [string, string | null] => [
+        c.id as string,
+        (c.parentId ?? null) as string | null,
+      ]),
     );
     const globalActive = product.status === 'active' && product.isActive === true;
     const overrideByStore = new Map(assignments.map((a) => [a.storeId, a.available]));

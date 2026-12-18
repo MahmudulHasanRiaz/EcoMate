@@ -43,7 +43,7 @@ const enabled = () =>
   makeFlags({ DRIZZLE_DATABASE_ENABLED: 'true', DRIZZLE_CLOSURES: 'feed.reads' });
 
 const rawConfig = {
-  id: 'cfg-1', tenantId: TENANT_ID, platform: 'meta',
+  id: 'cfg-1', tenantId: TENANT_ID, tenant_id: TENANT_ID, platform: 'meta',
   secureToken: 'tok', isActive: true, excludeOutOfStock: true,
   minPriceFilter: '100.00', googleProductCategory: null,
   lastFetchedAt: null,
@@ -66,7 +66,7 @@ const rawProduct = {
   }],
 };
 const rawLog = {
-  id: 'log-1', tenantId: TENANT_ID, platform: 'meta',
+  id: 'log-1', tenantId: TENANT_ID, tenant_id: TENANT_ID, platform: 'meta',
   ipAddress: '1.2.3.4', userAgent: 'ua', statusCode: 200,
   durationMs: 42, fetchedAt: new Date('2026-12-03T10:00:00.000Z'),
 };

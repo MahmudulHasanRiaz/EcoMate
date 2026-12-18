@@ -126,7 +126,7 @@ export interface FeedConfigRow {
 
 const CONFIG_COLUMNS = [
   'id',
-  'tenant_id AS "tenantId"',
+  'tenant_id AS tenant_id',
   'platform',
   '"secureToken"',
   '"isActive"',
@@ -141,7 +141,7 @@ const CONFIG_COLUMNS = [
 export function mapFeedConfigRow(row: Record<string, unknown>): FeedConfigRow {
   return {
     id: row.id as string,
-    tenantId: row.tenantId as string,
+    tenantId: row.tenant_id as string,
     platform: row.platform as string,
     secureToken: row.secureToken as string,
     isActive: row.isActive as boolean,
@@ -168,7 +168,7 @@ export interface FeedLogRow {
 export function mapFeedLogRow(row: Record<string, unknown>): FeedLogRow {
   return {
     id: row.id as string,
-    tenantId: row.tenantId as string,
+    tenantId: row.tenant_id as string,
     platform: row.platform as string,
     ipAddress: row.ipAddress as string,
     userAgent: row.userAgent as string,
@@ -316,7 +316,7 @@ export class FeedDrizzleRepository {
           where += ` AND platform = $${params.length}`;
         }
         const rows = await tx.query(
-          `SELECT id, tenant_id AS "tenantId", platform, "ipAddress", ` +
+          `SELECT id, tenant_id AS tenant_id, platform, "ipAddress", ` +
             `"userAgent", "statusCode", "durationMs", ` +
             `("fetchedAt" AT TIME ZONE 'UTC') AS "fetchedAt" ` +
             `FROM "ProductFeedLog" WHERE ${where} ` +
@@ -330,7 +330,7 @@ export class FeedDrizzleRepository {
   }
 
   /**
-   * In-stock product ids, verbatim logic of the Prisma $queryRaw scan
+   * In-stock product ids, verbatim logic of the Prisma raw Prisma query scan
    * (mode-aware availability) + explicit tenant predicate on every
    * table. NOTE preserved quirk: IC simple branch tests per-row
    * quantity-reserved > 0 (EXISTS), not the cross-warehouse sum.

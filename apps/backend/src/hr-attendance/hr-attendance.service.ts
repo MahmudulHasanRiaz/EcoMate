@@ -71,9 +71,10 @@ const STATUS_VALUES: string[] = Object.values(AttendanceStatus);
 
 /** Structural punch shape shared by Prisma + packet52-B SQL rows. */
 type PunchSession = {
+  id: string;
   checkInAt: Date;
   checkOutAt: Date | null;
-  breaks: { startedAt: Date; endedAt: Date | null }[];
+  breaks: { id: string; startedAt: Date; endedAt: Date | null }[];
 };
 
 type TransactionClient = Prisma.TransactionClient;

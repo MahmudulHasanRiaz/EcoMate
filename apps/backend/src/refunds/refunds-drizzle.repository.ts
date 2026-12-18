@@ -296,6 +296,8 @@ function mapRefund(row: Row) {
   };
 }
 
+export type RefundRow = ReturnType<typeof mapRefund>;
+
 export interface RefundListFilters {
   status?: string;
   orderId?: string;

@@ -54,7 +54,7 @@ import type { InboxConversationScalarRow } from './inbox-thread-mutate-drizzle.r
  * 'inbox.media-retention' legs: expire batch UPDATE,
  * candidate page, authoritative referenced check (the exact
  * MEDIA_*_SQL strings, re-bound on tx.query — removes the
- * $queryRawUnsafe transport), Media row delete (after object
+ * raw-unsafe Prisma query transport), Media row delete (after object
  * deletes, today's order), storage_r2_public_url read.
  *
  * Pinned flag-ON divergences (golden-asserted): start/link
