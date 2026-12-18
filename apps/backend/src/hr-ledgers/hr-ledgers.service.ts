@@ -17,10 +17,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LedgerStatus } from '@prisma/client';
 import { CreateEarningDto } from './dto/create-earning.dto';
 import { CreateDeductionDto } from './dto/create-deduction.dto';
+import {
+  HrLedgersEmployeeExistenceDrizzleRepository,
+  selectHrLedgersEmployeeExistence,
+} from './hr-ledgers-employee-existence-drizzle.repository';
 
 @Injectable()
 export class HrLedgersService {
   private readonly drizzleReads?: PayrollDrizzleRepository;
+  private readonly employeeExistenceRepo?: HrLedgersEmployeeExistenceDrizzleRepository;
   constructor(
     private prisma: PrismaService,
     // Drizzle read path (packet11-E, 'payroll.reads', flag-off).
@@ -29,6 +34,9 @@ export class HrLedgersService {
   ) {
     this.drizzleReads = database
       ? new PayrollDrizzleRepository(database)
+      : undefined;
+    this.employeeExistenceRepo = database
+      ? new HrLedgersEmployeeExistenceDrizzleRepository(database)
       : undefined;
   }
   private drizzleRead() {
@@ -40,9 +48,26 @@ export class HrLedgersService {
   }
 
   private async ensureEmployee(employeeId: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-    });
+    // Packet58-B dual-path ('hr-ledgers.employee-existence',
+    // flag OFF = exact Prisma leg below): the existence read
+    // only, standalone before the earning/deduction money
+    // creates it gates (those stay Prisma / 'payroll.ledger'
+    // on both paths; no transaction split — the Prisma leg
+    // is sequential calls). The 404 throw stays shared. Both
+    // callers discard the return value, so the Drizzle leg
+    // narrows to id only (pinned divergence: internal { id }
+    // shape vs full Prisma row). Context-less stays Prisma;
+    // enabled-but-unwired throws. See
+    // hr-ledgers-employee-existence-drizzle.repository.ts.
+    const drizzle = selectHrLedgersEmployeeExistence(
+      this.flags,
+      this.employeeExistenceRepo,
+    );
+    const employee = drizzle
+      ? await drizzle.repository.findEmployeeId(drizzle.tenantId, employeeId)
+      : await this.prisma.employee.findFirst({
+          where: { id: employeeId },
+        });
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }

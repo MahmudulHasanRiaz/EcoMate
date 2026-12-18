@@ -22,6 +22,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { AttendanceDevicesDrizzleRepository } from './attendance-devices-drizzle.repository';
 import {
   AttendanceDeviceCredentialPresenceDrizzleRepository,
@@ -107,6 +112,11 @@ export class AttendanceDevicesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet58-G shadow (OFF): device-existence-presence
+    // dual-read compare only.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleCrud = database
       ? new AttendanceDevicesDrizzleRepository(database)
@@ -834,7 +844,37 @@ export class AttendanceDevicesService {
    */
   private async requireDeviceGate(id: string) {
     const presence = this.drizzleExistencePresenceSel();
-    if (!presence) return this.requireDevice(id);
+    if (!presence) {
+      // Packet58-G shadow (OFF): id/hasCredentials presence
+      // dual-read compare (Prisma leg projected/redacted
+      // before compare, stored credential never compared);
+      // mapping/ingest writes never dual-executed. Prisma
+      // leg stays the exact requireDevice existence read.
+      const prismaLeg = async () => {
+        const row = await this.prisma.attendanceDevice.findFirst({
+          where: { id },
+        });
+        return row
+          ? { id: row.id, hasCredentials: Boolean(row.credentialsEncrypted) }
+          : null;
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleExistencePresence;
+      const gated =
+        (await shadowReadOrNull(
+          this.shadow,
+          'attendance-devices.device-existence-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findDeviceExistence(tenantId, id)
+            : null,
+        )) ?? (await prismaLeg());
+      if (!gated) {
+        throw new NotFoundException('Attendance device not found');
+      }
+      return gated;
+    }
     const device = await presence.repository.findDeviceExistence(
       presence.tenantId,
       id,

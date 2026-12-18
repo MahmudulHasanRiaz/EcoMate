@@ -951,3 +951,52 @@ OK, drizzle-drift-check OK (313+78). `generate-diff` still exits
 not adoption, no push in this batch. Cautions Packet56 note
 appended (tracker ended at Packet55; sourced from
 PACKET-56-REPORT.md).
+
+## Packet 58 batch H — exclusion constraint index closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named correct:
+**EXCLUDE constraint backing indexes were untracked** (a 57H
+documented residual). An unnamed exclusion index
+(`m_id_excl`, multi-column `m_id_x_excl`, expression element
+`m_expr_excl` — all measured in PostgreSQL 17.5) or a named one
+(constraint name) squats `CREATE INDEX IF NOT EXISTS` exactly like
+an auto-named sequence/unique — the creation is a NOTICE no-op —
+yet replay skipped EXCLUDE elements entirely and registered the
+squatted index live; the legit exclusion index was also invisible
+(false-missing for a declared Gist index of its name). Exclusion
+indexes are now replayed with exact shape (non-unique, access
+method, key columns/opclass/collation, partial WHERE, deferrable)
+from CREATE TABLE body elements and `ALTER TABLE ADD
+[CONSTRAINT x] EXCLUDE` (no column form exists in PostgreSQL,
+measured syntax error); duplicate identical unnamed exclusion in
+one CREATE TABLE reuses one index, `ALTER ... ADD EXCLUDE` dedups
+to `_excl1`, and drop-constraint/plain-drop-column lifecycle frees
+the name (all measured). Residuals: ADD COLUMN IF NOT EXISTS on an
+existing column (column existence untracked), LIKE INCLUDING
+INDEXES auto indexes.
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under an unnamed exclusion
+index's name (`p58_squat_x_excl`) is planted per DB —
+verify/preflight must stay clean (no unique exists), and the
+identical statement after dropping the squatter table must block
+exactly like the direct form.
+
+Proof: planted tests 79 → 82 (drift 63 + verifier 19); the 3 new
+58H tests failed before the fix and pass after. Real-repo
+index-drift strict unchanged: backend 765 declared/1017 live,
+platform 147/220, auth 24/35, same 3 allowlisted, remaining 0 (no
+EXCLUDE constraint in migration history). Gate A full verify OK
+all three DBs on fresh scratch catalogs (PGlite PG17.5; rows
+backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. catalog self-diff OK. Trigger golden
+279 → 294/294. `generate.py --check` OK (153/44/6),
+drizzle-drift-check OK (315+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet57 note
+appended (tracker ended at Packet56; sourced from
+PACKET-57-REPORT.md).

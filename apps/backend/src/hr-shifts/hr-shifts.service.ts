@@ -201,7 +201,8 @@ export class ShiftService {
       return drizzle.repository.listPresets(drizzle.tenantId, includeInactive);
     }
     // Packet46-G shadow dual-read (hr-shifts.reads), OFF default;
-    // preset/rotation writes + rotation-resolution never shadowed.
+    // preset/rotation writes never shadowed (rotation-resolution
+    // shadowed packet58-G at getRotation).
     const prismaRead = () =>
       this.prisma.shiftPreset.findMany({
         where: includeInactive ? undefined : { isActive: true },
@@ -527,18 +528,36 @@ export class ShiftService {
       rows = resolved;
     } else {
       await this.ensureEmployee(employeeId);
-      const prismaRows = await this.prisma.shiftAssignment.findMany({
-        where: { employeeId, effectiveTo: null },
-        include: { shiftPreset: true },
-      });
-      rows = prismaRows.map((r) => ({
-        dayOfWeek: r.dayOfWeek,
-        shift: {
-          id: r.shiftPreset.id,
-          name: r.shiftPreset.name,
-          code: r.shiftPreset.code,
-        },
-      }));
+      // Packet58-G shadow (OFF): rotation rows dual-read
+      // compare at the primary getRotation site;
+      // rotation/assignment writes never dual-executed.
+      const prismaLeg = async () => {
+        const prismaRows = await this.prisma.shiftAssignment.findMany({
+          where: { employeeId, effectiveTo: null },
+          include: { shiftPreset: true },
+        });
+        return prismaRows.map((r) => ({
+          dayOfWeek: r.dayOfWeek,
+          shift: {
+            id: r.shiftPreset.id,
+            name: r.shiftPreset.name,
+            code: r.shiftPreset.code,
+          },
+        }));
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.rotationResolutionRepo;
+      rows =
+        (await shadowReadOrNull(
+          this.shadow,
+          'hr-shifts.rotation-resolution',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () =>
+                (await repo.getRotation(tenantId, employeeId)) ?? []
+            : null,
+        )) ?? (await prismaLeg());
     }
     const byDay: Record<
       number,

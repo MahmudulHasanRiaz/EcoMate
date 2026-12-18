@@ -11,6 +11,7 @@ import {
   rejectDepositWholeOpRow,
   rejectProofRow,
   rejectProofWholeOpRow,
+  rejectRefundWholeOpRow,
   requestDepositWholeOpRow,
   requestRefundRow,
   requestRefundWholeOpRow,
@@ -496,6 +497,80 @@ describe('rejectDepositWholeOpRow (Packet57-E)', () => {
     await expect(
       rejectDepositWholeOpRow(tx, 'dep-1', 'op-1', 'no proof'),
     ).rejects.toThrow('This deposit has already been decided');
+  });
+});
+
+describe('rejectRefundWholeOpRow (Packet58-E)', () => {
+  const RETURNED = {
+    id: 'ref-1',
+    tenantId: 't1',
+    subscriptionId: 'sub-1',
+    invoiceId: 'inv-1',
+    amount: '250.01',
+    currency: 'BDT',
+    reason: 'closing',
+    status: 'REJECTED',
+    reviewedById: 'op-1',
+    rejectionReason: 'policy',
+    decidedAt: NOW,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  it('refund FOR UPDATE narrowed, exact amountText for audit, claim kept', async () => {
+    const { tx, calls } = fakeTx([
+      [
+        {
+          tenantId: 't1',
+          amount: '250.005',
+          currency: 'BDT',
+          status: 'PENDING',
+        },
+      ],
+      [RETURNED],
+    ]);
+    const result = await rejectRefundWholeOpRow(tx, 'ref-1', 'op-1', ' policy ');
+    expect(calls[0].text).toContain('FROM "RefundRequest"');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('reason');
+    expect(calls[0].text).not.toContain('subscriptionId');
+    expect(calls[0].text).not.toContain('invoiceId');
+    // Stored amount rounded once HALF_UP; audit reuses this text.
+    expect(result.amountText).toBe('250.01');
+    expect(result.currency).toBe('BDT');
+    expect(result.request.status).toBe('REJECTED');
+    expect(calls[1].text).toContain('status = $7');
+    expect(calls[1].params).toContain('PENDING');
+    expect(calls[1].params).toContain('policy');
+  });
+  it('decided 409 before reason / missing 404 / blank reason 400, no claim', async () => {
+    const decided = fakeTx([
+      [{ tenantId: 't1', amount: '10.00', currency: 'BDT', status: 'APPROVED' }],
+    ]);
+    await expect(
+      rejectRefundWholeOpRow(decided.tx, 'ref-1', 'op-1', ''),
+    ).rejects.toThrow('This refund request has already been decided');
+    expect(decided.calls).toHaveLength(1);
+    const missing = fakeTx([[]]);
+    await expect(
+      rejectRefundWholeOpRow(missing.tx, 'ref-x', 'op-1', 'policy'),
+    ).rejects.toThrow('Refund request not found');
+    expect(missing.calls).toHaveLength(1);
+    const pending = fakeTx([
+      [{ tenantId: 't1', amount: '10.00', currency: 'BDT', status: 'PENDING' }],
+    ]);
+    await expect(
+      rejectRefundWholeOpRow(pending.tx, 'ref-1', 'op-1', '  '),
+    ).rejects.toThrow('A rejection reason is required');
+    expect(pending.calls).toHaveLength(1);
+  });
+  it('0-row claim is the already-decided 409', async () => {
+    const { tx } = fakeTx([
+      [{ tenantId: 't1', amount: '10.00', currency: 'BDT', status: 'PENDING' }],
+      [],
+    ]);
+    await expect(
+      rejectRefundWholeOpRow(tx, 'ref-1', 'op-1', 'policy'),
+    ).rejects.toThrow('This refund request has already been decided');
   });
 });
 

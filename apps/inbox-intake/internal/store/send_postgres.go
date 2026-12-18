@@ -184,7 +184,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	// sweep is alert-only at attempts >= SendMaxAttempts;
 	// a stray job must not claim a second budget. The 5th
 	// send runs at attempts=4 (increment on release).
-	if msg.Attempts >= SendMaxAttempts {
+	if attemptsExhausted(msg.Attempts) { // Packet58-D: negative = exhausted
 		return SendContext{}, ClaimExhausted, nil
 	}
 	now, err := dbNowTx(ctx, tx)
@@ -252,7 +252,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	// exemption (Node conditional claim UPDATE verbatim).
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
-		 AND m.attempts < $4
+		 AND m.attempts >= 0 AND m.attempts < $4
 		 AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		 AND NOT `+liveClaimSQL,
 		SendMaxAttempts)

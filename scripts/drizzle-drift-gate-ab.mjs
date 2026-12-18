@@ -65,6 +65,15 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 58 batch H: index-drift tracks EXCLUDE constraint backing
+ * indexes (a 57H documented residual) -- unnamed
+ * (`<table>_<cols>_excl`, expression element `_expr_excl`) and named
+ * (constraint name) exclusion indexes squat CREATE INDEX IF NOT
+ * EXISTS exactly like other auto-named relations, yet replay
+ * skipped EXCLUDE elements entirely and registered the squatted
+ * index live; the legit exclusion index was also invisible
+ * (false-missing). Shape is exact (non-unique, method, columns,
+ * partial WHERE, deferrable). Adoption NOT-READY.
  * Packet 57 batch H: index-drift tracks AUTO-NAMED relations (the
  * 56H documented residual) and PK constraint indexes -- a serial/
  * identity sequence (`m_id_seq`), an unnamed UNIQUE/PK index
@@ -747,7 +756,7 @@ export function parseMigrationIndexes(sqlTexts) {
       String.raw`\bADD COLUMN\s+(?:IF NOT EXISTS\s+)?${IDENT}`, 'gi'),
     'add-column-auto');
     scan(new RegExp(
-      String.raw`\bADD\s+(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY)\b`, 'gi'),
+      String.raw`\bADD\s+(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY|EXCLUDE)\b`, 'gi'),
     'add-constraint-auto');
     scan(new RegExp(
       String.raw`\bDROP COLUMN\s+(?:IF EXISTS\s+)?${IDENT}`, 'gi'),
@@ -911,6 +920,46 @@ export function parseMigrationIndexes(sqlTexts) {
       const name = autoName(schema, base);
       registerIndex(schema, name, table, shape);
       stmt?.push({ name, columns, kind: occ.kind });
+    };
+    // 58H: EXCLUDE constraint backing index (57H residual). Unnamed
+    // auto-name is <table>_<cols>_excl with `expr` for an expression
+    // element, named takes the constraint name (both measured);
+    // duplicate identical unnamed exclusion in one CREATE TABLE
+    // reuses one index, ALTER ADD dedups to _excl1 (measured).
+    // `rest` is the text after the EXCLUDE keyword.
+    const registerExclusion = (schema, table, name, rest, stmt) => {
+      const head = rest.match(/^\s*(?:USING\s+([A-Za-z_]\w*)\s*)?\(/i);
+      if (!head) return;
+      const openIdx = head[0].length - 1;
+      const elementsText = balancedArgs(rest, openIdx);
+      const tail = rest.slice(openIdx + elementsText.length + 2);
+      const elements = splitTopLevel(elementsText).map((el) => {
+        const withAt = el.search(/\bWITH\b/i);
+        return parseKeyElement(withAt >= 0 ? el.slice(0, withAt) : el);
+      });
+      const known = elements.every((e) => e != null);
+      const columns = known ? elements.map((e) => e.column) : null;
+      const shape = {
+        unique: false,
+        columns,
+        ordering: known ? elements.map((e) => e.ordering) : null,
+        opclasses: known ? elements.map((e) => e.opclass) : null,
+        collations: known ? elements.map((e) => e.collation) : null,
+        partial: /\bWHERE\b/i.test(tail),
+        method: (head[1] ?? 'gist').toLowerCase(),
+        nullsNotDistinct: false,
+        deferrable: deferrableIn(tail),
+      };
+      const sig = `${shape.method}|${elementsText.replace(/\s+/g, ' ')}`
+        + `|${shape.partial}|${shape.deferrable}`;
+      if (stmt && !name
+          && stmt.some((e) => e.kind === 'exclude' && e.sig === sig)) return;
+      const parts = (columns ?? elements.map(() => 'expr'))
+        .map((c) => (c === '<expr>' ? 'expr' : c));
+      const indexName = name
+        ?? autoName(schema, `${table}_${parts.join('_')}_excl`);
+      registerIndex(schema, indexName, table, shape);
+      stmt?.push({ name: indexName, columns, kind: 'exclude', sig });
     };
     const columnAuto = (schema, table, column, text, stmt) => {
       const rest = text.replace(new RegExp(String.raw`^\s*${IDENT}`), '');
@@ -1292,8 +1341,15 @@ export function parseMigrationIndexes(sqlTexts) {
               ?? splitTopLevel(colsText).map((c) => c.trim()), stmt);
             continue;
           }
-          if (/^(?:CONSTRAINT|CHECK|FOREIGN\s+KEY|EXCLUDE|LIKE)\b/i.test(element)) {
-            continue; // exclusion auto-index name: documented residual
+          const exclusion = element.match(new RegExp(
+            String.raw`^(?:CONSTRAINT\s+${IDENT}\s+)?EXCLUDE\b`, 'i'));
+          if (exclusion) {
+            registerExclusion(schema, tbl.name, identAt(exclusion, 1),
+              element.slice(exclusion[0].length), stmt);
+            continue;
+          }
+          if (/^(?:CONSTRAINT|CHECK|FOREIGN\s+KEY|LIKE)\b/i.test(element)) {
+            continue; // LIKE INCLUDING INDEXES: documented residual
           }
           const colMatch = element.match(new RegExp(String.raw`^${IDENT}`));
           if (colMatch) columnAuto(schema, tbl.name, identAt(colMatch, 1), element, stmt);
@@ -1325,6 +1381,10 @@ export function parseMigrationIndexes(sqlTexts) {
         const ctx = alterContext(at);
         if (!ctx) continue;
         const tail = clean.slice(at + m[0].length);
+        if (/^EXCLUDE$/i.test(m[3])) {
+          registerExclusion(ctx.schema, ctx.table, identAt(m, 1), tail, null);
+          continue;
+        }
         if (/^\s+USING\s+INDEX\b/i.test(tail)) continue;
         const colsMatch = tail.match(
           /^\s*(?:NULLS\s+(?:NOT\s+)?DISTINCT\s*)?\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);

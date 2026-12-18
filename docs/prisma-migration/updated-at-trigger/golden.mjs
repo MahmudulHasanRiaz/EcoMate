@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 58H: same squat form with an EXCLUDE constraint backing
+// index as the squatter (unnamed exclusion creates p58_squat_x_excl):
+// CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
+// no-op -- verify/preflight must stay clean, and after dropping the
+// squatter table (exclusion index drops with it) the identical
+// statement must block exactly like the direct form. Planted per DB.
 // Packet 57H: same squat form with an AUTO-NAMED sequence as the
 // squatter (serial column creates p57_squat_id_seq): CREATE UNIQUE
 // INDEX IF NOT EXISTS under that name is a NOTICE no-op --
@@ -1064,6 +1070,36 @@ async function plantedBlockers(db, app, table) {
     Number(bAutoClean.missing) === 0 && Number(bAutoClean.extra) === 0,
     bAutoClean);
 
+  // 58H planted: exclusion backing index squats CREATE UNIQUE
+  // INDEX IF NOT EXISTS (unnamed EXCLUDE creates p58_squat_x_excl).
+  await db.exec(`CREATE TABLE public.p58_squat
+      (x int4range, EXCLUDE USING gist (x WITH &&));
+    CREATE UNIQUE INDEX IF NOT EXISTS p58_squat_x_excl
+      ON public."Department" ("updatedAt", id)`);
+  const bExclVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify exclusion-squatted unique index stays clean',
+    Number(bExclVerify.missing) === 0 && Number(bExclVerify.extra) === 0,
+    bExclVerify);
+  const bExclPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight exclusion-squatted unique index stays clean',
+    Number(bExclPre.unexpected_unique_constraints) === 0, bExclPre);
+  await db.exec(`DROP TABLE public.p58_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p58_squat_x_excl
+      ON public."Department" ("updatedAt", id)`);
+  const bExclRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted exclusion-name unique index fails',
+    Number(bExclRealVerify.extra) >= 1
+      && Number(bExclRealVerify.missing) === 0, bExclRealVerify);
+  const bExclRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted exclusion-name unique index blocks',
+    Number(bExclRealPre.unexpected_unique_constraints) === 1
+      && Number(bExclRealPre.blockers) >= 1, bExclRealPre);
+  await db.exec('DROP INDEX public.p58_squat_x_excl');
+  const bExclClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after exclusion-squat restore',
+    Number(bExclClean.missing) === 0 && Number(bExclClean.extra) === 0,
+    bExclClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1443,6 +1479,33 @@ async function plantedBlockers(db, app, table) {
   const pAutoClean = await one(db, sql('verify-platform-api.sql'));
   ok('platform verify clean after auto-sequence-squat restore',
     Number(pAutoClean.extra) === 0, pAutoClean);
+
+  // 58H planted: exclusion backing index squats CREATE UNIQUE
+  // INDEX IF NOT EXISTS (post-rollback).
+  await db.exec(`CREATE TABLE public.p58_squat
+      (x int4range, EXCLUDE USING gist (x WITH &&));
+    CREATE UNIQUE INDEX IF NOT EXISTS p58_squat_x_excl
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pExclVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify exclusion-squatted unique index stays clean',
+    Number(pExclVerify.extra) === 0, pExclVerify);
+  const pExclPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight exclusion-squatted unique index stays clean',
+    Number(pExclPre.unexpected_unique_constraints) === 0, pExclPre);
+  await db.exec(`DROP TABLE public.p58_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p58_squat_x_excl
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pExclRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted exclusion-name unique index fails',
+    Number(pExclRealVerify.extra) >= 1, pExclRealVerify);
+  const pExclRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted exclusion-name unique index blocks',
+    Number(pExclRealPre.unexpected_unique_constraints) === 1
+      && Number(pExclRealPre.blockers) >= 1, pExclRealPre);
+  await db.exec('DROP INDEX public.p58_squat_x_excl');
+  const pExclClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after exclusion-squat restore',
+    Number(pExclClean.extra) === 0, pExclClean);
   await db.close();
 }
 
@@ -1837,6 +1900,33 @@ async function plantedBlockers(db, app, table) {
   const aAutoClean = await one(db, sql('verify-auth-service.sql'));
   ok('auth verify clean after auto-sequence-squat restore',
     Number(aAutoClean.extra) === 0, aAutoClean);
+
+  // 58H planted: exclusion backing index squats CREATE UNIQUE
+  // INDEX IF NOT EXISTS (post-rollback).
+  await db.exec(`CREATE TABLE public.p58_squat
+      (x int4range, EXCLUDE USING gist (x WITH &&));
+    CREATE UNIQUE INDEX IF NOT EXISTS p58_squat_x_excl
+      ON public.login_lockout ("updatedAt", email)`);
+  const aExclVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify exclusion-squatted unique index stays clean',
+    Number(aExclVerify.extra) === 0, aExclVerify);
+  const aExclPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight exclusion-squatted unique index stays clean',
+    Number(aExclPre.unexpected_unique_constraints) === 0, aExclPre);
+  await db.exec(`DROP TABLE public.p58_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p58_squat_x_excl
+      ON public.login_lockout ("updatedAt", email)`);
+  const aExclRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted exclusion-name unique index fails',
+    Number(aExclRealVerify.extra) >= 1, aExclRealVerify);
+  const aExclRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted exclusion-name unique index blocks',
+    Number(aExclRealPre.unexpected_unique_constraints) === 1
+      && Number(aExclRealPre.blockers) >= 1, aExclRealPre);
+  await db.exec('DROP INDEX public.p58_squat_x_excl');
+  const aExclClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after exclusion-squat restore',
+    Number(aExclClean.extra) === 0, aExclClean);
   await db.close();
 }
 

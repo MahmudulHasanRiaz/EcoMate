@@ -72,7 +72,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * balances tranche (hr-shifts.preset-assignment-gate/feed.
  * create-config-presence/courier-manager.webhook-status-
  * presence/hr-leave.balances-calendar/hr-attendance.day-state/
- * system-settings.secret-presence).
+ * system-settings.secret-presence), packet58-G the presence/
+ * gate/report tranche (hr-schedule.employee-existence/
+ * gateways.bank-gateway-presence/hr-shifts.rotation-resolution/
+ * inbox.disconnect-presence/attendance-devices.device-
+ * existence-presence/hr-attendance.report).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -184,6 +188,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'hr-leave.balances-calendar',
   'hr-attendance.day-state',
   'system-settings.secret-presence',
+  'hr-schedule.employee-existence',
+  'gateways.bank-gateway-presence',
+  'hr-shifts.rotation-resolution',
+  'inbox.disconnect-presence',
+  'attendance-devices.device-existence-presence',
+  'hr-attendance.report',
 ];
 
 export interface PublicRouteClosure {

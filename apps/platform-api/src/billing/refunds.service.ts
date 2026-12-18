@@ -24,7 +24,7 @@ import {
 } from './billing.drizzle';
 import {
   billingWritesEnabled,
-  rejectRefundRow,
+  rejectRefundWholeOpRow,
   requestRefundWholeOpRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
@@ -221,17 +221,31 @@ export class RefundService {
       return { request, creditNote };
     }
     if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
-      const decided = await runBillingWrite(
+      // Packet58-E whole-op: refund FOR UPDATE narrowed cols (no
+      // reason/subscription/invoice), exact amountText row=audit
+      // before/after in one tx (fail-closed). Prisma leg below
+      // unchanged.
+      const { request: decided } = await runBillingWrite(
         this.readDeps(),
         { actor },
-        (row) => ({
-          tenantId: row.tenantId,
+        (result) => ({
+          tenantId: result.request.tenantId,
           action: 'billing.refund.rejected',
           entity: 'RefundRequest',
           entityId: id,
-          after: { rejectionReason: rejectionReason!.trim() },
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
+          after: {
+            status: 'REJECTED',
+            rejectionReason: rejectionReason!.trim(),
+            amount: result.amountText,
+            currency: result.currency,
+          },
         }),
-        (tx) => rejectRefundRow(tx, id, reviewerId, rejectionReason),
+        (tx) => rejectRefundWholeOpRow(tx, id, reviewerId, rejectionReason),
       );
       return { request: decided, creditNote: null };
     }

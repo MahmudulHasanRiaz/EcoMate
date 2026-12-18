@@ -192,6 +192,21 @@ import {
  * projections only (name+isActive, hasSecureToken/hasSecret
  * presence booleans, balances rows, day+sessions row, masked
  * SMTP map). settings.reads stays deferred (write-in-read).
+ * Packet58-G adds the presence/gate/report tranche
+ * (hr-schedule.employee-existence/gateways.bank-gateway-
+ * presence/hr-shifts.rotation-resolution/inbox.disconnect-
+ * presence/attendance-devices.device-existence-presence/
+ * hr-attendance.report pure reads), same wiring — 134
+ * companions / 402 env names, OFF, appended empty/OFF to
+ * all 4 surfaces in this batch. Their write/secret legs
+ * (schedule/history writes, bank-account/credential writes,
+ * rotation/assignment writes, disconnect token-nulling/
+ * release/audit, device mapping/ingest writes, attendance
+ * punches/adjust) are NOT shadowed/dual-executed; compare
+ * shapes are secret-free projections only (id-only,
+ * hasCredentials/hasAccessToken/hasRefreshToken presence
+ * booleans, rotation rows, report rollup). settings.reads
+ * stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -603,6 +618,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'system-settings.secret-presence',
     'masked SMTP settings map (secret values/writes excluded)',
+  ),
+  // Packet58-G tranche: presence/gate/report pure reads
+  // (secret-free projections compared; write/secret legs
+  // excluded, see header).
+  dual(
+    'hr-schedule.employee-existence',
+    'employee id existence gate (schedule/history writes excluded)',
+  ),
+  dual(
+    'gateways.bank-gateway-presence',
+    'bank gateway id/code/hasCredentials probe (credentials excluded)',
+  ),
+  dual(
+    'hr-shifts.rotation-resolution',
+    'rotation rows resolution (rotation/assignment writes excluded)',
+  ),
+  dual(
+    'inbox.disconnect-presence',
+    'connection existence + token presence gate (disconnect write excluded)',
+  ),
+  dual(
+    'attendance-devices.device-existence-presence',
+    'device id/hasCredentials gate (mapping/ingest writes excluded)',
+  ),
+  dual(
+    'hr-attendance.report',
+    'attendance report rollup (punches/adjust writes excluded)',
   ),
 ];
 

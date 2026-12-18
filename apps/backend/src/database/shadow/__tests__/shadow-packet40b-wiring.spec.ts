@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 107 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 113 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -195,6 +195,16 @@ describe('wiring census: all 107 dual-read closures, no money/stock site', () =>
     'system-settings.secret-presence': [
       'system-settings/system-settings.controller.ts',
     ],
+    'hr-schedule.employee-existence': ['hr-schedule/hr-schedule.service.ts'],
+    'gateways.bank-gateway-presence': [
+      'gateways/gateway-config.controller.ts',
+    ],
+    'hr-shifts.rotation-resolution': ['hr-shifts/hr-shifts.service.ts'],
+    'inbox.disconnect-presence': ['inbox/inbox-channels.service.ts'],
+    'attendance-devices.device-existence-presence': [
+      'attendance-devices/attendance-devices.service.ts',
+    ],
+    'hr-attendance.report': ['hr-attendance/hr-attendance.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {
@@ -263,6 +273,7 @@ describe('wiring census: all 107 dual-read closures, no money/stock site', () =>
       'campaigns/campaigns.module.ts',
       'sales-channel/sales-channel.module.ts',
       'tasks/tasks.module.ts',
+      'attendance-devices/attendance-devices.module.ts',
     ]) {
       expect(read(mod)).toContain('ShadowModule');
     }

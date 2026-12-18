@@ -35,6 +35,11 @@ import {
   type ClosureFlagsService,
 } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   InboxDrizzleRepository,
   inboxDrizzleRead,
   inboxDrizzleReadFor,
@@ -301,6 +306,11 @@ export class InboxChannelsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet58-G shadow (OFF): disconnect-presence dual-read
+    // compare only; InboxModule already imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new InboxDrizzleRepository(database)
@@ -1218,14 +1228,39 @@ export class InboxChannelsService {
   async disconnect(connectionId: string, actorUserId?: string) {
     const tenantId = requireTenantId();
     const presence = this.drizzleDisconnectPresence();
+    // Packet58-G shadow (OFF): existence + token-presence
+    // dual-read compare (Prisma leg projected/redacted before
+    // compare, stored tokens never compared); disconnect
+    // token-nulling/release/audit writes never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.inboxChannelConnection.findFirst({
+        where: { tenantId, id: connectionId },
+      });
+      return row
+        ? {
+            id: row.id,
+            channel: row.channel,
+            externalAccountId: row.externalAccountId,
+            hasAccessToken: Boolean(row.accessTokenEnc),
+            hasRefreshToken: Boolean(row.refreshTokenEnc),
+          }
+        : null;
+    };
+    const repo = this.drizzleDisconnectPresenceRepo;
     const connection = presence
       ? await presence.repository.findConnectionExistence(
           presence.tenantId,
           connectionId,
         )
-      : await this.prisma.inboxChannelConnection.findFirst({
-          where: { tenantId, id: connectionId },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'inbox.disconnect-presence',
+          tenantId,
+          prismaLeg,
+          repo
+            ? () => repo.findConnectionExistence(tenantId, connectionId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!connection) throw new NotFoundException('Connection not found');
     if (connection.channel === 'WEBSITE') return this.setWebsite('DISCONNECTED');
     await this.prisma.inboxChannelConnection.update({

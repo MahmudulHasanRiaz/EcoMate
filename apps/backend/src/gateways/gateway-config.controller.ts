@@ -1271,11 +1271,42 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     this.assertGatewayEntitled({ code: 'bank', type: 'manual' });
     // Packet57-C probe leg (flag OFF = exact Prisma findFirst).
     const presence = this.drizzleBankGatewayPresenceSelection();
+    // Packet58-G shadow (OFF): id/code/hasCredentials presence
+    // dual-read compare (Prisma leg projected/redacted before
+    // compare, stored credentials never compared);
+    // bank-account/credential writes never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.paymentGateway.findFirst({
+        where: { code: 'bank' },
+      });
+      if (!row) return null;
+      const credentials =
+        row.credentials && typeof row.credentials === 'object'
+          ? (row.credentials as Record<string, unknown>)
+          : {};
+      return {
+        id: row.id,
+        code: row.code,
+        hasCredentials: Object.values(credentials).some(
+          (value) =>
+            (typeof value === 'string' && value.trim() !== '') ||
+            (value !== null && typeof value !== 'string'),
+        ),
+      };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleBankGatewayPresence;
     const gateway = presence
       ? await presence.repository.findBankGatewayExistence(presence.tenantId)
-      : await this.prisma.paymentGateway.findFirst({
-          where: { code: 'bank' },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'gateways.bank-gateway-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findBankGatewayExistence(tenantId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!gateway)
       throw new NotFoundException(
         'Bank gateway is not configured yet (run the gateway seed)',

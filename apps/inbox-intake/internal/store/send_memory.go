@@ -79,7 +79,7 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		return SendContext{}, ClaimHeldApproval, nil
 	}
 	// Packet50-D exhausted-budget gate (PG/Node parity).
-	if m.Attempts >= SendMaxAttempts {
+	if attemptsExhausted(m.Attempts) { // Packet58-D: negative = exhausted
 		return SendContext{}, ClaimExhausted, nil
 	}
 	now := nowMS()
@@ -395,15 +395,15 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 		}
 		switch class {
 		case stuckExhausted:
-			if m.Attempts < SendMaxAttempts {
+			if !attemptsExhausted(m.Attempts) {
 				continue
 			}
 		case stuckHeldApproval:
-			if m.Attempts >= SendMaxAttempts || approvalEligible(m) {
+			if attemptsExhausted(m.Attempts) || approvalEligible(m) {
 				continue
 			}
 		default: // recoverable
-			if m.Attempts >= SendMaxAttempts || !approvalEligible(m) ||
+			if attemptsExhausted(m.Attempts) || !approvalEligible(m) ||
 				deferredStamp(m, now) {
 				continue
 			}

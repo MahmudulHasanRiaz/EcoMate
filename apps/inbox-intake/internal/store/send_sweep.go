@@ -99,6 +99,24 @@ const StuckQueuedLimit = 100
 // never grants a second provider budget.
 const SendMaxAttempts = 5
 
+// attemptsExhausted is the Packet58-D negative-attempts
+// budget fence (Node parity, flag OFF, Go 0 live):
+// Packet50-D gated attempts >= SendMaxAttempts, but a
+// malformed negative attempts (corrupt/manual edit; no
+// CHECK on the column) read as budget remaining —
+// claim won, release incremented toward zero, so
+// attempts=-100 granted ~105 provider sends and the
+// sweep relayed it as recoverable. The spent count is
+// unknowable, so outside [0, SendMaxAttempts) is
+// exhausted in effect (Packet47/57-D malformed
+// precedent): claim refuses ClaimExhausted, sweep
+// excludes it, exhausted count includes it (held
+// negative counts exhausted only), ownerless
+// markFailed still flips it terminal.
+func attemptsExhausted(attempts int) bool {
+	return attempts < 0 || attempts >= SendMaxAttempts
+}
+
 // StuckQueuedRow mirrors Node InboxStuckQueuedRow, plus
 // Packet44-D actor/approval stamp fields (below).
 type StuckQueuedRow struct {
@@ -271,7 +289,8 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
 			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
-			AND m.attempts < $3 AND NOT `+liveClaimSQL+`
+			AND m.attempts >= 0 AND m.attempts < $3
+		AND NOT `+liveClaimSQL+`
 			AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
 		tenantID, olderThanSeconds, SendMaxAttempts, limit)
@@ -310,7 +329,8 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
 			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
-			AND m.attempts >= $3 AND NOT `+liveClaimSQL,
+			AND (m.attempts < 0 OR m.attempts >= $3)
+		AND NOT `+liveClaimSQL,
 		tenantID, olderThanSeconds, SendMaxAttempts).Scan(&n); err != nil {
 		return 0, fmt.Errorf("stuck exhausted count: %w", err)
 	}
@@ -333,7 +353,8 @@ func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID str
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
 			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
-			AND m.attempts < $3 AND NOT `+liveClaimSQL+`
+			AND m.attempts >= 0 AND m.attempts < $3
+		AND NOT `+liveClaimSQL+`
 			AND NOT `+approvalEligibleSQL,
 		tenantID, olderThanSeconds, SendMaxAttempts).Scan(&n); err != nil {
 		return 0, fmt.Errorf("stuck held approval count: %w", err)

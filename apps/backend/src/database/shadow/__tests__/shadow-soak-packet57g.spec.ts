@@ -106,8 +106,8 @@ describe('packet57-G companions (OFF, +18 appended all surfaces)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(128);
-    expect(allShadowCompanionEnvNames()).toHaveLength(384);
+    expect(SHADOW_COMPANIONS).toHaveLength(134);
+    expect(allShadowCompanionEnvNames()).toHaveLength(402);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -120,7 +120,6 @@ describe('packet57-G companions (OFF, +18 appended all surfaces)', () => {
       'courier-manager.writes',
       'hr-leave.writes',
       'hr-attendance.writes',
-      'hr-attendance.report',
       'system-settings.writes',
       'system-settings.secret-write',
       'settings.reads',
@@ -154,8 +153,8 @@ describe('packet57-G companions (OFF, +18 appended all surfaces)', () => {
       'DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(366)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(366)) {
+    expect(allShadowCompanionEnvNames().slice(366, 384)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(366, 384)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -167,7 +166,7 @@ describe('packet57-G companions (OFF, +18 appended all surfaces)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(384);
+      expect(distinct.size).toBe(402);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

@@ -348,6 +348,14 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'inbox.disconnect-presence',
         'employees.employee-existence',
         'feed.regenerate-token-presence',
+        'hr-shifts.employee-existence',
+        'feed.update-config-presence',
+        'hr-shifts.preset-assignment-gate',
+        'feed.create-config-presence',
+        'hr-schedule.employee-existence',
+        'gateways.bank-gateway-presence',
+        'hr-ledgers.employee-existence',
+        'marketing.remove-connection-presence',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -510,7 +518,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(315);
+    expect(audit).toHaveLength(317);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -830,6 +838,14 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'inbox.disconnect-presence',
         'employees.employee-existence',
         'feed.regenerate-token-presence',
+        'hr-shifts.employee-existence',
+        'feed.update-config-presence',
+        'hr-shifts.preset-assignment-gate',
+        'feed.create-config-presence',
+        'hr-schedule.employee-existence',
+        'gateways.bank-gateway-presence',
+        'hr-ledgers.employee-existence',
+        'marketing.remove-connection-presence',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

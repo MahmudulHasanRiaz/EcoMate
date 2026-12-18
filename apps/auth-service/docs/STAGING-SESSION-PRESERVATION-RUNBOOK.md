@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -180,7 +180,16 @@ covers the operator-side JSON — boot-log attestation line
 (adapter/closures named twice, escaped spelling included),
 state file (repeated `phase`/`cookie`), and prior evidence
 JSONL lines (repeated `result`) — all `JSON.stringify`-written,
-so a repeat is hand-edited/corrupted, never the real artifact.
+so a repeat is hand-edited/corrupted, never the real artifact;
+58 F: non-canonical JSON string escapes refuse proof on both
+sides too — an escaped spelling (`"pris\u006da"` adapter,
+`"o\u006b"` health status, `"token-\u0031"` mint token,
+escaped state `phase` / evidence `result`, `\/` in a user
+field) attests a string raw-text readers never see, and
+`JSON.stringify` never emits `\/`, `\uXXXX` of a printable
+char, uppercase hex, or an escaped surrogate pair; its exact
+canonical escapes (quote/backslash/control/lone-surrogate)
+and raw non-ASCII still pass.
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -216,6 +225,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (body is not exactly {...}) | counted body carries smuggled top-level extras beside the checked fields, or get-session resolves with no `user` object (proxy/WAF rewriting or wrong app): health/mint/preservation/revocation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
 | any FAIL (duplicate JSON keys) | counted body repeats a JSON key (proxy/WAF rewriting or wrong app; the real `JSON.stringify` emitters never do): the passing value is only the last-wins reading, health/mint/preservation/revocation NOT proven | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
 | any FAIL (duplicate JSON keys in boot line/state/evidence) | boot-log line, state file, or a prior evidence line repeats a JSON key (hand-edited/corrupted artifact; logger/state/evidence writers are `JSON.stringify` and never repeat): attestation/state/evidence is only the last-wins reading, NOT proven | nothing minted/signed out behind it; paste the untouched full logger line, or start a fresh evidence file; a duplicate-key state is never edited back — finish/cleanup is impossible on it, so revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
+| any FAIL (non-canonical JSON string escapes) | counted body, boot-log line, state file, or a prior evidence line spells a string with an escape `JSON.stringify` never emits (`\u0061`-style, `\/`, uppercase hex, escaped surrogate pair; proxy/WAF re-encoding, wrong app, or hand-edited artifact): the proof would attest a string raw-text readers never see, NOT proven | mint self-revoked / state kept as the message says; investigate staging routing/app, paste the untouched full logger line, or start a fresh evidence file; an escaped-spelling state is never edited back — revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

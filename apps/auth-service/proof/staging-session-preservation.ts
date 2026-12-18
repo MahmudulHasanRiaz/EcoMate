@@ -87,7 +87,16 @@
 // prior evidence JSONL lines were still parsed last-wins, so a
 // line naming adapter drizzle-then-prisma attested prisma while
 // first-wins log readers see drizzle — logger/state/evidence
-// emitters are JSON.stringify and never repeat a key).
+// emitters are JSON.stringify and never repeat a key) + packet
+// 58 batch F (non-canonical JSON string escapes: a non-duplicate
+// escaped spelling — "adapter":"pris\u006da", /health
+// "status":"o\u006b", sign-in "token":"token-\u0031", state
+// phase / evidence result likewise — passed every pin while
+// raw-text readers see a different string than the proof
+// attests; JSON.stringify's escape set is exact, so \/, \uXXXX
+// of a printable char, uppercase hex and escaped surrogate
+// pairs refuse proof / self-revoke the mint, canonical escapes
+// and raw non-ASCII still pass).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -296,9 +305,25 @@ function hasExactKeys(value: unknown, keys: string[]): boolean {
  * on text JSON.parse already accepted, so the grammar below
  * may assume well-formed JSON. Over-deep nesting (>100; real
  * bodies nest ~3) fails closed as ambiguous.
+ *
+ * 58 F: the same scan also flags non-canonical string escapes.
+ * A non-duplicate escaped spelling ("pris\u006da", "o\u006b",
+ * "token-\u0031", "P\u0041SS") passed every pin while
+ * raw-text readers (log grep, WAF/proxy rules) see a different
+ * string than the proof attests. JSON.stringify's escape set
+ * is exact: \" \\ \b \f \n \r \t, \u00XX (lowercase hex)
+ * for the other control chars, \udXXX only for a LONE
+ * surrogate — never \/, never \uXXXX of a printable/non-ASCII
+ * char, never uppercase hex, never an escaped surrogate pair
+ * (the raw char is emitted). Anything else was re-encoded by
+ * something that is not the real emitter.
  */
-function hasDuplicateJsonKeys(text: string): boolean {
+function scanJsonText(text: string): {
+  duplicateKeys: boolean;
+  nonCanonicalEscapes: boolean;
+} {
   let i = 0;
+  let nonCanonicalEscapes = false;
   const ws = (): void => {
     while (i < text.length && ' \t\r\n'.includes(text[i])) i++;
   };
@@ -308,6 +333,35 @@ function hasDuplicateJsonKeys(text: string): boolean {
     while (i < text.length) {
       const c = text[i];
       if (c === '\\') {
+        const e = text[i + 1];
+        if (e === 'u') {
+          const hex = text.slice(i + 2, i + 6);
+          const code = Number.parseInt(hex, 16);
+          const isControlWithoutShortEscape =
+            code <= 0x1f && ![0x08, 0x09, 0x0a, 0x0c, 0x0d].includes(code);
+          const isHighSurrogate = code >= 0xd800 && code <= 0xdbff;
+          const isLowSurrogate = code >= 0xdc00 && code <= 0xdfff;
+          if (isHighSurrogate && text.slice(i + 6, i + 8) === '\\u') {
+            const next = Number.parseInt(text.slice(i + 8, i + 12), 16);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+              // Escaped pair: stringify emits the raw char.
+              nonCanonicalEscapes = true;
+              i += 12;
+              continue;
+            }
+          }
+          if (
+            !/^[0-9a-f]{4}$/.test(hex) ||
+            !(isControlWithoutShortEscape || isHighSurrogate || isLowSurrogate)
+          ) {
+            nonCanonicalEscapes = true;
+          }
+          i += 6;
+          continue;
+        }
+        // \/ is valid JSON but stringify never emits it; the
+        // short escapes it does emit are \" \\ \b \f \n \r \t.
+        if (!'"\\bfnrt'.includes(e)) nonCanonicalEscapes = true;
         i += 2;
         continue;
       }
@@ -376,7 +430,23 @@ function hasDuplicateJsonKeys(text: string): boolean {
     while (i < text.length && !',}] \t\r\n'.includes(text[i])) i++;
     return false;
   };
-  return parseValue(0);
+  const duplicateKeys = parseValue(0);
+  return { duplicateKeys, nonCanonicalEscapes };
+}
+
+/**
+ * 56-58 F: the raw-text JSON issue a counted body / boot line /
+ * state / evidence line carries, as the phrase error messages
+ * interpolate ("... carries duplicate JSON keys" /
+ * "... carries non-canonical JSON string escapes"), or null.
+ * Duplicate wins when both are present (an escaped duplicate
+ * key is both).
+ */
+function jsonTextIssue(text: string): string | null {
+  const { duplicateKeys, nonCanonicalEscapes } = scanJsonText(text);
+  if (duplicateKeys) return 'duplicate JSON keys';
+  if (nonCanonicalEscapes) return 'non-canonical JSON string escapes';
+  return null;
 }
 
 export function expectedAdapter(
@@ -452,9 +522,13 @@ export function validateEnvDetailed(
   // pipelines read drizzle, and a closures auth.adapter
   // true-then-false hides a closure ON the same way. The logger
   // (src/logger.ts) is JSON.stringify and never repeats a key.
-  if (hasDuplicateJsonKeys(line)) {
+  // 58 F: a non-duplicate escaped spelling ("pris\u006da")
+  // attests prisma here while raw-text log readers never see
+  // that string; stringify never emits that escape either.
+  const bootIssue = jsonTextIssue(line);
+  if (bootIssue) {
     throw new Error(
-      'boot log line carries duplicate JSON keys; paste the full logger line',
+      `boot log line carries ${bootIssue}; paste the full logger line`,
     );
   }
   // 45 F: logger emits exactly these 6 keys (src/logger.ts +
@@ -671,8 +745,8 @@ async function call(
   isJson: boolean;
   /** 52 F: Clear-Site-Data named cookies/* (browser jar wipe). */
   clearSiteDataCookies: boolean;
-  /** 56 F: raw body repeats a JSON key (parse is last-wins). */
-  duplicateJsonKeys: boolean;
+  /** 56-58 F: raw-body JSON text issue phrase, or null. */
+  jsonTextIssue: string | null;
 }> {
   const headers: Record<string, string> = {
     origin: url.origin,
@@ -745,7 +819,8 @@ async function call(
     // 56 F: only meaningful once JSON.parse accepted the body
     // (json null = bare-null or unparseable, both pinned
     // elsewhere); judged by each caller like Clear-Site-Data.
-    duplicateJsonKeys: json !== null && hasDuplicateJsonKeys(text),
+    // 58 F: non-canonical escapes ride the same field.
+    jsonTextIssue: json !== null ? jsonTextIssue(text) : null,
   };
 }
 
@@ -1048,9 +1123,10 @@ async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   }
   // 56 F: {"status":"degraded","status":"ok",...} collapses to
   // the exact set under last-wins parse; sendJson never repeats
-  // a key, so this is not the real /health either.
-  if (r.duplicateJsonKeys) {
-    throw new Error('/health body carries duplicate JSON keys; wrong service/proxy, state kept');
+  // a key, so this is not the real /health either. 58 F: an
+  // escaped "o\u006b" status is not sendJson output either.
+  if (r.jsonTextIssue) {
+    throw new Error(`/health body carries ${r.jsonTextIssue}; wrong service/proxy, state kept`);
   }
   // 55 F: src/server.ts sendJson(200, {status, db}) is the whole
   // body; an extra field (e.g. a smuggled adapter attestation a
@@ -1102,9 +1178,10 @@ async function getSessionRaw(
   // passing value under last-wins parse; BA's JSON.stringify
   // body never repeats a key, so neither resolution nor
   // unresolved may be read from it. (In revokeMinted this throw
-  // still triggers the fallback sign-out attempt.)
-  if (r.duplicateJsonKeys) {
-    throw new Error('get-session body carries duplicate JSON keys; state kept');
+  // still triggers the fallback sign-out attempt.) 58 F: an
+  // escaped session.token spelling is not BA output either.
+  if (r.jsonTextIssue) {
+    throw new Error(`get-session body carries ${r.jsonTextIssue}; state kept`);
   }
   if (r.status === 200 && r.bareNull) {
     // 48 F: bare-null is BA's session-less shape ONLY together
@@ -1276,10 +1353,11 @@ async function signOutAndProveRevoked(
     cookie,
   });
   // 56 F: {"success":false,"success":true} is success only
-  // under last-wins parse; BA never repeats a key.
-  if (r.duplicateJsonKeys) {
+  // under last-wins parse; BA never repeats a key. 58 F: an
+  // escaped "succ\u0065ss" key is not BA output either.
+  if (r.jsonTextIssue) {
     throw new Error(
-      `${label} sign-out body carries duplicate JSON keys; state kept for retry`,
+      `${label} sign-out body carries ${r.jsonTextIssue}; state kept for retry`,
     );
   }
   // 47 F: BA sign-out is 200 JSON {success:true}; a proxy 200
@@ -1400,10 +1478,12 @@ async function signIn(
   const r = await call(fetchFn, url, '/api/better-auth/sign-in/email', {
     body: { email, password },
   });
-  if (r.status !== 200 || !r.isJson || r.clearSiteDataCookies || r.duplicateJsonKeys) {
+  if (r.status !== 200 || !r.isJson || r.clearSiteDataCookies || r.jsonTextIssue) {
     // 56 F: a mint body repeating token/user.id is the passing
     // session only under last-wins parse; BA never repeats a
-    // key. Same self-revoke as the shapes below.
+    // key. 58 F: an escaped token spelling / \/ in a user
+    // field is not BA's JSON.stringify output either. Same
+    // self-revoke as the shapes below.
     // 52 F: a mint beside a cookie wipe — whether the browser
     // stores the new cookie or the wipe lands after it is not
     // pinned, and the real sign-in never sends the header.
@@ -1417,8 +1497,8 @@ async function signIn(
     const cookies = revocableCookies(r.setCookie);
     if (cookies.length === 0) {
       throw new Error(
-        r.duplicateJsonKeys && r.status === 200 && r.isJson
-          ? 'sign-in body carries duplicate JSON keys; refusing proof'
+        r.jsonTextIssue && r.status === 200 && r.isJson
+          ? `sign-in body carries ${r.jsonTextIssue}; refusing proof`
           : r.clearSiteDataCookies && r.status === 200 && r.isJson
             ? 'sign-in sent Clear-Site-Data cookies header (browser jar wipe); refusing proof'
             : r.status === 200
@@ -1428,8 +1508,8 @@ async function signIn(
     }
     const proven = await revokeMinted(fetchFn, url, cookies);
     throw new Error(
-      r.duplicateJsonKeys && r.status === 200 && r.isJson
-        ? `sign-in body carries duplicate JSON keys, but it carried a session cookie${revokeNote(proven)}`
+      r.jsonTextIssue && r.status === 200 && r.isJson
+        ? `sign-in body carries ${r.jsonTextIssue}, but it carried a session cookie${revokeNote(proven)}`
         : r.clearSiteDataCookies && r.status === 200 && r.isJson
           ? `sign-in sent Clear-Site-Data cookies header (browser jar wipe), but it carried a session cookie${revokeNote(proven)}`
           : `sign-in status ${r.status}${r.isJson ? '' : ' non-JSON'}, expected 200 JSON, but it carried a session cookie${revokeNote(proven)}`,
@@ -1856,9 +1936,12 @@ export function checkEvidencePath(evidencePath: string): void {
         // 57 F: "result":"FAIL","result":"PASS" files as PASS
         // under last-wins parse (56 F, evidence side);
         // appendEvidenceFile is JSON.stringify, never a repeat.
-        if (hasDuplicateJsonKeys(line)) {
+        // 58 F: an escaped "P\u0041SS" result is not harness
+        // JSONL either.
+        const issue = jsonTextIssue(line);
+        if (issue) {
           throw new Error(
-            'evidence file contains a line with duplicate JSON keys (not harness JSONL); start a fresh evidence file',
+            `evidence file contains a line with ${issue} (not harness JSONL); start a fresh evidence file`,
           );
         }
       }
@@ -1893,8 +1976,11 @@ export function readStateFile(statePath: string): ProofState {
   // the exact 44 F key set before parseState sees it (56 F,
   // state side); writeStateFile is JSON.stringify and never
   // repeats a key, so this state was hand-edited/corrupted.
-  if (hasDuplicateJsonKeys(text)) {
-    throw new Error('state file carries duplicate JSON keys; re-run baseline');
+  // 58 F: an escaped phase spelling is not harness-written
+  // either.
+  const issue = jsonTextIssue(text);
+  if (issue) {
+    throw new Error(`state file carries ${issue}; re-run baseline`);
   }
   return parseState(parsed);
 }

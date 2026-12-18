@@ -2099,6 +2099,22 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the gateways.bank-gateway-presence Prisma path at L3.',
   },
+  'hr-ledgers.employee-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet58',
+    description:
+      'hr-ledgers.employee-existence dual-path (packet58, pure parameterized SQL withTenant explicit tenant_id, ensureEmployee existence gate id-only sensitive columns never selected, earning/deduction money legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the hr-ledgers.employee-existence Prisma path at L3.',
+  },
+  'marketing.remove-connection-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet58',
+    description:
+      'marketing.remove-connection-presence dual-path (packet58, pure parameterized SQL withTenant explicit tenant_id, remove existence/activity probe id/hasAccessToken/hasRefreshToken presence booleans in SQL + ad-account count token ciphertext never selected, disconnect/delete/audit legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the marketing.remove-connection-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

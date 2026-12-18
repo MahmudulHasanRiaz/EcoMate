@@ -9,6 +9,7 @@ import { AttendanceSettingsService } from './attendance-settings.service';
 import { AttendanceDevicesService } from './attendance-devices.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * Fastify has no built-in text/csv parser — without one every CSV push would
@@ -64,6 +65,8 @@ export class CsvBodyParser implements OnModuleInit {
     HrAttendanceModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet58-G: shadow companions OFF (device-existence-presence).
+    ShadowModule,
   ],
   controllers: [AttendanceSettingsController, AttendanceDevicesController],
   providers: [

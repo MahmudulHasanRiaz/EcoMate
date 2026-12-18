@@ -296,6 +296,21 @@ import {
  * able and the next claim stamp heals it; an in-horizon
  * stamp behaves exactly as before.
  *
+ * Packet58-D negative-attempts budget fence (Node +
+ * standalone Go, flag OFF): Packet50-D gated attempts
+ * >= 5, but a malformed negative attempts (corrupt/
+ * manual edit; column has no CHECK) read as budget
+ * remaining — claim won, release incremented toward
+ * zero, so attempts=-100 granted ~105 provider sends,
+ * and the sweep relayed it as recoverable. The spent
+ * count is unknowable, so outside [0,5) is exhausted in
+ * effect (Packet47/57-D malformed precedent): claim
+ * refuses 'exhausted' (JS + conditional UPDATE), sweep
+ * excludes it, exhausted count includes it (held
+ * negative counts exhausted only, exhausted-held
+ * precedent), ownerless markFailed still flips it
+ * terminal. In-range attempts behave exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -782,7 +797,13 @@ export class InboxClaimOutboxDrizzleRepository {
         // Packet50-D exhausted-budget gate (Go ClaimSend
         // parity): sweep alert-only must also bind the
         // claim, or a stray job grants a second budget.
-        if (message.attempts >= INBOX_SEND_MAX_ATTEMPTS) {
+        // Packet58-D: negative attempts is malformed —
+        // spent count unknowable, exhausted in effect,
+        // never ~abs(attempts)+5 extra provider sends.
+        if (
+          message.attempts < 0 ||
+          message.attempts >= INBOX_SEND_MAX_ATTEMPTS
+        ) {
           return { outcome: 'exhausted' as const };
         }
         const claimUntil =
@@ -877,7 +898,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
-            `AND m.attempts < $4 ` +
+            `AND m.attempts >= 0 AND m.attempts < $4 ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `AND NOT ${LIVE_CLAIM} ` +
             `RETURNING m.id`,
@@ -1119,7 +1140,8 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
-            `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
+            `AND m.attempts >= 0 AND m.attempts < $3 ` +
+            `AND NOT ${LIVE_CLAIM} ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
           [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS, effectiveStuckLimit(limit)],
@@ -1159,7 +1181,8 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
-            `AND m.attempts >= $3 AND NOT ${LIVE_CLAIM}`,
+            `AND (m.attempts < 0 OR m.attempts >= $3) ` +
+            `AND NOT ${LIVE_CLAIM}`,
           [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS],
         );
         return Number((rows[0] as { n: unknown }).n);
@@ -1190,7 +1213,8 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
             `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
-            `AND m.attempts < $3 AND NOT ${LIVE_CLAIM} ` +
+            `AND m.attempts >= 0 AND m.attempts < $3 ` +
+            `AND NOT ${LIVE_CLAIM} ` +
             `AND NOT ${APPROVAL_ELIGIBLE}`,
           [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS],
         );

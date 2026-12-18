@@ -1172,7 +1172,7 @@ export class HrAttendanceService {
     }
     // Packet46-G shadow dual-read (hr-attendance.reads), OFF
     // default; compares pre-name {data,meta}; check-in/out,
-    // adjust, machine ingest, report never shadowed.
+    // adjust, machine ingest never shadowed (report packet58-G).
     const prismaRead = async () => {
       const where: Prisma.AttendanceAdjustmentWhereInput = employeeId
         ? { employeeId }
@@ -1347,7 +1347,7 @@ export class HrAttendanceService {
       return { date, ...data };
     }
     // Packet55-G shadow (OFF): assembled overview dual-read
-    // compare; punches/adjust/report never dual-executed.
+    // compare; punches/adjust never dual-executed (report packet58-G).
     const prismaLeg = async () => {
     const [rows, totals, activeSessions, missingCheckoutCount] =
       await Promise.all([
@@ -1528,11 +1528,15 @@ export class HrAttendanceService {
       );
     }
 
-    await this.loadEmployee(employeeId);
-    const fromDate = this.resolveDate(fromStr);
-    const toDate = this.resolveDate(toStr);
+    // Packet58-G shadow (OFF): report rollup dual-read
+    // compare (assembled shape only); punches/adjust writes
+    // never dual-executed.
+    const prismaLeg = async () => {
+      await this.loadEmployee(employeeId);
+      const fromDate = this.resolveDate(fromStr);
+      const toDate = this.resolveDate(toStr);
 
-    const [prismaDays, leaves, weeklyOffs] = await Promise.all([
+      const [prismaDays, leaves, weeklyOffs] = await Promise.all([
       this.prisma.attendanceDay.findMany({
         where: { employeeId, date: { gte: fromDate, lte: toDate } },
         include: DAY_INCLUDE,
@@ -1573,15 +1577,54 @@ export class HrAttendanceService {
       hasSessions: (day.sessions?.length ?? 0) > 0,
       hasOpenSession: this.missingCheckoutOf(day.sessions),
     }));
-    return this.buildReport(
-      employeeId,
-      fromStr,
-      toStr,
-      fromDate,
-      toDate,
-      days,
-      leaves,
-      weeklyOffs,
+      return this.buildReport(
+        employeeId,
+        fromStr,
+        toStr,
+        fromDate,
+        toDate,
+        days,
+        leaves,
+        weeklyOffs,
+      );
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.reportRepo;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'hr-attendance.report',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? async () => {
+              let range: { fromDate: Date; toDate: Date } | undefined;
+              const data = await repo.reportData(
+                tenantId,
+                employeeId,
+                () => {
+                  range = {
+                    fromDate: this.resolveDate(fromStr),
+                    toDate: this.resolveDate(toStr),
+                  };
+                  return range;
+                },
+              );
+              if (!data || !range)
+                throw new NotFoundException('Employee not found');
+              return this.buildReport(
+                employeeId,
+                fromStr,
+                toStr,
+                range.fromDate,
+                range.toDate,
+                data.days,
+                data.leaves,
+                data.weeklyOffs,
+              );
+            }
+          : null,
+      )) ?? (await prismaLeg())
     );
   }
 

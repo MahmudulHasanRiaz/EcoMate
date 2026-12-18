@@ -2138,3 +2138,174 @@ test('57F duplicate JSON keys in boot line/state/evidence refused', async () => 
     /evidence file contains a line with duplicate JSON keys/,
   );
 });
+
+test('58F non-canonical JSON string escapes refused', async () => {
+  // 56/57 F closed duplicate keys, escaped spellings included,
+  // but a NON-duplicate escaped spelling still passed every pin:
+  // "adapter":"pris\u006da" attested prisma, /health
+  // "status":"o\u006b" passed, a sign-in "token":"token-\u0031"
+  // minted, state "phase":"baseline-\u0070risma" and evidence
+  // "result":"P\u0041SS" filed — while raw-text readers (log
+  // grep, WAF/proxy rules, an operator eyeballing the line)
+  // see a different string than the proof attests. Every real
+  // emitter is JSON.stringify, whose escape set is exact:
+  // \" \\ \b \f \n \r \t, \u00XX (lowercase) for the other
+  // control chars, and \udXXX only for a LONE surrogate. It
+  // never emits \/, \u0061-style escapes of printable chars,
+  // uppercase hex, or an escaped surrogate PAIR (the raw char
+  // is emitted). Canonical escapes in a string value (a user
+  // name with a quote/newline/control/lone surrogate) and raw
+  // non-ASCII still pass.
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  // Boot line: escaped adapter value / escaped closures key.
+  const line = logLine('prisma', -60_000);
+  for (const esc of [
+    line.replace('"adapter":"prisma"', '"adapter":"pris\\u006da"'),
+    line.replace('"auth.adapter":false', '"auth.\\u0061dapter":false'),
+  ]) {
+    assert.throws(
+      () =>
+        validateEnv(
+          { ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: esc },
+          'baseline-prisma',
+          NOW,
+        ),
+      /boot log line carries non-canonical JSON string escapes/,
+    );
+  }
+  // /health escaped status: refused before any sign-in.
+  {
+    const { fetchFn, seen } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/health', '{"status":"o\\u006b","db":"ok"}'),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /\/health body carries non-canonical JSON string escapes/,
+    );
+    assert.deepEqual(seen, ['/health'], 'no sign-in behind an escaped-spelling health');
+    assert.equal(m.get(), null, 'no state written');
+  }
+  // Sign-in mint with escaped token / \/ in a user field:
+  // refused, mint self-revoked.
+  for (const body of [
+    '{"redirect":false,"token":"token-\\u0031","user":{"id":"u1","email":"proof@example.test"}}',
+    '{"redirect":false,"token":"token-1","user":{"id":"u1","email":"proof@example.test","name":"a\\/b"}}',
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), rewrite(fetchFn, '/sign-in/email', body), m.io, { nowMs: NOW }),
+      /sign-in body carries non-canonical JSON string escapes.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session escaped session.token: cleanup keeps state.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const expiresAt = new Date(NOW + 7 * 24 * 3600_000).toISOString();
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(
+          fetchFn,
+          '/get-session',
+          `{"session":{"token":"token-\\u0031","expiresAt":"${expiresAt}","userId":"u1"},"user":{"id":"u1","email":"proof@example.test"}}`,
+        ),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /get-session body carries non-canonical JSON string escapes; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on escaped-spelling get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind an escaped body');
+    // Sign-out escaped key spelling: not BA sign-out proof.
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(fetchFn, '/sign-out', '{"succ\\u0065ss":true}'),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-out body carries non-canonical JSON string escapes; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on escaped-spelling sign-out');
+  }
+  // State file escaped phase; evidence escaped result.
+  {
+    const { fetchFn } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const dir = mkdtempSync(join(tmpdir(), 'p58f-esc-'));
+    chmodSync(dir, 0o700);
+    const statePath = join(dir, 'state.json');
+    writeStateFile(statePath, m.get()!);
+    const stateText = readFileSync(statePath, 'utf8');
+    writeFileSync(
+      statePath,
+      stateText.replace('"phase":"baseline-prisma"', '"phase":"baseline-\\u0070risma"'),
+    );
+    chmodSync(statePath, 0o600);
+    assert.throws(
+      () => readStateFile(statePath),
+      /state file carries non-canonical JSON string escapes/,
+    );
+    const evPath = join(dir, 'evidence.jsonl');
+    writeFileSync(
+      evPath,
+      '{"ts":"2026-12-18T00:00:00.000Z","phase":"preflight","host":"h","adapterAttested":null,"bootTs":null,"tokenSha256":null,"expiresAt":null,"result":"P\\u0041SS"}\n',
+      { mode: 0o600 },
+    );
+    assert.throws(
+      () => checkEvidencePath(evPath),
+      /evidence file contains a line with non-canonical JSON string escapes/,
+    );
+  }
+  // Positive control: JSON.stringify-canonical escapes (quote,
+  // backslash, newline/tab, \u0001 control, lone surrogate)
+  // and raw non-ASCII in a user name still pass end to end.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    const out = await runPhase(
+      'baseline-prisma',
+      baseEnv('prisma', -60_000),
+      rewrite(
+        fetchFn,
+        '/sign-in/email',
+        JSON.stringify({
+          redirect: false,
+          token: 'token-1',
+          user: {
+            id: 'u1',
+            email: 'proof@example.test',
+            name: 'a"b\\c\nd\te\u0001f\ud800g é😀',
+          },
+        }),
+      ),
+      m.io,
+      { nowMs: NOW },
+    );
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), fetchFn, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

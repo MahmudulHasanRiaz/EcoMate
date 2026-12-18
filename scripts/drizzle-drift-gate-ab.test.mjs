@@ -1941,3 +1941,131 @@ test('57H planted: auto-relation lifecycle (squat, drop column/table, rename)', 
     + ' ALTER TABLE public.m RENAME COLUMN id TO x;',
   ]), []);
 });
+
+test('58H planted: exclusion constraint index squats CREATE INDEX IF NOT EXISTS', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([x], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // 57H residual: an EXCLUDE constraint's backing index is a real
+  // relation (unnamed: <table>_<cols>_excl, expression: _expr_excl;
+  // named: the constraint name -- all measured in PostgreSQL), so a
+  // squatted IF NOT EXISTS creation is a NOTICE no-op. Replay
+  // skipped EXCLUDE elements entirely before 58H.
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_id_excl ON public.m (x);',
+  ]), ['m_id_excl']);
+  assert.deepEqual(miss(idx('m_id_x_excl'), [
+    'CREATE TABLE public.m (id int4range, x int4range,'
+    + ' EXCLUDE USING gist (id WITH &&, x WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_id_x_excl ON public.m (x);',
+  ]), ['m_id_x_excl']);
+  assert.deepEqual(miss(idx('m_expr_excl'), [
+    'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist ((id + int4range(1,2)) WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_expr_excl ON public.m (x);',
+  ]), ['m_expr_excl']);
+  assert.deepEqual(miss(idx('m_custom'), [
+    'CREATE TABLE public.m (id int4range, x text,'
+    + ' CONSTRAINT m_custom EXCLUDE USING gist (id WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_custom ON public.m (x);',
+  ]), ['m_custom']);
+  // ALTER TABLE ADD [CONSTRAINT] EXCLUDE forms squat the same way;
+  // a second unnamed exclusion on the same column dedups to _excl1.
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    'CREATE TABLE public.m (id int4range, x text);'
+    + ' ALTER TABLE public.m ADD EXCLUDE USING gist (id WITH &&);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_excl ON public.m (x);',
+  ]), ['m_id_excl']);
+  assert.deepEqual(miss(idx('m_named'), [
+    'ALTER TABLE public.m ADD CONSTRAINT m_named'
+    + ' EXCLUDE USING gist (id WITH &&);'
+    + ' CREATE INDEX IF NOT EXISTS m_named ON public.m (x);',
+  ]), ['m_named']);
+  assert.deepEqual(miss(idx('m_id_excl1'), [
+    'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));'
+    + ' ALTER TABLE public.m ADD EXCLUDE USING gist (id WITH &&);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_excl1 ON public.m (x);',
+  ]), ['m_id_excl1']);
+  // Away-schema / TEMP exclusion indexes do not block public.
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    'CREATE TABLE other.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_id_excl ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    'CREATE TEMP TABLE m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_id_excl ON public.m (x);',
+  ]), []);
+});
+
+test('58H planted: exclusion index shape is exact, never a unique/plain pass', () => {
+  const decl = (kind, name, cols = 'id', extra = '') => 'model M {\n'
+    + '  id String @id\n  x String\n'
+    + `  @@${kind}([${cols}], map: "${name}"${extra})\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const excl = 'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));';
+  // Legit: declared Gist index on the exclusion column is present
+  // (false-missing before 58H -- the index was invisible).
+  assert.deepEqual(miss(decl('index', 'm_id_excl', 'id', ', type: Gist'),
+    [excl]), []);
+  // Wrong column / wrong method / declared unique all mismatch.
+  assert.deepEqual(miss(decl('index', 'm_id_excl', 'x', ', type: Gist'),
+    [excl]), ['m_id_excl']);
+  assert.deepEqual(miss(decl('index', 'm_id_excl'), [excl]), ['m_id_excl']);
+  assert.deepEqual(miss(decl('unique', 'm_id_excl'), [excl]), ['m_id_excl']);
+  // Partial (WHERE) and deferrable exclusions are not the declared
+  // plain index either.
+  assert.deepEqual(miss(decl('index', 'm_id_excl', 'id', ', type: Gist'), [
+    'CREATE TABLE public.m (id int4range, x int,'
+    + ' EXCLUDE USING gist (id WITH &&) WHERE (x > 0));',
+  ]), ['m_id_excl']);
+  assert.deepEqual(miss(decl('index', 'm_id_excl', 'id', ', type: Gist'), [
+    'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&) DEFERRABLE INITIALLY DEFERRED);',
+  ]), ['m_id_excl']);
+  // ALTER CONSTRAINT ... DEFERRABLE mutates it after creation (55H).
+  assert.deepEqual(miss(decl('index', 'm_id_excl', 'id', ', type: Gist'), [
+    excl,
+    'ALTER TABLE public.m ALTER CONSTRAINT m_id_excl DEFERRABLE;',
+  ]), ['m_id_excl']);
+});
+
+test('58H planted: exclusion lifecycle (drop constraint/column, squatted table)', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([x], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const create = 'CREATE INDEX IF NOT EXISTS m_id_excl ON public.m (x);';
+  const excl = 'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));';
+  assert.deepEqual(miss(idx('m_id_excl'), [excl, create]), ['m_id_excl']);
+  // Dropping the constraint frees the name (measured); the identical
+  // IF NOT EXISTS creation then registers.
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    excl, 'ALTER TABLE public.m DROP CONSTRAINT m_id_excl;', create,
+  ]), []);
+  // Plain DROP COLUMN drops the exclusion index on that column.
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    excl, 'ALTER TABLE public.m DROP COLUMN id;', create,
+  ]), []);
+  // Squatted CREATE TABLE IF NOT EXISTS: its exclusion never exists,
+  // so the name does not squat a later index.
+  assert.deepEqual(miss(idx('m_id_excl'), [
+    'CREATE TABLE public.m (id text, x text);'
+    + ' CREATE TABLE IF NOT EXISTS public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&));'
+    + ` ${create}`,
+  ]), []);
+  // Duplicate identical unnamed exclusion in one CREATE TABLE reuses
+  // one index (measured) -- no m_id_excl1 is created to squat with.
+  assert.deepEqual(miss(idx('m_id_excl1'), [
+    'CREATE TABLE public.m (id int4range, x text,'
+    + ' EXCLUDE USING gist (id WITH &&),'
+    + ' EXCLUDE USING gist (id WITH &&));'
+    + ' CREATE INDEX IF NOT EXISTS m_id_excl1 ON public.m (x);',
+  ]), []);
+});

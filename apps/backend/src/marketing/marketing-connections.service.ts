@@ -25,6 +25,10 @@ import {
   MarketingConnectionSecretDrizzleRepository,
   marketingDrizzleConnectionSecret,
 } from './marketing-connection-secret-drizzle.repository';
+import {
+  MarketingRemoveConnectionPresenceDrizzleRepository,
+  selectMarketingRemoveConnectionPresence,
+} from './marketing-remove-connection-presence-drizzle.repository';
 import { EncryptionService } from '../common/utils/encryption';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { ProviderAdapterFactory } from './provider-factory';
@@ -82,11 +86,15 @@ export class MarketingConnectionsService {
     this.drizzleConnectionSecretRepo = database
       ? new MarketingConnectionSecretDrizzleRepository(database)
       : undefined;
+    this.drizzleRemoveConnectionPresence = database
+      ? new MarketingRemoveConnectionPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
   private readonly drizzleSend?: MarketingSendDrizzleRepository;
   private readonly drizzleConnectionSecretRepo?: MarketingConnectionSecretDrizzleRepository;
+  private readonly drizzleRemoveConnectionPresence?: MarketingRemoveConnectionPresenceDrizzleRepository;
 
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
@@ -122,6 +130,25 @@ export class MarketingConnectionsService {
     return marketingDrizzleConnectionSecret(
       this.flags,
       this.drizzleConnectionSecretRepo,
+    );
+  }
+
+  /**
+   * Packet58-C 'marketing.remove-connection-presence' (flag
+   * OFF, fail-to-Prisma): remove() existence/activity probe
+   * only — id + hasAccessToken/hasRefreshToken presence
+   * booleans in SQL + ad-account count, token ciphertext
+   * never selected. 'marketing.connection-secret' whole-op
+   * remove keeps precedence (it returns before this
+   * selector); the disconnect delegation and the Prisma
+   * delete/audit legs are unchanged. Context-less /
+   * flags-unwired stays Prisma; enabled-but-unwired throws
+   * (selector, on the probe leg only).
+   */
+  private drizzleRemoveConnectionPresenceSelection() {
+    return selectMarketingRemoveConnectionPresence(
+      this.drizzleRemoveConnectionPresence,
+      this.flags,
     );
   }
 
@@ -397,10 +424,21 @@ export class MarketingConnectionsService {
       }
       return { success: true, deleted: true, disconnected: false };
     }
-    const existing = await this.prisma.marketingConnection.findFirst({
-      where: { id },
-      include: { _count: { select: { adAccounts: true } } },
-    });
+    const presence = this.drizzleRemoveConnectionPresenceSelection();
+    const probe = presence
+      ? await presence.repository.findConnectionExistence(
+          presence.tenantId,
+          id,
+        )
+      : null;
+    const existing = presence
+      ? probe
+        ? { id: probe.id, _count: { adAccounts: probe.adAccountCount } }
+        : null
+      : await this.prisma.marketingConnection.findFirst({
+          where: { id },
+          include: { _count: { select: { adAccounts: true } } },
+        });
     if (!existing) throw new NotFoundException('Connection not found');
     if (existing._count.adAccounts > 0) {
       const disconnected = await this.disconnect(id, userId);

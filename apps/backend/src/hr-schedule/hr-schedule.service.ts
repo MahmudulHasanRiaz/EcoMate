@@ -124,11 +124,29 @@ export class HrScheduleService {
       this.flags,
       this.employeeExistenceRepo,
     );
+    // Packet58-G shadow (OFF): id-only existence dual-read
+    // compare (Prisma leg projected, sensitive columns never
+    // compared); schedule/history writes never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.employee.findFirst({
+        where: { id: employeeId },
+        select: { id: true },
+      });
+      return row ? { id: row.id } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.employeeExistenceRepo;
     const employee = drizzle
       ? await drizzle.repository.findEmployeeId(drizzle.tenantId, employeeId)
-      : await this.prisma.employee.findFirst({
-          where: { id: employeeId },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-schedule.employee-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findEmployeeId(tenantId, employeeId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }
