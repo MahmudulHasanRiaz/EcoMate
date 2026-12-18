@@ -571,9 +571,14 @@ export async function updateCouponWholeOpRow(
     throw new NotFoundException('Coupon not found');
   }
   const before = mapRow(COUPON_COLS, beforeRows[0]);
+  // mapRow values are unknown; redeemedCount is a non-null Int column,
+  // so narrow it before comparing (TS18046) and fail closed on drift.
+  const redeemedCount = before.redeemedCount;
   if (
     data.maxRedemptions !== undefined &&
-    data.maxRedemptions < before.redeemedCount
+    (typeof redeemedCount !== 'number' ||
+      !Number.isInteger(redeemedCount) ||
+      data.maxRedemptions < redeemedCount)
   ) {
     throw new BadRequestException(
       'maxRedemptions cannot be below the redeemed count',
