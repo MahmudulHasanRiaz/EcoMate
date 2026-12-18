@@ -67,7 +67,9 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	if !ok || m.TenantID != tenantID {
 		return SendContext{}, ClaimNotFound, nil
 	}
-	if m.Status != domain.StatusQueued || m.Direction != domain.DirectionOutbound {
+	// Packet60-D soft-deleted fence (PG/Node parity).
+	if m.Status != domain.StatusQueued || m.Direction != domain.DirectionOutbound ||
+		m.DeletedAt != nil {
 		return SendContext{}, ClaimNotQueued, nil
 	}
 	// Packet49-D stamp-approval gate (PG/Node parity).
@@ -414,7 +416,7 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 	for _, id := range s.order {
 		m := s.messages[id]
 		if m.TenantID != tenantID || m.Direction != domain.DirectionOutbound ||
-			m.Status != domain.StatusQueued ||
+			m.Status != domain.StatusQueued || m.DeletedAt != nil ||
 			!stuckAge(m.CreatedAt, now, olderThanSeconds) ||
 			liveClaimed(m, now) {
 			continue
@@ -510,10 +512,14 @@ func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, rea
 	// Packet52-D ownerless-markFailed gate (PG/Node parity):
 	// OUTBOUND only, not held for approval, not deferred
 	// by a future nextAttemptAt; exhausted still flips.
+	// Packet60-D: a soft-deleted row flips even when
+	// held/deferred (terminal cleanup), still refused
+	// under a live claim.
 	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued ||
 		m.Direction != domain.DirectionOutbound ||
-		liveClaimed(m, now) || !approvalEligible(m) ||
-		deferredStamp(m, now) {
+		liveClaimed(m, now) ||
+		(m.DeletedAt == nil && (!approvalEligible(m) ||
+			deferredStamp(m, now))) {
 		return false, nil
 	}
 	m.Status = domain.StatusFailed

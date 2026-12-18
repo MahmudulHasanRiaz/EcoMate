@@ -86,6 +86,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/attendance-devices/attendance-devices.service.ts',
       'apps/backend/src/attributes/attributes.module.ts',
       'apps/backend/src/attributes/attributes.service.ts',
+      'apps/backend/src/auth/auth.module.ts',
+      'apps/backend/src/auth/auth.service.ts',
       'apps/backend/src/backup/backup.module.ts',
       'apps/backend/src/backup/backup.service.ts',
       'apps/backend/src/block-settings/block-settings.module.ts',
@@ -117,6 +119,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/courier-manager/courier-manager.controller.ts',
       'apps/backend/src/courier-manager/courier-manager.module.ts',
       'apps/backend/src/courier-settlement/activity.service.ts',
+      'apps/backend/src/courier-settlement/courier-settlement-settings.service.ts',
       'apps/backend/src/courier-settlement/courier-settlement.module.ts',
       'apps/backend/src/customer-credit/customer-credit.module.ts',
       'apps/backend/src/customer-credit/customer-credit.service.ts',
@@ -239,6 +242,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/stock/stock-router.service.ts',
       'apps/backend/src/stock/stock.module.ts',
       'apps/backend/src/stock/stock.service.ts',
+      'apps/backend/src/storage/storage.service.ts',
       'apps/backend/src/store-locations/store-locations.module.ts',
       'apps/backend/src/store-locations/store-locations.service.ts',
       'apps/backend/src/stores/distribution/distribution.service.ts',
@@ -254,6 +258,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/tenancy/tenancy.module.ts',
       'apps/backend/src/tenancy/tenant-entitlements.service.ts',
       'apps/backend/src/tracking/monitoring.service.ts',
+      'apps/backend/src/tracking/tracking-settings.service.ts',
       'apps/backend/src/tracking/tracking.module.ts',
       'apps/backend/src/users/users.module.ts',
       'apps/backend/src/users/users.service.ts',
@@ -317,7 +322,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(420);
+      expect(distinct.size).toBe(438);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

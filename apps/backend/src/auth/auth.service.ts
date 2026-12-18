@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
   Inject,
   Injectable,
@@ -20,6 +20,11 @@ import { loadEffectivePermissions } from '../common/permissions/permissions-load
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   AuthVerifyEmailTokenPresenceDrizzleRepository,
   selectAuthVerifyEmailTokenPresence,
@@ -54,6 +59,10 @@ export class AuthService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): verify-email probe dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzleVerifyEmailTokenPresence = database
       ? new AuthVerifyEmailTokenPresenceDrizzleRepository(database)
@@ -267,20 +276,46 @@ export class AuthService {
       .update(token + (process.env['JWT_SECRET'] || ''))
       .digest('hex');
     const presence = this.drizzleVerifyEmailTokenPresenceSelection();
+    // Packet60-G shadow (OFF): id/email/hasToken presence
+    // dual-read compare (Prisma leg projected before compare,
+    // stored token hash never compared); profile/central/
+    // consume writes never dual-executed. Live matched shape
+    // narrows to the id/email the caller actually uses.
+    const probeNow = new Date();
+    const prismaLeg = async () => {
+      const row = await this.prisma.verificationToken.findFirst({
+        where: {
+          token: hashedToken,
+          type: 'EMAIL_VERIFICATION',
+          usedAt: null,
+          expiresAt: { gt: probeNow },
+        },
+        select: { id: true, email: true },
+      });
+      return row ? { id: row.id, email: row.email, hasToken: true } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleVerifyEmailTokenPresence;
     const matched = presence
       ? await presence.repository.findLiveVerificationToken(
           presence.tenantId,
           hashedToken,
-          new Date(),
+          probeNow,
         )
-      : await this.prisma.verificationToken.findFirst({
-          where: {
-            token: hashedToken,
-            type: 'EMAIL_VERIFICATION',
-            usedAt: null,
-            expiresAt: { gt: new Date() },
-          },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'auth.verify-email-token-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () =>
+                repo.findLiveVerificationToken(
+                  tenantId,
+                  hashedToken,
+                  probeNow,
+                )
+            : null,
+        )) ?? (await prismaLeg()));
 
     if (!matched) {
       throw new BadRequestException('Invalid or expired verification token');

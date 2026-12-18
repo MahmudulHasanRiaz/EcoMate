@@ -537,28 +537,54 @@ export class JobPostingsService {
             this.departmentDesignationExistenceRepo,
           )
         : null;
+    // Packet60-G shadow (OFF): id-only existence dual-read
+    // compare per leg (department first, short-circuiting,
+    // exactly as live); posting create/update/salary/slug
+    // legs never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.departmentDesignationExistenceRepo;
     if (departmentId) {
+      const prismaLeg = async () =>
+        this.prisma.department.findFirst({
+          where: { id: departmentId },
+          select: { id: true },
+        });
       const dept = drizzle
         ? await drizzle.repository.findDepartmentId(
             drizzle.tenantId,
             departmentId,
           )
-        : await this.prisma.department.findFirst({
-            where: { id: departmentId },
-            select: { id: true },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'job-postings.department-designation-existence',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.findDepartmentId(tenantId, departmentId)
+              : null,
+          )) ?? (await prismaLeg()));
       if (!dept) throw new NotFoundException('Department not found');
     }
     if (designationId) {
+      const prismaLeg = async () =>
+        this.prisma.designation.findFirst({
+          where: { id: designationId },
+          select: { id: true },
+        });
       const des = drizzle
         ? await drizzle.repository.findDesignationId(
             drizzle.tenantId,
             designationId,
           )
-        : await this.prisma.designation.findFirst({
-            where: { id: designationId },
-            select: { id: true },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'job-postings.department-designation-existence',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.findDesignationId(tenantId, designationId)
+              : null,
+          )) ?? (await prismaLeg()));
       if (!des) throw new NotFoundException('Designation not found');
     }
   }

@@ -2421,3 +2421,155 @@ test('59F evidence record shape exactness refused', async () => {
   assert.deepEqual(seen, [], 'no fetch behind a non-record evidence line');
   assert.equal(m.get(), null, 'no state written');
 });
+
+test('60F inner session/user key exactness refused', async () => {
+  // 55 F pinned every counted body's exact TOP-level key set but
+  // left the inner session/user objects open, so the smuggled
+  // attestation 55 F refused at the top level still passed one
+  // level down: get-session {session:{...,adapter:'drizzle'},
+  // user:{...,isAdmin:true}} and a sign-in user carrying
+  // adapter/password beside id/email. BA 1.7.30
+  // parseSessionOutput/parseUserOutput only strip
+  // returned:false fields (filterOutputFields), so the inner
+  // keys are exactly the adapter row's scalar fields: core +
+  // auth-options additionalFields (platformRole) + the
+  // registered plugins' schema fields (organization
+  // activeOrganizationId, admin impersonatedBy/role/banned/
+  // banReason/banExpires, twoFactor twoFactorEnabled,
+  // phoneNumber phoneNumber/phoneNumberVerified) — the prisma
+  // User/Session models. Anything else is a proxy/wrong-app
+  // body, however exact its checked fields. Subsets stay
+  // allowed (optional fields may be absent/null per row).
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  const session = {
+    token: 'token-1',
+    expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(),
+    userId: 'u1',
+  };
+  // Sign-in mint whose user smuggles adapter/isAdmin/password:
+  // refused, mint self-revoked, no state.
+  for (const extra of [{ adapter: 'drizzle' }, { isAdmin: true }, { password: 'x' }]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/sign-in/email', JSON.stringify({
+          redirect: false,
+          token: 'token-1',
+          user: { ...goodUser, ...extra },
+        })),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-in body user carries fields outside the BA output shape.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session smuggling inside session or user: cleanup keeps
+  // state, nothing signed out behind the fake body.
+  for (const body of [
+    JSON.stringify({ session: { ...session, adapter: 'drizzle' }, user: goodUser }),
+    JSON.stringify({ session, user: { ...goodUser, isAdmin: true } }),
+    JSON.stringify({ session: { ...session, password: 'x' }, user: goodUser }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), rewrite(fetchFn, '/get-session', body), m.io, { nowMs: NOW }),
+      /get-session session\/user carries fields outside the BA output shape; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on inner-smuggled get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind a fake body');
+  }
+  // Same smuggle on the mint's own get-session: the mint is
+  // killed by the fallback sign-out, revocation unproven
+  // (the counted read itself is the fake), no state.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/get-session', JSON.stringify({
+          session: { ...session, adapter: 'drizzle' },
+          user: goodUser,
+        })),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /get-session session\/user carries fields outside the BA output shape.*WARNING minted session could NOT be proven revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'fallback sign-out killed the mint');
+  }
+  // Positive control: the full real row shape (every core +
+  // additional + plugin field) passes baseline + cleanup.
+  {
+    const fullUser = {
+      id: 'u1',
+      name: 'Proof',
+      email: 'proof@example.test',
+      emailVerified: true,
+      image: null,
+      createdAt: bootAt(-86_400_000),
+      updatedAt: bootAt(-60_000),
+      twoFactorEnabled: false,
+      phoneNumber: null,
+      phoneNumberVerified: false,
+      platformRole: null,
+      role: 'user',
+      banned: false,
+      banReason: null,
+      banExpires: null,
+    };
+    const fullSession = {
+      id: 's1',
+      expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(),
+      token: 'token-1',
+      createdAt: bootAt(0),
+      updatedAt: bootAt(0),
+      ipAddress: '127.0.0.1',
+      userAgent: 'harness',
+      userId: 'u1',
+      activeOrganizationId: null,
+      impersonatedBy: null,
+    };
+    const { fetchFn, sessions } = mockFetch();
+    const both = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-in/email')) {
+        return new Response(
+          JSON.stringify({ redirect: false, token: 'token-1', user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      if (String(input).includes('/get-session') && sessions.size > 0) {
+        return new Response(
+          JSON.stringify({ session: fullSession, user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      return res;
+    }) as typeof fetch;
+    const m = memIo();
+    const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), both, m.io, { nowMs: NOW });
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), both, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

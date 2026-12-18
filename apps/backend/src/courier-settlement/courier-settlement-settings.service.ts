@@ -10,7 +10,16 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { courierSettlementDrizzleSettings } from './courier-settlement-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  CourierSettlementDrizzleRepository,
+  courierSettlementDrizzleSettings,
+} from './courier-settlement-drizzle.repository';
 import {
   COURIER_CLEARING_ACCOUNT_CODE,
   COURIER_CLEARING_ACCOUNT_NAME,
@@ -38,6 +47,10 @@ export class CourierSettlementSettingsService {
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): raw setting read dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {}
 
   private async raw(key: string): Promise<string | null> {
@@ -46,8 +59,31 @@ export class CourierSettlementSettingsService {
     if (drizzle) {
       return drizzle.repository.settingValue(drizzle.tenantId, key);
     }
-    const s = await this.prisma.systemSetting.findFirst({ where: { key } });
-    return s?.value ?? null;
+    // Packet60-G shadow (OFF): raw setting value dual-read
+    // compare on the Prisma path only; ensure-account
+    // create-if-missing + finalize/accounting never
+    // dual-executed.
+    const prismaLeg = async (): Promise<string | null> => {
+      const s = await this.prisma.systemSetting.findFirst({ where: { key } });
+      return s?.value ?? null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const database = this.database;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'courier-settlement.settings',
+        tenantId,
+        prismaLeg,
+        database && tenantId
+          ? () =>
+              new CourierSettlementDrizzleRepository(database).settingValue(
+                tenantId,
+                key,
+              )
+          : null,
+      )) ?? (await prismaLeg())
+    );
   }
 
   async isAccountingEnabled(): Promise<boolean> {

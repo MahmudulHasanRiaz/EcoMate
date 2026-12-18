@@ -6,6 +6,7 @@ import {
   deletePaymentMethodWholeOpRow,
   disableTrustedWholeOpRow,
   grantPostpaidRow,
+  grantPostpaidWholeOpRow,
   moneyText,
   rejectDepositRow,
   rejectDepositWholeOpRow,
@@ -690,26 +691,100 @@ describe('requestDepositWholeOpRow (Packet52-E)', () => {
   });
 });
 
-describe('grantPostpaidRow', () => {
-  it('active grant is 409, no write', async () => {
-    const active = {
-      id: 'g1',
-      tenantId: 't1',
-      metric: '*',
-      grantedById: null,
-      reason: null,
-      revokedAt: null,
-      revokedById: null,
+describe('grantPostpaidWholeOpRow (Packet60-E)', () => {
+  const RETURNED = {
+    id: 'g1',
+    tenantId: 't1',
+    metric: '*',
+    grantedById: 'op-0',
+    reason: 'trusted',
+    revokedAt: null,
+    revokedById: null,
+    depositHeldAmount: '900.01',
+    peakMonthlyAmount: '1200.00',
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const PRIOR = {
+    id: 'g1',
+    active: false,
+    depositHeldAmount: '900.005',
+    peakMonthlyAmount: '1199.995',
+  };
+  it('reactivation: grant FOR UPDATE narrowed, COALESCE fallbacks, exact held/peak texts', async () => {
+    const { tx, calls } = fakeTx([[{ id: 't1' }], [PRIOR], [RETURNED]]);
+    const result = await grantPostpaidWholeOpRow(
+      tx,
+      't1',
+      '*',
+      undefined,
+      undefined,
+    );
+    expect(calls[1].text).toContain('FROM "PostpaidGrant"');
+    expect(calls[1].text).toContain('FOR UPDATE');
+    expect(calls[1].text).not.toContain('reason');
+    expect(calls[1].text).not.toContain('grantedById');
+    expect(calls[1].text).not.toContain('revokedById');
+    expect(calls[1].params).toEqual(['t1', '*']);
+    // Fallbacks stay in SQL; undefined binds null, never pre-read.
+    expect(calls[2].text).toContain('COALESCE($1, "grantedById")');
+    expect(calls[2].text).toContain('COALESCE($2, reason)');
+    expect(calls[2].text).toContain('"revokedAt" IS NOT NULL');
+    expect(calls[2].params[0]).toBeNull();
+    expect(calls[2].params[1]).toBeNull();
+    expect(calls[2].params[3]).toBe('g1');
+    // Stored amounts rounded once HALF_UP; audit reuses these texts.
+    expect(result.depositHeldText).toBe('900.01');
+    expect(result.peakMonthlyText).toBe('1200.00');
+    expect(String(result.grant.depositHeldAmount)).toBe('900.01');
+    expect(result.grant.reason).toBe('trusted');
+    expect(result.reactivated).toBe(true);
+  });
+  it('first grant: ON CONFLICT claim, zero held/peak texts', async () => {
+    const fresh = {
+      ...RETURNED,
+      grantedById: 'op-1',
+      reason: 'vip',
       depositHeldAmount: '0.00',
       peakMonthlyAmount: '0.00',
-      createdAt: NOW,
-      updatedAt: NOW,
     };
-    const { tx, calls } = fakeTx([[{ id: 't1' }], [active]]);
-    await expect(grantPostpaidRow(tx, 't1', '*', 'op-1', undefined)).rejects.toThrow(
-      'already has an active postpaid grant',
+    const { tx, calls } = fakeTx([[{ id: 't1' }], [], [fresh]]);
+    const result = await grantPostpaidWholeOpRow(tx, 't1', '*', 'op-1', 'vip');
+    expect(calls[2].text).toContain(
+      'ON CONFLICT ("tenantId", metric) DO NOTHING',
     );
-    expect(calls).toHaveLength(2);
+    expect(result.depositHeldText).toBe('0.00');
+    expect(result.peakMonthlyText).toBe('0.00');
+    expect(result.reactivated).toBe(false);
+    expect(result.grant.revokedAt).toBeNull();
+  });
+  it('active grant is 409, no write; missing tenant is NotFound first', async () => {
+    const active = fakeTx([[{ id: 't1' }], [{ ...PRIOR, active: true }]]);
+    await expect(
+      grantPostpaidWholeOpRow(active.tx, 't1', '*', 'op-1', undefined),
+    ).rejects.toThrow('already has an active postpaid grant');
+    expect(active.calls).toHaveLength(2);
+    const missing = fakeTx([[]]);
+    await expect(
+      grantPostpaidWholeOpRow(missing.tx, 't1', '*', 'op-1', undefined),
+    ).rejects.toThrow('Tenant not found');
+    expect(missing.calls).toHaveLength(1);
+  });
+  it('0-row claims are the same 409 (reactivate race + insert race)', async () => {
+    const reactivated = fakeTx([[{ id: 't1' }], [PRIOR], []]);
+    await expect(
+      grantPostpaidWholeOpRow(reactivated.tx, 't1', '*', 'op-1', undefined),
+    ).rejects.toThrow('already has an active postpaid grant');
+    const inserted = fakeTx([[{ id: 't1' }], [], []]);
+    await expect(
+      grantPostpaidWholeOpRow(inserted.tx, 't1', '*', 'op-1', undefined),
+    ).rejects.toThrow('already has an active postpaid grant');
+  });
+  it('row-only wrapper keeps the P5-A shape', async () => {
+    const { tx } = fakeTx([[{ id: 't1' }], [PRIOR], [RETURNED]]);
+    const grant = await grantPostpaidRow(tx, 't1', '*', 'op-1', 'again');
+    expect(grant.id).toBe('g1');
+    expect(grant.revokedAt).toBeNull();
   });
 });
 

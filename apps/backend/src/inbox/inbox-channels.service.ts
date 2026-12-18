@@ -75,6 +75,10 @@ import {
   InboxDisconnectPresenceDrizzleRepository,
   selectInboxDisconnectPresence,
 } from './inbox-disconnect-presence-drizzle.repository';
+import {
+  InboxLinkConnectionPresenceDrizzleRepository,
+  selectInboxLinkConnectionPresence,
+} from './inbox-link-connection-presence-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -273,6 +277,7 @@ export class InboxChannelsService {
   private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
   private readonly drizzleResidueRepo?: InboxResidueDrizzleRepository;
   private readonly drizzleDisconnectPresenceRepo?: InboxDisconnectPresenceDrizzleRepository;
+  private readonly drizzleLinkConnectionPresenceRepo?: InboxLinkConnectionPresenceDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -329,6 +334,9 @@ export class InboxChannelsService {
       : undefined;
     this.drizzleDisconnectPresenceRepo = database
       ? new InboxDisconnectPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleLinkConnectionPresenceRepo = database
+      ? new InboxLinkConnectionPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -447,6 +455,24 @@ export class InboxChannelsService {
   private drizzleDisconnectPresence() {
     return selectInboxDisconnectPresence(
       this.drizzleDisconnectPresenceRepo,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet60-C 'inbox.link-connection-presence'
+   * (flag OFF, fail-to-Prisma): linkConnectionEntity
+   * existence probe only, on the Prisma fallback path
+   * (residue-ops whole-op keeps precedence) —
+   * id/channel/status/metadata + token-presence booleans
+   * in SQL, ciphertext never selected. Entity assert /
+   * clash / update / profile-picture / audit legs stay
+   * Prisma/service either way. See
+   * inbox-link-connection-presence-drizzle.repository.ts.
+   */
+  private drizzleLinkConnectionPresence() {
+    return selectInboxLinkConnectionPresence(
+      this.drizzleLinkConnectionPresenceRepo,
       this.flags,
     );
   }
@@ -1068,9 +1094,16 @@ export class InboxChannelsService {
         false,
       );
     }
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
-      where: { tenantId, id: connectionId },
-    });
+    // Packet60-C probe leg (flag OFF = exact Prisma findFirst).
+    const presence = this.drizzleLinkConnectionPresence();
+    const connection = presence
+      ? await presence.repository.findConnectionExistence(
+          presence.tenantId,
+          connectionId,
+        )
+      : await this.prisma.inboxChannelConnection.findFirst({
+          where: { tenantId, id: connectionId },
+        });
     if (!connection) throw new NotFoundException('Connection not found');
     const channel = this.assertChannel(connection.channel);
     if (salesChannelEntityId) this.assertChannelFeature(channel);

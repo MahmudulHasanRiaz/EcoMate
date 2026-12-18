@@ -31,11 +31,16 @@ import {
   HrLeaveBalancesCalendarDrizzleRepository,
   selectHrLeaveBalancesCalendar,
 } from './hr-leave-balances-calendar-drizzle.repository';
+import {
+  HrLeaveOverlapGateDrizzleRepository,
+  selectHrLeaveOverlapGate,
+} from './hr-leave-overlap-gate-drizzle.repository';
 
 @Injectable()
 export class HrLeaveService {
   private readonly drizzleReads?: HrLeaveDrizzleRepository;
   private readonly balancesCalendarRepo?: HrLeaveBalancesCalendarDrizzleRepository;
+  private readonly overlapGateRepo?: HrLeaveOverlapGateDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional (appended
@@ -59,6 +64,9 @@ export class HrLeaveService {
       : undefined;
     this.balancesCalendarRepo = database
       ? new HrLeaveBalancesCalendarDrizzleRepository(database)
+      : undefined;
+    this.overlapGateRepo = database
+      ? new HrLeaveOverlapGateDrizzleRepository(database)
       : undefined;
   }
 
@@ -339,16 +347,33 @@ export class HrLeaveService {
     endDate: Date,
     excludeId?: string,
   ) {
-    const overlap = await this.prisma.leaveRequest.findFirst({
-      where: {
-        employeeId,
-        status: { in: ['pending', 'approved'] },
-        startDate: { lte: endDate },
-        endDate: { gte: startDate },
-        ...(excludeId ? { id: { not: excludeId } } : {}),
-      },
-      select: { id: true },
-    });
+    // Packet60-B dual-path ('hr-leave.overlap-gate', flag
+    // OFF = exact Prisma leg below): the id-only overlap
+    // existence read only; the ConflictException throw and
+    // every create/approve leg it gates stay shared/Prisma
+    // on both paths ('hr-leave.writes' keeps precedence —
+    // when ON this gate is not reached). Context-less
+    // stays Prisma; enabled-but-unwired throws. See
+    // hr-leave-overlap-gate-drizzle.repository.ts.
+    const drizzle = selectHrLeaveOverlapGate(this.flags, this.overlapGateRepo);
+    const overlap = drizzle
+      ? await drizzle.repository.findOverlapId(
+          drizzle.tenantId,
+          employeeId,
+          startDate,
+          endDate,
+          excludeId,
+        )
+      : await this.prisma.leaveRequest.findFirst({
+          where: {
+            employeeId,
+            status: { in: ['pending', 'approved'] },
+            startDate: { lte: endDate },
+            endDate: { gte: startDate },
+            ...(excludeId ? { id: { not: excludeId } } : {}),
+          },
+          select: { id: true },
+        });
     if (overlap) {
       throw new ConflictException(
         'Overlapping leave request already exists for this employee.',

@@ -1048,3 +1048,49 @@ drizzle-drift-check OK (317+78). `generate-diff` still exits
 not adoption, no push in this batch. Cautions Packet58 note
 appended (tracker ended at Packet57; sourced from
 PACKET-58-REPORT.md).
+
+## Packet 60 batch H — unnamed CREATE INDEX auto-name closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
++59H-LIKE-copy correct: **unnamed `CREATE INDEX` auto-names were
+untracked** (the 46H documented residual). PostgreSQL auto-names an
+unnamed index `<table>_<cols>_idx` (unique too, expression element
+`expr`, INCLUDE columns count in the name, same-column dedup
+`_idx1`, pre-existing squatter shifts the name — all measured in
+PostgreSQL 17.5), yet replay registered nothing: a
+`CREATE INDEX IF NOT EXISTS` squatted by the auto name registered
+live on the wrong column, and the legit unnamed index was invisible
+(false-missing). Unnamed creations now register under the auto name
+with exact shape/kind/owner (plain-vs-unique, partial WHERE, access
+method all mismatch); away-schema unnamed indexes stay away and an
+unqualified TEMP table's indexes stay in `pg_temp`. `IF NOT EXISTS`
+without a name is a PostgreSQL syntax error (measured), so there is
+no unnamed squat form. Residuals: ADD COLUMN IF NOT EXISTS on an
+existing column (column existence untracked), unknown-column/
+unknown-owner source indexes under LIKE, unnamed index with an
+unproven key element (cannot be named, registers nothing).
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under an unnamed index's auto
+name (`p60_squat_x_idx`) is planted per DB — verify/preflight must
+stay clean (no unique exists), and the identical statement after
+dropping the squatter table must block exactly like the direct form.
+
+Proof: planted tests 85 → 88 (drift 69 + verifier 19); the 3 new
+60H tests failed before the fix and pass after. Real-repo
+index-drift strict unchanged: backend 765 declared/1017 live,
+platform 147/220, auth 24/35, same 3 allowlisted, remaining 0 (no
+unnamed CREATE INDEX in migration history). Gate A full verify OK
+all three DBs on fresh scratch catalogs (PGlite PG17.5; rows
+backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. catalog self-diff OK. Trigger golden
+309 → 324/324. `generate.py --check` OK (153/44/6),
+drizzle-drift-check OK (319+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet59 note
+appended (tracker ended at Packet58; sourced from
+PACKET-59-REPORT.md).

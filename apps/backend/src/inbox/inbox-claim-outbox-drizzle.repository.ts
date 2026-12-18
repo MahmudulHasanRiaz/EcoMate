@@ -332,6 +332,35 @@ import {
  * ownerless markFailed are unchanged (neither keys on
  * createdAt).
  *
+ * Packet60-D soft-deleted QUEUED fence (Node +
+ * standalone Go, flag OFF): claim/sweep/markFailed
+ * keyed only on status/direction/attempts/stamp, never
+ * deletedAt — but a QUEUED outbound row can be soft-
+ * deleted before it sends: part progress stamps
+ * externalMessageId while still QUEUED, and the
+ * provider edit/revoke webhook (ingestMessageEdit, no
+ * status filter) then sets deletedAt + clears body on
+ * that row; staff/visitor website delete likewise has
+ * no status guard. The retry job / D4 sweep then
+ * claimed and re-sent a revoked message (cleared body,
+ * remaining attachment/catalog parts), and deleted
+ * rows occupied the bounded relay batch and the
+ * exhausted/held alert counts. Every other surface
+ * refuses deleted rows (quote/react/edit). Canonical
+ * both engines: deletedAt non-null is terminal intent
+ * — claim refuses 'not_queued' (no stamp, no attempt
+ * burn; conditional UPDATE carries deletedAt IS NULL),
+ * the sweep relay and both counts exclude it, and
+ * ownerless markFailed flips it FAILED even when held
+ * for approval or backoff-deferred (no approval/retry
+ * path remains to protect), still refused under a
+ * live claim. Owner-fenced ledger writes are
+ * unchanged: an owner mid-send when the revoke lands
+ * may already have delivered parts, so its complete/
+ * fail/release stays truthful; a released deleted row
+ * is then claim-refused and markFailed-cleaned.
+ * deletedAt-null rows behave exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -808,7 +837,14 @@ export class InboxClaimOutboxDrizzleRepository {
         );
         if (!rows.length) return { outcome: 'not_found' as const };
         const message = mapMessageRow(rows[0]);
-        if (message.status !== 'QUEUED' || message.direction !== 'OUTBOUND') {
+        if (
+          message.status !== 'QUEUED' ||
+          message.direction !== 'OUTBOUND' ||
+          // Packet60-D soft-deleted fence (Go ClaimSend
+          // parity): a revoked/deleted QUEUED row is
+          // terminal intent, never claimed or re-sent.
+          message.deletedAt !== null
+        ) {
           return { outcome: 'not_queued' as const };
         }
         const metadata = asRecord(message.metadata);
@@ -929,6 +965,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
+            `AND m."deletedAt" IS NULL ` +
             `AND m.attempts >= 0 AND m.attempts < $4 ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1043,7 +1080,9 @@ export class InboxClaimOutboxDrizzleRepository {
    * owner=null: markFailed leg — tenant-scoped, OUTBOUND
    * only, refuses rows under a live claim, held for
    * approval, or deferred by a future nextAttemptAt
-   * (Packet52-D). Returns whether a row flipped.
+   * (Packet52-D); a soft-deleted row flips regardless of
+   * held/deferred (Packet60-D terminal cleanup).
+   * Returns whether a row flipped.
    */
   async failSend(
     tenantId: string,
@@ -1064,8 +1103,13 @@ export class InboxClaimOutboxDrizzleRepository {
     const fence =
       owner !== null
         ? OWNER_FENCE
-        : `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
-          `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED}`;
+        : // Packet60-D: a soft-deleted row flips even
+          // when held/deferred (terminal cleanup; no
+          // approval/retry path to protect), still
+          // refused under a live claim (Go parity).
+          `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
+          `AND (m."deletedAt" IS NOT NULL OR ` +
+          `(${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED}))`;
     const params: unknown[] =
       owner !== null
         ? [tenantId, messageId, owner, reason, countAttempt, patch]
@@ -1173,7 +1217,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `THEN COALESCE(m.metadata -> 'send' ->> 'approvalState', '') ELSE '' END) ` +
             `AS "approvalState" FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
-            `AND m.status = 'QUEUED' ` +
+            `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1219,7 +1263,7 @@ export class InboxClaimOutboxDrizzleRepository {
         const rows = await tx.query(
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
-            `AND m.status = 'QUEUED' ` +
+            `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
             `AND ${STUCK_AGE} ` +
             `AND (m.attempts < 0 OR m.attempts >= $3) ` +
             `AND NOT ${LIVE_CLAIM}`,
@@ -1251,7 +1295,7 @@ export class InboxClaimOutboxDrizzleRepository {
         const rows = await tx.query(
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
-            `AND m.status = 'QUEUED' ` +
+            `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +

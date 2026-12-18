@@ -104,8 +104,8 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(140) // +6 packet57-G; // +6 packet56-G // +6 packet55-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(420) // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator // +18 packet55-G
+    expect(SHADOW_COMPANIONS).toHaveLength(146) // +6 packet57-G; // +6 packet56-G // +6 packet55-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(438) // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator // +18 packet55-G
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -187,7 +187,7 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(420);
+      expect(distinct.size).toBe(438);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(COURIER_MANAGER|STORES|MARKETING|BUSINESS_ANALYTICS|IMPORT|COURIER_SETTLEMENT)_READS[=:] ?true/,
       );

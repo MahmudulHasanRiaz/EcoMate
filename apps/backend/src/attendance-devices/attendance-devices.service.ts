@@ -426,9 +426,7 @@ export class AttendanceDevicesService {
   async testConnection(id: string) {
     const presence = this.drizzleSyncStatusPresenceSel();
     const drizzle = presence ? null : this.drizzle();
-    const device = presence
-      ? await this.requireDevicePresence(id, presence)
-      : await this.requireDevice(id, drizzle);
+    const device = await this.requireDeviceForSync(id, presence, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
         'Device must have host and port configured before testing the connection.',
@@ -458,9 +456,7 @@ export class AttendanceDevicesService {
   async syncDevice(id: string) {
     const presence = this.drizzleSyncStatusPresenceSel();
     const drizzle = presence ? null : this.drizzle();
-    const device = presence
-      ? await this.requireDevicePresence(id, presence)
-      : await this.requireDevice(id, drizzle);
+    const device = await this.requireDeviceForSync(id, presence, drizzle);
     if (!device.host || !device.port) {
       throw new BadRequestException(
         'Device must have host and port configured before syncing.',
@@ -831,6 +827,53 @@ export class AttendanceDevicesService {
       presence.tenantId,
       id,
     );
+    if (!device) {
+      throw new NotFoundException('Attendance device not found');
+    }
+    return device;
+  }
+
+  /**
+   * Packet60-G shadow (OFF): sync device read leg only —
+   * id/host/port/lastSyncAt/hasCredentials dual-read compare
+   * on the Prisma path (Prisma leg projected, stored
+   * credential never compared); status writes + TCP probe
+   * never dual-executed. Presence/crud selections keep
+   * their exact legs.
+   */
+  private async requireDeviceForSync(
+    id: string,
+    presence: ReturnType<
+      AttendanceDevicesService['drizzleSyncStatusPresenceSel']
+    >,
+    drizzle: ReturnType<AttendanceDevicesService['drizzle']>,
+  ) {
+    if (presence) return this.requireDevicePresence(id, presence);
+    if (drizzle) return this.requireDevice(id, drizzle);
+    const prismaLeg = async () => {
+      const row = await this.prisma.attendanceDevice.findFirst({
+        where: { id },
+      });
+      return row
+        ? {
+            id: row.id,
+            host: row.host,
+            port: row.port,
+            lastSyncAt: row.lastSyncAt,
+            hasCredentials: Boolean(row.credentialsEncrypted),
+          }
+        : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleSyncStatusPresence;
+    const device =
+      (await shadowReadOrNull(
+        this.shadow,
+        'attendance-devices.sync-status-presence',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.findDeviceForSync(tenantId, id) : null,
+      )) ?? (await prismaLeg());
     if (!device) {
       throw new NotFoundException('Attendance device not found');
     }

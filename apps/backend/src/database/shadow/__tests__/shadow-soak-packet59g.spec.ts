@@ -29,7 +29,7 @@ import {
  * existence/marketing.remove-connection-presence/accounting.
  * gate/stock.gate/dispatch-cancel.evaluate/notifications.
  * send-log (setting-enabled read leg only) get companions
- * (140 total / 420 env names) and shadowReadOrNull wiring at
+ * (146 total / 438 env names) and shadowReadOrNull wiring at
  * primary read sites only, comparing secret-free projections
  * (id-only, hasAccessToken/hasRefreshToken presence booleans
  * + ad-account count, gate booleans, dispatch rows, setting
@@ -42,7 +42,7 @@ import {
  * dispatch. Money/stock writes stay readback-only, never
  * dual-executed. settings.reads stays deferred (write-in-
  * read). The +18 env names are appended empty/OFF to all 4
- * surfaces in this batch (420 each). Diffs hashed, raw
+ * surfaces in this batch (438 each). Diffs hashed, raw
  * values never logged; kill-switch wins; no tenant never
  * shadows.
  */
@@ -108,8 +108,8 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(140);
-    expect(allShadowCompanionEnvNames()).toHaveLength(420);
+    expect(SHADOW_COMPANIONS).toHaveLength(146);
+    expect(allShadowCompanionEnvNames()).toHaveLength(438);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -133,7 +133,7 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
     expect(shadowCompanionFor('settings.reads')).toBeUndefined();
   });
 
-  it('tranche +18 exact names; surfaces 420 appended OFF', () => {
+  it('tranche +18 exact names; surfaces 438 appended OFF', () => {
     const tranche = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(tranche).toEqual([
       'DRIZZLE_SHADOW_CLOSURE_HR_LEDGERS_EMPLOYEE_EXISTENCE',
@@ -155,8 +155,8 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
       'DRIZZLE_SHADOW_CLOSURE_NOTIFICATIONS_SEND_LOG_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_NOTIFICATIONS_SEND_LOG_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(402)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(402)) {
+    expect(allShadowCompanionEnvNames().slice(402, 420)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(402, 420)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -168,7 +168,7 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(420);
+      expect(distinct.size).toBe(438);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

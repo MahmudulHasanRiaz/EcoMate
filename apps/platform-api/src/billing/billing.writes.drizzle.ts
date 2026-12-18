@@ -1458,41 +1458,96 @@ async function grantByPair(
   return rows.length === 0 ? null : mapRow(POSTPAID_GRANT_COLS, rows[0]);
 }
 
-export async function grantPostpaidRow(
+export interface GrantPostpaidWholeOpResult {
+  grant: BillingRow;
+  /** Exact 2dp texts for the audit descriptor (row = audit). */
+  depositHeldText: string;
+  peakMonthlyText: string;
+  /** True when a revoked row was reactivated, false on first grant. */
+  reactivated: boolean;
+}
+
+/**
+ * Packet60-E: BillingModeService.grant whole-op deepen (mirror
+ * of Packet59-E revoke, its counterpart). The existing grant row
+ * is read FOR UPDATE inside the billing.writes tx with narrowed
+ * columns only (id/active/held/peak — never reason/grantedById/
+ * revokedById; the Prisma leg's grantedById/reason fallbacks on
+ * reactivation are COALESCE in the UPDATE, so the pre-read never
+ * needs them), so a concurrent revoke/disableTrusted/reactivate
+ * on the same row blocks on the lock and then re-evaluates
+ * revokedAt instead of racing this grant — previously an
+ * unlocked full-row read then conditional update. First grant
+ * has no row to lock, so the INSERT claims via ON CONFLICT
+ * ("tenantId", metric) DO NOTHING: a concurrent first grant
+ * waits, then 0 rows -> the same ConflictException as the
+ * sequential already-active case (previously a P2002-shaped
+ * unique violation). Held/peak amounts (numeric(12,2), kept
+ * across reactivation, 0 on first grant) are returned as exact
+ * bignumber text rounded ONCE HALF_UP 2dp for the caller's D1
+ * audit descriptor in-tx fail-closed (row amounts = audit
+ * amounts, before/after active state) — previously the audit
+ * carried only metric/reason. The revokedAt IS NOT NULL
+ * conditional claim is kept as defence in depth; RETURNING
+ * keeps the existing response row shape. Existing
+ * billing.writes closure/purpose only, flag OFF. Prisma leg
+ * byte-identical. Missing tenant / already-active keep the
+ * same NotFound/Conflict messages.
+ */
+export async function grantPostpaidWholeOpRow(
   tx: PlatformTx,
   tenantId: string,
   metric: string,
   grantedById: string | undefined,
   reason: string | undefined,
-): Promise<BillingRow> {
+): Promise<GrantPostpaidWholeOpResult> {
   await assertTenantExists(tx, tenantId);
-  const existing = await grantByPair(tx, tenantId, metric);
-  if (existing && !existing.revokedAt) {
+  const existing = await query<{
+    id: string;
+    active: boolean;
+    depositHeldAmount: string;
+    peakMonthlyAmount: string;
+  }>(
+    tx,
+    'SELECT id, ("revokedAt" IS NULL) AS active, ' +
+      '"depositHeldAmount"::text AS "depositHeldAmount", ' +
+      '"peakMonthlyAmount"::text AS "peakMonthlyAmount" ' +
+      'FROM "PostpaidGrant" WHERE "tenantId" = $1 AND metric = $2 ' +
+      'LIMIT 1 FOR UPDATE',
+    [tenantId, metric],
+  );
+  const prior = existing[0];
+  if (prior?.active) {
     throw new ConflictException(
       `Tenant already has an active postpaid grant for "${metric}"`,
     );
   }
+  const text2 = (value: string) =>
+    new BigNumber(value)
+      .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+      .toFixed(2);
   const now = wallTime(new Date());
-  if (existing) {
+  if (prior) {
     const rows = await query(
       tx,
       'UPDATE "PostpaidGrant" SET "revokedAt" = NULL, "revokedById" = NULL, ' +
-        '"grantedById" = $1, reason = $2, "updatedAt" = $3::timestamp ' +
+        '"grantedById" = COALESCE($1, "grantedById"), ' +
+        'reason = COALESCE($2, reason), "updatedAt" = $3::timestamp ' +
         'WHERE id = $4 AND "revokedAt" IS NOT NULL ' +
         `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
-      [
-        grantedById ?? existing.grantedById,
-        reason ?? existing.reason,
-        now,
-        existing.id,
-      ],
+      [grantedById ?? null, reason ?? null, now, prior.id],
     );
     if (rows.length === 0) {
       throw new ConflictException(
         `Tenant already has an active postpaid grant for "${metric}"`,
       );
     }
-    return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+    return {
+      grant: mapRow(POSTPAID_GRANT_COLS, rows[0]),
+      depositHeldText: text2(prior.depositHeldAmount),
+      peakMonthlyText: text2(prior.peakMonthlyAmount),
+      reactivated: true,
+    };
   }
   const rows = await query(
     tx,
@@ -1500,7 +1555,8 @@ export async function grantPostpaidRow(
       '"reason", "revokedAt", "revokedById", "depositHeldAmount", ' +
       '"peakMonthlyAmount", "createdAt", "updatedAt") VALUES ' +
       '($1, $2, $3, $4, $5, NULL, NULL, 0, 0, $6::timestamp, ' +
-      `$7::timestamp) RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
+      '$7::timestamp) ON CONFLICT ("tenantId", metric) DO NOTHING ' +
+      `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
     [
       randomUUID(),
       tenantId,
@@ -1511,7 +1567,35 @@ export async function grantPostpaidRow(
       now,
     ],
   );
-  return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+  if (rows.length === 0) {
+    throw new ConflictException(
+      `Tenant already has an active postpaid grant for "${metric}"`,
+    );
+  }
+  return {
+    grant: mapRow(POSTPAID_GRANT_COLS, rows[0]),
+    depositHeldText: '0.00',
+    peakMonthlyText: '0.00',
+    reactivated: false,
+  };
+}
+
+/** Row-only shape kept for existing golden callers (P5-A). */
+export async function grantPostpaidRow(
+  tx: PlatformTx,
+  tenantId: string,
+  metric: string,
+  grantedById: string | undefined,
+  reason: string | undefined,
+): Promise<BillingRow> {
+  const { grant } = await grantPostpaidWholeOpRow(
+    tx,
+    tenantId,
+    metric,
+    grantedById,
+    reason,
+  );
+  return grant;
 }
 
 export interface RevokePostpaidWholeOpResult {

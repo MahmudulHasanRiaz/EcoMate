@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F + 59 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F + 59 F + 60 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -168,7 +168,7 @@ get-session `{session,user}`, sign-out `{success}` — smuggled
 extras beside the checked fields (a `/health` adapter field, a
 sign-out provider-logout `url`/`redirect`, a get-session
 `needsRefresh` or missing `user` object) refuse proof, mint
-self-revoking; inner session/user fields stay open; 56 F: a
+self-revoking; 56 F: a
 counted body repeating a JSON key at any depth — escaped
 spelling included (`"tok\u0065n"` beside `"token"`) — refuses
 proof, mint self-revoking: `JSON.parse` is last-wins so the
@@ -195,7 +195,12 @@ ts, `PASS` only, phase/adapter/boot/token/expiry cross-fields as
 written — so a hand-filed `{"result":"PASS"}`, a `FAIL` line, a
 scalar, or a record smuggling extra fields refuses the phase
 pre-mint instead of riding in the packet as harness proof, and
-the harness never appends a record its own check would refuse.
+the harness never appends a record its own check would refuse;
+60 F: the inner session/user objects carry only the BA output
+row shape (core + `platformRole` + registered plugin fields,
+subsets allowed) — a smuggled `session.adapter` /
+`user.isAdmin` / `user.password` beside the exact top level
+refuses proof, mint self-revoking.
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -233,6 +238,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (duplicate JSON keys in boot line/state/evidence) | boot-log line, state file, or a prior evidence line repeats a JSON key (hand-edited/corrupted artifact; logger/state/evidence writers are `JSON.stringify` and never repeat): attestation/state/evidence is only the last-wins reading, NOT proven | nothing minted/signed out behind it; paste the untouched full logger line, or start a fresh evidence file; a duplicate-key state is never edited back — finish/cleanup is impossible on it, so revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
 | any FAIL (non-canonical JSON string escapes) | counted body, boot-log line, state file, or a prior evidence line spells a string with an escape `JSON.stringify` never emits (`\u0061`-style, `\/`, uppercase hex, escaped surrogate pair; proxy/WAF re-encoding, wrong app, or hand-edited artifact): the proof would attest a string raw-text readers never see, NOT proven | mint self-revoked / state kept as the message says; investigate staging routing/app, paste the untouched full logger line, or start a fresh evidence file; an escaped-spelling state is never edited back — revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
 | any FAIL (evidence line is not a harness evidence record) | a prior evidence line is parseable JSON but not exactly the record shape the harness writes (missing/extra keys, `FAIL`/scalar line, phase/adapter/boot/token/expiry cross-fields no phase constructs; hand-edited/corrupted packet): the filed evidence is NOT proven harness proof | nothing minted/signed out behind it; start a fresh evidence file and re-run the sequence — never edit the line back into shape |
+| any FAIL (fields outside the BA output shape) | get-session/sign-in inner session/user object carries a key outside the BA row shape (`session.adapter`, `user.isAdmin`, `user.password`; proxy/WAF rewriting or wrong app): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

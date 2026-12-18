@@ -6,6 +6,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   TrackingSettingsDrizzleRepository,
   selectTrackingSettingsRead,
 } from './tracking-settings-drizzle.repository';
@@ -148,6 +154,10 @@ export class TrackingSettingsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): settings-read dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzle = database
       ? new TrackingSettingsDrizzleRepository(database)
@@ -283,13 +293,29 @@ export class TrackingSettingsService {
     // being swallowed into the env fallback below.
     const drizzle = selectTrackingSettingsRead(this.flags, this.drizzle);
     try {
+      // Packet60-G shadow (OFF): setting value dual-read
+      // compare on the Prisma path (diffs hashed only, raw
+      // value never logged — secret-bearing keys funnel
+      // through here too); dispatch never dual-executed.
+      const prismaLeg = async (): Promise<string | null> =>
+        (
+          await this.prisma.systemSetting.findFirst({
+            where: { key: systemKey },
+          })
+        )?.value ?? null;
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzle;
       const value = drizzle
         ? await drizzle.repository.settingValue(drizzle.tenantId, systemKey)
-        : (
-            await this.prisma.systemSetting.findFirst({
-              where: { key: systemKey },
-            })
-          )?.value;
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'tracking.settings-read',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.settingValue(tenantId, systemKey)
+              : null,
+          )) ?? (await prismaLeg()));
       if (value) return value;
     } catch (err) {
       this.logger.warn(`Failed to read setting ${systemKey}: ${err}`);

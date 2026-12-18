@@ -2131,6 +2131,21 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the auth.verify-email-token-presence Prisma path at L3.',
   },
+  'hr-leave.overlap-gate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet60',
+    description:
+      'hr-leave.overlap-gate dual-path (packet60, pure parameterized SQL withTenant explicit tenant_id, assertNoOverlap overlap gate id-only reason/decisionNote/approvedById never selected, request create/approve legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the hr-leave.overlap-gate Prisma path at L3.',
+  },
+  'inbox.link-connection-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet60',
+    description:
+      'inbox.link-connection-presence dual-path (packet60, pure parameterized SQL withTenant explicit tenant_id, linkConnectionEntity probe id/channel/status/metadata + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, entity-assert/clash/update/audit legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the inbox.link-connection-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

@@ -2246,3 +2246,102 @@ test('59H planted: LIKE identity sequence + copy lifecycle', () => {
     + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
   ]), ['m_id_seq']);
 });
+
+test('60H planted: unnamed CREATE INDEX auto-name squats IF NOT EXISTS', () => {
+  const idx = (name, cols = 'id') => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([${cols}], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // 46H residual: an unnamed CREATE INDEX registers nothing, yet
+  // PostgreSQL auto-names it <table>_<cols>_idx (unique too,
+  // expression element expr, INCLUDE columns count -- all measured
+  // in PostgreSQL 17.5), so a squatted IF NOT EXISTS creation on a
+  // different column is a NOTICE no-op and the declared index does
+  // not exist. Replay registered the squatted creation live.
+  for (const [name, unnamed] of [
+    ['m_x_idx', 'CREATE INDEX ON public.m (x);'],
+    ['m_x_idx', 'CREATE UNIQUE INDEX ON public.m (x);'],
+    ['m_x_idx', 'CREATE INDEX CONCURRENTLY ON public.m (x);'],
+    ['m_x_id_idx', 'CREATE INDEX ON public.m (x, id);'],
+    ['m_expr_idx', 'CREATE INDEX ON public.m ((id || x));'],
+    ['m_x_id_idx', 'CREATE INDEX ON public.m (x) INCLUDE (id);'],
+  ]) {
+    assert.deepEqual(miss(idx(name), [
+      `${unnamed} CREATE INDEX IF NOT EXISTS ${name} ON public.m (id);`,
+    ]), [name], unnamed);
+  }
+  // Away-schema / TEMP unnamed indexes do not block public.
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE INDEX ON other.m (x);'
+    + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);',
+  ]), []);
+  assert.deepEqual(miss(idx('tm_x_idx'), [
+    'CREATE TEMP TABLE tm (x text); CREATE INDEX ON tm (x);'
+    + ' CREATE INDEX IF NOT EXISTS tm_x_idx ON public.m (id);',
+  ]), []);
+});
+
+test('60H planted: unnamed index shape is exact, never a wrong pass', () => {
+  const decl = (kind, name, cols = 'x', extra = '') => 'model M {\n'
+    + '  id String @id\n  x String\n'
+    + `  @@${kind}([${cols}], map: "${name}"${extra})\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Legit: declared index/unique satisfied by the unnamed creation
+  // (false-missing before 60H -- the index was invisible).
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    'CREATE INDEX ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('unique', 'm_x_idx'), [
+    'CREATE UNIQUE INDEX ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('index', 'm_id_x_idx', 'id'), [
+    'CREATE INDEX ON public.m (id) INCLUDE (x);',
+  ]), []);
+  // Wrong column / plain-vs-unique / partial / wrong method mismatch.
+  assert.deepEqual(miss(decl('index', 'm_x_idx', 'id'), [
+    'CREATE INDEX ON public.m (x);',
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('unique', 'm_x_idx'), [
+    'CREATE INDEX ON public.m (x);',
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    'CREATE INDEX ON public.m (x) WHERE id IS NOT NULL;',
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    'CREATE INDEX ON public.m USING hash (x);',
+  ]), ['m_x_idx']);
+});
+
+test('60H planted: unnamed index dedup + lifecycle', () => {
+  const idx = (name, cols = 'id') => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([${cols}], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Duplicate unnamed on the same column dedups to _idx1 (measured);
+  // a pre-existing squatter shifts the auto name the same way.
+  assert.deepEqual(miss(idx('m_x_idx1'), [
+    'CREATE INDEX ON public.m (x); CREATE INDEX ON public.m (x);'
+    + ' CREATE INDEX IF NOT EXISTS m_x_idx1 ON public.m (id);',
+  ]), ['m_x_idx1']);
+  assert.deepEqual(miss(idx('m_x_idx1'), [
+    'CREATE TABLE public.squatter (a text);'
+    + ' CREATE INDEX m_x_idx ON public.squatter (a);'
+    + ' CREATE INDEX ON public.m (x);'
+    + ' CREATE INDEX IF NOT EXISTS m_x_idx1 ON public.m (id);',
+  ]), ['m_x_idx1']);
+  // Dropping the unnamed index (or its table) frees the auto name;
+  // the identical IF NOT EXISTS creation then registers.
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE INDEX ON public.m (x); DROP INDEX public.m_x_idx;'
+    + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);',
+  ]), []);
+  assert.deepEqual(miss(idx('m_x_idx'), [
+    'CREATE TABLE public.m (id text, x text);'
+    + ' CREATE INDEX ON public.m (x); DROP TABLE public.m;'
+    + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (id);',
+  ]), []);
+  // Rename column: auto name does not follow, key column does.
+  assert.deepEqual(miss(idx('m_x_idx', 'x'), [
+    'CREATE TABLE public.m (id text, x text);'
+    + ' CREATE INDEX ON public.m (x);'
+    + ' ALTER TABLE public.m RENAME COLUMN x TO y;',
+  ]), ['m_x_idx']);
+});

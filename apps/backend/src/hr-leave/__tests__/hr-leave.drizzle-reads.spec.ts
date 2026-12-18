@@ -197,6 +197,13 @@ const REGISTERED = {
     description: 'packet45-B balances-calendar closure (off in read tests).',
     expiry: 'Remove with the hr-leave Prisma balances/calendar path at L3.',
   },
+  // Packet60-B: assertNoOverlap probes this closure (off
+  // here, so create/approve still prove the Prisma leg).
+  'hr-leave.overlap-gate': {
+    owner: 'drizzle-migration',
+    description: 'packet60-B overlap-gate closure (off in read tests).',
+    expiry: 'Remove with the hr-leave Prisma overlap-gate path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

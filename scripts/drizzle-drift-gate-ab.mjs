@@ -65,6 +65,14 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 60 batch H: index-drift tracks UNNAMED CREATE INDEX
+ * auto-names (the 46H documented residual) -- PostgreSQL names it
+ * <table>_<cols>_idx (unique too, expression element expr, INCLUDE
+ * columns count, dedup numeric suffix), yet replay registered
+ * nothing: a squatted CREATE INDEX IF NOT EXISTS registered live
+ * and the legit unnamed index was invisible. Shape/kind/owner are
+ * exact; an unqualified TEMP table's indexes stay in pg_temp.
+ * Adoption NOT-READY.
  * Packet 59 batch H: index-drift tracks LIKE INCLUDING
  * INDEXES/ALL copies (a 58H documented residual) -- PostgreSQL
  * copies every source index/constraint under a new auto name on
@@ -701,8 +709,8 @@ export function parseMigrationIndexes(sqlTexts) {
     // 46H: name is optional in PG syntax -- an unnamed CREATE INDEX
     // previously registered a live index literally named "on" (the ON
     // keyword), false-passing a declared index of that name and hiding
-    // the real auto-named index. Unnamed now registers nothing
-    // (fail-closed: declared stays missing until named in history).
+    // the real auto-named index. 60H: unnamed registers under its
+    // PostgreSQL auto name (see create handler).
     scan(new RegExp(
       String.raw`CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF NOT EXISTS\s+)?(?:${QUAL_IDENT}\s+)?ON\s+(?:ONLY\s+)?${QUAL_IDENT}(?:\s+USING\s+[A-Za-z_]\w*)?\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)`, 'gi'),
     'create');
@@ -990,7 +998,12 @@ export function parseMigrationIndexes(sqlTexts) {
       if (kind === 'create') {
         const idx = qualParts(m, 1);
         const tbl = qualParts(m, 5);
-        const tblSchema = tbl.schema ?? 'public';
+        // 60H: an unqualified table that exists only as TEMP lives
+        // in pg_temp (search path puts it first), so its indexes do
+        // too -- they must not register as public.
+        const tblSchema = tbl.schema
+          ?? (tbl.name && relations.has(`pg_temp.${tbl.name}`)
+            ? 'pg_temp' : 'public');
         // Index lives in its table's schema unless explicitly qualified.
         const idxSchema = idx.schema ?? tblSchema;
         // 51H shape: UNIQUE keyword, key columns (group 9), and a
@@ -1009,6 +1022,27 @@ export function parseMigrationIndexes(sqlTexts) {
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(stmtTail),
           deferrable: false,
         };
+        // 60H: unnamed CREATE INDEX (the 46H residual) auto-names
+        // <table>_<cols>_idx in PostgreSQL -- unique too, expression
+        // element `expr`, INCLUDE columns count, dedup numeric
+        // suffix (all measured) -- so it squats a later IF NOT
+        // EXISTS and can satisfy a declared index of that name.
+        // Unknown key columns cannot be named and register nothing
+        // (fail-closed, as 46H). IF NOT EXISTS without a name is a
+        // PostgreSQL syntax error (measured), so no squat check.
+        let idxName = idx.name;
+        if (!idxName && tbl.name && shape.columns != null) {
+          const include = stmtTail.match(
+            /^\s*INCLUDE\s*\(([^()]*)\)/i)?.[1];
+          const includeCols = include == null ? []
+            : splitTopLevel(include).map((c) => parseKeyElement(c)?.column);
+          if (!includeCols.includes(undefined)) {
+            const parts = [...shape.columns, ...includeCols]
+              .map((c) => (c === '<expr>' ? 'expr' : c));
+            idxName = autoName(idxSchema,
+              `${tbl.name}_${parts.join('_')}_idx`);
+          }
+        }
         // 52H: CREATE INDEX IF NOT EXISTS with the name already
         // live is a PostgreSQL no-op -- it must not overwrite the
         // tracked owner/shape of the existing (wrong) index.
@@ -1022,14 +1056,14 @@ export function parseMigrationIndexes(sqlTexts) {
                 : away.has(`${idxSchema}.${idx.name}`)))) {
           continue;
         }
-        if (idx.name && idxSchema === 'public') {
-          live.add(idx.name); dropped.delete(idx.name);
-          detail.set(idx.name, shape);
-          if (tbl.name) owner.set(idx.name, `${tblSchema}.${tbl.name}`);
-        } else if (idx.name) {
-          away.set(`${idxSchema}.${idx.name}`,
+        if (idxName && idxSchema === 'public') {
+          live.add(idxName); dropped.delete(idxName);
+          detail.set(idxName, shape);
+          if (tbl.name) owner.set(idxName, `${tblSchema}.${tbl.name}`);
+        } else if (idxName) {
+          away.set(`${idxSchema}.${idxName}`,
             tbl.name ? `${tblSchema}.${tbl.name}` : null);
-          awayDetail.set(`${idxSchema}.${idx.name}`, shape);
+          awayDetail.set(`${idxSchema}.${idxName}`, shape);
         }
       } else if (kind === 'drop-index') {
         const list = m[0].replace(

@@ -19,8 +19,14 @@ import {
   storageExternalConfig,
 } from './storage-drizzle.repository';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   StorageConfigPresenceDrizzleRepository,
   selectStorageConfigPresence,
+  type StorageConfigPresenceRow,
 } from './storage-config-presence-drizzle.repository';
 import {
   S3Client,
@@ -230,6 +236,12 @@ export class StorageService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): config-presence dual-read.
+    // Optional: modules providing StorageService without
+    // ShadowModule keep the exact Prisma leg.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzle = database
       ? new StorageDrizzleRepository(database)
@@ -304,15 +316,39 @@ export class StorageService {
       this.flags,
       this.drizzlePresence,
     );
-    if (!selected) {
+    if (selected) {
+      const row = await selected.repository.configPresence(selected.tenantId);
+      return this.presenceView(row);
+    }
+    // Packet60-G shadow (OFF): masked presence dual-read
+    // compare (secret value never compared, only
+    // r2SecretKeySet); config writes never dual-executed.
+    const prismaLeg = async (): Promise<StorageConfigPresence> => {
       const cfg = await this.getConfig();
       return {
         ...cfg,
         r2SecretKey: undefined,
         r2SecretKeySet: Boolean(cfg.r2SecretKey),
       };
-    }
-    const row = await selected.repository.configPresence(selected.tenantId);
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzlePresence;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'storage.config-presence',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? async () => this.presenceView(await repo.configPresence(tenantId))
+          : null,
+      )) ?? (await prismaLeg())
+    );
+  }
+
+  /** Presence row -> HTTP-safe view; entitlement + incomplete-S3
+   *  throw mirror getConfig() exactly. */
+  private presenceView(row: StorageConfigPresenceRow): StorageConfigPresence {
     const ownStorageEntitled =
       !this.featureFlags || this.featureFlags.canUse('s3_storage');
     const provider =

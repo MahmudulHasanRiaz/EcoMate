@@ -103,8 +103,8 @@ describe('packet55-G companions + surfaces (OFF, +18 appended in batch)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(140) // +6 packet57-G; // +6 packet56-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(420) // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator
+    expect(SHADOW_COMPANIONS).toHaveLength(146) // +6 packet57-G; // +6 packet56-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(438) // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -179,7 +179,7 @@ describe('packet55-G companions + surfaces (OFF, +18 appended in batch)', () => 
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(420);
+      expect(distinct.size).toBe(438);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(RECONCILIATION_READS|SIZE_CHARTS_PRODUCT_RESOLUTION|HR_ATTENDANCE_HISTORY|HR_ATTENDANCE_DAILY_OVERVIEW|TASKS_REPORTS|EMPLOYEES_EMPLOYEE_EXISTENCE)[=:] ?true/,
       );

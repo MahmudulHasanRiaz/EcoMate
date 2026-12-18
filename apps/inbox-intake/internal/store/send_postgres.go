@@ -166,7 +166,11 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send lock: %w", err)
 	}
-	if msg.Status != domain.StatusQueued || msg.Direction != domain.DirectionOutbound {
+	// Packet60-D soft-deleted fence (Node parity): a
+	// revoked/deleted QUEUED row is terminal intent,
+	// never claimed or re-sent.
+	if msg.Status != domain.StatusQueued || msg.Direction != domain.DirectionOutbound ||
+		msg.DeletedAt != nil {
 		return SendContext{}, ClaimNotQueued, nil
 	}
 	// Packet49-D stamp-approval gate (Node parity): held
@@ -252,6 +256,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	// exemption (Node conditional claim UPDATE verbatim).
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
+		 AND m."deletedAt" IS NULL
 		 AND m.attempts >= 0 AND m.attempts < $4
 		 AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		 AND NOT `+liveClaimSQL,

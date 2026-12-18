@@ -223,6 +223,23 @@ import {
  * ad-account count, gate booleans, dispatch rows,
  * setting enabled boolean). settings.reads stays
  * deferred (write-in-read).
+ * Packet60-G adds the presence/settings/existence tranche
+ * (storage.config-presence/attendance-devices.sync-status-
+ * presence device read leg/job-postings.department-
+ * designation-existence/auth.verify-email-token-presence/
+ * tracking.settings-read/courier-settlement.settings raw
+ * setting read leg pure reads), same wiring — 146
+ * companions / 438 env names, OFF, appended empty/OFF to
+ * all 4 surfaces in this batch. Their write/money/stock/
+ * secret legs (storage config writes + secret value, sync
+ * status writes + TCP probe, posting create/update/salary,
+ * profile/central/consume token writes, tracking dispatch,
+ * settlement ensure-account create-if-missing + finalize/
+ * accounting) are NOT shadowed/dual-executed; compare
+ * shapes are secret-free projections only (masked config
+ * presence, id/host/port/lastSyncAt/hasCredentials, id-only,
+ * id/email/hasToken, setting value hashed-diff only).
+ * settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -682,6 +699,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'notifications.send-log',
     'setting enabled read leg only (log create/dispatch excluded)',
+  ),
+  // Packet60-G tranche: presence/settings/existence pure reads
+  // (secret-free projections compared; write/money/stock/
+  // secret legs excluded, see header).
+  dual(
+    'storage.config-presence',
+    'masked storage config presence (secret value/writes excluded)',
+  ),
+  dual(
+    'attendance-devices.sync-status-presence',
+    'device sync read leg only (status writes/TCP probe excluded)',
+  ),
+  dual(
+    'job-postings.department-designation-existence',
+    'department/designation id existence gates (posting writes excluded)',
+  ),
+  dual(
+    'auth.verify-email-token-presence',
+    'live token id/email/hasToken probe (consume/central excluded)',
+  ),
+  dual(
+    'tracking.settings-read',
+    'tracking setting value read (dispatch/secret use excluded)',
+  ),
+  dual(
+    'courier-settlement.settings',
+    'raw setting value read leg only (ensure-account/finalize excluded)',
   ),
 ];
 

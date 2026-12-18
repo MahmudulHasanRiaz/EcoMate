@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 119 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 125 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -215,6 +215,18 @@ describe('wiring census: all 119 dual-read closures, no money/stock site', () =>
       'dispatch-cancel/dispatch-cancel.service.ts',
     ],
     'notifications.send-log': ['notifications/notifications.service.ts'],
+    'storage.config-presence': ['storage/storage.service.ts'],
+    'attendance-devices.sync-status-presence': [
+      'attendance-devices/attendance-devices.service.ts',
+    ],
+    'job-postings.department-designation-existence': [
+      'job-postings/job-postings.service.ts',
+    ],
+    'auth.verify-email-token-presence': ['auth/auth.service.ts'],
+    'tracking.settings-read': ['tracking/tracking-settings.service.ts'],
+    'courier-settlement.settings': [
+      'courier-settlement/courier-settlement-settings.service.ts',
+    ],
   };
 
   it('every dual-read companion key is wired at a call site', () => {
@@ -284,6 +296,10 @@ describe('wiring census: all 119 dual-read closures, no money/stock site', () =>
       'sales-channel/sales-channel.module.ts',
       'tasks/tasks.module.ts',
       'attendance-devices/attendance-devices.module.ts',
+      'auth/auth.module.ts',
+      'tracking/tracking.module.ts',
+      'system-settings/system-settings.module.ts',
+      'courier-settlement/courier-settlement.module.ts',
     ]) {
       expect(read(mod)).toContain('ShadowModule');
     }

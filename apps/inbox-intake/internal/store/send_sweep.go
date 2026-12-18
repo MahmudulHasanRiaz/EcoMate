@@ -85,6 +85,33 @@ import (
 // notDeferredSQL; exhausted rows still flip (this leg's
 // purpose, attempts deliberately not gated).
 //
+// Packet60-D soft-deleted QUEUED fence (Node
+// identical, flag OFF, Go 0 live): claim/sweep/
+// markFailed keyed only on status/direction/attempts/
+// stamp, never deletedAt — but a QUEUED outbound row
+// can be soft-deleted before it sends: part progress
+// stamps externalMessageId while still QUEUED, and
+// the provider edit/revoke webhook (Node
+// ingestMessageEdit, no status filter) then sets
+// deletedAt + clears body on that row. The retry job /
+// D4 sweep then claimed and re-sent a revoked message
+// (cleared body, remaining parts), and deleted rows
+// occupied the bounded relay batch and the exhausted/
+// held alert counts. Canonical both engines: deletedAt
+// non-null is terminal intent — claim refuses
+// ClaimNotQueued (no stamp, no attempt burn; the
+// conditional stamp fence carries deletedAt IS NULL),
+// the sweep relay and both counts exclude it, and
+// MarkSendFailed flips it FAILED even when held for
+// approval or backoff-deferred (no approval/retry
+// path remains to protect), still refused under a
+// live claim. Owner-fenced ledger writes are
+// unchanged: an owner mid-send when the revoke lands
+// may already have delivered parts, so its complete/
+// fail/release stays truthful; a released deleted row
+// is then claim-refused and markFailed-cleaned.
+// deletedAt-null rows behave exactly as before.
+//
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
 // only on createdAt < now-300s and cast
@@ -322,7 +349,7 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 				THEN COALESCE(m.metadata -> 'send' ->> 'approvalState', '') ELSE '' END)
 			FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
-			AND m.status = 'QUEUED'
+			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -363,7 +390,7 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
-			AND m.status = 'QUEUED'
+			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
 			AND `+stuckAgeSQL+`
 			AND (m.attempts < 0 OR m.attempts >= $3)
 		AND NOT `+liveClaimSQL,
@@ -387,7 +414,7 @@ func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID str
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
-			AND m.status = 'QUEUED'
+			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -433,7 +460,8 @@ func (s *PostgresStore) MarkSendFailed(ctx context.Context, tenantID, messageID,
 		WHERE m.tenant_id = $1::uuid AND m.id = $2
 			AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 			AND NOT `+liveClaimSQL+`
-			AND `+approvalEligibleSQL+` AND `+notDeferredSQL,
+			AND (m."deletedAt" IS NOT NULL OR
+				(`+approvalEligibleSQL+` AND `+notDeferredSQL+`))`,
 		tenantID, messageID, reason, countAttempt, patch)
 	if err != nil {
 		return false, fmt.Errorf("mark send failed: %w", err)

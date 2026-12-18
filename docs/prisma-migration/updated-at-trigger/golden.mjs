@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 60H: same squat form with an UNNAMED CREATE INDEX as the
+// squatter (auto-named p60_squat_x_idx): CREATE UNIQUE INDEX
+// IF NOT EXISTS under that name is a NOTICE no-op --
+// verify/preflight must stay clean, and after dropping the squatter
+// table the identical statement must block exactly like the direct
+// form. Planted per DB.
 // Packet 59H: same squat form with a LIKE INCLUDING INDEXES copy
 // as the squatter (copy auto-named p59_dst_x_idx on the new table):
 // CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
@@ -1143,6 +1149,42 @@ async function plantedBlockers(db, app, table) {
       && Number(bLikeClean.missing) === 0,
     bLikeClean);
 
+
+  // 60H planted: unnamed CREATE INDEX squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (auto-named p60_squat_x_idx).
+  await db.exec(`CREATE TABLE public.p60_squat (x text);
+    CREATE INDEX ON public.p60_squat (x);
+    CREATE UNIQUE INDEX IF NOT EXISTS p60_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bUnnamedVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unnamed-index-squatted unique index stays clean',
+    Number(bUnnamedVerify.extra) === 0
+      && Number(bUnnamedVerify.missing) === 0,
+    bUnnamedVerify);
+  const bUnnamedPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unnamed-index-squatted unique index stays clean',
+    Number(bUnnamedPre.unexpected_unique_constraints) === 0,
+    bUnnamedPre);
+  await db.exec(`DROP TABLE public.p60_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p60_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bUnnamedRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted unnamed-name unique index fails',
+    Number(bUnnamedRealVerify.extra) >= 1
+      && Number(bUnnamedRealVerify.missing) === 0,
+    bUnnamedRealVerify);
+  const bUnnamedRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted unnamed-name unique index blocks',
+    Number(bUnnamedRealPre.unexpected_unique_constraints) === 1
+      && Number(bUnnamedRealPre.blockers) >= 1,
+    bUnnamedRealPre);
+  await db.exec('DROP INDEX public.p60_squat_x_idx');
+  const bUnnamedClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after unnamed-index-squat restore',
+    Number(bUnnamedClean.extra) === 0
+      && Number(bUnnamedClean.missing) === 0,
+    bUnnamedClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1583,6 +1625,38 @@ async function plantedBlockers(db, app, table) {
   ok('platform verify clean after LIKE-copy-squat restore',
     Number(pLikeClean.extra) === 0,
     pLikeClean);
+
+  // 60H planted: unnamed CREATE INDEX squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (auto-named p60_squat_x_idx).
+  await db.exec(`CREATE TABLE public.p60_squat (x text);
+    CREATE INDEX ON public.p60_squat (x);
+    CREATE UNIQUE INDEX IF NOT EXISTS p60_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pUnnamedVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unnamed-index-squatted unique index stays clean',
+    Number(pUnnamedVerify.extra) === 0,
+    pUnnamedVerify);
+  const pUnnamedPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unnamed-index-squatted unique index stays clean',
+    Number(pUnnamedPre.unexpected_unique_constraints) === 0,
+    pUnnamedPre);
+  await db.exec(`DROP TABLE public.p60_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p60_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pUnnamedRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted unnamed-name unique index fails',
+    Number(pUnnamedRealVerify.extra) >= 1,
+    pUnnamedRealVerify);
+  const pUnnamedRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted unnamed-name unique index blocks',
+    Number(pUnnamedRealPre.unexpected_unique_constraints) === 1
+      && Number(pUnnamedRealPre.blockers) >= 1,
+    pUnnamedRealPre);
+  await db.exec('DROP INDEX public.p60_squat_x_idx');
+  const pUnnamedClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after unnamed-index-squat restore',
+    Number(pUnnamedClean.extra) === 0,
+    pUnnamedClean);
   await db.close();
 }
 
@@ -2038,6 +2112,38 @@ async function plantedBlockers(db, app, table) {
   ok('auth verify clean after LIKE-copy-squat restore',
     Number(aLikeClean.extra) === 0,
     aLikeClean);
+
+  // 60H planted: unnamed CREATE INDEX squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (auto-named p60_squat_x_idx).
+  await db.exec(`CREATE TABLE public.p60_squat (x text);
+    CREATE INDEX ON public.p60_squat (x);
+    CREATE UNIQUE INDEX IF NOT EXISTS p60_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aUnnamedVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unnamed-index-squatted unique index stays clean',
+    Number(aUnnamedVerify.extra) === 0,
+    aUnnamedVerify);
+  const aUnnamedPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unnamed-index-squatted unique index stays clean',
+    Number(aUnnamedPre.unexpected_unique_constraints) === 0,
+    aUnnamedPre);
+  await db.exec(`DROP TABLE public.p60_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p60_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aUnnamedRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted unnamed-name unique index fails',
+    Number(aUnnamedRealVerify.extra) >= 1,
+    aUnnamedRealVerify);
+  const aUnnamedRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted unnamed-name unique index blocks',
+    Number(aUnnamedRealPre.unexpected_unique_constraints) === 1
+      && Number(aUnnamedRealPre.blockers) >= 1,
+    aUnnamedRealPre);
+  await db.exec('DROP INDEX public.p60_squat_x_idx');
+  const aUnnamedClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after unnamed-index-squat restore',
+    Number(aUnnamedClean.extra) === 0,
+    aUnnamedClean);
   await db.close();
 }
 

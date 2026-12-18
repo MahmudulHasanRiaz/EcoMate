@@ -104,7 +104,16 @@
 // into that packet — every prior line must now be exactly the
 // EvidenceRecord shape runPhase writes, phase/adapter/boot/
 // token/expiry cross-fields included, and appendEvidenceFile
-// refuses to write a record the next phase would refuse).
+// refuses to write a record the next phase would refuse) +
+// packet 60 batch F (inner session/user key exactness: 55 F
+// pinned the counted bodies' top-level key sets but left the
+// inner session/user objects open, so a smuggled adapter/
+// isAdmin/password field one level down still passed —
+// parseSessionOutput/parseUserOutput only strip returned:false
+// fields, so the real inner keys are exactly the adapter
+// row's scalar fields, core + platformRole + registered
+// plugin schema fields; anything else refuses proof /
+// self-revokes the mint, subsets still allowed).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -284,8 +293,7 @@ function isCanonicalIso(value: unknown): boolean {
  * beside them (a /health attesting an adapter, a sign-out
  * provider-logout url/redirect, a get-session needsRefresh) —
  * shapes the real emitters never send for this harness's
- * requests. Inner session/user fields stay open
- * (parseSessionOutput/parseUserOutput + plugin fields).
+ * requests. Inner session/user keys are pinned by 60 F below.
  */
 function hasExactKeys(value: unknown, keys: string[]): boolean {
   return (
@@ -294,6 +302,45 @@ function hasExactKeys(value: unknown, keys: string[]): boolean {
     !Array.isArray(value) &&
     JSON.stringify(Object.keys(value).sort()) ===
       JSON.stringify([...keys].sort())
+  );
+}
+
+/**
+ * 60 F: inner session/user key exactness. 55 F pinned the
+ * top-level key sets but left the inner objects open, so the
+ * smuggled attestation it refused at the top level
+ * ({status,db,adapter}) still passed one level down
+ * (session.adapter, user.isAdmin, user.password beside the
+ * checked id/email/token). BA 1.7.30 parseSessionOutput/
+ * parseUserOutput only strip returned:false fields
+ * (filterOutputFields), so the real inner keys are exactly
+ * the adapter row's scalar fields: core + auth-options
+ * additionalFields (platformRole) + the registered plugins'
+ * schema fields (organization activeOrganizationId, admin
+ * impersonatedBy/role/banned/banReason/banExpires, twoFactor
+ * twoFactorEnabled, phoneNumber phoneNumber/
+ * phoneNumberVerified) — the prisma User/Session models.
+ * Subsets stay allowed (optional fields may be absent/null
+ * per row); a key outside the row shape is a proxy/wrong-app
+ * body however exact its checked fields.
+ */
+const SESSION_OUTPUT_KEYS = [
+  'id', 'expiresAt', 'token', 'createdAt', 'updatedAt',
+  'ipAddress', 'userAgent', 'userId', 'activeOrganizationId',
+  'impersonatedBy',
+];
+const USER_OUTPUT_KEYS = [
+  'id', 'name', 'email', 'emailVerified', 'image', 'createdAt',
+  'updatedAt', 'twoFactorEnabled', 'phoneNumber',
+  'phoneNumberVerified', 'platformRole', 'role', 'banned',
+  'banReason', 'banExpires',
+];
+function hasOnlyKeys(value: unknown, keys: string[]): boolean {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).every((k) => keys.includes(k))
   );
 }
 
@@ -1296,6 +1343,17 @@ async function getSessionRaw(
   ) {
     throw new Error('get-session body is not exactly {session,user}; state kept');
   }
+  // 60 F: inner keys too — a session.adapter / user.isAdmin
+  // smuggle beside the exact top level is the 55 F fake one
+  // level down (see SESSION_OUTPUT_KEYS).
+  if (
+    !hasOnlyKeys(r.json.session, SESSION_OUTPUT_KEYS) ||
+    !hasOnlyKeys(r.json.user, USER_OUTPUT_KEYS)
+  ) {
+    throw new Error(
+      'get-session session/user carries fields outside the BA output shape; state kept',
+    );
+  }
   return {
     token,
     expiresAt: new Date(expMs).toISOString(),
@@ -1562,8 +1620,9 @@ async function validateMint(
   // two-factor intercept shape beside a live cookie (real 2FA
   // deletes the session before answering). Every other counted
   // response already requires its exact parsed shape; the mint
-  // was the exception. Extra user fields (parseUserOutput) stay
-  // allowed; id/email must match the resolved session.
+  // was the exception. User fields inside the BA output shape
+  // (60 F) stay allowed; id/email must match the resolved
+  // session.
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new Error('sign-in body is not the BA session JSON object; refusing proof');
   }
@@ -1591,6 +1650,14 @@ async function validateMint(
     body.user.email.toLowerCase() !== email.toLowerCase()
   ) {
     throw new Error('sign-in body user does not match the cookie-resolved session user; refusing proof');
+  }
+  // 60 F: inner user keys too — an adapter/isAdmin/password
+  // smuggle beside the matching id/email is not the BA mint
+  // body (see USER_OUTPUT_KEYS).
+  if (!hasOnlyKeys(body.user, USER_OUTPUT_KEYS)) {
+    throw new Error(
+      'sign-in body user carries fields outside the BA output shape; refusing proof',
+    );
   }
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
     throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');
