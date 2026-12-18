@@ -286,9 +286,13 @@ describe('departments.reads call-site wiring', () => {
       diffSink: () => {},
       rng: () => 0,
     });
+    const readTenantPipelined = jest.fn(
+      async (_tenantId: string, q: { text: string; params?: unknown[] }) =>
+        (query as (...a: unknown[]) => Promise<unknown>)(q.text, q.params),
+    );
     const service = new DepartmentsService(
       prisma as never,
-      { withTenant } as never,
+      { withTenant, readTenantPipelined } as never,
       flags,
       shadow,
     );

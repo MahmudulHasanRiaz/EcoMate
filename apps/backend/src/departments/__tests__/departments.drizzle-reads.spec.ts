@@ -73,7 +73,21 @@ function makeDatabase(
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  const readTenantPipelined = jest.fn(
+    async (
+      _tenantId: string,
+      q: { text: string; params?: unknown[]; preparedName?: string },
+    ) =>
+      (query as (...a: unknown[]) => Promise<unknown>)(q.text, q.params, {
+        preparedName: q.preparedName,
+      }),
+  );
+  return {
+    database: { withTenant, readTenantPipelined },
+    withTenant,
+    readTenantPipelined,
+    query,
+  };
 }
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

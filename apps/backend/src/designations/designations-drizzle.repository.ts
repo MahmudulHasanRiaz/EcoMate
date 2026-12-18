@@ -70,11 +70,6 @@ const DESIGNATION_COLUMNS = [
   `(d."updatedAt" AT TIME ZONE 'UTC') AS "updatedAt"`,
 ].join(', ');
 
-const READ_OPTIONS = {
-  accessMode: 'read-only',
-  operationClass: 'read',
-} as const;
-
 const WRITE_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'write',
@@ -142,7 +137,12 @@ export function mapDesignationRow(
 }
 
 export class DesignationsDrizzleRepository {
-  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+  constructor(
+    private readonly database: Pick<
+      DatabaseService,
+      'withTenant' | 'readTenantPipelined'
+    >,
+  ) {}
 
   /**
    * Full list in one read-only tenant transaction. Mirrors the Prisma
@@ -153,35 +153,30 @@ export class DesignationsDrizzleRepository {
    * Prisma's order is unspecified.
    */
   async findAll(tenantId: string): Promise<DesignationRow[]> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${DESIGNATION_COLUMNS} FROM "Designation" d ` +
-            `WHERE d.tenant_id = $1 ` +
-            `ORDER BY d.level ASC, d.id ASC`,
-          [tenantId],
-        );
-        return rows.map(mapDesignationRow);
-      },
-      READ_OPTIONS,
-    );
+    // Pipelined: BEGIN/GUC/SELECT/COMMIT queued in one tick, server
+    // executes in order (RLS GUC set before SELECT). See
+    // DatabaseService.readTenantPipelined safety argument.
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${DESIGNATION_COLUMNS} FROM "Designation" d ` +
+        `WHERE d.tenant_id = $1 ` +
+        `ORDER BY d.level ASC, d.id ASC`,
+      params: [tenantId],
+      preparedName: 'designations_find_all_v1',
+    });
+    return rows.map(mapDesignationRow);
   }
 
   /** Single row by id within the tenant, or null (service throws 404). */
   async findOne(tenantId: string, id: string): Promise<DesignationRow | null> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${DESIGNATION_COLUMNS} FROM "Designation" d ` +
-            `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
-          [tenantId, id],
-        );
-        return rows.length > 0 ? mapDesignationRow(rows[0]) : null;
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${DESIGNATION_COLUMNS} FROM "Designation" d ` +
+        `WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1`,
+      params: [tenantId, id],
+      preparedName: 'designations_find_one_v1',
+    });
+    return rows.length > 0 ? mapDesignationRow(rows[0]) : null;
   }
 
   /**
