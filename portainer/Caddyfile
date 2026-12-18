@@ -596,6 +596,7 @@ Disallow: /
 # reason; empty token = staging tenant page paths fail closed.
 
 {$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost} {
+	tls force_automate
 	import internal_metrics_block
 	import internal_api_block
 	# App downloads served from OUR domain (downloads-data volume via
@@ -615,6 +616,7 @@ Disallow: /
 }
 
 {$EDGE_STAGING_APEX_HOST:edge-staging-apex.localhost} {
+	tls force_automate
 	handle {
 		redir https://{$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost}{uri} permanent
 	}
