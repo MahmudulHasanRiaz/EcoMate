@@ -73,6 +73,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/access-presets/access-presets.service.ts',
       'apps/backend/src/accounting/accounting.module.ts',
       'apps/backend/src/accounting/accounting.service.ts',
+      'apps/backend/src/accounting/payment-journal.service.ts',
       'apps/backend/src/accounts/accounts.module.ts',
       'apps/backend/src/accounts/accounts.service.ts',
       'apps/backend/src/activity-logs/activity-logs.module.ts',
@@ -131,6 +132,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/designations/designations.service.ts',
       'apps/backend/src/discounts/discounts.module.ts',
       'apps/backend/src/discounts/discounts.service.ts',
+      'apps/backend/src/dispatch-cancel/dispatch-cancel.module.ts',
+      'apps/backend/src/dispatch-cancel/dispatch-cancel.service.ts',
       'apps/backend/src/dispatch/dispatch.module.ts',
       'apps/backend/src/dispatch/dispatch.service.ts',
       'apps/backend/src/employees/employees.module.ts',
@@ -153,6 +156,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/hr-attendance/hr-attendance.service.ts',
       'apps/backend/src/hr-leave/hr-leave.module.ts',
       'apps/backend/src/hr-leave/hr-leave.service.ts',
+      'apps/backend/src/hr-ledgers/hr-ledgers.module.ts',
+      'apps/backend/src/hr-ledgers/hr-ledgers.service.ts',
       'apps/backend/src/hr-schedule/hr-schedule.module.ts',
       'apps/backend/src/hr-schedule/hr-schedule.service.ts',
       'apps/backend/src/hr-self-service/hr-self-service.module.ts',
@@ -174,6 +179,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/job-postings/job-postings.service.ts',
       'apps/backend/src/landing-pages/landing-pages.module.ts',
       'apps/backend/src/landing-pages/landing-pages.service.ts',
+      'apps/backend/src/marketing/marketing-connections.service.ts',
       'apps/backend/src/marketing/marketing-funding.service.ts',
       'apps/backend/src/marketing/marketing.module.ts',
       'apps/backend/src/media/media.module.ts',
@@ -230,6 +236,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/shipping/shipping.service.ts',
       'apps/backend/src/size-charts/size-charts.module.ts',
       'apps/backend/src/size-charts/size-charts.service.ts',
+      'apps/backend/src/stock/stock-router.service.ts',
       'apps/backend/src/stock/stock.module.ts',
       'apps/backend/src/stock/stock.service.ts',
       'apps/backend/src/store-locations/store-locations.module.ts',
@@ -310,7 +317,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(402);
+      expect(distinct.size).toBe(420);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

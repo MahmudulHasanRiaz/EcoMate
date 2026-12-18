@@ -231,18 +231,37 @@ export class NotificationsService {
       drizzle
         ? drizzle.repository.createLog(drizzle.tenantId, data)
         : this.prisma.notificationLog.create({ data });
+    // Packet59-G shadow (OFF): setting-enabled read leg
+    // only, dual-read compare on the projected { enabled }
+    // shape (config never compared); log create + email
+    // dispatch never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.notificationSetting.findFirst({
+        where: {
+          channel: dto.channel,
+          type: dto.eventType,
+        },
+      });
+      return row ? { enabled: row.enabled } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleSendLog;
     const setting = drizzle
       ? await drizzle.repository.findSettingEnabled(
-        drizzle.tenantId,
-        dto.channel,
-        dto.eventType,
+          drizzle.tenantId,
+          dto.channel,
+          dto.eventType,
         )
-      : await this.prisma.notificationSetting.findFirst({
-        where: {
-            channel: dto.channel,
-            type: dto.eventType,
-          },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'notifications.send-log',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () =>
+                repo.findSettingEnabled(tenantId, dto.channel, dto.eventType)
+            : null,
+        )) ?? (await prismaLeg()));
 
     if (!setting) {
       return createLog({

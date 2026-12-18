@@ -11,6 +11,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   DispatchCancelDrizzleRepository,
   selectDispatchCancelConfirm,
   selectDispatchCancelEvaluate,
@@ -99,6 +105,9 @@ export class DispatchCancelService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new DispatchCancelDrizzleRepository(database)
@@ -110,27 +119,42 @@ export class DispatchCancelService {
    */
   async evaluateOrder(orderId: string): Promise<DispatchCancelPlan> {
     const drizzle = selectDispatchCancelEvaluate(this.flags, this.drizzleRepo);
-    const dispatches: any[] = drizzle
-      ? await drizzle.repository.evaluateDispatches(drizzle.tenantId, orderId)
-      : await this.prisma.dispatch.findMany({
-          where: {
-            orderId,
-            status: { notIn: [...CLOSED_DISPATCH_STATUSES] as any },
-          },
-          select: {
-            id: true,
-            courier: true,
-            status: true,
-            consignmentId: true,
-            trackingCode: true,
-            pickedUpAt: true,
-            handedOverAt: true,
-            deliveredAt: true,
-            courierStatus: true,
-            courierStatusAt: true,
+    // Packet59-G shadow (OFF): live-dispatch rows dual-read
+    // compare; courier cancel push/apply never
+    // dual-executed.
+    const prismaLeg = async () =>
+      this.prisma.dispatch.findMany({
+        where: {
+          orderId,
+          status: { notIn: [...CLOSED_DISPATCH_STATUSES] as any },
+        },
+        select: {
+          id: true,
+          courier: true,
+          status: true,
+          consignmentId: true,
+          trackingCode: true,
+          pickedUpAt: true,
+          handedOverAt: true,
+          deliveredAt: true,
+          courierStatus: true,
+          courierStatusAt: true,
           },
           orderBy: { createdAt: 'asc' },
         });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    const dispatches: any[] = drizzle
+      ? await drizzle.repository.evaluateDispatches(drizzle.tenantId, orderId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'dispatch-cancel.evaluate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.evaluateDispatches(tenantId, orderId)
+            : null,
+        )) ?? (await prismaLeg()));
 
     const entries: DispatchCancelPlanEntry[] = (dispatches ?? []).map((d) => ({
       id: d.id,

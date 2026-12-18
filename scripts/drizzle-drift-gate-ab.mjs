@@ -65,6 +65,16 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 59 batch H: index-drift tracks LIKE INCLUDING
+ * INDEXES/ALL copies (a 58H documented residual) -- PostgreSQL
+ * copies every source index/constraint under a new auto name on
+ * the new table (plain/unique index _idx, unique constraint _key,
+ * PK _pkey, exclusion _excl, expression _expr_idx) and INCLUDING
+ * IDENTITY/ALL copies the identity sequence, yet replay skipped
+ * LIKE elements entirely: a squatted CREATE INDEX IF NOT EXISTS
+ * registered live and the legit copy was invisible. Shape/kind
+ * are cloned exact; last INCLUDING/EXCLUDING option wins.
+ * Adoption NOT-READY.
  * Packet 58 batch H: index-drift tracks EXCLUDE constraint backing
  * indexes (a 57H documented residual) -- unnamed
  * (`<table>_<cols>_excl`, expression element `_expr_excl`) and named
@@ -652,8 +662,10 @@ export function parseMigrationIndexes(sqlTexts) {
     }
     return candidate;
   };
-  const uniqueShape = (columns, deferrable = false, nullsNotDistinct = false) => ({
+  const uniqueShape = (columns, deferrable = false, nullsNotDistinct = false,
+    kind = 'unique') => ({
     unique: true,
+    kind,
     columns,
     ordering: columns.map(() => ({ sort: 'asc', nulls: 'last' })),
     opclasses: columns.map(() => null),
@@ -673,10 +685,11 @@ export function parseMigrationIndexes(sqlTexts) {
       awayDetail.set(`${schema}.${name}`, shape);
     }
   };
-  const registerSequence = (schema, table, column) => {
+  const registerSequence = (schema, table, column, identity = false) => {
     const name = autoName(schema, `${table}_${column}_seq`);
     relations.add(`${schema}.${name}`);
-    seqOwner.set(`${schema}.${name}`, { name, table: `${schema}.${table}`, column });
+    seqOwner.set(`${schema}.${name}`,
+      { name, table: `${schema}.${table}`, column, identity });
     return name;
   };
   const events = [];
@@ -886,7 +899,7 @@ export function parseMigrationIndexes(sqlTexts) {
     const registerConstraint = (schema, table, occ, columns, stmt) => {
       const shape = uniqueShape(
         columns, deferrableIn(occ.tail),
-        /\bNULLS\s+NOT\s+DISTINCT\b/i.test(occ.tail));
+        /\bNULLS\s+NOT\s+DISTINCT\b/i.test(occ.tail), occ.kind);
       if (occ.name) {
         if (occ.kind === 'unique') {
           stmt?.push({ name: occ.name, columns, kind: 'unique' });
@@ -941,6 +954,7 @@ export function parseMigrationIndexes(sqlTexts) {
       const columns = known ? elements.map((e) => e.column) : null;
       const shape = {
         unique: false,
+        kind: 'exclude',
         columns,
         ordering: known ? elements.map((e) => e.ordering) : null,
         opclasses: known ? elements.map((e) => e.opclass) : null,
@@ -963,9 +977,10 @@ export function parseMigrationIndexes(sqlTexts) {
     };
     const columnAuto = (schema, table, column, text, stmt) => {
       const rest = text.replace(new RegExp(String.raw`^\s*${IDENT}`), '');
-      if (/^\s*(?:smallserial|serial|bigserial)\b/i.test(rest)
-          || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.test(rest)) {
-        registerSequence(schema, table, column);
+      const identity = /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i
+        .test(rest);
+      if (/^\s*(?:smallserial|serial|bigserial)\b/i.test(rest) || identity) {
+        registerSequence(schema, table, column, identity);
       }
       for (const occ of constraintOccurrences(rest)) {
         registerConstraint(schema, table, occ, [column], stmt);
@@ -984,6 +999,7 @@ export function parseMigrationIndexes(sqlTexts) {
         const stmtTail = tail.slice(0, tail.indexOf(';') === -1 ? tail.length : tail.indexOf(';'));
         const shape = {
           unique: /^CREATE\s+UNIQUE\s+INDEX/i.test(m[0]),
+          kind: 'index',
           ...parseKeyShape(m[9]),
           partial: /\bWHERE\b/i.test(stmtTail),
           // 52H semantics: access method (absent USING = btree),
@@ -1057,10 +1073,11 @@ export function parseMigrationIndexes(sqlTexts) {
         }
         const adopted = schema === 'public'
           ? detail.get(target.name) : awayDetail.get(awayKey);
+        const adoptKind = /^PRIMARY/i.test(m[3]) ? 'pk' : 'unique';
         const shape = adopted
-          ? { ...adopted, unique: true, partial: false, deferrable }
+          ? { ...adopted, unique: true, kind: adoptKind, partial: false, deferrable }
           : {
-              unique: true, columns: null, ordering: null,
+              unique: true, kind: adoptKind, columns: null, ordering: null,
               opclasses: null, collations: null, partial: false,
               method: 'btree', nullsNotDistinct: false, deferrable,
             };
@@ -1121,6 +1138,7 @@ export function parseMigrationIndexes(sqlTexts) {
           ? inlineConstraintColumn(m[0]) : null;
         const shape = {
           unique: true,
+          kind: 'unique',
           ...(inlineCol != null
             ? {
                 columns: [inlineCol],
@@ -1174,7 +1192,7 @@ export function parseMigrationIndexes(sqlTexts) {
         const ctx = alterContext(at);
         const name = identAt(m, 1);
         const shape = {
-          unique: true, ...parseKeyShape(m[3]), partial: false,
+          unique: true, kind: 'unique', ...parseKeyShape(m[3]), partial: false,
           method: 'btree',
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
           deferrable: deferrableAfter(clean.slice(at + m[0].length)),
@@ -1298,6 +1316,7 @@ export function parseMigrationIndexes(sqlTexts) {
         const name = identAt(m, 3);
         const shape = {
           unique: true,
+          kind: 'unique',
           columns: [column],
           ordering: [{ sort: 'asc', nulls: 'last' }],
           opclasses: [null],
@@ -1348,8 +1367,66 @@ export function parseMigrationIndexes(sqlTexts) {
               element.slice(exclusion[0].length), stmt);
             continue;
           }
-          if (/^(?:CONSTRAINT|CHECK|FOREIGN\s+KEY|LIKE)\b/i.test(element)) {
-            continue; // LIKE INCLUDING INDEXES: documented residual
+          const like = element.match(new RegExp(
+            String.raw`^LIKE\s+${QUAL_IDENT}([\s\S]*)$`, 'i'));
+          if (like) {
+            // 59H: LIKE INCLUDING INDEXES/ALL copies every live
+            // source index/constraint under a new auto name on
+            // this table (suffix by kind: index _idx, unique
+            // _key, PK _pkey, exclusion _excl, expression element
+            // expr -- measured); INCLUDING IDENTITY/ALL copies
+            // the identity sequence (serial copies none, measured).
+            // Last INCLUDING/EXCLUDING option wins (measured).
+            // Unknown-column / unknown-owner source indexes cannot
+            // be named/attributed and stay residual.
+            let copyIndexes = false;
+            let copyIdentity = false;
+            for (const opt of like[5].matchAll(
+              /\b(INCLUDING|EXCLUDING)\s+(ALL|INDEXES|IDENTITY)\b/gi)) {
+              const on = /^INCLUDING$/i.test(opt[1]);
+              if (/^ALL$/i.test(opt[2])) {
+                copyIndexes = on; copyIdentity = on;
+              } else if (/^INDEXES$/i.test(opt[2])) copyIndexes = on;
+              else copyIdentity = on;
+            }
+            const srcParts = qualParts(like, 1);
+            const srcSchema = srcParts.schema ?? 'public';
+            const srcTable = `${srcSchema}.${srcParts.name}`;
+            if (copyIndexes) {
+              const sources = srcSchema === 'public'
+                ? [...owner].filter(([, t]) => t === srcTable)
+                  .map(([n]) => detail.get(n))
+                : [...away].filter(([, t]) => t === srcTable)
+                  .map(([k]) => awayDetail.get(k));
+              for (const shape of sources) {
+                if (!shape || shape.columns == null) continue;
+                const parts = shape.columns
+                  .map((c) => (c === '<expr>' ? 'expr' : c));
+                const base = shape.kind === 'pk'
+                  ? `${tbl.name}_pkey`
+                  : `${tbl.name}_${parts.join('_')}_${
+                    shape.kind === 'unique' ? 'key'
+                      : shape.kind === 'exclude' ? 'excl' : 'idx'}`;
+                registerIndex(schema, autoName(schema, base), tbl.name, {
+                  ...shape,
+                  columns: [...shape.columns],
+                  ordering: shape.ordering?.map((o) => ({ ...o })) ?? null,
+                  opclasses: shape.opclasses ? [...shape.opclasses] : null,
+                  collations: shape.collations ? [...shape.collations] : null,
+                });
+              }
+            }
+            if (copyIdentity) {
+              for (const seq of [...seqOwner.values()]) {
+                if (seq.table === srcTable && seq.identity) {
+                  registerSequence(schema, tbl.name, seq.column, true);
+                }
+              }
+            }
+            continue;
+          }
+          if (/^(?:CONSTRAINT|CHECK|FOREIGN\s+KEY)\b/i.test(element)) {
+            continue;
           }
           const colMatch = element.match(new RegExp(String.raw`^${IDENT}`));
           if (colMatch) columnAuto(schema, tbl.name, identAt(colMatch, 1), element, stmt);

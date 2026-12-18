@@ -96,7 +96,15 @@
 // attests; JSON.stringify's escape set is exact, so \/, \uXXXX
 // of a printable char, uppercase hex and escaped surrogate
 // pairs refuse proof / self-revoke the mint, canonical escapes
-// and raw non-ASCII still pass).
+// and raw non-ASCII still pass) + packet 59 batch F (evidence
+// record shape exactness: prior evidence lines were only
+// JSON-parsed + dup/escape-scanned, so {"result":"PASS"},
+// {"result":"FAIL"}, 123, null or a record smuggling a cookie
+// field all passed as harness JSONL and the next PASS appended
+// into that packet — every prior line must now be exactly the
+// EvidenceRecord shape runPhase writes, phase/adapter/boot/
+// token/expiry cross-fields included, and appendEvidenceFile
+// refuses to write a record the next phase would refuse).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -1902,6 +1910,69 @@ export function writeStateFile(statePath: string, s: ProofState): void {
  * evidence file is refused, not silently chmodded after append).
  * Creates the empty 0600 file so writability is proven up front.
  */
+/**
+ * 59 F: exact EvidenceRecord shape, the one operator-side JSON
+ * artifact whose fields were never pinned (boot line 45 F,
+ * state 44/47 F, counted bodies 55 F). Prior evidence lines
+ * were only JSON-parsed + dup/escape-scanned (47/57/58 F), so
+ * {"result":"PASS"}, {"result":"FAIL"}, 123, null, [] or a
+ * record smuggling a cookie/email field all passed as harness
+ * JSONL and the next phase appended its PASS into that packet
+ * — the filed proof then contains lines no harness phase ever
+ * wrote, indistinguishable in shape from real ones. The only
+ * writer is evidence() in runPhase via appendEvidenceFile, so
+ * the shape is exact: 8 keys, canonical ts, PASS only (a FAIL
+ * line is never harness-written), and the phase cross-fields
+ * evidence() constructs — preflight attests adapter+boot with
+ * no session, baseline/verify pin adapter per phase with
+ * token+expiry, cleanup attests neither adapter nor boot.
+ */
+function isEvidenceRecord(value: unknown): boolean {
+  if (
+    !hasExactKeys(value, [
+      'ts', 'phase', 'host', 'adapterAttested',
+      'bootTs', 'tokenSha256', 'expiresAt', 'result',
+    ])
+  ) {
+    return false;
+  }
+  const r = value as EvidenceRecord;
+  if (!isCanonicalIso(r.ts) || r.result !== 'PASS') return false;
+  if (!PHASES.includes(r.phase)) return false;
+  // url.host shape (hostname[:port] or [IPv6][:port]).
+  if (
+    typeof r.host !== 'string' ||
+    !/^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?$/.test(r.host)
+  ) {
+    return false;
+  }
+  if (
+    r.adapterAttested !== null &&
+    r.adapterAttested !== 'prisma' &&
+    r.adapterAttested !== 'drizzle'
+  ) {
+    return false;
+  }
+  if (r.bootTs !== null && !isCanonicalIso(r.bootTs)) return false;
+  if (r.tokenSha256 !== null && !/^[0-9a-f]{64}$/.test(r.tokenSha256)) {
+    return false;
+  }
+  if (r.expiresAt !== null && !isCanonicalIso(r.expiresAt)) return false;
+  const attested = r.adapterAttested !== null && r.bootTs !== null;
+  const session = r.tokenSha256 !== null && r.expiresAt !== null;
+  switch (r.phase) {
+    case 'preflight':
+      return attested && r.tokenSha256 === null && r.expiresAt === null;
+    case 'baseline-prisma':
+    case 'verify-rollback':
+      return r.adapterAttested === 'prisma' && attested && session;
+    case 'verify-drizzle':
+      return r.adapterAttested === 'drizzle' && attested && session;
+    case 'cleanup':
+      return r.adapterAttested === null && r.bootTs === null && session;
+  }
+}
+
 export function checkEvidencePath(evidencePath: string): void {
   assertPrivateParent(evidencePath, 'evidence');
   if (assertNotSymlink(evidencePath, 'evidence')) {
@@ -1926,8 +1997,9 @@ export function checkEvidencePath(evidencePath: string): void {
         );
       }
       for (const line of existing.slice(0, -1).split('\n')) {
+        let parsed: unknown;
         try {
-          JSON.parse(line);
+          parsed = JSON.parse(line);
         } catch {
           throw new Error(
             'evidence file contains a non-JSON line (not harness JSONL); start a fresh evidence file',
@@ -1944,6 +2016,15 @@ export function checkEvidencePath(evidencePath: string): void {
             `evidence file contains a line with ${issue} (not harness JSONL); start a fresh evidence file`,
           );
         }
+        // 59 F: parseable + canonical is not enough — the line
+        // must be exactly the record shape evidence() writes,
+        // or a hand-filed {"result":"PASS"}/FAIL/scalar/smuggled-
+        // field line rides in the packet as harness proof.
+        if (!isEvidenceRecord(parsed)) {
+          throw new Error(
+            'evidence file contains a line that is not a harness evidence record (not harness JSONL); start a fresh evidence file',
+          );
+        }
       }
     }
   }
@@ -1956,6 +2037,11 @@ export function appendEvidenceFile(
   r: EvidenceRecord,
 ): void {
   checkEvidencePath(evidencePath);
+  // 59 F: never write a record the next phase's checkEvidencePath
+  // would refuse — that would corrupt the packet mid-sequence.
+  if (!isEvidenceRecord(r)) {
+    throw new Error('evidence record is not the harness evidence shape; refusing to append');
+  }
   appendFileSync(evidencePath, `${JSON.stringify(r)}\n`, { mode: 0o600 });
   chmodSync(evidencePath, 0o600);
 }

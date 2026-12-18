@@ -2115,6 +2115,22 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the marketing.remove-connection-presence Prisma path at L3.',
   },
+  'job-postings.department-designation-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet59',
+    description:
+      'job-postings.department-designation-existence dual-path (packet59, pure parameterized SQL withTenant explicit tenant_id, assertDepartmentAndDesignation existence gate id-only name/slug/description/level never selected, posting create/update/salary/slug legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the job-postings.department-designation-existence Prisma path at L3.',
+  },
+  'auth.verify-email-token-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet59',
+    description:
+      'auth.verify-email-token-presence dual-path (packet59, pure parameterized SQL withTenant explicit tenant_id, verifyEmail token-match probe id/email/hasToken presence boolean in SQL stored token hash never selected, profile/central/consume legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the auth.verify-email-token-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

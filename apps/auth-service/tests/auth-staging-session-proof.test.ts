@@ -1044,7 +1044,13 @@ test('47F state exact attrs/windows, evidence shape, prd<N>/offset bounds', asyn
   assert.throws(() => checkEvidencePath(evPath), /does not end with a newline/);
   writeFileSync(evPath, 'not json\n', { mode: 0o600 });
   assert.throws(() => checkEvidencePath(evPath), /non-JSON line/);
-  writeFileSync(evPath, '{"result":"PASS"}\n', { mode: 0o600 });
+  // 59 F: the positive line is a full harness record now —
+  // '{"result":"PASS"}' alone is refused (see 59F test).
+  writeFileSync(
+    evPath,
+    `${JSON.stringify({ ts: bootAt(0), phase: 'preflight', host: 'auth-staging.example.test', adapterAttested: 'prisma', bootTs: bootAt(-60_000), tokenSha256: null, expiresAt: null, result: 'PASS' })}\n`,
+    { mode: 0o600 },
+  );
   checkEvidencePath(evPath);
   const sub = join(dir, 'subdir');
   mkdirSync(sub);
@@ -2120,17 +2126,19 @@ test('57F duplicate JSON keys in boot line/state/evidence refused', async () => 
     );
   }
   // Evidence JSONL: a prior line repeating result is not
-  // harness evidence; key-like text in a string value is fine.
+  // harness evidence (59 F: the positive line is a real
+  // preflight record; key-like text in a string value stays
+  // covered by the 56F counted-body control).
   const evPath = join(dir, 'evidence.jsonl');
   writeFileSync(
     evPath,
-    `${JSON.stringify({ ts: bootAt(0), phase: 'preflight', host: 'h{"result":"FAIL","result":"PASS"}', adapterAttested: null, bootTs: null, tokenSha256: null, expiresAt: null, result: 'PASS' })}\n`,
+    `${JSON.stringify({ ts: bootAt(0), phase: 'preflight', host: 'auth-staging.example.test', adapterAttested: 'prisma', bootTs: bootAt(-60_000), tokenSha256: null, expiresAt: null, result: 'PASS' })}\n`,
     { mode: 0o600 },
   );
   checkEvidencePath(evPath);
   writeFileSync(
     evPath,
-    '{"ts":"2026-12-18T00:00:00.000Z","phase":"preflight","host":"h","adapterAttested":null,"bootTs":null,"tokenSha256":null,"expiresAt":null,"result":"FAIL","result":"PASS"}\n',
+    '{"ts":"2026-12-18T00:00:00.000Z","phase":"preflight","host":"h","adapterAttested":"prisma","bootTs":"2026-12-17T23:59:00.000Z","tokenSha256":null,"expiresAt":null,"result":"FAIL","result":"PASS"}\n',
   );
   chmodSync(evPath, 0o600);
   assert.throws(
@@ -2269,7 +2277,7 @@ test('58F non-canonical JSON string escapes refused', async () => {
     const evPath = join(dir, 'evidence.jsonl');
     writeFileSync(
       evPath,
-      '{"ts":"2026-12-18T00:00:00.000Z","phase":"preflight","host":"h","adapterAttested":null,"bootTs":null,"tokenSha256":null,"expiresAt":null,"result":"P\\u0041SS"}\n',
+      '{"ts":"2026-12-18T00:00:00.000Z","phase":"preflight","host":"h","adapterAttested":"prisma","bootTs":"2026-12-17T23:59:00.000Z","tokenSha256":null,"expiresAt":null,"result":"P\\u0041SS"}\n',
       { mode: 0o600 },
     );
     assert.throws(
@@ -2308,4 +2316,108 @@ test('58F non-canonical JSON string escapes refused', async () => {
     assert.equal(m.get(), null);
     assert.equal(sessions.size, 0);
   }
+});
+
+test('59F evidence record shape exactness refused', async () => {
+  // 47/57/58 F pinned prior evidence lines to newline-terminated
+  // JSON with no duplicate keys / non-canonical escapes, but the
+  // record shape itself was never pinned (boot line 45 F, state
+  // 44/47 F, counted bodies 55 F): '{"result":"PASS"}', a FAIL
+  // line, 123, null, [] or a record smuggling a cookie field all
+  // passed as harness JSONL, and the next phase appended its PASS
+  // into that packet — filed lines no harness phase ever wrote,
+  // indistinguishable in shape from real proof. The only writer
+  // is evidence() via appendEvidenceFile, so every prior line
+  // must be exactly that record: 8 keys, canonical ts, PASS only,
+  // phase/adapter/boot/token/expiry cross-fields as constructed.
+  const hash = 'a'.repeat(64);
+  const expiresAt = bootAt(7 * 24 * 3600_000);
+  const rec = (over: Record<string, unknown>): Record<string, unknown> => ({
+    ts: bootAt(0),
+    phase: 'baseline-prisma',
+    host: 'auth-staging.example.test',
+    adapterAttested: 'prisma',
+    bootTs: bootAt(-60_000),
+    tokenSha256: hash,
+    expiresAt,
+    result: 'PASS',
+    ...over,
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'p59f-evidence-'));
+  chmodSync(dir, 0o700);
+  const evPath = join(dir, 'evidence.jsonl');
+  const writeLines = (lines: string[]) => {
+    writeFileSync(evPath, `${lines.join('\n')}\n`, { mode: 0o600 });
+    chmodSync(evPath, 0o600);
+  };
+  // Positive control: one real record per phase, appended through
+  // appendEvidenceFile exactly as runPhase writes them.
+  const real: EvidenceRecord[] = [
+    rec({ phase: 'preflight', tokenSha256: null, expiresAt: null }),
+    rec({}),
+    rec({ phase: 'verify-drizzle', adapterAttested: 'drizzle' }),
+    rec({ phase: 'verify-rollback' }),
+    rec({ phase: 'cleanup', adapterAttested: null, bootTs: null }),
+  ] as unknown as EvidenceRecord[];
+  for (const r of real) appendEvidenceFile(evPath, r);
+  checkEvidencePath(evPath);
+  assert.equal(readFileSync(evPath, 'utf8').trim().split('\n').length, 5);
+  // Every non-record / cross-field-broken line refuses, even
+  // beside a real record.
+  const bogus = [
+    '{"result":"PASS"}',
+    JSON.stringify(rec({ result: 'FAIL' })),
+    '123',
+    'null',
+    '[]',
+    JSON.stringify(rec({ cookie: 'leaked' })),
+    JSON.stringify(rec({ phase: 'baseline-prisma', adapterAttested: 'drizzle' })),
+    JSON.stringify(rec({ tokenSha256: null })),
+    JSON.stringify(rec({ phase: 'preflight', expiresAt: null })),
+    JSON.stringify(rec({ phase: 'cleanup' })),
+    JSON.stringify(rec({ ts: 'Dec 18 2026' })),
+    JSON.stringify(rec({ tokenSha256: 'A'.repeat(64) })),
+    JSON.stringify(rec({ host: 'auth staging.example.test' })),
+    JSON.stringify(rec({ phase: 'verify' })),
+  ];
+  for (const line of bogus) {
+    writeLines([JSON.stringify(real[0]), line]);
+    assert.throws(
+      () => checkEvidencePath(evPath),
+      /not a harness evidence record/,
+      line,
+    );
+  }
+  const missing = rec({});
+  delete missing.bootTs;
+  writeLines([JSON.stringify(missing)]);
+  assert.throws(() => checkEvidencePath(evPath), /not a harness evidence record/);
+  // appendEvidenceFile never writes a record the next phase
+  // would refuse; the file is left untouched.
+  writeLines([JSON.stringify(real[0])]);
+  const before = readFileSync(evPath, 'utf8');
+  assert.throws(
+    () =>
+      appendEvidenceFile(
+        evPath,
+        rec({ phase: 'preflight', adapterAttested: null, bootTs: null, tokenSha256: null, expiresAt: null }) as unknown as EvidenceRecord,
+      ),
+    /not the harness evidence shape/,
+  );
+  assert.equal(readFileSync(evPath, 'utf8'), before);
+  // Pre-mint: a bogus prior line refuses baseline before any
+  // fetch, so no session is minted behind a corrupt packet.
+  writeLines(['{"result":"PASS"}']);
+  const { fetchFn, seen } = mockFetch();
+  const m = memIo();
+  await assert.rejects(
+    runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, {
+      ...m.io,
+      checkEvidencePath: () => checkEvidencePath(evPath),
+      appendEvidence: (r: EvidenceRecord) => appendEvidenceFile(evPath, r),
+    }, { nowMs: NOW }),
+    /not a harness evidence record/,
+  );
+  assert.deepEqual(seen, [], 'no fetch behind a non-record evidence line');
+  assert.equal(m.get(), null, 'no state written');
 });

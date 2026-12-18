@@ -12,6 +12,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   MarketingDrizzleRepository,
   marketingDrizzleRead,
   marketingDrizzleWrite,
@@ -76,6 +82,9 @@ export class MarketingConnectionsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
@@ -431,14 +440,43 @@ export class MarketingConnectionsService {
           id,
         )
       : null;
-    const existing = presence
+    // Packet59-G shadow (OFF): existence/token-presence
+    // dual-read compare (Prisma leg projected/redacted
+    // before compare, token ciphertext never compared);
+    // disconnect/delete/audit never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.marketingConnection.findFirst({
+        where: { id },
+        include: { _count: { select: { adAccounts: true } } },
+      });
+      return row
+        ? {
+            id: row.id,
+            hasAccessToken: Boolean(row.accessTokenEnc),
+            hasRefreshToken: Boolean(row.refreshTokenEnc),
+            adAccountCount: row._count.adAccounts,
+          }
+        : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRemoveConnectionPresence;
+    const shadowProbe = presence
       ? probe
-        ? { id: probe.id, _count: { adAccounts: probe.adAccountCount } }
-        : null
-      : await this.prisma.marketingConnection.findFirst({
-          where: { id },
-          include: { _count: { select: { adAccounts: true } } },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'marketing.remove-connection-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findConnectionExistence(tenantId, id)
+            : null,
+        )) ?? (await prismaLeg()));
+    const existing = shadowProbe
+      ? {
+          id: shadowProbe.id,
+          _count: { adAccounts: shadowProbe.adAccountCount },
+        }
+      : null;
     if (!existing) throw new NotFoundException('Connection not found');
     if (existing._count.adAccounts > 0) {
       const disconnected = await this.disconnect(id, userId);

@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 59H: same squat form with a LIKE INCLUDING INDEXES copy
+// as the squatter (copy auto-named p59_dst_x_idx on the new table):
+// CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
+// no-op -- verify/preflight must stay clean, and after dropping
+// the copy/source tables the identical statement must block
+// exactly like the direct form. Planted per DB.
 // Packet 58H: same squat form with an EXCLUDE constraint backing
 // index as the squatter (unnamed exclusion creates p58_squat_x_excl):
 // CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
@@ -1100,6 +1106,43 @@ async function plantedBlockers(db, app, table) {
     Number(bExclClean.missing) === 0 && Number(bExclClean.extra) === 0,
     bExclClean);
 
+  // 59H planted: LIKE INCLUDING INDEXES copy squats CREATE UNIQUE
+  // INDEX IF NOT EXISTS (copy auto-named p59_dst_x_idx).
+  await db.exec(`CREATE TABLE public.p59_src (x text);
+    CREATE INDEX p59_src_x_idx ON public.p59_src (x);
+    CREATE TABLE public.p59_dst
+      (LIKE public.p59_src INCLUDING INDEXES);
+    CREATE UNIQUE INDEX IF NOT EXISTS p59_dst_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bLikeVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify LIKE-copy-squatted unique index stays clean',
+    Number(bLikeVerify.extra) === 0
+      && Number(bLikeVerify.missing) === 0,
+    bLikeVerify);
+  const bLikePre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight LIKE-copy-squatted unique index stays clean',
+    Number(bLikePre.unexpected_unique_constraints) === 0,
+    bLikePre);
+  await db.exec(`DROP TABLE public.p59_dst;
+    DROP TABLE public.p59_src;
+    CREATE UNIQUE INDEX IF NOT EXISTS p59_dst_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bLikeRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted LIKE-copy-name unique index fails',
+    Number(bLikeRealVerify.extra) >= 1
+      && Number(bLikeRealVerify.missing) === 0,
+    bLikeRealVerify);
+  const bLikeRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted LIKE-copy-name unique index blocks',
+    Number(bLikeRealPre.unexpected_unique_constraints) === 1
+      && Number(bLikeRealPre.blockers) >= 1, bLikeRealPre);
+  await db.exec('DROP INDEX public.p59_dst_x_idx');
+  const bLikeClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after LIKE-copy-squat restore',
+    Number(bLikeClean.extra) === 0
+      && Number(bLikeClean.missing) === 0,
+    bLikeClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1506,6 +1549,40 @@ async function plantedBlockers(db, app, table) {
   const pExclClean = await one(db, sql('verify-platform-api.sql'));
   ok('platform verify clean after exclusion-squat restore',
     Number(pExclClean.extra) === 0, pExclClean);
+
+  // 59H planted: LIKE INCLUDING INDEXES copy squats CREATE UNIQUE
+  // INDEX IF NOT EXISTS (copy auto-named p59_dst_x_idx).
+  await db.exec(`CREATE TABLE public.p59_src (x text);
+    CREATE INDEX p59_src_x_idx ON public.p59_src (x);
+    CREATE TABLE public.p59_dst
+      (LIKE public.p59_src INCLUDING INDEXES);
+    CREATE UNIQUE INDEX IF NOT EXISTS p59_dst_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pLikeVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify LIKE-copy-squatted unique index stays clean',
+    Number(pLikeVerify.extra) === 0,
+    pLikeVerify);
+  const pLikePre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight LIKE-copy-squatted unique index stays clean',
+    Number(pLikePre.unexpected_unique_constraints) === 0,
+    pLikePre);
+  await db.exec(`DROP TABLE public.p59_dst;
+    DROP TABLE public.p59_src;
+    CREATE UNIQUE INDEX IF NOT EXISTS p59_dst_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pLikeRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted LIKE-copy-name unique index fails',
+    Number(pLikeRealVerify.extra) >= 1,
+    pLikeRealVerify);
+  const pLikeRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted LIKE-copy-name unique index blocks',
+    Number(pLikeRealPre.unexpected_unique_constraints) === 1
+      && Number(pLikeRealPre.blockers) >= 1, pLikeRealPre);
+  await db.exec('DROP INDEX public.p59_dst_x_idx');
+  const pLikeClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after LIKE-copy-squat restore',
+    Number(pLikeClean.extra) === 0,
+    pLikeClean);
   await db.close();
 }
 
@@ -1927,6 +2004,40 @@ async function plantedBlockers(db, app, table) {
   const aExclClean = await one(db, sql('verify-auth-service.sql'));
   ok('auth verify clean after exclusion-squat restore',
     Number(aExclClean.extra) === 0, aExclClean);
+
+  // 59H planted: LIKE INCLUDING INDEXES copy squats CREATE UNIQUE
+  // INDEX IF NOT EXISTS (copy auto-named p59_dst_x_idx).
+  await db.exec(`CREATE TABLE public.p59_src (x text);
+    CREATE INDEX p59_src_x_idx ON public.p59_src (x);
+    CREATE TABLE public.p59_dst
+      (LIKE public.p59_src INCLUDING INDEXES);
+    CREATE UNIQUE INDEX IF NOT EXISTS p59_dst_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aLikeVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify LIKE-copy-squatted unique index stays clean',
+    Number(aLikeVerify.extra) === 0,
+    aLikeVerify);
+  const aLikePre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight LIKE-copy-squatted unique index stays clean',
+    Number(aLikePre.unexpected_unique_constraints) === 0,
+    aLikePre);
+  await db.exec(`DROP TABLE public.p59_dst;
+    DROP TABLE public.p59_src;
+    CREATE UNIQUE INDEX IF NOT EXISTS p59_dst_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aLikeRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted LIKE-copy-name unique index fails',
+    Number(aLikeRealVerify.extra) >= 1,
+    aLikeRealVerify);
+  const aLikeRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted LIKE-copy-name unique index blocks',
+    Number(aLikeRealPre.unexpected_unique_constraints) === 1
+      && Number(aLikeRealPre.blockers) >= 1, aLikeRealPre);
+  await db.exec('DROP INDEX public.p59_dst_x_idx');
+  const aLikeClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after LIKE-copy-squat restore',
+    Number(aLikeClean.extra) === 0,
+    aLikeClean);
   await db.close();
 }
 

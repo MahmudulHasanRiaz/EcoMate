@@ -1514,18 +1514,65 @@ export async function grantPostpaidRow(
   return mapRow(POSTPAID_GRANT_COLS, rows[0]);
 }
 
-export async function revokePostpaidRow(
+export interface RevokePostpaidWholeOpResult {
+  grant: BillingRow;
+  /** Exact 2dp texts for the audit descriptor (row = audit). */
+  depositHeldText: string;
+  peakMonthlyText: string;
+}
+
+/**
+ * Packet59-E: BillingModeService.revoke whole-op deepen (mirror
+ * of Packet58-E rejectRefund). The grant row is read FOR UPDATE
+ * inside the billing.writes tx with narrowed columns only (never
+ * reason/grantedById/revokedById), so a concurrent grant
+ * reactivation / disableTrusted conditional claim on the same
+ * row blocks on the lock and then re-evaluates revokedAt instead
+ * of racing this revoke — previously an unlocked full-row read
+ * then conditional update. Held/peak amounts (numeric(12,2))
+ * are returned as exact bignumber text rounded ONCE HALF_UP 2dp
+ * for the caller's D1 audit descriptor in-tx fail-closed (row
+ * amounts = audit amounts, before/after active state) —
+ * previously the audit carried only the metric. Held/peak stay
+ * recorded (never released here, disableTrusted parity). The
+ * revokedAt IS NULL conditional claim is kept as defence in
+ * depth; RETURNING keeps the existing response row shape.
+ * Existing billing.writes closure/purpose only, flag OFF.
+ * Prisma leg byte-identical. Missing/already-revoked keep the
+ * same NotFound message.
+ */
+export async function revokePostpaidWholeOpRow(
   tx: PlatformTx,
   tenantId: string,
   metric: string,
   revokedById: string | undefined,
-): Promise<BillingRow> {
-  const existing = await grantByPair(tx, tenantId, metric);
-  if (!existing || existing.revokedAt) {
+): Promise<RevokePostpaidWholeOpResult> {
+  const existing = await query<{
+    id: string;
+    active: boolean;
+    depositHeldAmount: string;
+    peakMonthlyAmount: string;
+  }>(
+    tx,
+    'SELECT id, ("revokedAt" IS NULL) AS active, ' +
+      '"depositHeldAmount"::text AS "depositHeldAmount", ' +
+      '"peakMonthlyAmount"::text AS "peakMonthlyAmount" ' +
+      'FROM "PostpaidGrant" WHERE "tenantId" = $1 AND metric = $2 ' +
+      'LIMIT 1 FOR UPDATE',
+    [tenantId, metric],
+  );
+  const grant = existing[0];
+  if (!grant || !grant.active) {
     throw new NotFoundException(
       `No active postpaid grant for "${metric}" on this tenant`,
     );
   }
+  const text2 = (value: string) =>
+    new BigNumber(value)
+      .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+      .toFixed(2);
+  const depositHeldText = text2(grant.depositHeldAmount);
+  const peakMonthlyText = text2(grant.peakMonthlyAmount);
   const now = wallTime(new Date());
   const rows = await query(
     tx,
@@ -1533,14 +1580,34 @@ export async function revokePostpaidRow(
       '"revokedById" = $2, "updatedAt" = $3::timestamp ' +
       'WHERE id = $4 AND "revokedAt" IS NULL ' +
       `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
-    [now, revokedById ?? null, now, existing.id],
+    [now, revokedById ?? null, now, grant.id],
   );
   if (rows.length === 0) {
     throw new NotFoundException(
       `No active postpaid grant for "${metric}" on this tenant`,
     );
   }
-  return mapRow(POSTPAID_GRANT_COLS, rows[0]);
+  return {
+    grant: mapRow(POSTPAID_GRANT_COLS, rows[0]),
+    depositHeldText,
+    peakMonthlyText,
+  };
+}
+
+/** Row-only shape kept for existing golden callers (P5-A). */
+export async function revokePostpaidRow(
+  tx: PlatformTx,
+  tenantId: string,
+  metric: string,
+  revokedById: string | undefined,
+): Promise<BillingRow> {
+  const { grant } = await revokePostpaidWholeOpRow(
+    tx,
+    tenantId,
+    metric,
+    revokedById,
+  );
+  return grant;
 }
 
 export async function disableTrustedRow(

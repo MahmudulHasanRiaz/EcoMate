@@ -377,6 +377,32 @@ const (
 	stuckExhausted
 )
 
+// stuckAge is the Packet59-D malformed-createdAt
+// predicate (PG stuckAgeSQL / Node STUCK_AGE parity):
+// older than the D4 threshold, or createdAt beyond
+// the same horizon in the future (malformed in
+// effect; in-horizon skew stays in-flight).
+func stuckAge(createdAt, now time.Time, olderThanSeconds int) bool {
+	horizon := time.Duration(olderThanSeconds) * time.Second
+	return createdAt.Before(now.Add(-horizon)) ||
+		createdAt.After(now.Add(horizon))
+}
+
+// stuckAgeSeconds saturates AgeSeconds to [0, 2^31-1]
+// (Packet59-D PG/Node parity): an ancient createdAt
+// must not overflow the projection, a far-future one
+// floors at 0.
+func stuckAgeSeconds(createdAt, now time.Time) int {
+	age := now.Sub(createdAt).Seconds()
+	if age < 0 {
+		return 0
+	}
+	if age > maxStuckAgeSeconds {
+		return maxStuckAgeSeconds
+	}
+	return int(age)
+}
+
 func approvalEligible(m *domain.Message) bool {
 	return m.Send == nil || m.Send.ApprovalState == "" ||
 		m.Send.ApprovalState == domain.ApprovalApproved
@@ -384,12 +410,12 @@ func approvalEligible(m *domain.Message) bool {
 
 func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class stuckClass) []*domain.Message {
 	now := nowMS()
-	cutoff := now.Add(-time.Duration(olderThanSeconds) * time.Second)
 	var out []*domain.Message
 	for _, id := range s.order {
 		m := s.messages[id]
 		if m.TenantID != tenantID || m.Direction != domain.DirectionOutbound ||
-			m.Status != domain.StatusQueued || !m.CreatedAt.Before(cutoff) ||
+			m.Status != domain.StatusQueued ||
+			!stuckAge(m.CreatedAt, now, olderThanSeconds) ||
 			liveClaimed(m, now) {
 			continue
 		}
@@ -410,7 +436,14 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 		}
 		out = append(out, m)
 	}
+	// Packet59-D: far-future malformed first (PG/Node
+	// ORDER BY parity), then oldest-first.
+	horizon := now.Add(time.Duration(olderThanSeconds) * time.Second)
 	sort.Slice(out, func(i, j int) bool {
+		fi, fj := out[i].CreatedAt.After(horizon), out[j].CreatedAt.After(horizon)
+		if fi != fj {
+			return fi
+		}
 		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
 			return out[i].CreatedAt.Before(out[j].CreatedAt)
 		}
@@ -434,7 +467,7 @@ func (s *MemoryStore) StuckQueued(_ context.Context, tenantID string, olderThanS
 		}
 		row := StuckQueuedRow{
 			ID: m.ID, SenderUserID: m.SenderUserID, Attempts: m.Attempts,
-			AgeSeconds: int(now.Sub(m.CreatedAt).Seconds()),
+			AgeSeconds: stuckAgeSeconds(m.CreatedAt, now),
 		}
 		if m.Send != nil { // Packet44-D stamp parity (PG leg)
 			row.ActorKind = m.Send.Actor.Kind

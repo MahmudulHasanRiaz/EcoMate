@@ -15,6 +15,7 @@ import {
   requestDepositWholeOpRow,
   requestRefundRow,
   requestRefundWholeOpRow,
+  revokePostpaidWholeOpRow,
   runBillingWrite,
   submitProofRow,
   updateCouponRow,
@@ -750,5 +751,96 @@ describe('disableTrustedWholeOpRow (Packet49-E)', () => {
       'Tenant does not have trusted postpaid enabled',
     );
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('revokePostpaidWholeOpRow (Packet59-E)', () => {
+  const RETURNED = {
+    id: 'g1',
+    tenantId: 't1',
+    metric: 'orders_per_month',
+    grantedById: 'op-0',
+    reason: 'trusted',
+    revokedAt: NOW,
+    revokedById: 'op-1',
+    depositHeldAmount: '900.01',
+    peakMonthlyAmount: '1200.00',
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  it('grant FOR UPDATE narrowed, exact held/peak texts for audit, claim kept', async () => {
+    const { tx, calls } = fakeTx([
+      [
+        {
+          id: 'g1',
+          active: true,
+          depositHeldAmount: '900.005',
+          peakMonthlyAmount: '1199.995',
+        },
+      ],
+      [RETURNED],
+    ]);
+    const result = await revokePostpaidWholeOpRow(
+      tx,
+      't1',
+      'orders_per_month',
+      'op-1',
+    );
+    expect(calls[0].text).toContain('FROM "PostpaidGrant"');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('reason');
+    expect(calls[0].text).not.toContain('grantedById');
+    expect(calls[0].text).not.toContain('revokedById');
+    expect(calls[0].params).toEqual(['t1', 'orders_per_month']);
+    // Stored amounts rounded once HALF_UP; audit reuses these texts.
+    expect(result.depositHeldText).toBe('900.01');
+    expect(result.peakMonthlyText).toBe('1200.00');
+    expect(String(result.grant.depositHeldAmount)).toBe('900.01');
+    expect(result.grant.revokedById).toBe('op-1');
+    expect(calls[1].text).toContain('"revokedAt" IS NULL');
+    expect(calls[1].params).toContain('g1');
+  });
+  it('missing / already revoked is NotFound, no claim query', async () => {
+    const missing = fakeTx([[]]);
+    await expect(
+      revokePostpaidWholeOpRow(missing.tx, 't1', 'orders_per_month', 'op-1'),
+    ).rejects.toThrow(
+      'No active postpaid grant for "orders_per_month" on this tenant',
+    );
+    expect(missing.calls).toHaveLength(1);
+    const revoked = fakeTx([
+      [
+        {
+          id: 'g1',
+          active: false,
+          depositHeldAmount: '900.00',
+          peakMonthlyAmount: '1200.00',
+        },
+      ],
+    ]);
+    await expect(
+      revokePostpaidWholeOpRow(revoked.tx, 't1', 'orders_per_month', 'op-1'),
+    ).rejects.toThrow(
+      'No active postpaid grant for "orders_per_month" on this tenant',
+    );
+    expect(revoked.calls).toHaveLength(1);
+  });
+  it('0-row claim is the same NotFound', async () => {
+    const { tx } = fakeTx([
+      [
+        {
+          id: 'g1',
+          active: true,
+          depositHeldAmount: '900.00',
+          peakMonthlyAmount: '1200.00',
+        },
+      ],
+      [],
+    ]);
+    await expect(
+      revokePostpaidWholeOpRow(tx, 't1', 'orders_per_month', 'op-1'),
+    ).rejects.toThrow(
+      'No active postpaid grant for "orders_per_month" on this tenant',
+    );
   });
 });

@@ -29,7 +29,7 @@ import {
   billingWritesEnabled,
   disableTrustedWholeOpRow,
   grantPostpaidRow,
-  revokePostpaidRow,
+  revokePostpaidWholeOpRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
 import {
@@ -240,18 +240,34 @@ export class BillingModeService {
     actor?: BillingActor,
   ) {
     if (billingWritesEnabled(this.readDeps())) {
-      return runBillingWrite(
+      // Packet59-E whole-op: grant FOR UPDATE narrowed cols (no
+      // reason/grantedById/revokedById), exact held/peak texts
+      // row=audit before/after in one tx (fail-closed). Prisma
+      // leg below unchanged.
+      const { grant } = await runBillingWrite(
         this.readDeps(),
         { actor },
-        (grant) => ({
+        (result) => ({
           tenantId,
           action: 'billing.postpaid.revoked',
           entity: 'PostpaidGrant',
-          entityId: grant.id,
-          after: { metric },
+          entityId: result.grant.id,
+          before: {
+            metric,
+            active: true,
+            depositHeldAmount: result.depositHeldText,
+            peakMonthlyAmount: result.peakMonthlyText,
+          },
+          after: {
+            metric,
+            active: false,
+            depositHeldAmount: result.depositHeldText,
+            peakMonthlyAmount: result.peakMonthlyText,
+          },
         }),
-        (tx) => revokePostpaidRow(tx, tenantId, metric, revokedById),
+        (tx) => revokePostpaidWholeOpRow(tx, tenantId, metric, revokedById),
       );
+      return grant;
     }
     const existing = await this.prisma.postpaidGrant.findUnique({
       where: { tenantId_metric: { tenantId, metric } },

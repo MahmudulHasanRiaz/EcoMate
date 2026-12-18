@@ -76,7 +76,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * gate/report tranche (hr-schedule.employee-existence/
  * gateways.bank-gateway-presence/hr-shifts.rotation-resolution/
  * inbox.disconnect-presence/attendance-devices.device-
- * existence-presence/hr-attendance.report).
+ * existence-presence/hr-attendance.report), packet59-G the
+ * presence/gate/evaluate tranche (hr-ledgers.employee-
+ * existence/marketing.remove-connection-presence/accounting.
+ * gate/stock.gate/dispatch-cancel.evaluate/notifications.
+ * send-log).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -194,6 +198,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'inbox.disconnect-presence',
   'attendance-devices.device-existence-presence',
   'hr-attendance.report',
+  'hr-ledgers.employee-existence',
+  'marketing.remove-connection-presence',
+  'accounting.gate',
+  'stock.gate',
+  'dispatch-cancel.evaluate',
+  'notifications.send-log',
 ];
 
 export interface PublicRouteClosure {

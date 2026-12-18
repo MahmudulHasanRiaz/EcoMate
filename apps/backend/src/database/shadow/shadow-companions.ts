@@ -207,6 +207,22 @@ import {
  * hasCredentials/hasAccessToken/hasRefreshToken presence
  * booleans, rotation rows, report rollup). settings.reads
  * stays deferred (write-in-read).
+ * Packet59-G adds the presence/gate/evaluate tranche
+ * (hr-ledgers.employee-existence/marketing.remove-
+ * connection-presence/accounting.gate/stock.gate/dispatch-
+ * cancel.evaluate/notifications.send-log setting-enabled
+ * read leg pure reads), same wiring — 140 companions /
+ * 420 env names, OFF, appended empty/OFF to all 4 surfaces
+ * in this batch. Their write/money/stock/secret legs
+ * (earning/deduction money creates, disconnect/delete/
+ * audit + token values, journal posting, stock operate,
+ * courier cancel push/apply, notification log create +
+ * email dispatch) are NOT shadowed/dual-executed; compare
+ * shapes are secret-free projections only (id-only,
+ * hasAccessToken/hasRefreshToken presence booleans +
+ * ad-account count, gate booleans, dispatch rows,
+ * setting enabled boolean). settings.reads stays
+ * deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -645,6 +661,27 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'hr-attendance.report',
     'attendance report rollup (punches/adjust writes excluded)',
+  ),
+  // Packet59-G tranche: presence/gate/evaluate pure reads
+  // (secret-free projections compared; write/money/stock/
+  // secret legs excluded, see header).
+  dual(
+    'hr-ledgers.employee-existence',
+    'employee id existence gate (earning/deduction money excluded)',
+  ),
+  dual(
+    'marketing.remove-connection-presence',
+    'connection existence + token presence probe (disconnect/delete excluded)',
+  ),
+  dual('accounting.gate', 'accounting_enabled gate boolean (journal excluded)'),
+  dual('stock.gate', 'inventory_enabled gate boolean (stock operate excluded)'),
+  dual(
+    'dispatch-cancel.evaluate',
+    'live dispatch eligibility rows (courier push/apply excluded)',
+  ),
+  dual(
+    'notifications.send-log',
+    'setting enabled read leg only (log create/dispatch excluded)',
   ),
 ];
 

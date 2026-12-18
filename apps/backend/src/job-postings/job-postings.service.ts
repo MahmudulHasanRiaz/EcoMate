@@ -22,6 +22,10 @@ import {
   type ShadowCompareService,
 } from '../database/shadow';
 import { JobPostingsDrizzleRepository } from './job-postings-drizzle.repository';
+import {
+  JobPostingsDepartmentDesignationExistenceDrizzleRepository,
+  selectJobPostingsDepartmentDesignationExistence,
+} from './job-postings-department-designation-existence-drizzle.repository';
 import { assertCareersFeature } from './careers-feature';
 import { CreateJobPostingDto } from './dto/create-job-posting.dto';
 import { UpdateJobPostingDto } from './dto/update-job-posting.dto';
@@ -68,6 +72,7 @@ function publicWhere(now: Date): Record<string, unknown> {
 @Injectable()
 export class JobPostingsService {
   private readonly drizzleReads?: JobPostingsDrizzleRepository;
+  private readonly departmentDesignationExistenceRepo?: JobPostingsDepartmentDesignationExistenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -89,6 +94,9 @@ export class JobPostingsService {
   ) {
     this.drizzleReads = database
       ? new JobPostingsDrizzleRepository(database)
+      : undefined;
+    this.departmentDesignationExistenceRepo = database
+      ? new JobPostingsDepartmentDesignationExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -509,18 +517,48 @@ export class JobPostingsService {
     departmentId?: string | null,
     designationId?: string | null,
   ): Promise<void> {
+    // Packet59-B dual-path
+    // ('job-postings.department-designation-existence',
+    // flag OFF = exact Prisma legs below): the existence
+    // reads only, standalone before the posting
+    // create/update + salary legs they gate (those stay
+    // Prisma / 'job-postings.writes' on both paths; no
+    // transaction split — the Prisma leg is sequential
+    // calls). The 404 throws stay shared, department
+    // first and short-circuiting. Prisma already selects
+    // id only, so no divergence. Id-less gate is a no-op
+    // (selector not consulted); context-less stays Prisma;
+    // enabled-but-unwired throws. See
+    // job-postings-department-designation-existence-drizzle.repository.ts.
+    const drizzle =
+      departmentId || designationId
+        ? selectJobPostingsDepartmentDesignationExistence(
+            this.flags,
+            this.departmentDesignationExistenceRepo,
+          )
+        : null;
     if (departmentId) {
-      const dept = await this.prisma.department.findFirst({
-        where: { id: departmentId },
-        select: { id: true },
-      });
+      const dept = drizzle
+        ? await drizzle.repository.findDepartmentId(
+            drizzle.tenantId,
+            departmentId,
+          )
+        : await this.prisma.department.findFirst({
+            where: { id: departmentId },
+            select: { id: true },
+          });
       if (!dept) throw new NotFoundException('Department not found');
     }
     if (designationId) {
-      const des = await this.prisma.designation.findFirst({
-        where: { id: designationId },
-        select: { id: true },
-      });
+      const des = drizzle
+        ? await drizzle.repository.findDesignationId(
+            drizzle.tenantId,
+            designationId,
+          )
+        : await this.prisma.designation.findFirst({
+            where: { id: designationId },
+            select: { id: true },
+          });
       if (!des) throw new NotFoundException('Designation not found');
     }
   }

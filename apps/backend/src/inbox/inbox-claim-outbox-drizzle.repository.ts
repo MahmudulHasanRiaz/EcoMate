@@ -311,6 +311,27 @@ import {
  * precedent), ownerless markFailed still flips it
  * terminal. In-range attempts behave exactly as before.
  *
+ *
+ * Packet59-D malformed-createdAt sweep fence (Node +
+ * standalone Go, flag OFF): the D4 sweep keyed only on
+ * createdAt < now-300s and cast extract(epoch ...)::int.
+ * An ancient createdAt (corrupt/import/manual edit, e.g.
+ * 1900) overflowed that cast and poisoned stuckQueued
+ * for the whole tenant every tick (Packet47-D cast-
+ * poison class) — no recoverable row relayed. A far-
+ * future createdAt (app-clock skew/manual edit) never
+ * aged past the stuck threshold and was counted
+ * nowhere — silent QUEUED forever if its enqueue was
+ * lost (Packet57-D horizon class). Canonical: createdAt
+ * beyond the 300s horizon in the future is malformed in
+ * effect and stuck-eligible (relay batch first, never
+ * starved behind it), ageSeconds saturates to
+ * [0, 2^31-1], and the exhausted/held counts use the
+ * identical predicate. In-horizon future (clock skew)
+ * and normal rows behave exactly as before; claim and
+ * ownerless markFailed are unchanged (neither keys on
+ * createdAt).
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -728,6 +749,16 @@ const NOT_DEFERRED = `NOT (
       secs => ${INBOX_STAMP_TIME_HORIZON_SECONDS})
 )`;
 /**
+ * Packet59-D stuck-age predicate (Go stuckAgeSQL
+ * verbatim): older than the D4 threshold, OR createdAt
+ * beyond the same 300s horizon in the future (malformed
+ * in effect — no DB-clock creation is that far ahead,
+ * in-horizon skew stays in-flight). $2 is the effective
+ * D4 seconds (Packet56-D: always 300).
+ */
+const STUCK_AGE = `(m."createdAt" < (${NOW_UTC} - make_interval(secs => $2))
+  OR m."createdAt" > (${NOW_UTC} + make_interval(secs => $2)))`;
+/**
  * Packet48-D merge bases: metadata/send must be JSON
  * objects — array/scalar metadata || stamp object buries
  * the stamp inside an array where no fence can read it.
@@ -1124,7 +1155,11 @@ export class InboxClaimOutboxDrizzleRepository {
       async (tx) => {
         const rows = await tx.query(
           `SELECT m.id, m."senderUserId", m.attempts, ` +
-            `extract(epoch FROM (${NOW_UTC} - m."createdAt"))::int ` +
+            // Packet59-D: saturate — ancient createdAt
+            // overflowed ::int and poisoned the tenant
+            // sweep; far-future age floors at 0.
+            `LEAST(GREATEST(extract(epoch FROM ` +
+            `(${NOW_UTC} - m."createdAt")), 0), 2147483647)::int ` +
             `AS "ageSeconds", ` +
             // Packet48-D: non-string stamp fields project as
             // absent (kind=7 must not surface as actor '7').
@@ -1139,11 +1174,16 @@ export class InboxClaimOutboxDrizzleRepository {
             `AS "approvalState" FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
-            `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
+            `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
-            `ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
+            // Packet59-D: far-future malformed first —
+            // oldest-first alone would sort it last
+            // behind every batch until its date passes.
+            `ORDER BY (m."createdAt" > ` +
+            `(${NOW_UTC} + make_interval(secs => $2))) DESC, ` +
+            `m."createdAt" ASC, m.id ASC LIMIT $4`,
           [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS, effectiveStuckLimit(limit)],
         );
         return (rows as Array<Record<string, unknown>>).map((row) => ({
@@ -1180,7 +1220,7 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
-            `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
+            `AND ${STUCK_AGE} ` +
             `AND (m.attempts < 0 OR m.attempts >= $3) ` +
             `AND NOT ${LIVE_CLAIM}`,
           [tenantId, effectiveStuckSeconds(olderThanSeconds), INBOX_SEND_MAX_ATTEMPTS],
@@ -1212,7 +1252,7 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' ` +
-            `AND m."createdAt" < (${NOW_UTC} - make_interval(secs => $2)) ` +
+            `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +
             `AND NOT ${APPROVAL_ELIGIBLE}`,

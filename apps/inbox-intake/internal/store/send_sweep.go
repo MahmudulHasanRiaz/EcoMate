@@ -84,6 +84,27 @@ import (
 // also requires OUTBOUND + approvalEligibleSQL +
 // notDeferredSQL; exhausted rows still flip (this leg's
 // purpose, attempts deliberately not gated).
+//
+// Packet59-D malformed-createdAt sweep fence (Node
+// identical, flag OFF, Go 0 live): the D4 sweep keyed
+// only on createdAt < now-300s and cast
+// extract(epoch ...)::int. An ancient createdAt
+// (corrupt/import/manual edit, e.g. 1900) overflowed
+// that cast and poisoned StuckQueued for the whole
+// tenant every tick (Packet47-D cast-poison class) —
+// no recoverable row relayed. A far-future createdAt
+// (app-clock skew/manual edit) never aged past the
+// stuck threshold and was counted nowhere — silent
+// QUEUED forever if its enqueue was lost (Packet57-D
+// horizon class). Canonical: createdAt beyond the
+// 300s horizon in the future is malformed in effect
+// and stuck-eligible (relay batch first, never
+// starved behind it), AgeSeconds saturates to
+// [0, 2^31-1], and the exhausted/held counts use the
+// identical predicate. In-horizon future (clock skew)
+// and normal rows behave exactly as before; claim and
+// MarkSendFailed are unchanged (neither keys on
+// createdAt).
 
 // StuckQueuedSeconds is D4=A: QUEUED older than this with no
 // live claim is stuck (Node INBOX_STUCK_QUEUED_SECONDS).
@@ -268,6 +289,20 @@ func stuckDefaults(olderThanSeconds, limit int) (int, int) {
 	return StuckQueuedSeconds, limit
 }
 
+// stuckAgeSQL is Node STUCK_AGE verbatim (Packet59-D):
+// older than the D4 threshold ($2, always
+// StuckQueuedSeconds per Packet56-D), OR createdAt
+// beyond the same 300s horizon in the future
+// (malformed in effect; in-horizon skew stays
+// in-flight).
+const stuckAgeSQL = `(m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
+	OR m."createdAt" > ((now() AT TIME ZONE 'UTC') + make_interval(secs => $2)))`
+
+// maxStuckAgeSeconds saturates AgeSeconds (Packet59-D
+// Node parity): the PG ::int cast bound, so an ancient
+// createdAt cannot overflow the sweep projection.
+const maxStuckAgeSeconds = 2147483647
+
 func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderThanSeconds, limit int) ([]StuckQueuedRow, error) {
 	olderThanSeconds, limit = stuckDefaults(olderThanSeconds, limit)
 	tx, err := s.beginTenantTx(ctx, tenantID)
@@ -277,7 +312,7 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `
 		SELECT m.id, m."senderUserId", m.attempts,
-			extract(epoch FROM ((now() AT TIME ZONE 'UTC') - m."createdAt"))::int
+			LEAST(GREATEST(extract(epoch FROM ((now() AT TIME ZONE 'UTC') - m."createdAt")), 0), 2147483647)::int
 			AS "ageSeconds",
 			(CASE WHEN jsonb_typeof(m.metadata -> 'send' -> 'actor' -> 'kind') = 'string'
 				THEN COALESCE(m.metadata -> 'send' -> 'actor' ->> 'kind', '') ELSE '' END),
@@ -288,11 +323,12 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 			FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
-			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
+			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
 			AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
-		ORDER BY m."createdAt" ASC, m.id ASC LIMIT $4`,
+		ORDER BY (m."createdAt" > ((now() AT TIME ZONE 'UTC') + make_interval(secs => $2))) DESC,
+			m."createdAt" ASC, m.id ASC LIMIT $4`,
 		tenantID, olderThanSeconds, SendMaxAttempts, limit)
 	if err != nil {
 		return nil, fmt.Errorf("stuck queued: %w", err)
@@ -328,7 +364,7 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
-			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
+			AND `+stuckAgeSQL+`
 			AND (m.attempts < 0 OR m.attempts >= $3)
 		AND NOT `+liveClaimSQL,
 		tenantID, olderThanSeconds, SendMaxAttempts).Scan(&n); err != nil {
@@ -352,7 +388,7 @@ func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID str
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED'
-			AND m."createdAt" < ((now() AT TIME ZONE 'UTC') - make_interval(secs => $2))
+			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
 			AND NOT `+approvalEligibleSQL,

@@ -5,6 +5,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   StockDrizzleRepository,
   selectStockGate,
 } from './stock-drizzle.repository';
@@ -36,6 +42,9 @@ export class StockRouterService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleGate = database
       ? new StockDrizzleRepository(database)
@@ -53,6 +62,27 @@ export class StockRouterService {
     if (!tx) {
       const gate = selectStockGate(this.flags, this.drizzleGate);
       if (gate) return gate.repository.inventoryEnabled(gate.tenantId);
+      // Packet59-G shadow (OFF): gate-boolean dual-read
+      // compare on the standalone read only (caller-tx form
+      // below stays Prisma, never shadowed); stock operate
+      // legs never dual-executed.
+      const prismaLeg = async () =>
+        (
+          await this.prisma.systemSetting.findFirst({
+            where: { key: 'inventory_enabled' },
+          })
+        )?.value === 'true';
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleGate;
+      return (
+        (await shadowReadOrNull(
+          this.shadow,
+          'stock.gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.inventoryEnabled(tenantId) : null,
+        )) ?? (await prismaLeg())
+      );
     }
     const setting = await (tx ?? this.prisma).systemSetting.findFirst({
       where: { key: 'inventory_enabled' },

@@ -1000,3 +1000,51 @@ drizzle-drift-check OK (315+78). `generate-diff` still exits
 not adoption, no push in this batch. Cautions Packet57 note
 appended (tracker ended at Packet56; sourced from
 PACKET-57-REPORT.md).
+
+## Packet 59 batch H — LIKE INCLUDING INDEXES copy closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
+correct: **`LIKE INCLUDING INDEXES`/`INCLUDING ALL` copies were
+untracked** (a 58H documented residual). PostgreSQL copies every
+source index/constraint under a NEW auto name on the new table
+(plain/unique index `_idx`, unique constraint `_key`, PK `_pkey`,
+exclusion `_excl`, expression element `_expr_idx`, same-column
+dedup `_idx1`/`_idx2` — all measured in PostgreSQL 17.5), and
+`INCLUDING IDENTITY`/`ALL` copies the identity sequence under the
+new table's auto name (serial copies none, measured), yet replay
+skipped LIKE elements entirely: a `CREATE INDEX IF NOT EXISTS`
+squatted by a copy name registered live, and the legit copy was
+invisible (false-missing). Copies are now replayed by cloning the
+tracked source shape+kind exact (kind now recorded at every
+registration: index/unique/pk/exclude), last INCLUDING/EXCLUDING
+option wins (measured), plain LIKE / INCLUDING CONSTRAINTS copy no
+indexes, dropped source indexes are not copied, and
+away-schema/TEMP copies do not block public. Residuals: ADD COLUMN
+IF NOT EXISTS on an existing column (column existence untracked),
+unknown-column/unknown-owner source indexes under LIKE.
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under a LIKE copy's name
+(`p59_dst_x_idx`) is planted per DB — verify/preflight must stay
+clean (no unique exists), and the identical statement after
+dropping the copy/source tables must block exactly like the
+direct form.
+
+Proof: planted tests 82 → 85 (drift 66 + verifier 19); the 3 new
+59H tests failed before the fix and pass after. Real-repo
+index-drift strict unchanged: backend 765 declared/1017 live,
+platform 147/220, auth 24/35, same 3 allowlisted, remaining 0 (no
+LIKE INCLUDING INDEXES in migration history). Gate A full verify
+OK all three DBs on fresh scratch catalogs (PGlite PG17.5; rows
+backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. catalog self-diff OK. Trigger golden
+294 → 309/309. `generate.py --check` OK (153/44/6),
+drizzle-drift-check OK (317+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet58 note
+appended (tracker ended at Packet57; sourced from
+PACKET-58-REPORT.md).

@@ -51,6 +51,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   AccountingDrizzleRepository,
   selectAccountingBackfillScan,
   selectAccountingGate,
@@ -162,6 +168,9 @@ export class PaymentJournalService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleJournalRepo = database
       ? new AccountingDrizzleRepository(database)
@@ -183,10 +192,25 @@ export class PaymentJournalService {
       // stays Prisma, failure still reads disabled).
       const gate = selectAccountingGate(this.flags, this.drizzleJournalRepo);
       if (gate) return gate.repository.accountingEnabled(gate.tenantId);
-      const row = await this.prisma.systemSetting.findFirst({
-        where: { key: SETTING_ACCOUNTING_ENABLED },
-      });
-      return row?.value === 'true';
+      // Packet59-G shadow (OFF): gate-boolean dual-read
+      // compare; journal/money legs never dual-executed.
+      const prismaLeg = async () => {
+        const row = await this.prisma.systemSetting.findFirst({
+          where: { key: SETTING_ACCOUNTING_ENABLED },
+        });
+        return row?.value === 'true';
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleJournalRepo;
+      return (
+        (await shadowReadOrNull(
+          this.shadow,
+          'accounting.gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.accountingEnabled(tenantId) : null,
+        )) ?? (await prismaLeg())
+      );
     } catch {
       return false;
     }

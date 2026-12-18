@@ -2069,3 +2069,180 @@ test('58H planted: exclusion lifecycle (drop constraint/column, squatted table)'
     + ' CREATE INDEX IF NOT EXISTS m_id_excl1 ON public.m (x);',
   ]), []);
 });
+
+test('59H planted: LIKE INCLUDING INDEXES copies squat CREATE INDEX IF NOT EXISTS', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([x], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // 58H residual: LIKE INCLUDING INDEXES/ALL copies every source
+  // index/constraint under a NEW auto name on the new table
+  // (plain/unique index _idx, unique constraint _key, PK _pkey,
+  // exclusion _excl -- all measured in PostgreSQL), so a squatted
+  // IF NOT EXISTS creation is a NOTICE no-op. Replay skipped LIKE
+  // elements entirely before 59H.
+  const src = 'CREATE TABLE public.src (id text PRIMARY KEY, x text UNIQUE,'
+    + ' y int4range, EXCLUDE USING gist (y WITH &&));'
+    + ' CREATE INDEX custom_plain ON public.src (x);';
+  for (const [name, opts] of [
+    ['dst_x_idx', 'INCLUDING INDEXES'],
+    ['dst_x_key', 'INCLUDING INDEXES'],
+    ['dst_pkey', 'INCLUDING ALL'],
+    ['dst_y_excl', 'INCLUDING INDEXES'],
+  ]) {
+    assert.deepEqual(miss(idx(name), [
+      src,
+      `CREATE TABLE public.dst (LIKE public.src ${opts});`
+      + ` CREATE INDEX IF NOT EXISTS ${name} ON public.m (x);`,
+    ]), [name], name);
+  }
+  // No INCLUDING INDEXES/ALL (plain LIKE, INCLUDING CONSTRAINTS,
+  // EXCLUDING last) copies nothing -- creation registers.
+  for (const opts of ['', 'INCLUDING CONSTRAINTS',
+    'INCLUDING ALL EXCLUDING INDEXES',
+    'INCLUDING INDEXES EXCLUDING INDEXES']) {
+    assert.deepEqual(miss(idx('dst_x_idx'), [
+      src,
+      `CREATE TABLE public.dst (LIKE public.src ${opts});`
+      + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+    ]), [], opts);
+  }
+  // EXCLUDING then INCLUDING: last option wins (measured).
+  assert.deepEqual(miss(idx('dst_x_idx'), [
+    src,
+    'CREATE TABLE public.dst (LIKE public.src'
+    + ' EXCLUDING INDEXES INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+  ]), ['dst_x_idx']);
+  // Away-schema / TEMP copies do not block public; a dropped source
+  // index is not copied.
+  assert.deepEqual(miss(idx('dst_x_idx'), [
+    src,
+    'CREATE TABLE other.dst (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(idx('dst_x_idx'), [
+    src,
+    'CREATE TEMP TABLE dst (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(idx('dst_x_idx'), [
+    src,
+    'DROP INDEX public.custom_plain;'
+    + ' CREATE TABLE public.dst (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+  ]), []);
+});
+
+test('59H planted: LIKE copied index shape is exact, dedup auto-names', () => {
+  const decl = (kind, name, cols = 'x', extra = '') => 'model M {\n'
+    + '  id String @id\n  x String\n'
+    + `  @@${kind}([${cols}], map: "${name}"${extra})\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Legit: declared index/unique on m satisfied by the copy on m
+  // (false-missing before 59H -- the copy was invisible). Owner is
+  // the new table, shape (unique kind, columns, method) exact.
+  const like = (opts = 'INCLUDING INDEXES') =>
+    `CREATE TABLE public.m (LIKE public.src ${opts});`;
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x);', like(),
+  ]), []);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TABLE public.src (id text, x text UNIQUE);', like(),
+  ]), []);
+  assert.deepEqual(miss(decl('unique', 'm_pkey', 'id'), [
+    'CREATE TABLE public.src (id text PRIMARY KEY, x text);', like(),
+  ]), []);
+  // Wrong column / plain-vs-unique / partial copy all mismatch.
+  assert.deepEqual(miss(decl('index', 'm_x_idx', 'id'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x);', like(),
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('unique', 'm_x_idx'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x);', like(),
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x) WHERE id IS NOT NULL;',
+    like(),
+  ]), ['m_x_idx']);
+  // Same-column copies dedup _idx, _idx1, _idx2 in creation order
+  // (measured); a pre-existing squatter shifts the copy to _idx1.
+  const dupSrc = 'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX a1 ON public.src (x);'
+    + ' CREATE INDEX a2 ON public.src (x);'
+    + ' CREATE UNIQUE INDEX a3 ON public.src (x);';
+  assert.deepEqual(miss(decl('index', 'dst_x_idx1'), [
+    dupSrc,
+    'CREATE TABLE public.dst (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx1 ON public.m (x);',
+  ]), ['dst_x_idx1']);
+  assert.deepEqual(miss(decl('index', 'dst_x_idx1'), [
+    dupSrc,
+    'CREATE TABLE public.squatter (a text);'
+    + ' CREATE INDEX dst_x_idx ON public.squatter (a);'
+    + ' CREATE TABLE public.dst (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx1 ON public.m (x);',
+  ]), ['dst_x_idx1']);
+  // Expression copy auto-name uses expr (measured e2_expr_idx).
+  assert.deepEqual(miss(decl('index', 'dst_expr_idx'), [
+    'CREATE TABLE public.src (id int, x text);'
+    + ' CREATE INDEX src_expr ON public.src ((id + 1));',
+    'CREATE TABLE public.dst (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_expr_idx ON public.m (x);',
+  ]), ['dst_expr_idx']);
+});
+
+test('59H planted: LIKE identity sequence + copy lifecycle', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([x], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // INCLUDING IDENTITY/ALL copies the identity sequence under the
+  // new table's auto name (measured dst_id_seq); plain LIKE and
+  // serial (not identity) copy no sequence.
+  assert.deepEqual(miss(idx('dst_id_seq'), [
+    'CREATE TABLE public.src'
+    + ' (id bigint GENERATED ALWAYS AS IDENTITY, x text);'
+    + ' CREATE TABLE public.dst (LIKE public.src INCLUDING ALL);'
+    + ' CREATE INDEX IF NOT EXISTS dst_id_seq ON public.m (x);',
+  ]), ['dst_id_seq']);
+  assert.deepEqual(miss(idx('dst_id_seq'), [
+    'CREATE TABLE public.src'
+    + ' (id bigint GENERATED ALWAYS AS IDENTITY, x text);'
+    + ' CREATE TABLE public.dst (LIKE public.src INCLUDING IDENTITY);'
+    + ' CREATE INDEX IF NOT EXISTS dst_id_seq ON public.m (x);',
+  ]), ['dst_id_seq']);
+  assert.deepEqual(miss(idx('dst_id_seq'), [
+    'CREATE TABLE public.src (id serial, x text);'
+    + ' CREATE TABLE public.dst (LIKE public.src INCLUDING ALL);'
+    + ' CREATE INDEX IF NOT EXISTS dst_id_seq ON public.m (x);',
+  ]), []);
+  // Squatted CREATE TABLE IF NOT EXISTS: its LIKE copies never
+  // exist, so the copy name does not squat a later index.
+  assert.deepEqual(miss(idx('dst_x_idx'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x);'
+    + ' CREATE TABLE public.dst (a text);'
+    + ' CREATE TABLE IF NOT EXISTS public.dst'
+    + ' (LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+  ]), []);
+  // Dropping the copy table frees the copied index name; the
+  // identical IF NOT EXISTS creation then registers.
+  assert.deepEqual(miss(idx('dst_x_idx'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x);'
+    + ' CREATE TABLE public.dst (LIKE public.src INCLUDING INDEXES);'
+    + ' DROP TABLE public.dst;'
+    + ' CREATE INDEX IF NOT EXISTS dst_x_idx ON public.m (x);',
+  ]), []);
+  // Own columns beside LIKE still register (mixed body).
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE INDEX src_x ON public.src (x);'
+    + ' CREATE TABLE public.m (id serial,'
+    + ' LIKE public.src INCLUDING INDEXES);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), ['m_id_seq']);
+});

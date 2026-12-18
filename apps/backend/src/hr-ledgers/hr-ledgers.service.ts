@@ -9,6 +9,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   PayrollDrizzleRepository,
   selectPayrollMoney,
   selectPayrollReads,
@@ -31,6 +37,9 @@ export class HrLedgersService {
     // Drizzle read path (packet11-E, 'payroll.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new PayrollDrizzleRepository(database)
@@ -63,11 +72,30 @@ export class HrLedgersService {
       this.flags,
       this.employeeExistenceRepo,
     );
+    // Packet59-G shadow (OFF): id-only existence dual-read
+    // compare (Prisma leg projected, sensitive columns never
+    // compared); earning/deduction money creates never
+    // dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.employee.findFirst({
+        where: { id: employeeId },
+        select: { id: true },
+      });
+      return row ? { id: row.id } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.employeeExistenceRepo;
     const employee = drizzle
       ? await drizzle.repository.findEmployeeId(drizzle.tenantId, employeeId)
-      : await this.prisma.employee.findFirst({
-          where: { id: employeeId },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-ledgers.employee-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findEmployeeId(tenantId, employeeId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }

@@ -15,6 +15,14 @@ function makeFlags(key: string, on: boolean): ClosureFlagsService {
         description: 'test',
         expiry: 'test',
       },
+      // Packet59-B: create/update Prisma legs consult this
+      // gate key too; registered here OFF (env lists only
+      // `key`) so the writes paths under test are unchanged.
+      'job-postings.department-designation-existence': {
+        owner: 'drizzle-migration',
+        description: 'test',
+        expiry: 'test',
+      },
     },
     auditLog: () => {},
     warnLog: () => {},
