@@ -48,7 +48,7 @@ describe('TlsAskController', () => {
     await expect(
       controller.allow('Shop.Example.com', 'ask-secret'),
     ).resolves.toEqual({ allow: true, domain: 'shop.example.com' });
-    expect(domains.isTlsHostAllowed).toHaveBeenCalledWith('Shop.Example.com');
+    expect(domains.isTlsHostAllowed).toHaveBeenCalledWith('shop.example.com');
   });
 
   it('rejects a missing or wrong token', async () => {
@@ -189,8 +189,39 @@ describe('TlsAskController', () => {
       controller.allow('x.www.staging.ecomate.bd', 'ask-secret'),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(domains.isTlsHostAllowed).not.toHaveBeenCalledWith(
-      'WWW.Staging.Ecomate.BD',
+      'www.staging.ecomate.bd',
     );
+    delete process.env.EDGE_TLS_ASK_ALLOW_HOSTS;
+  });
+
+  it('allows staging landing/apex from EDGE_STAGING_* env directly', async () => {
+    process.env.TLS_ASK_TOKEN = 'ask-secret';
+    delete process.env.EDGE_TLS_ASK_ALLOW_HOSTS;
+    process.env.EDGE_STAGING_LANDING_HOST = 'www.staging.ecomate.bd';
+    process.env.EDGE_STAGING_APEX_HOST = 'staging.ecomate.bd';
+    const { controller } = makeController(false);
+    await expect(
+      controller.allow('www.staging.ecomate.bd:443', 'ask-secret'),
+    ).resolves.toMatchObject({ allow: true });
+    await expect(
+      controller.allow('staging.ecomate.bd.', 'ask-secret'),
+    ).resolves.toMatchObject({ allow: true });
+    delete process.env.EDGE_STAGING_LANDING_HOST;
+    delete process.env.EDGE_STAGING_APEX_HOST;
+  });
+
+  it('logs deny host+reason+allowlist, never the token', async () => {
+    process.env.TLS_ASK_TOKEN = 'ask-secret';
+    process.env.EDGE_TLS_ASK_ALLOW_HOSTS = 'www.staging.ecomate.bd';
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { controller } = makeController(false);
+    await expect(
+      controller.allow('invented.staging.ecomate.bd', 'ask-secret'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    const line = String(warn.mock.calls.at(-1)?.[0] ?? '');
+    expect(line).toContain('deny invented.staging.ecomate.bd');
+    expect(line).toContain('allowlist=[www.staging.ecomate.bd]');
+    expect(line).not.toContain('ask-secret');
     delete process.env.EDGE_TLS_ASK_ALLOW_HOSTS;
   });
 });

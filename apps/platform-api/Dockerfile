@@ -77,6 +77,10 @@ COPY --from=builder /app/apps/platform-api/package.json ./
 # dead-dep cleanup dropped @prisma/client (the prisma-client-js generator
 # resolves it at `prisma generate` time) and no gate caught the class.
 RUN node --input-type=module -e "for (const m of ['@ecomate/shared-types', '@fastify/helmet', '@fastify/multipart', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/jwt', '@nestjs/platform-fastify', '@prisma/adapter-pg', '@prisma/client-runtime-utils', '@prisma/debug', '@sentry/node', 'bcryptjs', 'class-transformer', 'class-validator', 'dotenv/config', 'fastify', 'ioredis', 'nestjs-pino', 'nodemailer', 'pdfkit', 'pg', 'pino', 'prisma/config', 'prom-client', 'reflect-metadata', 'rxjs', 'tsx']) { await import(m); console.log('runtime dep ok:', m); }"
+# Image-content gate: the TLS ask exact-host allowlist must be in
+# the compiled dist (2026-12-18 ask 404 after allowlist deploy —
+# a stale/missing controller must fail the build, not production).
+RUN grep -q "EDGE_TLS_ASK_ALLOW_HOSTS" dist/src/domains/tls-ask.controller.js && grep -q "reason=no-match" dist/src/domains/tls-ask.controller.js && echo "tls-ask allowlist present in dist"
 COPY apps/platform-api/startup.sh ./startup.sh
 RUN mkdir -p /app/data/tenant-exports && \
     chown -R nestjs:nodejs /app/data && \

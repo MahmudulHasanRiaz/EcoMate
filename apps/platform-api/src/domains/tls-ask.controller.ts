@@ -41,7 +41,11 @@ export class TlsAskController {
     if (!token || !safeEqual(String(token), expected)) {
       throw new UnauthorizedException('Unauthorized');
     }
-    const host = String(domain ?? '').trim().toLowerCase();
+    const host = String(domain ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, '')
+      .replace(/\.$/, '');
     if (!host) {
       throw new NotFoundException('Host is not allowed');
     }
@@ -57,15 +61,40 @@ export class TlsAskController {
     // landing + apex hosts from the same stack env the Caddyfile
     // reads) — never a suffix, or invented tenant slugs could burn
     // the Let's Encrypt quota.
-    const exactAllowHosts = (process.env.EDGE_TLS_ASK_ALLOW_HOSTS || '')
+    // Belt and braces (2026-12-18, ask still 404 after allowlist
+    // deploy with stack env proven correct): also read the staging
+    // landing/apex host vars directly, so a compose interpolation
+    // miss on EDGE_TLS_ASK_ALLOW_HOSTS alone can no longer empty
+    // the allowlist. Compose passes all three to saas-api.
+    const exactAllowHosts = [
+      process.env.EDGE_TLS_ASK_ALLOW_HOSTS || '',
+      process.env.EDGE_STAGING_LANDING_HOST || '',
+      process.env.EDGE_STAGING_APEX_HOST || '',
+    ]
+      .join(',')
       .split(',')
-      .map((entry) => entry.trim().toLowerCase())
-      .filter(Boolean);
+      .map((entry) =>
+        entry
+          .trim()
+          .toLowerCase()
+          .replace(/:\d+$/, '')
+          .replace(/\.$/, ''),
+      )
+      .filter(
+        (entry) =>
+          Boolean(entry) &&
+          !entry.endsWith('.localhost') &&
+          !entry.startsWith('*.'),
+      );
     if (exactAllowHosts.includes(host)) {
+      // eslint-disable-next-line no-console
+      console.log(`[tls-ask] allow ${host} reason=exact-allowlist`);
       return { allow: true, domain: host };
     }
     try {
-      if (await this.domains.isTlsHostAllowed(String(domain))) {
+      if (await this.domains.isTlsHostAllowed(host)) {
+        // eslint-disable-next-line no-console
+        console.log(`[tls-ask] allow ${host} reason=tenant-domain`);
         return { allow: true, domain: host };
       }
     } catch {
@@ -83,8 +112,18 @@ export class TlsAskController {
     // Never suffix-allow locally: anyone could burn the faah.net
     // Let's Encrypt quota with invented staging slugs.
     if (await this.delegateAsk(host)) {
+      // eslint-disable-next-line no-console
+      console.log(`[tls-ask] allow ${host} reason=staging-delegate`);
       return { allow: true, domain: host };
     }
+    // Safe diagnostic (host + reason only, never the token): a 404
+    // here after the allowlist deploy was undebuggable from logs.
+    // allowlist= shows exactly which exact hosts this container
+    // sees, so an env/interpolation miss is visible in one line.
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[tls-ask] deny ${host || '(empty)'} reason=no-match allowlist=[${exactAllowHosts.join(',')}] env=${process.env.DEPLOYMENT_ENV || 'unset'}`,
+    );
     throw new NotFoundException('Host is not allowed');
   }
 

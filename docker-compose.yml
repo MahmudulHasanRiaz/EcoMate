@@ -884,6 +884,11 @@ services:
       # Caddyfile reads; empty on staging (localhost defaults are
       # internal-TLS and never asked). Exact hosts only, no suffix.
       EDGE_TLS_ASK_ALLOW_HOSTS: ${EDGE_STAGING_LANDING_HOST:-},${EDGE_STAGING_APEX_HOST:-}
+      # Same hosts passed directly too: the ask controller reads
+      # these as a second allowlist source, so one interpolation
+      # miss cannot empty the exact-host allowlist (2026-12-18).
+      EDGE_STAGING_LANDING_HOST: ${EDGE_STAGING_LANDING_HOST:-}
+      EDGE_STAGING_APEX_HOST: ${EDGE_STAGING_APEX_HOST:-}
       # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
       # rest. REQUIRED (64 hex chars) — encryption fails closed without
       # it. Same key material as the backend's APP_ENCRYPTION_KEY.
