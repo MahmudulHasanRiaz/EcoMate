@@ -876,6 +876,14 @@ services:
       EDGE_STAGING_TLS_ASK_TOKEN: ${EDGE_STAGING_TLS_ASK_TOKEN:-}
       EDGE_TLS_ASK_DELEGATE_URL: http://staging-saas-api:4100/api/internal/tls/allow
       EDGE_TLS_ASK_DELEGATE_SUFFIXES: .staging.faah.net,.staging.ecomate.bd
+      # Exact platform hosts the ask endpoint always allows: the
+      # staging landing + apex exact vhosts also match the tenant
+      # wildcard / :443 on-demand catch-all automation policies, so
+      # Caddy may ask before issuing their certs (denied ask = SSL
+      # protocol error, no ACME attempt). Same stack env values the
+      # Caddyfile reads; empty on staging (localhost defaults are
+      # internal-TLS and never asked). Exact hosts only, no suffix.
+      EDGE_TLS_ASK_ALLOW_HOSTS: ${EDGE_STAGING_LANDING_HOST:-},${EDGE_STAGING_APEX_HOST:-}
       # AES-256-GCM key for stored SMTP passwords + TOTP MFA secrets at
       # rest. REQUIRED (64 hex chars) — encryption fails closed without
       # it. Same key material as the backend's APP_ENCRYPTION_KEY.

@@ -167,4 +167,30 @@ describe('TlsAskController', () => {
       controller.allow('unknown.example.com', 'ask-secret'),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('allows exact EDGE_TLS_ASK_ALLOW_HOSTS platform hosts only', async () => {
+    process.env.TLS_ASK_TOKEN = 'ask-secret';
+    process.env.EDGE_TLS_ASK_ALLOW_HOSTS =
+      'www.staging.ecomate.bd,staging.ecomate.bd';
+    const { controller, domains } = makeController(false);
+
+    await expect(
+      controller.allow('WWW.Staging.Ecomate.BD', 'ask-secret'),
+    ).resolves.toEqual({ allow: true, domain: 'www.staging.ecomate.bd' });
+    await expect(
+      controller.allow('staging.ecomate.bd', 'ask-secret'),
+    ).resolves.toMatchObject({ allow: true });
+    // Exact only: invented tenant slug under the same suffix and a
+    // lookalike subdomain of an allowed host stay denied.
+    await expect(
+      controller.allow('invented.staging.ecomate.bd', 'ask-secret'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      controller.allow('x.www.staging.ecomate.bd', 'ask-secret'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(domains.isTlsHostAllowed).not.toHaveBeenCalledWith(
+      'WWW.Staging.Ecomate.BD',
+    );
+    delete process.env.EDGE_TLS_ASK_ALLOW_HOSTS;
+  });
 });
