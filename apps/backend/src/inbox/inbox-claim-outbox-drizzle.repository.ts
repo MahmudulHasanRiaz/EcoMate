@@ -215,6 +215,26 @@ import {
  * (Packet48-D). Owner-fenced failSend is unchanged: the
  * claiming worker already passed every gate.
  *
+ * Packet53-D same-owner live-lease claim fence (Node +
+ * standalone Go, flag OFF): the live-lease check exempted
+ * the SAME owner, so 16 parallel claims under one owner
+ * string all won (serialized by the row lock, each
+ * re-stamping). Node mints a per-attempt owner
+ * (node:<uuid>) so its duplicates always read as foreign,
+ * but the Go worker's owner is process-wide — a duplicate
+ * job copy on the same Go process (sweep force re-enqueue
+ * racing the original, queue redelivery) re-claimed its
+ * own live lease and both copies sent to the provider,
+ * breaking the at-most-one-sender bound. A live lease now
+ * refuses every claim, same owner included, with outcome
+ * 'already_claimed', no stamp write (lease untouched, not
+ * extended), no attempt burn; NOT LIVE_CLAIM rides the
+ * conditional claim UPDATE with no owner exemption. No
+ * caller re-claims to renew — lease extension is
+ * recordPartProgress (D1); expiry/release reclaim as
+ * before. Malformed claimUntil is still not a live lease
+ * (Packet47/48-D), so a corrupt stamp stays reclaimable.
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -313,6 +333,7 @@ const CONVERSATION_COLUMNS = [
 
 export type InboxClaimOutcome =
   | 'claimed'
+  /** Live lease held — same owner included (Packet53-D). */
   | 'already_claimed'
   | 'not_queued'
   | 'not_found'
@@ -617,10 +638,15 @@ export class InboxClaimOutboxDrizzleRepository {
           dbNowValue instanceof Date
             ? dbNowValue
             : new Date(dbNowValue as string);
+        // Packet53-D same-owner live-lease fence (Go
+        // ClaimSend parity): a live lease refuses every
+        // claim, same owner included — the Go worker owner
+        // is process-wide, so a duplicate job copy on that
+        // process must not re-claim and double-send. Lease
+        // renewal is recordPartProgress, never re-claim.
         if (
           typeof send.claimOwner === 'string' &&
           send.claimOwner !== '' &&
-          send.claimOwner !== owner &&
           Number.isFinite(claimUntil) &&
           claimUntil > dbNow.getTime()
         ) {
@@ -670,8 +696,9 @@ export class InboxClaimOutboxDrizzleRepository {
         delete stamp.reason;
         delete stamp.nextAttemptAt;
         // Conditional claim (defence in depth under the row
-        // lock): QUEUED + OUTBOUND + no live foreign lease,
-        // evaluated on the DB clock. 0 rows = lost the race.
+        // lock): QUEUED + OUTBOUND + no live lease at all
+        // (Packet53-D: no same-owner exemption), evaluated
+        // on the DB clock. 0 rows = lost the race.
         const claimedRows = await tx.query(
           `UPDATE "InboxMessage" m SET ` +
             `metadata = ${METADATA_BASE} || ` +
@@ -679,12 +706,11 @@ export class InboxClaimOutboxDrizzleRepository {
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
-            `AND m.attempts < $5 ` +
+            `AND m.attempts < $4 ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
-            `AND NOT (${LIVE_CLAIM} ` +
-            `AND m.metadata -> 'send' ->> 'claimOwner' <> $4) ` +
+            `AND NOT ${LIVE_CLAIM} ` +
             `RETURNING m.id`,
-          [tenantId, messageId, JSON.stringify(stamp), owner, INBOX_SEND_MAX_ATTEMPTS],
+          [tenantId, messageId, JSON.stringify(stamp), INBOX_SEND_MAX_ATTEMPTS],
         );
         if (!claimedRows.length) {
           return { outcome: 'already_claimed' as const };

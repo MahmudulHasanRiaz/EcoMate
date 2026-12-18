@@ -24,9 +24,16 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  CommissionsDrizzleRepository,
   commissionsDrizzleRead,
   commissionsDrizzleWrite,
 } from './commissions-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
 import {
   loadProfileDisplay,
   loadProfileDisplays,
@@ -82,11 +89,20 @@ export interface RuleInput {
 export class CommissionRulesService {
   private readonly logger = new Logger(CommissionRulesService.name);
 
+  private readonly drizzleReads?: CommissionsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
-  ) {}
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new CommissionsDrizzleRepository(database)
+      : undefined;
+  }
 
   /** Statuses an admin may build a rule against, read from OrderStatus. */
   async listCommissionablePurposes() {
@@ -96,12 +112,30 @@ export class CommissionRulesService {
         ...COMMISSIONABLE_PURPOSES,
       ]);
     }
-    const statuses = await this.prisma.orderStatus.findMany({
-      where: { name: { in: [...COMMISSIONABLE_PURPOSES] } },
-      select: { id: true, name: true, color: true },
-      orderBy: { sortOrder: 'asc' },
-    });
-    return statuses;
+    // Packet53-G shadow (OFF): pure reads only; the commission
+    // engine and rule writes are never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = (): Promise<any[]> =>
+      this.prisma.orderStatus.findMany({
+        where: { name: { in: [...COMMISSIONABLE_PURPOSES] } },
+        select: { id: true, name: true, color: true },
+        orderBy: { sortOrder: 'asc' },
+      });
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'commissions.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.listCommissionablePurposes(tenantId, [
+                ...COMMISSIONABLE_PURPOSES,
+              ])
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   async create(dto: RuleInput) {
@@ -150,25 +184,40 @@ export class CommissionRulesService {
       if (filter.employeeId) where.employeeId = filter.employeeId;
       if (filter.isActive !== undefined) where.isActive = filter.isActive;
 
-      rules = await this.prisma.commissionRuleV2.findMany({
-        where,
-        include: {
-          employee: {
-            select: {
-              id: true,
-              employeeId: true,
-              betterAuthUserId: true,
-              profilePictureUrl: true,
-              department: { select: { name: true } },
+      // Packet53-G shadow (OFF): rule rows pre-display compare;
+      // identity display assembly stays live-only below.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRules = (): Promise<any[]> =>
+        this.prisma.commissionRuleV2.findMany({
+          where,
+          include: {
+            employee: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+                profilePictureUrl: true,
+                department: { select: { name: true } },
+              },
             },
           },
-        },
-        orderBy: [
-          { employeeId: 'asc' },
-          { purpose: 'asc' },
-          { createdAt: 'asc' },
-        ],
-      });
+          orderBy: [
+            { employeeId: 'asc' },
+            { purpose: 'asc' },
+            { createdAt: 'asc' },
+          ],
+        });
+      rules =
+        (await shadowReadOrNull(
+          this.shadow,
+          'commissions.reads',
+          tenantId,
+          prismaRules,
+          repo && tenantId
+            ? async () => (await repo.listRulesV2(tenantId, filter)).rules
+            : null,
+        )) ?? (await prismaRules());
 
       // Names live on UserProfile now (tenant BA row deleted).
       displays = await loadProfileDisplays(

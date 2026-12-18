@@ -24,6 +24,11 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { GatewaysDrizzleRepository } from './gateways-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { selectGatewayCredentialMerge } from './gateway-credential-merge-drizzle.repository';
 import {
   GatewayPaymentFormPresenceDrizzleRepository,
@@ -89,6 +94,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new GatewaysDrizzleRepository(database)
@@ -631,9 +639,19 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       ? { paymentOptionType: optionType as PaymentOptionType }
       : {};
     const drizzle = this.drizzleRead();
-    const gateways: any[] = drizzle
-      ? await drizzle.repository.findAllAdmin(drizzle.tenantId, optionType)
-      : await this.prisma.paymentGateway.findMany({
+    if (drizzle) {
+      return this.maskAdminGateways(
+        await drizzle.repository.findAllAdmin(drizzle.tenantId, optionType),
+      );
+    }
+    // Packet53-G shadow (OFF): masked admin shape only —
+    // credential VALUES are stripped before compare, never
+    // dual-read; writes/credential merge never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () =>
+      this.maskAdminGateways(
+        await this.prisma.paymentGateway.findMany({
           where,
           orderBy: [{ paymentOptionType: 'asc' }, { sortOrder: 'asc' }],
           include: {
@@ -644,7 +662,26 @@ export class GatewayConfigController implements OnApplicationBootstrap {
             // Admin manages all accounts, including inactive ones.
             bankAccounts: { orderBy: { sortOrder: 'asc' } },
           },
-        });
+        }),
+      );
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'gateways.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              this.maskAdminGateways(
+                await repo.findAllAdmin(tenantId, optionType),
+              )
+          : null,
+      )) ?? prismaRead()
+    );
+  }
+
+  /** Masked admin gateway shape (credentialKeys only, no values). */
+  private maskAdminGateways(gateways: any[]) {
     return gateways
       .filter((g) => this.gatewayEntitled(g))
       .map((g) => ({
@@ -968,10 +1005,25 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         drizzle.tenantId,
         productId,
       );
-    return this.prisma.productPaymentOption.findMany({
-      where: { productId },
-      include: { paymentOption: true },
-    });
+    // Packet53-G shadow (OFF): override reads only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = (): Promise<any[]> =>
+      this.prisma.productPaymentOption.findMany({
+        where: { productId },
+        include: { paymentOption: true },
+      });
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'gateways.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.findProductOverrides(tenantId, productId)
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   @Permissions('edit_gateways')

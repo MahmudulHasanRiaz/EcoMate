@@ -12,10 +12,7 @@ import { CommissionsService } from '../commissions/commissions.service';
 import { HrLeaveService } from '../hr-leave/hr-leave.service';
 import { HrScheduleService } from '../hr-schedule/hr-schedule.service';
 import { HrAttendanceService } from '../hr-attendance/hr-attendance.service';
-import {
-  parseLocalDate,
-  dhakaToday,
-} from '../hr-attendance/attendance-date';
+import { parseLocalDate, dhakaToday } from '../hr-attendance/attendance-date';
 import { CreateSelfLeaveRequestDto } from './dto/create-self-leave-request.dto';
 import {
   loadProfileDisplays,
@@ -23,15 +20,17 @@ import {
 } from '../common/identity/profile-display';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   HrSelfServiceDrizzleRepository,
   type PerformanceInputs,
 } from './hr-self-service-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 interface SelfUser {
   betterAuthUserId?: string | null;
@@ -58,6 +57,9 @@ export class HrSelfServiceService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new HrSelfServiceDrizzleRepository(database)
@@ -91,12 +93,7 @@ export class HrSelfServiceService {
     tenantId: string;
   } | null {
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags?.isClosureEnabled(
-        'hr-self-service.reads',
-        tenantId,
-      )
-    ) {
+    if (!this.flags?.isClosureEnabled('hr-self-service.reads', tenantId)) {
       return null;
     }
     if (!this.drizzleReads) {
@@ -119,14 +116,18 @@ export class HrSelfServiceService {
     if (!drizzle) return this.resolveEmployeePrisma(user);
     const linkId = user?.betterAuthUserId;
     if (!linkId) {
-      throw new NotFoundException('No employee record is linked to this account');
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
     }
     const read = await drizzle.repository.resolveEmployee(
       drizzle.tenantId,
       linkId,
     );
     if (!read) {
-      throw new NotFoundException('No employee record is linked to this account');
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
     }
     return this.attachDisplays(read.employee, read.displays);
   }
@@ -135,7 +136,9 @@ export class HrSelfServiceService {
   private async resolveEmployeePrisma(user: SelfUser) {
     const linkId = user?.betterAuthUserId;
     if (!linkId) {
-      throw new NotFoundException('No employee record is linked to this account');
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
     }
     const employee = await this.prisma.employee.findFirst({
       where: { betterAuthUserId: linkId },
@@ -163,24 +166,26 @@ export class HrSelfServiceService {
       },
     });
     if (!employee) {
-      throw new NotFoundException('No employee record is linked to this account');
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
     }
     // Names/emails live on UserProfile now — re-attach the
     // `betterAuthUser` shapes the self-service profile reads (tenant
     // BA row deleted). `image` is null: the employee's own photo is
     // `profilePictureUrl`.
-    const displays = await loadProfileDisplays(this.prisma, [
-      employee.betterAuthUserId,
-      employee.reportingTo?.betterAuthUserId,
-      ...((employee.reports ?? []).map((r) => r.betterAuthUserId)),
-    ].filter((v): v is string => !!v));
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      [
+        employee.betterAuthUserId,
+        employee.reportingTo?.betterAuthUserId,
+        ...(employee.reports ?? []).map((r) => r.betterAuthUserId),
+      ].filter((v): v is string => !!v),
+    );
     return this.attachDisplays(employee, displays);
   }
 
-  private attachDisplays(
-    employee: any,
-    displays: Map<string, ProfileDisplay>,
-  ) {
+  private attachDisplays(employee: any, displays: Map<string, ProfileDisplay>) {
     const me = displays.get(employee.betterAuthUserId);
     return {
       ...employee,
@@ -212,6 +217,15 @@ export class HrSelfServiceService {
     const employee = await this.resolveEmployee(user);
     const linkId = employee.betterAuthUserId;
     const drizzle = this.drizzleRead();
+    // Packet53-G shadow (OFF): userProfile leg only; the
+    // salary/bank resolveEmployee load is never dual-run.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaProfile = () =>
+      this.prisma.userProfile.findFirst({
+        where: { betterAuthUserId: linkId },
+        select: { id: true, username: true, phoneNumber: true },
+      });
     const userProfile = !linkId
       ? null
       : drizzle
@@ -219,10 +233,15 @@ export class HrSelfServiceService {
             drizzle.tenantId,
             linkId,
           )
-        : await this.prisma.userProfile.findFirst({
-            where: { betterAuthUserId: linkId },
-            select: { id: true, username: true, phoneNumber: true },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'hr-self-service.reads',
+            tenantId,
+            prismaProfile,
+            repo && tenantId
+              ? () => repo.userProfileForProfile(tenantId, linkId)
+              : null,
+          )) ?? (await prismaProfile()));
     return {
       ...employee,
       userProfile,
@@ -233,6 +252,15 @@ export class HrSelfServiceService {
     const employee = await this.resolveEmployee(user);
     const linkId = employee.betterAuthUserId;
     const drizzle = this.drizzleRead();
+    // Packet53-G shadow (OFF): userProfile leg only; performance
+    // inputs (money) and salary/bank resolve are not dual-run.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaProfile = () =>
+      this.prisma.userProfile.findFirst({
+        where: { betterAuthUserId: linkId },
+        select: { id: true, username: true },
+      });
     const userProfile = !linkId
       ? null
       : drizzle
@@ -240,13 +268,20 @@ export class HrSelfServiceService {
             drizzle.tenantId,
             linkId,
           )
-        : await this.prisma.userProfile.findFirst({
-            where: { betterAuthUserId: linkId },
-            select: { id: true, username: true },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'hr-self-service.reads',
+            tenantId,
+            prismaProfile,
+            repo && tenantId
+              ? () => repo.userProfileForPerformance(tenantId, linkId)
+              : null,
+          )) ?? (await prismaProfile()));
 
     const now = new Date();
-    const startOfMonth = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1));
+    const startOfMonth = new Date(
+      Date.UTC(now.getFullYear(), now.getMonth(), 1),
+    );
     const inputs = drizzle
       ? await drizzle.repository.performanceInputs(
           drizzle.tenantId,
@@ -254,7 +289,11 @@ export class HrSelfServiceService {
           userProfile,
           startOfMonth,
         )
-      : await this.performanceInputsPrisma(employee.id, userProfile, startOfMonth);
+      : await this.performanceInputsPrisma(
+          employee.id,
+          userProfile,
+          startOfMonth,
+        );
 
     // Aggregation below is byte-identical on both paths; only the
     // input loading differs (money inputs arrive as Decimal on
@@ -298,7 +337,9 @@ export class HrSelfServiceService {
     const assignedLeads = inputs.assignedLeads;
     const convertedLeads = inputs.convertedLeads;
     const conversionRate =
-      assignedLeads > 0 ? Math.round((convertedLeads / assignedLeads) * 100) : 0;
+      assignedLeads > 0
+        ? Math.round((convertedLeads / assignedLeads) * 100)
+        : 0;
 
     let totalTasks = 0;
     let completedTasks = 0;
@@ -541,17 +582,29 @@ export class HrSelfServiceService {
 
   async getCommissions(user: SelfUser, page = 1, perPage = 20) {
     const employee = await this.resolveEmployee(user);
-    return this.commissions.listEarnings({ employeeId: employee.id }, page, perPage);
+    return this.commissions.listEarnings(
+      { employeeId: employee.id },
+      page,
+      perPage,
+    );
   }
 
   async getEarnings(user: SelfUser, page = 1, perPage = 20) {
     const employee = await this.resolveEmployee(user);
-    return this.ledgers.findEarnings({ employeeId: employee.id }, page, perPage);
+    return this.ledgers.findEarnings(
+      { employeeId: employee.id },
+      page,
+      perPage,
+    );
   }
 
   async getDeductions(user: SelfUser, page = 1, perPage = 20) {
     const employee = await this.resolveEmployee(user);
-    return this.ledgers.findDeductions({ employeeId: employee.id }, page, perPage);
+    return this.ledgers.findDeductions(
+      { employeeId: employee.id },
+      page,
+      perPage,
+    );
   }
 
   async getSchedule(user: SelfUser) {

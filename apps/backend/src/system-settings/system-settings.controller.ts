@@ -72,6 +72,11 @@ import {
 } from '../database/flags';
 import { SystemSettingsDrizzleRepository } from './system-settings-drizzle.repository';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   SystemSettingsSecretPresenceDrizzleRepository,
   systemSettingsDrizzleSecretPresence,
 } from './system-settings-secret-presence-drizzle.repository';
@@ -407,6 +412,9 @@ export class SystemSettingsController {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new SystemSettingsDrizzleRepository(database)
@@ -418,9 +426,7 @@ export class SystemSettingsController {
       ? new SystemSettingsSecretWriteDrizzleRepository(database)
       : undefined;
     this.drizzleTrackingDestinationSecretRepo = database
-      ? new SystemSettingsTrackingDestinationSecretDrizzleRepository(
-          database,
-        )
+      ? new SystemSettingsTrackingDestinationSecretDrizzleRepository(database)
       : undefined;
   }
 
@@ -519,6 +525,54 @@ export class SystemSettingsController {
       );
     }
     return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Allowlisted non-secret settings as a key->value map.
+   * Packet53-G shadow (OFF): on the Prisma path the assembled
+   * map dual-read compares vs settingsByKeys; secret-bearing
+   * keys are refused by the repository and never wired here,
+   * and secret reads/writes are never dual-executed.
+   */
+  private async settingsMapRead(
+    keys: string[],
+  ): Promise<Record<string, string>> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const settings = await drizzle.repository.settingsByKeys(
+        drizzle.tenantId,
+        keys,
+      );
+      const map: Record<string, string> = {};
+      for (const s of settings) map[s.key] = s.value;
+      return map;
+    }
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const settings = await this.prisma.systemSetting.findMany({
+        where: { key: { in: keys } },
+      });
+      const map: Record<string, string> = {};
+      for (const s of settings) map[s.key] = s.value;
+      return map;
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'system-settings.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const settings = await repo.settingsByKeys(tenantId, keys);
+              const map: Record<string, string> = {};
+              for (const s of settings) map[s.key] = s.value;
+              return map;
+            }
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /**
@@ -862,14 +916,7 @@ export class SystemSettingsController {
       // row, see loginMethods above).
       'login_methods',
     ];
-    const drizzle = this.drizzleRead();
-    const settings = drizzle
-      ? await drizzle.repository.settingsByKeys(drizzle.tenantId, brandingKeys)
-      : await this.prisma.systemSetting.findMany({
-          where: { key: { in: brandingKeys } },
-        });
-    const map: Record<string, string> = {};
-    for (const s of settings) map[s.key] = s.value;
+    const map = await this.settingsMapRead(brandingKeys);
     // SMS gateway phase: one availability check for this branding
     // response (the service caches 60 s, but a single call keeps the
     // loginMethods gate and the smsAvailable flag trivially in sync).
@@ -944,14 +991,7 @@ export class SystemSettingsController {
       'brand_primary',
       'brand_bg',
     ];
-    const drizzle = this.drizzleRead();
-    const settings = drizzle
-      ? await drizzle.repository.settingsByKeys(drizzle.tenantId, pwaKeys)
-      : await this.prisma.systemSetting.findMany({
-          where: { key: { in: pwaKeys } },
-        });
-    const map: Record<string, string> = {};
-    for (const setting of settings) map[setting.key] = setting.value;
+    const map = await this.settingsMapRead(pwaKeys);
     return {
       storeName: map['store_name'] || '',
       adminTitle: map['admin_title'] || '',
@@ -1833,15 +1873,39 @@ export class SystemSettingsController {
   @Get('inventory-enabled')
   async getInventoryEnabled() {
     const drizzle = this.drizzleRead();
-    const setting = drizzle
-      ? await drizzle.repository.settingValue(
-          drizzle.tenantId,
-          'inventory_enabled',
-        )
-      : await this.prisma.systemSetting.findFirst({
-          where: { key: 'inventory_enabled' },
-        });
-    return { enabled: setting?.value === 'true' };
+    if (drizzle) {
+      const setting = await drizzle.repository.settingValue(
+        drizzle.tenantId,
+        'inventory_enabled',
+      );
+      return { enabled: setting?.value === 'true' };
+    }
+    // Packet53-G shadow (OFF): assembled flag only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const setting = await this.prisma.systemSetting.findFirst({
+        where: { key: 'inventory_enabled' },
+      });
+      return { enabled: setting?.value === 'true' };
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'system-settings.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const setting = await repo.settingValue(
+                tenantId,
+                'inventory_enabled',
+              );
+              return { enabled: setting?.value === 'true' };
+            }
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   @Get('storage')
@@ -1994,35 +2058,35 @@ export class SystemSettingsController {
         if (trackingDestinationSecret) {
           trackingDestinationParsed = parsed;
         } else {
-        const stored = await this.prisma.systemSetting.findFirst({
-          where: { key },
-        });
-        const storedDestinations = stored?.value
-          ? resolveMetaDestinations(stored.value, null, null)
-          : [];
-        const storedTokenById = new Map(
-          storedDestinations.map((d) => [d.id, d.accessToken]),
-        );
-
-        if (Array.isArray(parsed)) {
-          parsed = parsed.map((raw) => {
-            if (!raw || typeof raw !== 'object') return raw;
-            const entry = { ...(raw as Record<string, unknown>) };
-            const id = typeof entry.id === 'string' ? entry.id : '';
-            const submittedToken =
-              typeof entry.accessToken === 'string' ? entry.accessToken : '';
-            if (!submittedToken && storedTokenById.get(id)) {
-              entry.accessToken = storedTokenById.get(id);
-            }
-            return entry;
+          const stored = await this.prisma.systemSetting.findFirst({
+            where: { key },
           });
-        }
+          const storedDestinations = stored?.value
+            ? resolveMetaDestinations(stored.value, null, null)
+            : [];
+          const storedTokenById = new Map(
+            storedDestinations.map((d) => [d.id, d.accessToken]),
+          );
 
-        const result = validateMetaDestinations(parsed);
-        if (!result.ok) {
-          throw new BadRequestException(result.errors.join('; '));
-        }
-        value = JSON.stringify(result.value);
+          if (Array.isArray(parsed)) {
+            parsed = parsed.map((raw) => {
+              if (!raw || typeof raw !== 'object') return raw;
+              const entry = { ...(raw as Record<string, unknown>) };
+              const id = typeof entry.id === 'string' ? entry.id : '';
+              const submittedToken =
+                typeof entry.accessToken === 'string' ? entry.accessToken : '';
+              if (!submittedToken && storedTokenById.get(id)) {
+                entry.accessToken = storedTokenById.get(id);
+              }
+              return entry;
+            });
+          }
+
+          const result = validateMetaDestinations(parsed);
+          if (!result.ok) {
+            throw new BadRequestException(result.errors.join('; '));
+          }
+          value = JSON.stringify(result.value);
         }
       }
     }
@@ -2217,9 +2281,7 @@ export class SystemSettingsController {
               const entry = { ...(raw as Record<string, unknown>) };
               const id = typeof entry.id === 'string' ? entry.id : '';
               const submittedToken =
-                typeof entry.accessToken === 'string'
-                  ? entry.accessToken
-                  : '';
+                typeof entry.accessToken === 'string' ? entry.accessToken : '';
               if (!submittedToken && presenceIds.has(id)) {
                 keepTokenIds.push(id);
                 entry.accessToken = '__keep_stored__';
@@ -2251,15 +2313,13 @@ export class SystemSettingsController {
       );
       if (value === '') responseValue = '';
     } else if (secretWrite) {
-      const { present } =
-        await secretWrite.repository.upsertSecretSetting(
-          secretWrite.tenantId,
-          key,
-          value,
-          keepStoredSecret,
-        );
-      responseValue =
-        key === 'smtp_pass' && present ? '********' : '';
+      const { present } = await secretWrite.repository.upsertSecretSetting(
+        secretWrite.tenantId,
+        key,
+        value,
+        keepStoredSecret,
+      );
+      responseValue = key === 'smtp_pass' && present ? '********' : '';
     } else if (drizzleWrite) {
       await drizzleWrite.repository.upsertSetting(
         drizzleWrite.tenantId,

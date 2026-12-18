@@ -712,3 +712,46 @@ Trigger golden 223 → 233/233. `generate.py --check` OK,
 drizzle-drift-check OK (303+78). `generate-diff` still exits
 **3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
 not adoption, no push in this batch.
+
+## Packet 53 batch H — opclass/collation blindness closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics correct:
+**any key element carrying an opclass or collation made the whole
+live column list unknown, and unknown stays present.** So a declared
+Gin `ops: raw("gin_trgm_ops")` index created on the WRONG column
+with `gin_trgm_ops`, a declared plain btree index created
+`text_pattern_ops` (no default-collation range/order scans) or
+`COLLATE "C"`, and a declared-ops index created without/with a
+different opclass all passed; ordering written after an opclass was
+likewise unparsed. 51H had pinned the opclass case as a documented
+residual — that expectation is updated, like 52H updated the
+NULLS NOT DISTINCT pin.
+
+Fix: `parseKeyElement` parses the PostgreSQL key-element grammar
+(column [COLLATE c] [opclass [(params)]] [ASC|DESC] [NULLS …],
+suffix order lenient, schema qualifiers stripped, unquoted names
+folded); declared per-key `ops:` is parsed (unreadable ops form =
+sentinel, fail-closed) and compared with the live opclass per key,
+absent = default opclass on both sides. Prisma declares no
+collation, so any non-default live collation mismatches (`"default"`
+is the declared semantics). Parameterised opclasses keep their
+params in the compared name, so they mismatch fail-closed (declared
+`ops: raw()` cannot spell them). Truly unparseable elements stay
+unknown-present, documented residual.
+
+Proof: planted tests 64 → 67 (drift 48 + verifier 19); the 3 new
+53H tests failed before the fix (45 pass / 3 fail in the drift file)
+and pass after. Real-repo index-drift strict unchanged: backend 765
+declared/775 live, platform 147/155, auth 24/23, same 3 allowlisted,
+remaining 0 (all 19 declared `ops:` are gin_trgm_ops and all 25 live
+`_ops` elements match; no COLLATE in migration history). Gate A full
+verify OK all three DBs on fresh scratch catalogs (PGlite PG17.5;
+rows backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. Trigger golden 233/233 (unchanged, re-run).
+drizzle-drift-check OK (305+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet52 note appended
+(tracker ended at Packet51; sourced from PACKET-52-REPORT.md).

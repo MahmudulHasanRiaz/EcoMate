@@ -102,8 +102,8 @@ describe('packet48-G companions + surfaces (coordinator append pending)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(98); // +6 packet51-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(294); // +18 packet51-G, surfaces pending coordinator
+    expect(SHADOW_COMPANIONS).toHaveLength(104); // +6 packet53-G // +6 packet51-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(312); // +18 packet53-G, surfaces pending coordinator // +18 packet51-G, surfaces pending coordinator
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {

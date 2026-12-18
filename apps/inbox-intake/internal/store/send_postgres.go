@@ -171,7 +171,15 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send db clock: %w", err)
 	}
-	if msg.Send != nil && msg.Send.ClaimOwner != "" && msg.Send.ClaimOwner != stamp.Owner &&
+	// Packet53-D same-owner live-lease fence (Node parity):
+	// a live lease refuses every claim, same owner
+	// included. The worker owner is process-wide, so a
+	// duplicate job copy on this process (sweep force
+	// re-enqueue racing the original, queue redelivery)
+	// previously re-claimed its own lease and both copies
+	// sent to the provider. Lease renewal is
+	// RecordSendPart, never re-claim.
+	if msg.Send != nil && msg.Send.ClaimOwner != "" &&
 		msg.Send.ClaimUntil != nil && msg.Send.ClaimUntil.After(now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
@@ -213,18 +221,14 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	if next.ApprovalState == "" {
 		next.ApprovalState = domain.ApprovalApproved
 	}
+	// Packet53-D: NOT liveClaimSQL with no same-owner
+	// exemption (Node conditional claim UPDATE verbatim).
 	applied, err := writeSendStamp(ctx, tx, tenantID, messageID, next,
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
-		 AND m.attempts < $5
+		 AND m.attempts < $4
 		 AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
-		 AND NOT (jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
-		   AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
-		   AND (m.metadata -> 'send' ->> 'claimUntil') IS NOT NULL
-		   AND pg_input_is_valid(
-		     m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
-		   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
-		   AND m.metadata -> 'send' ->> 'claimOwner' <> $4)`,
-		stamp.Owner, SendMaxAttempts)
+		 AND NOT `+liveClaimSQL,
+		SendMaxAttempts)
 	if err != nil {
 		return SendContext{}, "", fmt.Errorf("claim send stamp: %w", err)
 	}

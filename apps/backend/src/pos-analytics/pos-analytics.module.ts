@@ -3,6 +3,7 @@ import { PosAnalyticsController } from './pos-analytics.controller';
 import { PosAnalyticsService } from './pos-analytics.service';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule imported for the
@@ -11,7 +12,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * (PrismaService comes from the global PrismaModule, as before.)
  */
 @Module({
-  imports: [DatabaseModule, ClosureFlagsModule],
+  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [PosAnalyticsController],
   providers: [PosAnalyticsService],
 })

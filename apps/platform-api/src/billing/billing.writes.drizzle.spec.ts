@@ -2,6 +2,7 @@ import type { PlatformTx } from '../database';
 import {
   billingWritesEnabled,
   createCouponRow,
+  createCouponWholeOpRow,
   disableTrustedWholeOpRow,
   grantPostpaidRow,
   moneyText,
@@ -110,7 +111,7 @@ describe('billingWritesEnabled / identity', () => {
 
 describe('createCouponRow', () => {
   it('binds value as exact numeric text, planIds text[], enums cast', async () => {
-    const { tx, calls } = fakeTx([[COUPON_ROW]]);
+    const { tx, calls } = fakeTx([[], [COUPON_ROW]]);
     const row = await createCouponRow(tx, {
       code: 'SAVE10',
       type: 'PERCENT',
@@ -122,15 +123,16 @@ describe('createCouponRow', () => {
       expiresAt: null,
       isActive: true,
     });
-    expect(calls[0].text).toContain('$4::numeric');
-    expect(calls[0].text).toContain('$7::text[]');
-    expect(calls[0].params[3]).toBe('10.01');
+    expect(calls[1].text).toContain('$4::numeric');
+    expect(calls[1].text).toContain('$7::text[]');
+    expect(calls[1].params[3]).toBe('10.01');
     expect(String(row.value)).toBe('10');
     expect(row.createdAt).toBeInstanceOf(Date);
   });
   it('23505 surfaces P2002-shaped', async () => {
     const tx = {
-      query: async () => {
+      query: async (text: string) => {
+        if (!text.startsWith('INSERT')) return [];
         throw Object.assign(new Error('dup'), {
           code: '23505',
           constraint: 'Coupon_code_key',
@@ -150,6 +152,53 @@ describe('createCouponRow', () => {
         isActive: true,
       }),
     ).rejects.toMatchObject({ code: 'P2002', meta: { target: 'Coupon_code_key' } });
+  });
+});
+
+describe('createCouponWholeOpRow (Packet53-E)', () => {
+  const data = {
+    code: 'SAVE10',
+    type: 'PERCENT',
+    value: 10.005,
+    duration: 'ONCE',
+    durationMonths: null,
+    planIds: [] as string[],
+    maxRedemptions: null,
+    expiresAt: null,
+    isActive: true,
+  };
+  it('per-code advisory lock first, value rounded once for row+audit', async () => {
+    const { tx, calls } = fakeTx([[], [], [{ ...COUPON_ROW, value: '10.01' }]]);
+    const result = await createCouponWholeOpRow(tx, data, {
+      preCheckExisting: true,
+      conflictMessage: 'An offer with this code already exists',
+    });
+    expect(calls[0].text).toContain('pg_advisory_xact_lock(hashtext($1))');
+    expect(calls[0].params).toEqual(['ecomate:coupon-code:SAVE10']);
+    expect(calls[1].text).toContain('SELECT id FROM "Coupon"');
+    // Stored bind and audit valueText are the same exact text.
+    expect(calls[2].params).toContain('10.01');
+    expect(result.valueText).toBe('10.01');
+    expect(String(result.coupon.value)).toBe('10.01');
+  });
+  it('existing code under lock is the offer 409, no insert', async () => {
+    const { tx, calls } = fakeTx([[], [{ id: 'coupon-old' }]]);
+    await expect(
+      createCouponWholeOpRow(tx, data, {
+        preCheckExisting: true,
+        conflictMessage: 'An offer with this code already exists',
+      }),
+    ).rejects.toThrow('An offer with this code already exists');
+    expect(calls).toHaveLength(2);
+  });
+  it('value rounding to 0.00 fails closed, no insert', async () => {
+    const { tx, calls } = fakeTx([[]]);
+    // Raw 0.004 passes the offer raw percent check (> 0);
+    // rounded 0.00 must not mint a worthless coupon.
+    await expect(
+      createCouponWholeOpRow(tx, { ...data, value: 0.004 }),
+    ).rejects.toThrow('Coupon value must be at least 0.01');
+    expect(calls).toHaveLength(1);
   });
 });
 

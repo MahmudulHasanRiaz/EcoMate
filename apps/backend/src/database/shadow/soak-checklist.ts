@@ -55,7 +55,9 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * finance/ops tranche (accounting/analytics/customer-credit/
  * payroll/security/exchange), packet52-G the ops/identity
  * tranche (cache-purge/security-dashboard/rtn/tracking/
- * entitlements/feature-flags).
+ * entitlements/feature-flags), packet53-G the HR/config
+ * tranche (hr/hr-self-service/pos-analytics/gateways/
+ * system-settings/commissions).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -137,6 +139,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'tracking.reads',
   'entitlements.reads',
   'feature-flags.reads',
+  'hr.reads',
+  'hr-self-service.reads',
+  'pos-analytics.reads',
+  'gateways.reads',
+  'system-settings.reads',
+  'commissions.reads',
 ];
 
 export interface PublicRouteClosure {

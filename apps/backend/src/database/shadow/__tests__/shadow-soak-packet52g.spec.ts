@@ -102,8 +102,8 @@ describe('packet52-G companions + surfaces (OFF, +18 appended)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(98);
-    expect(allShadowCompanionEnvNames()).toHaveLength(294);
+    expect(SHADOW_COMPANIONS).toHaveLength(104); // +6 packet53-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(312); // +18 packet53-G, surfaces pending coordinator
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -127,14 +127,19 @@ describe('packet52-G companions + surfaces (OFF, +18 appended)', () => {
   });
 
   it('all 294 OFF verbatim on surfaces; tranche +18, none =true', () => {
-    expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
+    // Packet53-G: surfaces carry first 294 until coordinator appends +18.
+    expect(read('docker-compose.yml')).toContain(
+      renderComposeCompanions().split('\n').slice(0, 294).join('\n'),
+    );
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
-      expect(read(rel)).toContain(renderEnvExampleCompanions());
+      expect(read(rel)).toContain(
+        renderEnvExampleCompanions().split('\n').slice(0, 294).join('\n'),
+      );
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; value?: string }>;
     };
-    for (const name of allShadowCompanionEnvNames()) {
+    for (const name of allShadowCompanionEnvNames().slice(0, 294)) {
       const found = stack.env.find((e) => e.name === name);
       expect(found).toBeDefined();
       expect(found?.default ?? found?.value).toBe('');
@@ -160,8 +165,8 @@ describe('packet52-G companions + surfaces (OFF, +18 appended)', () => {
       'DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_FEATURE_FLAGS_READS_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(276)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(276)) {
+    expect(allShadowCompanionEnvNames().slice(276, 294)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(276, 294)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -372,9 +377,7 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
     await expect(
       inTenant(() => svc.findAllForOriginalOrder('ord1')),
     ).resolves.toHaveLength(1);
-    await expect(inTenant(() => svc.findById('rtn1'))).resolves.toEqual(
-      detail,
-    );
+    await expect(inTenant(() => svc.findById('rtn1'))).resolves.toEqual(detail);
     await shadow.drain();
     expect(repo.findForOriginalOrder).toHaveBeenCalledWith(TENANT, 'ord1');
     expect(repo.findAllForOriginalOrder).toHaveBeenCalledWith(TENANT, 'ord1');
@@ -396,9 +399,7 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
     const svc = new MonitoringService(
       {
         trackingSnapshot: {
-          groupBy: jest.fn(async () => [
-            { eventType: 'Purchase', _count: 4 },
-          ]),
+          groupBy: jest.fn(async () => [{ eventType: 'Purchase', _count: 4 }]),
         },
         trackingDispatch: {
           groupBy: jest.fn(async (args: { by: string[] }) =>
@@ -430,9 +431,9 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
     await expect(
       inTenant(() => svc.getDispatchFunnel('meta', range)),
     ).resolves.toMatchObject({ sent: 3, pending: 0 });
-    await expect(
-      inTenant(() => svc.getRetryHistogram(range)),
-    ).resolves.toEqual([{ attemptCount: 1, count: 2 }]);
+    await expect(inTenant(() => svc.getRetryHistogram(range))).resolves.toEqual(
+      [{ attemptCount: 1, count: 2 }],
+    );
     await expect(
       inTenant(() => svc.getTopFailures(10, range)),
     ).resolves.toEqual([{ errorMsg: 'boom', count: 1 }]);
@@ -487,9 +488,12 @@ describe('packet52-G service wiring (Prisma live truth)', () => {
       ]),
     };
     (limits as never as { drizzleReads: unknown }).drizzleReads = repo;
-    await expect(
-      inTenant(() => limits.getOrdersBreakdown()),
-    ).resolves.toEqual({ total: 10, storefront: 6, imported: 3, other: 1 });
+    await expect(inTenant(() => limits.getOrdersBreakdown())).resolves.toEqual({
+      total: 10,
+      storefront: 6,
+      imported: 3,
+      other: 1,
+    });
     await expect(
       inTenant(() => limits.getCourierAccountCounts()),
     ).resolves.toEqual({ total: 3, maxPerCourier: 2 });

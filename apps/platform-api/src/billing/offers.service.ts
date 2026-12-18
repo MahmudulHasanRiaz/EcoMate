@@ -24,7 +24,7 @@ import {
 } from './billing.drizzle';
 import {
   billingWritesEnabled,
-  createCouponRow,
+  createCouponWholeOpRow,
   moneyText,
   runBillingWrite,
 } from './billing.writes.drizzle';
@@ -189,18 +189,26 @@ export class OffersService {
         : input.durationMonths
           ? 'MONTHS'
           : 'ONCE';
+    // Packet53-E whole-op: per-code advisory lock serialises
+    // the pre-check, exact valueText shared by row and D1 audit
+    // in one tx (fail-closed). Prisma leg below unchanged.
     if (billingWritesEnabled(this.readDeps())) {
-      return runBillingWrite(
+      const { coupon } = await runBillingWrite(
         this.readDeps(),
         { actor },
-        (coupon) => ({
+        (result) => ({
           action: 'billing.offer.create',
           entity: 'Coupon',
-          entityId: coupon.id,
-          after: { code, kind: input.kind, type: input.type, value: input.value },
+          entityId: result.coupon.id,
+          after: {
+            code,
+            kind: input.kind,
+            type: input.type,
+            value: result.valueText,
+          },
         }),
         (tx) =>
-          createCouponRow(
+          createCouponWholeOpRow(
             tx,
             {
               code,
@@ -219,6 +227,7 @@ export class OffersService {
             },
           ),
       );
+      return coupon;
     }
     const existing = await this.prisma.coupon.findUnique({
       where: { code },

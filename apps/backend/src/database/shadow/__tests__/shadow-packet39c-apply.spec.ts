@@ -48,7 +48,8 @@ describe('companions applied to env surfaces (all OFF)', () => {
     };
     const names = stack.env.map((e) => e.name);
     expect(new Set(names).size).toBe(names.length);
-    for (const entry of renderPortainerCompanions().slice(0, 186)) { // 47G portainer append {name,value}, present empty
+    for (const entry of renderPortainerCompanions().slice(0, 186)) {
+      // 47G portainer append {name,value}, present empty
       const found = stack.env.find((e) => e.name === entry.name);
       expect(found).toEqual(entry);
     }

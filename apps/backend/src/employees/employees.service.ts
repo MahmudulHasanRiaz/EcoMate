@@ -48,6 +48,10 @@ import {
   EMPLOYEE_UPDATE_FIELDS,
   type EmployeeShiftPlan,
 } from './employees-drizzle.repository';
+import {
+  EmployeesAttendanceMethodGateDrizzleRepository,
+  selectEmployeesAttendanceMethodGate,
+} from './employees-attendance-method-gate-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -195,6 +199,7 @@ export const DEFAULT_ACCESS_PRESET_ID = 'system-preset-manager';
 @Injectable()
 export class EmployeesService {
   private readonly drizzleReads?: EmployeesDrizzleRepository;
+  private readonly attendanceMethodGateRepo?: EmployeesAttendanceMethodGateDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
@@ -218,6 +223,9 @@ export class EmployeesService {
   ) {
     this.drizzleReads = database
       ? new EmployeesDrizzleRepository(database)
+      : undefined;
+    this.attendanceMethodGateRepo = database
+      ? new EmployeesAttendanceMethodGateDrizzleRepository(database)
       : undefined;
   }
 
@@ -610,9 +618,21 @@ export class EmployeesService {
   // (singleton not seeded) — treat as APP, the schema default.
   private async validateAttendanceMethod(method?: AttendanceMethod) {
     if (!method) return;
-    const settings = await this.prisma.attendanceSettings.findFirst({
-      where: { id: 'global' },
-    });
+    // Packet53-B dual-path ('employees.attendance-method-gate',
+    // flag OFF = exact Prisma leg below): the mode lookup only;
+    // gate derivation/messages and every write it gates stay
+    // shared/Prisma on both paths. Context-less stays Prisma;
+    // enabled-but-unwired throws. See
+    // employees-attendance-method-gate-drizzle.repository.ts.
+    const drizzle = selectEmployeesAttendanceMethodGate(
+      this.flags,
+      this.attendanceMethodGateRepo,
+    );
+    const settings = drizzle
+      ? await drizzle.repository.findMode(drizzle.tenantId)
+      : await this.prisma.attendanceSettings.findFirst({
+          where: { id: 'global' },
+        });
     const mode: AttendanceModeSetting = settings?.mode ?? 'APP';
     if (mode === 'APP' && method === 'MACHINE') {
       throw new BadRequestException(

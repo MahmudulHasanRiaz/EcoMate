@@ -123,6 +123,20 @@ import {
  * shadowed/dual-executed; feature-flags quota count compares
  * on cache miss only, cache set stays live-only.
  * settings.reads stays deferred (write-in-read).
+ * Packet53-G adds the HR/config tranche (hr/hr-self-service/
+ * pos-analytics/gateways/system-settings/commissions pure
+ * reads), same wiring — 104 companions / 312 env names, OFF.
+ * Their write/money/secret legs (payroll/staff-performance/
+ * identity assembly, salary/bank resolve + performance inputs,
+ * POS order-chunk scan, gateway credential values + writes +
+ * options self-heal, secret setting values + writes, commission
+ * engine/rule writes) are NOT shadowed/dual-executed; gateway
+ * compare uses the masked credentialKeys shape only and
+ * system-settings only allowlisted non-secret keys.
+ * settings.reads stays deferred (write-in-read). The +18 env
+ * names are reported to the packet53 coordinator for the
+ * shared surfaces (append empty/OFF); surfaces carry 294
+ * until that append lands.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -392,10 +406,7 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
     'security-dashboard.reads',
     'summary/trend aggregates (retention update excluded)',
   ),
-  dual(
-    'rtn.reads',
-    'RTN lookup/list/detail (create/finalize stock excluded)',
-  ),
+  dual('rtn.reads', 'RTN lookup/list/detail (create/finalize stock excluded)'),
   dual(
     'tracking.reads',
     'monitoring volume/funnel/histogram/failures (dispatch excluded)',
@@ -407,6 +418,29 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'feature-flags.reads',
     'quota order count on cache miss (cache write excluded)',
+  ),
+  // Packet53-G tranche: HR/config pure reads (assembled shapes
+  // compared; write/money/secret legs excluded, see header).
+  dual('hr.reads', 'HR overview legs (staff-performance/identity excluded)'),
+  dual(
+    'hr-self-service.reads',
+    'self profile/performance userProfile (salary/bank excluded)',
+  ),
+  dual(
+    'pos-analytics.reads',
+    'POS session resolve (order-chunk scan excluded)',
+  ),
+  dual(
+    'gateways.reads',
+    'admin masked list + overrides (credential values excluded)',
+  ),
+  dual(
+    'system-settings.reads',
+    'branding + inventory flag (secret values/writes excluded)',
+  ),
+  dual(
+    'commissions.reads',
+    'purposes + rule list pre-display (engine/writes excluded)',
   ),
 ];
 

@@ -8,6 +8,7 @@ import { MediaResolverService } from '../media/media-resolver.service';
 import { CachePurgeModule } from '../cache-purge/cache-purge.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -25,7 +26,7 @@ import { ClosureFlagsModule } from '../database/flags';
  * packet; defaults are off (fail-to-Prisma).
  */
 @Module({
-  imports: [CachePurgeModule, DatabaseModule, ClosureFlagsModule],
+  imports: [CachePurgeModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [SystemSettingsController],
   providers: [
     StorageService,

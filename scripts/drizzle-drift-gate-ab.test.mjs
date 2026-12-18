@@ -1253,11 +1253,11 @@ test('51H planted: wrong columns, order, expression, extra column fail', () => {
   ]) {
     assert.deepEqual(missing([sql]), [], sql);
   }
-  // Opclass element: semantics unproven here, stays present
-  // (documented residual, Gate A verify) -- never silently equal.
+  // Opclass element: was unknown-residual in 51H (stayed present);
+  // 53H parses it -- declared plain vs pattern-ops is missing.
   assert.deepEqual(missing([
     'CREATE INDEX "m_id_x_idx" ON public.m(id text_pattern_ops, x);',
-  ]), []);
+  ]).map((d) => d.name), ['m_id_x_idx']);
 });
 
 test('51H planted: uniqueness kind and partiality must match declared', () => {
@@ -1355,7 +1355,7 @@ test('52H planted: access method must match declared type', () => {
     'CREATE INDEX "m_id_idx" ON public.m (id);'), ['m_id_idx']);
   assert.deepEqual(miss(gin,
     'CREATE INDEX "m_id_idx" ON public.m USING hash (id);'), ['m_id_idx']);
-  // Correct method passes; opclass columns stay unknown-residual.
+  // Correct method passes (opclass shape itself is 53H).
   assert.deepEqual(miss(idx,
     'CREATE INDEX "m_id_idx" ON public.m USING btree (id);'), []);
   assert.deepEqual(miss(gin,
@@ -1441,4 +1441,81 @@ test('52H planted: IF NOT EXISTS re-create does not heal wrong shape', () => {
     ' CREATE INDEX IF NOT EXISTS "m_id_idx" ON other.m(id);' +
     ' ALTER TABLE other.m SET SCHEMA public;',
   ]), ['m_id_idx']);
+});
+
+// --- Packet 53 batch H: opclass/collation blindness ---
+test('53H planted: opclass element column is known, wrong column fails', () => {
+  const gin = 'model M {\n  id String @id\n  x String\n  @@index([id(ops: raw("gin_trgm_ops"))], type: Gin, map: "m_id_idx")\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, [sql]).missing.map((d) => d.name);
+  // Opclass element returned columns=null (unknown -> present), so a
+  // trgm index on the WRONG column passed before 53H.
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (x gin_trgm_ops);'),
+  ['m_id_idx']);
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (id gin_trgm_ops);'), []);
+  // Schema-qualified opclass is the same opclass.
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (id pg_catalog.gin_trgm_ops);'),
+  []);
+  const wrong = indexDrift(gin, [
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (x gin_trgm_ops);',
+  ]).missing[0];
+  assert.deepEqual(wrong.liveColumns, ['x']);
+  assert.deepEqual(wrong.liveOpclasses, ['gin_trgm_ops']);
+  assert.deepEqual(wrong.ops, ['gin_trgm_ops']);
+});
+
+test('53H planted: declared ops vs live opclass must match both ways', () => {
+  const idx = 'model M {\n  id String @id\n  @@index([id])\n  @@map("m")\n}';
+  const gin = 'model M {\n  id String @id\n  @@index([id(ops: raw("gin_trgm_ops"))], type: Gin, map: "m_id_idx")\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, [sql]).missing.map((d) => d.name);
+  // Declared plain btree created pattern-ops: no default-collation
+  // range/order scans. Passed before 53H (columns unknown).
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (id text_pattern_ops);'),
+  ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (id varchar_pattern_ops DESC);'),
+  ['m_id_idx']);
+  // Declared ops created without / with a different opclass.
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (id);'), ['m_id_idx']);
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (id gin_trgm_ops);'), []);
+  // Ordering after an opclass is parsed too (was null -> skipped).
+  assert.deepEqual(miss(gin,
+    'CREATE INDEX "m_id_idx" ON public.m USING gin (id gin_trgm_ops DESC);'),
+  ['m_id_idx']);
+  // Unique constraint element with an opclass is not the declared
+  // plain unique either.
+  const uniq = 'model M {\n  id String @id\n  @@unique([id])\n  @@map("m")\n}';
+  assert.deepEqual(miss(uniq,
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id text_pattern_ops);'),
+  ['m_id_key']);
+});
+
+test('53H planted: collation element column known, non-default collation fails', () => {
+  const idx = 'model M {\n  id String @id\n  x String\n  @@index([id])\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, [sql]).missing.map((d) => d.name);
+  // COLLATE element also returned columns=null: wrong column and
+  // C-collation ordering both passed before 53H. Prisma declares no
+  // collation, so any non-default collation is not the declared index.
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (x COLLATE "C");'), ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (id COLLATE "C");'), ['m_id_idx']);
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (id COLLATE "en_US");'), ['m_id_idx']);
+  // Explicit default collation is the declared semantics.
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (id COLLATE "default");'), []);
+  // Collation + opclass + ordering combined element parses whole.
+  assert.deepEqual(miss(idx,
+    'CREATE INDEX "m_id_idx" ON public.m (id COLLATE "C" text_pattern_ops DESC);'),
+  ['m_id_idx']);
+  const wrong = indexDrift(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m (id COLLATE "C");',
+  ]).missing[0];
+  assert.deepEqual(wrong.liveCollations, ['C']);
 });

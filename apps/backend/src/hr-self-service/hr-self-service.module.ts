@@ -10,6 +10,7 @@ import { HrScheduleModule } from '../hr-schedule/hr-schedule.module';
 import { HrAttendanceModule } from '../hr-attendance/hr-attendance.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   imports: [
@@ -25,6 +26,8 @@ import { ClosureFlagsModule } from '../database/flags';
     // registry entry + env companions land in the integration packet.
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet53-G shadow companions (OFF).
+    ShadowModule,
   ],
   controllers: [HrSelfServiceController],
   providers: [HrSelfServiceService],

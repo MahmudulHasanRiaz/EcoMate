@@ -338,6 +338,24 @@ own release never stamps `nextAttemptAt` (BullMQ owns
 its timing), so Node-only rows are unaffected. Flag OFF,
 Go still 0 live traffic, standalone only.
 
+## Same-owner live-lease claim fence (Packet53-D)
+
+The live-lease check exempted the SAME owner, so parallel
+claims under one owner string all won. Node mints a
+per-attempt owner (`node:<uuid>`) so its duplicates read
+as foreign, but the Go worker owner is process-wide — a
+duplicate job copy on the same Go process (sweep force
+re-enqueue racing the original, queue redelivery)
+re-claimed its own live lease and both copies sent to the
+provider. Both engines now refuse every claim under a
+live lease, same owner included (`already_claimed` /
+`ClaimAlreadyClaimed`, no stamp write — lease not
+extended — no attempt burn), with `NOT LIVE_CLAIM` and no
+owner exemption in the conditional claim UPDATE. Lease
+renewal is part-progress (D1), never re-claim;
+expiry/release reclaim as before. Flag OFF, Go still 0
+live traffic, standalone only.
+
 ## Unverified
 
 Real provider APIs are **untested** — all provider tests run

@@ -7,6 +7,7 @@ import { PipraPayService } from './piprapay.service';
 import { AccountingModule } from '../accounting/accounting.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule for the flag-gated Drizzle
@@ -14,8 +15,12 @@ import { ClosureFlagsModule } from '../database/flags';
  * credential values never selected). Construction never connects.
  */
 @Module({
-  imports: [AccountingModule, DatabaseModule, ClosureFlagsModule],
-  controllers: [GatewayConfigController, BkashPgwController, PipraPayController],
+  imports: [AccountingModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
+  controllers: [
+    GatewayConfigController,
+    BkashPgwController,
+    PipraPayController,
+  ],
   providers: [BkashPgwService, PipraPayService],
 })
 export class GatewayModule {}

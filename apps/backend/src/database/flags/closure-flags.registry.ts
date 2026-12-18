@@ -2020,6 +2020,21 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the attendance-devices.device-existence-presence Prisma path at L3.',
   },
+  'employees.attendance-method-gate': {
+    owner: 'drizzle-migration',
+    packetId: 'packet53',
+    description:
+      'employees.attendance-method-gate dual-path (packet53, pure parameterized SQL withTenant explicit tenant_id, validateAttendanceMethod AttendanceSettings mode-only lookup, gate derivation/messages shared, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the employees.attendance-method-gate Prisma path at L3.',
+  },
+  'inbox.disconnect-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet53',
+    description:
+      'inbox.disconnect-presence dual-path (packet53, pure parameterized SQL withTenant explicit tenant_id, disconnect existence gate presence booleans in SQL token ciphertext never selected, token-nulling update/release/audit/publish legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.disconnect-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

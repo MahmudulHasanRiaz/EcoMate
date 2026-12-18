@@ -79,7 +79,11 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		return SendContext{}, ClaimExhausted, nil
 	}
 	now := nowMS()
-	if m.Send != nil && m.Send.ClaimOwner != "" && m.Send.ClaimOwner != stamp.Owner &&
+	// Packet53-D same-owner live-lease fence (PG/Node
+	// parity): a live lease refuses every claim, same
+	// owner included (process-wide worker owner — a
+	// duplicate job copy must not double-send).
+	if m.Send != nil && m.Send.ClaimOwner != "" &&
 		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}

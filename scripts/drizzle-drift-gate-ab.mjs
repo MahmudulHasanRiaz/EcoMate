@@ -65,6 +65,14 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 53 batch H: index-drift parses opclass/collation key
+ * elements instead of treating them as unknown (unknown stayed
+ * present): a declared Gin trgm index created on the WRONG column
+ * with gin_trgm_ops, a declared plain index created pattern-ops or
+ * COLLATE "C", and a declared ops: index created without/with a
+ * different opclass all passed. Declared ops: is now parsed and
+ * compared per key; Prisma declares no collation, so any
+ * non-default live collation mismatches. Adoption NOT-READY.
  * Packet 52 batch H: index-drift checks index SEMANTICS beyond the
  * 51H shape -- access method (declared type: Gin/Hash/... vs live
  * USING, default btree), per-key sort/nulls ordering (declared
@@ -262,6 +270,15 @@ export function parsePrismaIndexes(schemaText) {
           : sort === 'desc' ? 'first' : 'last';
         return { sort, nulls };
       });
+      // 53H: declared per-key opclass (ops: raw("gin_trgm_ops"));
+      // absent = the type's default opclass (null). An ops: form
+      // this parser cannot read is a sentinel that never matches a
+      // live opclass -- fail-closed, not silently default.
+      const ops = entries.map((c) => {
+        const raw = c.match(/ops:\s*raw\(\s*"([^"]+)"\s*\)/)?.[1];
+        if (raw != null) return raw.trim().split('.').pop();
+        return /\bops:/.test(c) ? '<unparsed-ops>' : null;
+      });
       const mapName = args.match(/map:\s*"([^"]+)"/)?.[1];
       const name =
         mapName ??
@@ -270,7 +287,7 @@ export function parsePrismaIndexes(schemaText) {
       // SpGist; absent = btree, unique constraints are always btree).
       const method = (args.match(/type:\s*(\w+)/)?.[1] ?? 'btree').toLowerCase();
       declared.push({
-        name: truncate63(name), table, columns, kind: im[1], method, ordering,
+        name: truncate63(name), table, columns, kind: im[1], method, ordering, ops,
       });
     }
     for (const line of body.split('\n')) {
@@ -286,6 +303,7 @@ export function parsePrismaIndexes(schemaText) {
         kind: 'unique-field',
         method: 'btree',
         ordering: [{ sort: 'asc', nulls: 'last' }],
+        ops: [null],
       });
     }
   }
@@ -392,59 +410,107 @@ const qualParts = (m, off) => ({
 const identAt = (m, off) => pgIdent(m[off], m[off + 1]);
 
 /**
- * 51H: key columns of an index/constraint column list, or null when
- * any element cannot be proven a plain column (opclass/collation --
- * Gate A verify territory, unknown stays present like unknown
- * owner). An expression element (function call, cast, operator) is
- * provably NOT the declared field, so it yields a sentinel that
- * never equals a declared column list. ASC/DESC/NULLS ordering is
- * accepted (Prisma sort/nulls args are not parsed into declared
- * columns -- ordering residual, Gate A verify).
+ * 53H: one index key element, PostgreSQL grammar:
+ *   column [COLLATE collation] [opclass [(params)]] [ASC|DESC]
+ *          [NULLS FIRST|LAST]
+ * (suffix order accepted leniently). Returns { column, opclass,
+ * collation, ordering } -- opclass/collation null when absent (a
+ * collation of "default" is the declared semantics, also null;
+ * schema qualifiers are stripped, unquoted names fold). An
+ * expression element (function call, cast, operator) yields the
+ * '<expr>' column sentinel, provably not the declared field. Null
+ * when the element cannot be proven either way (unknown stays
+ * present, like unknown owner -- Gate A verify territory).
+ * Before 53H any opclass/collation element made the whole column
+ * list null, so wrong-column trgm, pattern-ops and COLLATE "C"
+ * indexes all false-passed.
  */
-function parseKeyColumns(listText) {
-  if (listText == null) return null;
-  const cols = [];
-  for (const el of splitTopLevel(listText)) {
-    const plain = el.match(new RegExp(
-      String.raw`^${IDENT}(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$`, 'i'));
-    if (plain) { cols.push(identAt(plain, 1)); continue; }
-    const paren = el.match(new RegExp(String.raw`^\(\s*${IDENT}\s*\)$`));
-    if (paren) { cols.push(identAt(paren, 1)); continue; }
-    // ident + opclass/collation: column named but semantics unproven.
-    if (new RegExp(String.raw`^${IDENT}\s+\S`, 'i').test(el)
-        && !/[()=+<>!~@#%^&*|/-]/.test(el.replace(/^"[^"]+"/, ''))) {
+function parseKeyElement(el) {
+  let rest = el.trim();
+  let column;
+  const paren = rest.match(new RegExp(String.raw`^\(\s*${IDENT}\s*\)`));
+  const plain = rest.match(new RegExp(String.raw`^${IDENT}`));
+  if (paren) {
+    column = identAt(paren, 1);
+    rest = rest.slice(paren[0].length);
+  } else if (plain && !/^\(/.test(rest)) {
+    column = identAt(plain, 1);
+    rest = rest.slice(plain[0].length);
+    // ident immediately followed by '(' is a function call.
+    if (/^\s*\(/.test(rest)) column = '<expr>';
+  } else {
+    column = '<expr>';
+  }
+  let opclass = null;
+  let collation = null;
+  let sort = 'asc';
+  let nulls = null;
+  for (;;) {
+    rest = rest.replace(/^\s+/, '');
+    if (!rest) break;
+    let m;
+    if ((m = rest.match(new RegExp(
+      String.raw`^COLLATE\s+${QUAL_IDENT}(?=\s|$)`, 'i')))) {
+      const name = qualParts(m, 1).name;
+      collation = name === 'default' ? null : name;
+      rest = rest.slice(m[0].length);
+    } else if ((m = rest.match(/^(ASC|DESC)(?=\s|$)/i))) {
+      sort = m[1].toLowerCase();
+      rest = rest.slice(m[0].length);
+    } else if ((m = rest.match(/^NULLS\s+(FIRST|LAST)(?=\s|$)/i))) {
+      nulls = m[1].toLowerCase();
+      rest = rest.slice(m[0].length);
+    } else if ((m = rest.match(new RegExp(String.raw`^${QUAL_IDENT}`)))
+        && opclass == null
+        && !/^(?:collate|asc|desc|nulls)$/i.test(qualParts(m, 1).name ?? '')) {
+      // Opclass, optionally schema-qualified and/or parameterised
+      // (params stay in the name: declared ops: raw() cannot spell
+      // them, so a parameterised opclass mismatches fail-closed).
+      opclass = qualParts(m, 1).name;
+      rest = rest.slice(m[0].length);
+      const params = rest.match(/^\s*\([^()]*\)/);
+      if (params) {
+        opclass += params[0].replace(/\s+/g, '');
+        rest = rest.slice(params[0].length);
+      }
+    } else {
+      // Leftover operator/cast/garbage: an expression when it
+      // carries operator characters, otherwise unproven.
+      if (/[()=+<>!~@#%^&*|/-]/.test(rest.replace(/^"[^"]+"/, ''))) {
+        return {
+          column: '<expr>', opclass, collation,
+          ordering: { sort, nulls: nulls ?? (sort === 'desc' ? 'first' : 'last') },
+        };
+      }
       return null;
     }
-    cols.push('<expr>');
   }
-  return cols;
+  return {
+    column, opclass, collation,
+    ordering: { sort, nulls: nulls ?? (sort === 'desc' ? 'first' : 'last') },
+  };
 }
 
 /**
- * 52H: per-key ordering of a live index column list, defaults
- * resolved like the declared side; null when any element is an
- * expression/opclass (ordering unproven, stays present).
+ * 51H/52H/53H: key shape of an index/constraint column list --
+ * columns in order, per-key ordering (defaults resolved), opclass
+ * and collation. Each field is null when any element is unproven
+ * (unknown stays present); a null list (USING INDEX constraint
+ * form) is all-null.
  */
-function parseKeyOrdering(listText) {
-  if (listText == null) return null;
-  const ordering = [];
-  for (const el of splitTopLevel(listText)) {
-    const plain = el.match(new RegExp(
-      String.raw`^${IDENT}(?:\s+(ASC|DESC))?(?:\s+NULLS\s+(FIRST|LAST))?$`, 'i'));
-    if (plain) {
-      const sort = (plain[3] ?? 'asc').toLowerCase();
-      const nulls = plain[4]?.toLowerCase()
-        ?? (sort === 'desc' ? 'first' : 'last');
-      ordering.push({ sort, nulls });
-      continue;
-    }
-    if (new RegExp(String.raw`^\(\s*${IDENT}\s*\)$`).test(el)) {
-      ordering.push({ sort: 'asc', nulls: 'last' });
-      continue;
-    }
-    return null;
-  }
-  return ordering;
+function parseKeyShape(listText) {
+  const unknown = {
+    columns: null, ordering: null, opclasses: null, collations: null,
+  };
+  if (listText == null) return unknown;
+  const elements = splitTopLevel(listText).map(parseKeyElement);
+  if (elements.some((e) => e == null)) return unknown;
+  return {
+    columns: elements.map((e) => e.column),
+    ordering: elements.map((e) => e.ordering),
+    opclasses: elements.map((e) => e.opclass),
+    collations: elements.map((e) => e.collation),
+  };
 }
 
 /**
@@ -578,13 +644,12 @@ export function parseMigrationIndexes(sqlTexts) {
         const stmtTail = tail.slice(0, tail.indexOf(';') === -1 ? tail.length : tail.indexOf(';'));
         const shape = {
           unique: /^CREATE\s+UNIQUE\s+INDEX/i.test(m[0]),
-          columns: parseKeyColumns(m[9]),
+          ...parseKeyShape(m[9]),
           partial: /\bWHERE\b/i.test(stmtTail),
           // 52H semantics: access method (absent USING = btree),
           // per-key ordering, NULLS NOT DISTINCT in the tail.
           method: (m[0].match(/\bUSING\s+([A-Za-z_]\w*)/i)?.[1] ?? 'btree')
             .toLowerCase(),
-          ordering: parseKeyOrdering(m[9]),
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(stmtTail),
           deferrable: false,
         };
@@ -634,10 +699,9 @@ export function parseMigrationIndexes(sqlTexts) {
         const colsText = m[kind === 'create-table-constraint' ? 8 : 7];
         const shape = {
           unique: true,
-          columns: parseKeyColumns(colsText),
+          ...parseKeyShape(colsText),
           partial: false,
           method: 'btree',
-          ordering: parseKeyOrdering(colsText),
           // 52H: NULLS NOT DISTINCT is inside the match; DEFERRABLE
           // / INITIALLY DEFERRED immediately follows it.
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
@@ -667,8 +731,8 @@ export function parseMigrationIndexes(sqlTexts) {
         const ctx = alterContext(at);
         const name = identAt(m, 1);
         const shape = {
-          unique: true, columns: parseKeyColumns(m[3]), partial: false,
-          method: 'btree', ordering: parseKeyOrdering(m[3]),
+          unique: true, ...parseKeyShape(m[3]), partial: false,
+          method: 'btree',
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
           deferrable: /^\s*(?:DEFERRABLE\b|INITIALLY\s+DEFERRED\b)/i
             .test(clean.slice(at + m[0].length)),
@@ -955,8 +1019,8 @@ export function indexDrift(schemaText, sqlTexts) {
   // partiality. A declared @@index created UNIQUE/partial/on other
   // columns (or a declared @@unique created non-unique) is not the
   // declared index; name+owner alone passed all of those. Unknown
-  // columns (opclass/collation/USING INDEX) stay present, documented
-  // residual for Gate A verify, like unknown owner above.
+  // columns (unparseable element/USING INDEX) stay present,
+  // documented residual for Gate A verify, like unknown owner.
   const shapeMismatch = (d) => {
     const live = details.get(d.name);
     if (!live) return false;
@@ -973,6 +1037,16 @@ export function indexDrift(schemaText, sqlTexts) {
       return true;
     }
     if (live.nullsNotDistinct || live.deferrable) return true;
+    // 53H: per-key opclass must equal the declared ops: (absent =
+    // default opclass both sides), and Prisma declares no
+    // collation, so any non-default live collation mismatches.
+    if (live.opclasses != null && d.ops != null
+        && JSON.stringify(live.opclasses) !== JSON.stringify(d.ops)) {
+      return true;
+    }
+    if (live.collations != null && live.collations.some((c) => c != null)) {
+      return true;
+    }
     return d.kind === 'index' && live.ordering != null && d.ordering != null
       && JSON.stringify(live.ordering) !== JSON.stringify(d.ordering);
   };
@@ -992,6 +1066,8 @@ export function indexDrift(schemaText, sqlTexts) {
           livePartial: details.get(d.name)?.partial ?? false,
           liveMethod: details.get(d.name)?.method ?? null,
           liveOrdering: details.get(d.name)?.ordering ?? null,
+          liveOpclasses: details.get(d.name)?.opclasses ?? null,
+          liveCollations: details.get(d.name)?.collations ?? null,
           liveNullsNotDistinct: details.get(d.name)?.nullsNotDistinct ?? false,
           liveDeferrable: details.get(d.name)?.deferrable ?? false,
         }

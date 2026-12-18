@@ -62,7 +62,10 @@
 // one counted-response header that clears the browser jar with
 // no Set-Cookie at all — refused on /health, get-session and
 // sign-in, mint self-revoking; cache/storage-only ignored,
-// sign-out clearing allowed).
+// sign-out clearing allowed) + packet 53 batch F (JSON shape
+// exactness: exact application/json media type — json-patch /
+// text/application/json no longer pass the 46 F pin — and bare
+// null padded only by JSON whitespace, not NBSP trim).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -541,9 +544,17 @@ async function call(
   } catch {
     json = null;
   }
-  const isJson = /\bapplication\/json\b/i.test(
-    res.headers.get('content-type') ?? '',
-  );
+  // 53 F: exact media type, not a substring/word-boundary match:
+  // \bapplication/json\b also matched application/json-patch+json
+  // and text/application/json, so a proxy/WAF JSON-ish response
+  // passed the 46 F pin on every counted response. BA/better-call
+  // and src/server.ts only ever send application/json (parameters
+  // like charset allowed, case-insensitive per RFC 9110).
+  const isJson =
+    (res.headers.get('content-type') ?? '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase() === 'application/json';
   // 52 F: Clear-Site-Data is the one response header that moves
   // the browser jar with no Set-Cookie at all: "cookies" (or
   // "*") makes a browser delete every cookie for the origin,
@@ -566,8 +577,12 @@ async function call(
     json,
     setCookie: res.headers.getSetCookie?.() ?? [],
     // 46 F: a proxy/WAF text/plain `null` is not BA's session-less
-    // shape and must not fake unresolved/revoked.
-    bareNull: isJson && text.trim() === 'null',
+    // shape and must not fake unresolved/revoked. 53 F: only JSON
+    // whitespace (space/tab/CR/LF) may pad it — text.trim() also
+    // strips NBSP/other Unicode whitespace JSON forbids, so an
+    // NBSP-padded `null` no JSON parser accepts (json above
+    // is null) still faked already-dead cleanup.
+    bareNull: isJson && /^[ \t\r\n]*null[ \t\r\n]*$/.test(text),
     isJson,
     clearSiteDataCookies,
   };

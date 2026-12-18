@@ -303,7 +303,10 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeDeferredBackoff)})
 		return OutcomeDeferredBackoff
 	case store.ClaimAlreadyClaimed:
-		// Another worker owns it; if that worker dies, the lease +
+		// A live lease is held (Packet53-D: same process
+		// included — cfg.Owner is process-wide, so a
+		// duplicate copy here is fenced exactly like a
+		// foreign worker); if that worker dies, the lease +
 		// reaper redeliver. Defer briefly so this job copy does not
 		// spin, without consuming an attempt.
 		_ = w.Queue.Defer(ctx, job, 5*time.Second)

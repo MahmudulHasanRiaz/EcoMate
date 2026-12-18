@@ -377,16 +377,38 @@ export interface CouponWriteData {
   isActive: boolean;
 }
 
+export interface CreateCouponWholeOpResult {
+  coupon: BillingRow;
+  /** Exact 2dp text bound into the row; audit descriptor reuses it. */
+  valueText: string;
+}
+
 /**
- * Coupon insert shared by BillingService.createCoupon (P2002 race
- * mapped by the caller to its 409 message) and OffersService.
- * createOffer (pre-check + its own 409 message, inside this tx).
+ * Packet53-E: coupon/offer create whole-op deepen (shared leaf of
+ * BillingService.createCoupon + OffersService.createOffer). A
+ * per-code advisory xact lock serialises same-code creates across
+ * both entry points inside the billing.writes tx, so the offer
+ * pre-check can no longer race a concurrent insert into a raw
+ * unmapped P2002 (the coupon leg keeps its unique-index backstop,
+ * caller-mapped to its 409). The value is rounded ONCE (exact
+ * bignumber HALF_UP 2dp, moneyText); that same text is bound into
+ * the row AND returned for the caller's D1 audit descriptor in-tx
+ * fail-closed — previously both audits carried the raw input
+ * value (10.005 audited, 10.01 stored). A raw value that rounds
+ * to 0.00 (offer percent/fixed 0.004 passes the raw service
+ * checks) fails closed instead of minting a worthless coupon.
+ * Existing billing.writes closure/purpose only, flag OFF; no
+ * secret columns selected (existing-code probe reads id only).
+ * Prisma legs byte-identical.
  */
-export async function createCouponRow(
+export async function createCouponWholeOpRow(
   tx: PlatformTx,
   data: CouponWriteData,
   opts: { preCheckExisting?: boolean; conflictMessage?: string } = {},
-): Promise<BillingRow> {
+): Promise<CreateCouponWholeOpResult> {
+  await query(tx, 'SELECT pg_advisory_xact_lock(hashtext($1))', [
+    `ecomate:coupon-code:${data.code}`,
+  ]);
   if (opts.preCheckExisting) {
     const existing = await query(
       tx,
@@ -398,6 +420,10 @@ export async function createCouponRow(
         opts.conflictMessage ?? 'A coupon with this code already exists',
       );
     }
+  }
+  const valueText = moneyText(data.value);
+  if (new BigNumber(valueText).isLessThanOrEqualTo(0)) {
+    throw new BadRequestException('Coupon value must be at least 0.01');
   }
   const now = wallTime(new Date());
   const rows = await query(
@@ -412,7 +438,7 @@ export async function createCouponRow(
       randomUUID(),
       data.code,
       data.type,
-      moneyText(data.value),
+      valueText,
       data.duration,
       data.durationMonths,
       data.planIds,
@@ -423,7 +449,17 @@ export async function createCouponRow(
       now,
     ],
   );
-  return mapRow(COUPON_COLS, rows[0]);
+  return { coupon: mapRow(COUPON_COLS, rows[0]), valueText };
+}
+
+/** Row-only shape kept for existing golden callers (P5-A). */
+export async function createCouponRow(
+  tx: PlatformTx,
+  data: CouponWriteData,
+  opts: { preCheckExisting?: boolean; conflictMessage?: string } = {},
+): Promise<BillingRow> {
+  const { coupon } = await createCouponWholeOpRow(tx, data, opts);
+  return coupon;
 }
 
 export async function updateCouponRow(

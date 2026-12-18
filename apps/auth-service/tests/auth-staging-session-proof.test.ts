@@ -1630,3 +1630,126 @@ test('52F Clear-Site-Data cookies divergence refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('53F JSON media-type + bare-null exactness refused', async () => {
+  // 43/46 F pinned unresolved to 200 + bare JSON null + a JSON
+  // content-type, but both checks were loose: the media-type
+  // regex \bapplication/json\b also matches
+  // application/json-patch+json and text/application/json, and
+  // text.trim() strips NBSP/other Unicode whitespace JSON
+  // itself forbids — so a proxy/WAF answering
+  // application/json-patch+json, or application/json with an
+  // NBSP-padded `null` no JSON parser accepts, faked
+  // already-dead cleanup (state deleted, session still live),
+  // health, a mint and sign-out success. BA/better-call and
+  // src/server.ts only ever send exactly application/json
+  // (parameters like charset allowed) and BA's session-less
+  // body is exactly `null` (JSON whitespace allowed).
+  const rewrite = (
+    fetchFn: typeof fetch,
+    pathPart: string,
+    opts: { contentType?: string; body?: string },
+  ) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        const headers = new Headers(res.headers);
+        if (opts.contentType) headers.set('content-type', opts.contentType);
+        return new Response(opts.body ?? (await res.text()), {
+          status: res.status,
+          headers,
+        });
+      }
+      return res;
+    }) as typeof fetch;
+  // get-session fake-unresolved shapes while the session is
+  // still live: cleanup must keep state, not delete it as
+  // already-dead.
+  for (const opts of [
+    { body: '\u00A0null\u00A0' },
+    { contentType: 'application/json-patch+json', body: 'null' },
+    { contentType: 'text/application/json', body: 'null' },
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), rewrite(fetchFn, 'get-session', opts), m.io, { nowMs: NOW }),
+      /non-JSON content-type|only 200 bare-null counts as unresolved/,
+    );
+    assert.ok(m.get(), 'state kept on fake-unresolved get-session');
+    assert.equal(sessions.size, 1, 'live session not falsely handled');
+  }
+  // /health with a JSON-ish media type is not the auth service.
+  {
+    const { fetchFn, sessions, seen } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    const before = seen.length;
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(fetchFn, '/health', { contentType: 'application/json-patch+json' }),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /\/health 200 with non-JSON content-type/,
+    );
+    assert.ok(m.get(), 'state kept on JSON-ish /health');
+    assert.equal(sessions.size, 1);
+    assert.deepEqual(seen.slice(before), ['/health'], 'nothing behind a fake /health');
+  }
+  // Sign-in mint under a JSON-ish media type: refused, mint
+  // self-revoked like any non-JSON mint (46 F).
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, 'sign-in/email', { contentType: 'application/json-patch+json' }),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-in status 200 non-JSON.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Sign-out success under a JSON-ish media type: not BA
+  // sign-out proof, state kept for retry.
+  {
+    const { fetchFn } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(fetchFn, 'sign-out', { contentType: 'application/json-patch+json' }),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-out status 200 non-JSON/,
+    );
+    assert.ok(m.get(), 'state kept on JSON-ish sign-out');
+  }
+  // Positive controls: charset parameter + case-variant media
+  // type, and JSON-whitespace-padded bare null, still pass.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    sessions.clear();
+    const wrapped = rewrite(
+      rewrite(fetchFn, '/health', { contentType: 'Application/JSON; charset=utf-8' }),
+      'get-session',
+      { contentType: 'application/json; charset=utf-8', body: ' \t null\r\n' },
+    );
+    const out = await runPhase('cleanup', baseEnv('prisma'), wrapped, m.io, { nowMs: NOW });
+    assert.match(out, /PASS cleanup.*already unresolved/);
+    assert.equal(m.get(), null);
+  }
+});

@@ -99,8 +99,8 @@ describe('packet45-G companions + surfaces', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(98); // +6 packet51-G // +6 packet47-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(294); // +18 packet51-G, surfaces pending coordinator // packet47-G, +18 pending coordinator surfaces
+    expect(SHADOW_COMPANIONS).toHaveLength(104); // +6 packet53-G // +6 packet51-G // +6 packet47-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(312); // +18 packet53-G, surfaces pending coordinator // +18 packet51-G, surfaces pending coordinator // packet47-G, +18 pending coordinator surfaces
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -131,7 +131,8 @@ describe('packet45-G companions + surfaces', () => {
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; label?: string }>;
     };
-    for (const entry of renderPortainerCompanions().slice(0, 186)) { // 47G portainer append {name,value}, present empty
+    for (const entry of renderPortainerCompanions().slice(0, 186)) {
+      // 47G portainer append {name,value}, present empty
       expect(stack.env.find((e) => e.name === entry.name)).toEqual(entry);
       expect(entry.default).toBe('');
     }

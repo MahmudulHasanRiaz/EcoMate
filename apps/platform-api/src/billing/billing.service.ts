@@ -49,7 +49,7 @@ import {
 } from './billing.drizzle';
 import {
   billingWritesEnabled,
-  createCouponRow,
+  createCouponWholeOpRow,
   createPaymentMethod,
   deletePaymentMethod,
   rejectProofRow,
@@ -2322,19 +2322,23 @@ export class BillingService {
     }
 
     const code = dto.code.trim().toUpperCase();
+    // Packet53-E whole-op: per-code advisory lock, exact
+    // valueText shared by row and D1 audit in one tx
+    // (fail-closed); no raw-float audit value. Prisma leg below
+    // unchanged.
     if (billingWritesEnabled(this.readDeps())) {
       try {
-        return await runBillingWrite(
+        const { coupon } = await runBillingWrite(
           this.readDeps(),
           { actor },
-          (coupon) => ({
+          (result) => ({
             action: 'billing.coupon.create',
             entity: 'Coupon',
-            entityId: coupon.id,
-            after: { code, type: dto.type, value: dto.value },
+            entityId: result.coupon.id,
+            after: { code, type: dto.type, value: result.valueText },
           }),
           (tx) =>
-            createCouponRow(tx, {
+            createCouponWholeOpRow(tx, {
               code,
               type: dto.type,
               value: dto.value,
@@ -2347,6 +2351,7 @@ export class BillingService {
               isActive: dto.isActive ?? true,
             }),
         );
+        return coupon;
       } catch (err: any) {
         if (err?.code === 'P2002') {
           throw new ConflictException('A coupon with this code already exists');

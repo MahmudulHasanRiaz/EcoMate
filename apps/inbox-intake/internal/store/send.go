@@ -37,7 +37,7 @@ type ClaimOutcome string
 const (
 	ClaimWon            ClaimOutcome = "claimed"
 	ClaimNotQueued      ClaimOutcome = "not_queued"      // already SENT/FAILED/etc — idempotent no-op (Node parity)
-	ClaimAlreadyClaimed ClaimOutcome = "already_claimed" // another worker holds a live lease
+	ClaimAlreadyClaimed ClaimOutcome = "already_claimed" // a live lease is held — same owner included (Packet53-D)
 	ClaimNotFound       ClaimOutcome = "not_found"
 	// ClaimHeldApproval: Packet49-D stamp-approval gate —
 	// the row stamp is pending/rejected (or the caller job
@@ -97,7 +97,12 @@ type SendStore interface {
 	// stamp is the approval authority, a job stamped approved
 	// never overwrites a held stamp) + exhausted-budget gate
 	// (Packet50-D: attempts >= SendMaxAttempts ->
-	// ClaimExhausted) + live-lease check + deferred-backoff
+	// ClaimExhausted) + live-lease check (Packet53-D: a
+	// live lease refuses every claim, same owner included
+	// — the worker owner is process-wide, so a duplicate
+	// job copy on that process must not re-claim and
+	// double-send; lease renewal is RecordSendPart) +
+	// deferred-backoff
 	// gate (Packet51-D: future nextAttemptAt ->
 	// ClaimDeferred) + stamp
 	// metadata.send (actor, approval state, claim lease) in one

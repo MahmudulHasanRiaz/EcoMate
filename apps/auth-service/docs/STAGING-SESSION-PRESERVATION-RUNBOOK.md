@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -153,7 +153,11 @@ sign-in refuses proof — it wipes the browser jar with no
 Set-Cookie at all while the harness replay passes, and a mint
 beside it self-revokes; cache/storage-only values are ignored
 and sign-out clearing is allowed, revocation still proven by
-the bare-null read).
+the bare-null read; 53 F: the JSON pin is exact — media type
+must be exactly `application/json` (charset parameter allowed;
+`application/json-patch+json` / `text/application/json` refuse
+proof) and bare-null may be padded only by JSON whitespace,
+not NBSP).
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -184,6 +188,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (folded/comma-joined session cookie) | session segment folded after a comma into one Set-Cookie line (proxy/header folding or wrong app): agents that split folded headers store a session the replay never tracked | mint self-revoked / state kept as the message says; investigate staging cookie/header handling and routing, re-run the same phase |
 | any FAIL (`/health` set a session cookie) | live/clearing/chunked/dont_remember/whitespace/folded session cookie on `/health` (proxy or wrong service; the real `/health` sets none): jar would rotate/clear before the counted responses even run | state kept, nothing minted/signed out behind it; investigate staging routing, re-run the same phase; if a live untracked session may exist, revoke the proof account's sessions via internal ops first |
 | any FAIL (Clear-Site-Data cookies header) | `/health`/get-session/sign-in sent `Clear-Site-Data: "cookies"`/`"*"` (proxy or wrong service; the real auth service never sends it): a browser wipes the session jar while the replay passes | mint self-revoked / state kept as the message says; investigate staging routing, re-run the same phase |
+| any FAIL (non-JSON content-type / only 200 bare-null counts as unresolved, JSON-ish shape) | counted response declared `application/json-patch+json`/`text/application/json`, or bare-null padded with NBSP (proxy/WAF or wrong service; BA sends exactly `application/json` and exactly `null`): dead/revoked/health/mint NOT proven | mint self-revoked / state kept as the message says; investigate staging routing, re-run the same phase |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

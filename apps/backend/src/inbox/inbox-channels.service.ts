@@ -66,6 +66,10 @@ import {
   inboxResidue,
   inboxResidueFor,
 } from './inbox-residue-drizzle.repository';
+import {
+  InboxDisconnectPresenceDrizzleRepository,
+  selectInboxDisconnectPresence,
+} from './inbox-disconnect-presence-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -263,6 +267,7 @@ export class InboxChannelsService {
   private readonly drizzleWebhookRepo?: InboxWebhookDrizzleRepository;
   private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
   private readonly drizzleResidueRepo?: InboxResidueDrizzleRepository;
+  private readonly drizzleDisconnectPresenceRepo?: InboxDisconnectPresenceDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -311,6 +316,9 @@ export class InboxChannelsService {
       : undefined;
     this.drizzleResidueRepo = database
       ? new InboxResidueDrizzleRepository(database)
+      : undefined;
+    this.drizzleDisconnectPresenceRepo = database
+      ? new InboxDisconnectPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -414,6 +422,23 @@ export class InboxChannelsService {
 
   private drizzleResidueFor(tenantId: string) {
     return inboxResidueFor(this.drizzleResidueRepo, this.flags, tenantId);
+  }
+
+  /**
+   * Dual-path disconnect gate selection (packet53-C):
+   * 'inbox.disconnect-presence' only — the disconnect
+   * existence read with token presence booleans in SQL,
+   * ciphertext never selected. Flag OFF is today's
+   * Prisma findFirst exactly; the token-nulling update,
+   * binding release, audit and publish legs stay Prisma/
+   * service either way. See
+   * inbox-disconnect-presence-drizzle.repository.ts.
+   */
+  private drizzleDisconnectPresence() {
+    return selectInboxDisconnectPresence(
+      this.drizzleDisconnectPresenceRepo,
+      this.flags,
+    );
   }
 
   /** attachSenderNames on whichever path is selected. */
@@ -1192,9 +1217,15 @@ export class InboxChannelsService {
 
   async disconnect(connectionId: string, actorUserId?: string) {
     const tenantId = requireTenantId();
-    const connection = await this.prisma.inboxChannelConnection.findFirst({
-      where: { tenantId, id: connectionId },
-    });
+    const presence = this.drizzleDisconnectPresence();
+    const connection = presence
+      ? await presence.repository.findConnectionExistence(
+          presence.tenantId,
+          connectionId,
+        )
+      : await this.prisma.inboxChannelConnection.findFirst({
+          where: { tenantId, id: connectionId },
+        });
     if (!connection) throw new NotFoundException('Connection not found');
     if (connection.channel === 'WEBSITE') return this.setWebsite('DISCONNECTED');
     await this.prisma.inboxChannelConnection.update({
