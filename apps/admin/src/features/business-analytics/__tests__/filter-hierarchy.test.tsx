@@ -57,3 +57,25 @@ describe('analytics null-safe options', () => {
     ])
   })
 })
+
+import { cleanFilterValue } from '../components/AnalyticsFilterBar'
+
+describe('analytics literal-null filter values', () => {
+  it('treats "null"/"undefined"/blank as empty', () => {
+    expect(cleanFilterValue('null')).toBeUndefined()
+    expect(cleanFilterValue('undefined')).toBeUndefined()
+    expect(cleanFilterValue('  ')).toBeUndefined()
+    expect(cleanFilterValue(null)).toBeUndefined()
+    expect(cleanFilterValue('facebook')).toBe('facebook')
+    expect(sanitizeOptions([{ value: 'null', label: 'null' }, { value: 'cod', label: 'null' }]))
+      .toEqual([{ value: 'cod', label: 'cod' }])
+  })
+  it('free inputs never display literal null', async () => {
+    const screen = await renderBar({ marketingSource: 'null', paymentMethod: 'null', location: 'undefined' })
+    await screen.getByText('More filters').click()
+    const inputs = [...document.querySelectorAll('input')]
+    expect(inputs.length).toBeGreaterThan(0)
+    for (const i of inputs) expect(['null', 'undefined']).not.toContain(i.value)
+    expect(document.body.textContent).not.toContain('Clear (')
+  })
+})
