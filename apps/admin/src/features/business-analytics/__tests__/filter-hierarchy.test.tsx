@@ -38,3 +38,22 @@ describe('analytics filter hierarchy (Boss 2026-12-17)', () => {
     await expect.element(screen.getByText('Platform', { exact: true })).toBeInTheDocument()
   })
 })
+
+import { sanitizeOptions } from '../components/AnalyticsFilterBar'
+
+describe('analytics null-safe options', () => {
+  it('drops null/blank/duplicate values, label falls back to value', () => {
+    expect(sanitizeOptions([
+      { value: null, label: 'x' },
+      { value: '  ', label: 'y' },
+      { value: 'facebook', label: null },
+      { value: 'facebook', label: 'Facebook' },
+      { value: 'instagram', label: ' Instagram ' },
+      // @ts-expect-error runtime null row from API
+      null,
+    ])).toEqual([
+      { value: 'facebook', label: 'facebook' },
+      { value: 'instagram', label: 'Instagram' },
+    ])
+  })
+})

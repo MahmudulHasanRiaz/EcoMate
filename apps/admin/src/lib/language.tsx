@@ -390,7 +390,7 @@ const PHRASES: Record<string, string> = {
   Pending: 'পেন্ডিং',
   Delivered: 'ডেলিভারি হয়েছে',
   Cancelled: 'ক্যানসেল হয়েছে',
-  Paid: 'পে করা হয়েছে',
+  Paid: 'পেইড',
   Draft: 'ড্রাফট',
   Available: 'পাওয়া যাচ্ছে',
   Enabled: 'চালু আছে',

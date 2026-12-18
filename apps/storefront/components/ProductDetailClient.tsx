@@ -247,37 +247,49 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
-    if (colorAttrName && defaultColor) {
-      // defaultColor pre-selected — skip auto-select, user picks size
-      // But if all attrs already selected (color-only product), find matching variant
-      const allNames = new Set<string>();
-      product.variants?.forEach(v =>
-        v.attributeValues?.forEach(av => allNames.add(av.attributeValue.attribute.name))
-      );
-      if (Object.keys(selectedAttrs).length === allNames.size) {
-        const match = activeVariants.find(v =>
-          v.attributeValues.every(av => selectedAttrs[av.attributeValue.attribute.name] === av.attributeValue.value)
-        );
-        if (match) setSelectedVariant(match);
-      }
-      setSettingsLoaded(true);
-      return;
-    }
     if (!isVariable || activeVariants.length === 0) {
       setSettingsLoaded(true);
       return;
     }
     if (config.features.defaultVariantSelected === false) {
+      // OFF: manual for everyone. A defaultColor deep-link still
+      // pre-fills only the colour (initial selectedAttrs); the visitor
+      // picks the rest.
       setSelectedVariant(null);
-      setSelectedAttrs({});
+      if (!colorAttrName || !defaultColor) setSelectedAttrs({});
       setSettingsLoaded(true);
       return;
     }
-    // Tenant-wide setting (Storefront settings > Catalog Display):
+    // Tenant-wide setting ON (Storefront settings > Catalog Display):
     // applies to every visitor, guest or signed-in. No per-customer
-    // override exists.
-    setSelectedVariant(activeVariants[0]);
+    // override exists. Pick the first in-stock variant (preferring the
+    // defaultColor deep-link) AND mirror its attribute values into
+    // selectedAttrs — setting only selectedVariant left every option
+    // button visually unselected, so auto-select looked broken.
+    const preferred =
+      colorAttrName && selectedAttrs[colorAttrName]
+        ? activeVariants.find((v) =>
+            v.attributeValues?.some(
+              (av) =>
+                av.attributeValue.attribute.name === colorAttrName &&
+                av.attributeValue.value === selectedAttrs[colorAttrName],
+            ),
+          )
+        : undefined;
+    const first = preferred ?? activeVariants[0];
+    setSelectedVariant(first);
+    setSelectedAttrs(
+      Object.fromEntries(
+        (first.attributeValues ?? []).map((av) => [
+          av.attributeValue.attribute.name,
+          av.attributeValue.value,
+        ]),
+      ),
+    );
     setSettingsLoaded(true);
+    // Mount-only initial selection; later config/product changes must
+    // not override the visitor's own picks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const allAttrNames = useMemo(() => {
