@@ -133,10 +133,22 @@ import {
  * engine/rule writes) are NOT shadowed/dual-executed; gateway
  * compare uses the masked credentialKeys shape only and
  * system-settings only allowlisted non-secret keys.
- * settings.reads stays deferred (write-in-read). The +18 env
- * names are reported to the packet53 coordinator for the
- * shared surfaces (append empty/OFF); surfaces carry 294
- * until that append lands.
+ * settings.reads stays deferred (write-in-read). Packet53
+ * integration appended them (surfaces carry 312).
+ * Packet54-G adds the courier/store/marketing/analytics/import/
+ * settlement tranche (courier-manager/stores/marketing/
+ * business-analytics/import/courier-settlement pure reads), same
+ * wiring — 110 companions / 330 env names, OFF, appended
+ * empty/OFF to all 4 surfaces in this batch. Their write/money/
+ * stock/secret legs (courier booking/credentials/webhook writes,
+ * store connect/credentials/sync/stock, marketing funding post/
+ * allocation/send/OAuth secrets, analytics rollup writes, import
+ * product/order/stock writes, settlement import/finalize/
+ * adjustments/accounting) are NOT shadowed/dual-executed; compare
+ * shapes are secret-free projections only (default-note, store
+ * availability inputs, funding summary id/name accounts,
+ * unattributed order ids, import preload, settlement activity).
+ * settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -441,6 +453,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'commissions.reads',
     'purposes + rule list pre-display (engine/writes excluded)',
+  ),
+  // Packet54-G tranche: courier/store/marketing/analytics/import/
+  // settlement pure reads (assembled shapes compared; write/money/
+  // stock/secret legs excluded, see header).
+  dual(
+    'courier-manager.reads',
+    'default office note (booking/credentials/webhook excluded)',
+  ),
+  dual(
+    'stores.reads',
+    'distribution availability inputs (connect/sync/stock excluded)',
+  ),
+  dual(
+    'marketing.reads',
+    'funding summary rows + account id/name (post/send/secrets excluded)',
+  ),
+  dual(
+    'business-analytics.reads',
+    'unattributed order ids (rollup writes excluded)',
+  ),
+  dual(
+    'import.reads',
+    'product-import preload legs (product/order/stock writes excluded)',
+  ),
+  dual(
+    'courier-settlement.reads',
+    'invoice activity list (import/finalize/accounting excluded)',
   ),
 ];
 

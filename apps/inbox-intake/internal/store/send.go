@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
@@ -20,6 +21,43 @@ type Connection struct {
 	TokenExpiresAt    *time.Time
 	Metadata          map[string]any
 	LastError         *string
+}
+
+// DefaultClaimLease is the D1 lease (Node
+// INBOX_CLAIM_LEASE_SECONDS), extended per part.
+const DefaultClaimLease = 2 * time.Minute
+
+// Packet54-D non-live claim stamp fence (Node claimSend
+// parity, flag OFF, Go 0 live): liveClaimSQL only
+// recognizes a non-empty claimOwner with a future
+// claimUntil, but ClaimSend stamped whatever it was
+// handed — an empty owner (zero-value ClaimStamp) or a
+// past/zero LeaseUntil won a claim its own fence could
+// not see, so every parallel copy also won and all sent
+// to the provider. The empty owner also matched the
+// ledger owner fence against a seeded/corrupt
+// claimOwner=” stamp, letting a caller that never
+// claimed complete/fail/release the row. Canonical both
+// engines: a claim must stamp a lease the fence
+// recognizes — empty owner is a caller bug and errors
+// (no stamp, no attempt burn; the sender defaults a
+// process owner, so no live caller passes one), a
+// non-positive lease duration falls back to the D1
+// default (sender ClaimLease withDefaults parity; the
+// caller never reads the exact lease back), part-
+// progress extension clamps identically, and the ledger
+// fence requires a non-empty stored owner. A seeded
+// claimOwner=” stamp stays claimable/sweepable — it is
+// still not a live lease.
+var errEmptyClaimOwner = errors.New("inbox claim owner must be a non-empty string")
+
+// effectiveLeaseUntil clamps a non-positive lease
+// duration to the D1 default (Packet54-D).
+func effectiveLeaseUntil(now, leaseUntil time.Time) time.Time {
+	if !leaseUntil.After(now) {
+		return now.Add(DefaultClaimLease)
+	}
+	return leaseUntil
 }
 
 // ClaimStamp is what the claiming worker stamps into metadata.send.
@@ -104,7 +142,10 @@ type SendStore interface {
 	// double-send; lease renewal is RecordSendPart) +
 	// deferred-backoff
 	// gate (Packet51-D: future nextAttemptAt ->
-	// ClaimDeferred) + stamp
+	// ClaimDeferred) + non-live stamp fence (Packet54-D:
+	// empty owner errors, non-positive lease duration
+	// clamps to the D1 default — a won claim must stamp a
+	// lease liveClaimSQL recognizes) + stamp
 	// metadata.send (actor, approval state, claim lease) in one
 	// transaction. Two workers racing the same message: exactly one
 	// wins; the loser sees ClaimAlreadyClaimed and must not send.

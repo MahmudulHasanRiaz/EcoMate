@@ -19,6 +19,12 @@ const TENANT_ID = '11111111-2222-4333-8444-555555555555';
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 
 const REGISTERED = {
+  // packet54-C gate checks this key; stays OFF in this spec.
+  'feed.regenerate-token-presence': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
   'feed.reads': {
     owner: 'drizzle-migration',
     description: 'Feed read closures served by Drizzle.',

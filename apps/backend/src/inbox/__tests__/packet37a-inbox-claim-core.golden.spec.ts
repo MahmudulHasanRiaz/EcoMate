@@ -165,8 +165,18 @@ describeGolden('packet37-A inbox claim core golden', () => {
   });
 
   it('expired lease reclaim; stale owner fenced on every ledger leg', async () => {
-    await seed(TENANT_A, 'm-expire');
-    expect((await repo.claimSend(TENANT_A, 'm-expire', 'node:slow', -1)).outcome).toBe('claimed');
+    // Packet54-D: seed the expired lease directly (a
+    // non-positive leaseSeconds now clamps to D1 default).
+    await seed(TENANT_A, 'm-expire', {
+      metadata: {
+        send: {
+          actor: { kind: 'staff', userId: 'user-1' },
+          approvalState: 'approved',
+          claimOwner: 'node:slow',
+          claimUntil: new Date(Date.now() - 60_000).toISOString(),
+        },
+      },
+    });
     expect((await repo.claimSend(TENANT_A, 'm-expire', 'node:next')).outcome).toBe('claimed');
     expect(await repo.recordPartProgress(TENANT_A, 'm-expire', 'node:slow',
       [{ index: 0, externalId: 'x', key: 'text:0' }], 'x')).toBe(false);

@@ -1519,3 +1519,112 @@ test('53H planted: collation element column known, non-default collation fails',
   ]).missing[0];
   assert.deepEqual(wrong.liveCollations, ['C']);
 });
+
+test('54H planted: RENAME COLUMN moves key column identity', () => {
+  const idx = 'model M {\n  id String @id\n  x String\n  @@index([id])\n  @@map("m")\n}';
+  const miss = (sch, sql) => indexDrift(sch, sql).missing.map((d) => d.name);
+  // Index on id, id renamed away, fresh id added: index is on the
+  // renamed column, declared id has none. Passed before 54H.
+  assert.deepEqual(miss(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m (id);',
+    'ALTER TABLE public.m RENAME COLUMN id TO other;',
+    'ALTER TABLE public.m ADD COLUMN id text;',
+  ]), ['m_id_idx']);
+  // Column swap: index ends on x. Passed before 54H.
+  assert.deepEqual(miss(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m (id);',
+    'ALTER TABLE public.m RENAME COLUMN id TO tmp;',
+    'ALTER TABLE public.m RENAME COLUMN x TO id;',
+    'ALTER TABLE public.m RENAME COLUMN tmp TO x;',
+  ]), ['m_id_idx']);
+  // No-COLUMN-keyword and ONLY forms rename too.
+  assert.deepEqual(miss(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m (id);',
+    'ALTER TABLE ONLY public.m RENAME id TO other;',
+    'ALTER TABLE public.m ADD COLUMN id text;',
+  ]), ['m_id_idx']);
+  // Legit rename TO the declared column passes (false-missing
+  // before 54H); rename of an unrelated column is a no-op; a
+  // same-name index on another table is not renamed.
+  const renamed = 'model M {\n  other String\n  @@index([other], map: "m_id_idx")\n  @@map("m")\n}';
+  assert.deepEqual(miss(renamed, [
+    'CREATE INDEX "m_id_idx" ON public.m (id);',
+    'ALTER TABLE public.m RENAME COLUMN id TO other;',
+  ]), []);
+  assert.deepEqual(miss(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m (id);',
+    'ALTER TABLE public.m RENAME COLUMN x TO y;',
+  ]), []);
+  const wrong = indexDrift(idx, [
+    'CREATE INDEX "m_id_idx" ON public.m (id);',
+    'ALTER TABLE public.m RENAME COLUMN id TO other;',
+  ]).missing[0];
+  assert.deepEqual(wrong.liveColumns, ['other']);
+});
+
+test('54H planted: inline column UNIQUE constraint column is known', () => {
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(uniq, [sql]).missing.map((d) => d.name);
+  // Inline constraint on x registered with unknown columns and
+  // passed a declared unique on id before 54H.
+  assert.deepEqual(miss(
+    'CREATE TABLE public.m (id text, x text CONSTRAINT "m_id_key" UNIQUE);'),
+  ['m_id_key']);
+  assert.deepEqual(miss(
+    'CREATE TABLE public.m (id text CONSTRAINT "m_id_key" UNIQUE, x text);'),
+  []);
+  // Table-level form keeps its column list; USING INDEX stays
+  // unknown-present (documented residual).
+  assert.deepEqual(miss(
+    'CREATE TABLE public.m (id text, x text, CONSTRAINT "m_id_key" UNIQUE (x));'),
+  ['m_id_key']);
+  assert.deepEqual(miss(
+    'CREATE TABLE public.m (id text, CONSTRAINT "m_id_key" UNIQUE USING INDEX m_id_idx);'),
+  []);
+  // ADD COLUMN column-constraint form (invisible before 54H):
+  // right column passes, wrong column / wrong table fail.
+  assert.deepEqual(miss(
+    'ALTER TABLE public.m ADD COLUMN id text CONSTRAINT "m_id_key" UNIQUE;'),
+  []);
+  assert.deepEqual(miss(
+    'ALTER TABLE public.m ADD COLUMN x text CONSTRAINT "m_id_key" UNIQUE;'),
+  ['m_id_key']);
+  assert.deepEqual(miss(
+    'ALTER TABLE public.other ADD COLUMN id text CONSTRAINT "m_id_key" UNIQUE;'),
+  ['m_id_key']);
+  assert.deepEqual(miss(
+    'ALTER TABLE public.m ADD COLUMN id numeric(10,2) CONSTRAINT "m_id_key" UNIQUE NULLS NOT DISTINCT;'),
+  ['m_id_key']);
+});
+
+test('54H planted: DEFERRABLE after index_parameters fails', () => {
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(uniq, [sql]).missing.map((d) => d.name);
+  // 52H checked DEFERRABLE only immediately after the column
+  // list; every index_parameters form passed before 54H.
+  for (const tail of [
+    'INCLUDE (x) DEFERRABLE INITIALLY DEFERRED',
+    'WITH (fillfactor=70) DEFERRABLE',
+    'INCLUDE (x) WITH (fillfactor=70) INITIALLY DEFERRED',
+    'USING INDEX TABLESPACE ts DEFERRABLE',
+    'TABLESPACE ts DEFERRABLE',
+  ]) {
+    assert.deepEqual(miss(
+      `ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id) ${tail};`),
+    ['m_id_key'], tail);
+  }
+  // Immediate forms still pass; bare multi-action form too.
+  assert.deepEqual(miss(
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id) INCLUDE (x);'),
+  []);
+  assert.deepEqual(miss(
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id) NOT DEFERRABLE;'),
+  []);
+  assert.deepEqual(miss(
+    'ALTER TABLE public.m ADD COLUMN y text, ADD CONSTRAINT "m_id_key" UNIQUE (id) INCLUDE (x) DEFERRABLE;'),
+  ['m_id_key']);
+  const wrong = indexDrift(uniq, [
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id) INCLUDE (x) DEFERRABLE;',
+  ]).missing[0];
+  assert.equal(wrong.liveDeferrable, true);
+});

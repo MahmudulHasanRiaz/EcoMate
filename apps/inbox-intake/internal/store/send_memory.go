@@ -57,6 +57,10 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	if err := requireTenant(tenantID); err != nil {
 		return SendContext{}, "", err
 	}
+	// Packet54-D non-live claim stamp fence (PG/Node parity).
+	if stamp.Owner == "" {
+		return SendContext{}, "", errEmptyClaimOwner
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.messages[messageID]
@@ -97,6 +101,8 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		return SendContext{}, ClaimNotFound, nil
 	}
 	// Stamp/refresh the claim, preserving delivered-part progress.
+	// Packet54-D: non-positive lease clamps to D1 default.
+	leaseUntil := effectiveLeaseUntil(now, stamp.LeaseUntil)
 	prev := m.Send
 	next := &domain.SendStamp{
 		Version:        1,
@@ -104,7 +110,7 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		Actor:          stamp.Actor,
 		ApprovalState:  stamp.ApprovalState,
 		ClaimOwner:     stamp.Owner,
-		ClaimUntil:     &stamp.LeaseUntil,
+		ClaimUntil:     &leaseUntil,
 		UpdatedAt:      &now,
 	}
 	if prev != nil {
@@ -171,6 +177,10 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 }
 
 func (s *MemoryStore) ownedQueuedLocked(tenantID, messageID, owner string) (*domain.Message, bool) {
+	// Packet54-D: empty owner never owns a row.
+	if owner == "" {
+		return nil, false
+	}
 	m, ok := s.messages[messageID]
 	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued {
 		return nil, false
@@ -205,8 +215,10 @@ func (s *MemoryStore) RecordSendPart(_ context.Context, tenantID, messageID, own
 		m.ExternalMessageID = &externalID
 		s.msgByExternal[tenantID+"|"+externalID] = m.ID
 	}
-	m.Send.ClaimUntil = &leaseUntil
 	now := nowMS()
+	// Packet54-D: extension clamps like the claim stamp.
+	until := effectiveLeaseUntil(now, leaseUntil)
+	m.Send.ClaimUntil = &until
 	m.Send.UpdatedAt = &now
 	m.UpdatedAt = &now
 	return nil

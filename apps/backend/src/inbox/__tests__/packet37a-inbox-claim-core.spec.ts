@@ -98,9 +98,13 @@ describe('packet37-A inbox claim core', () => {
     expect(update?.[0]).toMatch(/tenant_id = \$1/);
     expect(update?.[0]).toMatch(/status = 'QUEUED'/);
     expect(update?.[0]).toMatch(/direction = 'OUTBOUND'/);
-    expect(update?.[0]).toMatch(/claimOwner' <> \$4/);
+    // Packet53-D: NOT LIVE_CLAIM with no same-owner
+    // exemption (was claimOwner <> $4 pre-p53); $4 is now
+    // the Packet50-D attempts budget.
+    expect(update?.[0]).toMatch(/AND NOT \(/);
+    expect(update?.[0]).not.toMatch(/claimOwner' <>/);
     expect(update?.[0]).not.toMatch(/accessTokenEnc/);
-    expect(update?.[1][3]).toBe('node:owner');
+    expect(update?.[1][3]).toBe(5);
     const stamp = JSON.parse(String(update?.[1][2]));
     const leaseMs = Date.parse(stamp.claimUntil) - Date.parse(stamp.updatedAt);
     expect(leaseMs).toBe(120_000);

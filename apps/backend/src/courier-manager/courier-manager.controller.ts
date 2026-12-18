@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, Inject, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -30,6 +30,11 @@ import { CancelCarrybeeOrderDto } from './dto/cancel-carrybee-order.dto';
 import { UpdateCourierEnabledDto } from './dto/update-courier-enabled.dto';
 import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
 import { CourierAccountsService } from './courier-accounts.service';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller('couriers')
@@ -55,6 +60,9 @@ export class CourierManagerController {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
@@ -275,10 +283,33 @@ export class CourierManagerController {
       );
       return { note: value || '' };
     }
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key: 'default_office_note' },
-    });
-    return { note: setting?.value || '' };
+    // Packet54-G shadow (OFF): assembled {note} dual-read compare;
+    // credential/booking/webhook legs never shadowed.
+    const tenantId = getTenantContext()?.tenantId;
+    const prismaLeg = async () => {
+      const setting = await this.prisma.systemSetting.findFirst({
+        where: { key: 'default_office_note' },
+      });
+      return { note: setting?.value || '' };
+    };
+    const repo = this.drizzleRepo;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'courier-manager.reads',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? async () => ({
+              note:
+                (await repo.systemSettingValue(
+                  tenantId,
+                  'default_office_note',
+                )) || '',
+            })
+          : null,
+      )) ?? (await prismaLeg())
+    );
   }
 
   @Put('default-note')

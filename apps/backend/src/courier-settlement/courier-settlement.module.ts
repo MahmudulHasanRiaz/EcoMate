@@ -30,6 +30,7 @@ import { CacheModule } from '../cache/cache.module';
 import { CustomerCreditModule } from '../customer-credit/customer-credit.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { ClosureFlagsModule } from '../database/flags';
     // packet15-F). Safe while off: lazy pool, fail-to-Prisma.
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
   ],
   controllers: [CourierSettlementController],
   providers: [

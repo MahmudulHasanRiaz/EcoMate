@@ -89,6 +89,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/block-settings/block-settings.service.ts',
       'apps/backend/src/brands/brands.module.ts',
       'apps/backend/src/brands/brands.service.ts',
+      'apps/backend/src/business-analytics/analytics-filter.service.ts',
+      'apps/backend/src/business-analytics/business-analytics.module.ts',
       'apps/backend/src/cache-purge/cache-purge.module.ts',
       'apps/backend/src/cache-purge/cache-purge.service.ts',
       'apps/backend/src/campaigns/campaigns.module.ts',
@@ -109,6 +111,10 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/commissions/commissions.module.ts',
       'apps/backend/src/coupons/coupons.module.ts',
       'apps/backend/src/coupons/coupons.service.ts',
+      'apps/backend/src/courier-manager/courier-manager.controller.ts',
+      'apps/backend/src/courier-manager/courier-manager.module.ts',
+      'apps/backend/src/courier-settlement/activity.service.ts',
+      'apps/backend/src/courier-settlement/courier-settlement.module.ts',
       'apps/backend/src/customer-credit/customer-credit.module.ts',
       'apps/backend/src/customer-credit/customer-credit.service.ts',
       'apps/backend/src/customers/customers.module.ts',
@@ -153,6 +159,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/hr-shifts/hr-shifts.service.ts',
       'apps/backend/src/hr/hr.module.ts',
       'apps/backend/src/hr/hr.service.ts',
+      'apps/backend/src/import/import.module.ts',
+      'apps/backend/src/import/import.service.ts',
       'apps/backend/src/inbox/inbox.module.ts',
       'apps/backend/src/inbox/inbox.service.ts',
       'apps/backend/src/inventory/inventory.module.ts',
@@ -163,6 +171,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/job-postings/job-postings.service.ts',
       'apps/backend/src/landing-pages/landing-pages.module.ts',
       'apps/backend/src/landing-pages/landing-pages.service.ts',
+      'apps/backend/src/marketing/marketing-funding.service.ts',
+      'apps/backend/src/marketing/marketing.module.ts',
       'apps/backend/src/media/media.module.ts',
       'apps/backend/src/media/media.service.ts',
       'apps/backend/src/notifications/notifications.module.ts',
@@ -220,6 +230,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/stock/stock.service.ts',
       'apps/backend/src/store-locations/store-locations.module.ts',
       'apps/backend/src/store-locations/store-locations.service.ts',
+      'apps/backend/src/stores/distribution/distribution.service.ts',
+      'apps/backend/src/stores/stores.module.ts',
       'apps/backend/src/suppliers/suppliers.module.ts',
       'apps/backend/src/suppliers/suppliers.service.ts',
       'apps/backend/src/system-settings/system-settings.controller.ts',
@@ -281,7 +293,7 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('294 per-closure companions present OFF in surfaces (packet53-G +18 pending coordinator)', () => {
+  it('330 per-closure companions present OFF in surfaces (packet54-G +18 appended OFF)', () => {
     // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
     // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
     // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.
@@ -294,7 +306,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(294);
+      expect(distinct.size).toBe(330);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

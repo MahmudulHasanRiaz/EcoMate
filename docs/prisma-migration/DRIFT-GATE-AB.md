@@ -755,3 +755,56 @@ drizzle-drift-check OK (305+78). `generate-diff` still exits
 **3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
 not adoption, no push in this batch. Cautions Packet52 note appended
 (tracker ended at Packet51; sourced from PACKET-52-REPORT.md).
+
+## Packet 54 batch H — key-column identity closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
+correct: **key-column identity was creation-time text.** (1)
+`RENAME COLUMN` was not replayed — index created on `id`, `id`
+renamed away and a fresh `id` added (or an id/x column swap) left
+replay columns `[id]` and passed while the declared column has no
+index; a legit rename TO the declared column false-missinged. Key
+columns now follow renames (COLUMN-keyword, bare and ONLY forms)
+for live and away objects owned by the table. (2) Inline column
+UNIQUE constraints registered with unknown columns —
+`CREATE TABLE m (id text, x text CONSTRAINT "m_id_key" UNIQUE)`
+passed a declared unique on `id`; the element's first identifier
+is now the known column (table-level `UNIQUE USING INDEX` stays
+unknown-present, documented residual), and `ADD COLUMN ... 
+CONSTRAINT x UNIQUE` (invisible before) registers with its column.
+(3) DEFERRABLE after index_parameters passed — 52H checked only
+immediately after the column list, so `UNIQUE (id) INCLUDE (x)
+DEFERRABLE`, `WITH (...) DEFERRABLE` and `USING INDEX TABLESPACE t
+DEFERRABLE` all read as immediate; the tail is now parsed through
+INCLUDE/WITH/USING INDEX/TABLESPACE.
+
+Trigger side, same identity blindness in the 52H count: an
+expression EXCLUDE constraint on `updatedAt` escaped both branches
+(conkey `{0}`, backing index `indisunique=false`,
+`indisexclusion=true`), so
+`EXCLUDE USING gist (tsrange("updatedAt", "updatedAt" + interval
+'1 second') WITH &&)` passed verify/preflight while identical
+stamps collide (scratch probe: stamped UPDATE violates the
+constraint). The index branch now counts `indisexclusion` too
+(pg_depend already links the expression to the column); planted
+per DB in empty-range form — existing rows share/near-share
+stamps, so a +window form cannot even be created on them.
+
+Proof: planted tests 67 → 70 (drift 51 + verifier 19); the 3 new
+54H tests failed before the fix (probe: rename-away/swap,
+inline-wrong-column, INCLUDE/WITH/TABLESPACE+DEFERRABLE all
+passed) and pass after. Real-repo index-drift strict unchanged:
+backend 765 declared/775 live, platform 147/155, auth 24/23, same
+3 allowlisted, remaining 0 (no RENAME COLUMN / inline UNIQUE /
+DEFERRABLE in migration history). Gate A full verify OK all three
+DBs on fresh scratch catalogs (PGlite PG17.5; rows backend 5,577 /
+platform 1,296 / auth 210): backend 242/242 tables, 3093/3093
+cols, indexes 775/775, FKs 298/298, CHECKs 6/6, policies 240/240,
+enums 88/88; platform 65/65, 771/771, 155/155, 89/89, 3/3, 41/41;
+auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9 exact intentional
+diffs. catalog self-diff OK. Trigger golden 233 → 240/240.
+`generate.py --check` OK, drizzle-drift-check OK (307+78).
+`generate-diff` still exits **3 NOT-READY** (journal + drizzle-kit
+Boss-gated) — hardening is not adoption, no push in this batch.
+Cautions Packet53 note appended (tracker ended at Packet52;
+sourced from PACKET-53-REPORT.md).

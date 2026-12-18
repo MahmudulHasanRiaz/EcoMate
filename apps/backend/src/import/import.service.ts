@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
   Inject,
   Injectable,
@@ -12,7 +12,13 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   ImportDrizzleRepository,
   selectImportDrizzleRead,
+  type ProductImportPreload,
 } from './import-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   ImportOwningDrizzleRepository,
   selectImportProductGroup,
@@ -112,6 +118,9 @@ export class ImportService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ImportDrizzleRepository(database)
@@ -288,14 +297,54 @@ export class ImportService {
     // Packet29-B 'import.product-group' (flag OFF): evaluated once
     // per import operation; each group then runs whole-tx.
     const owning = selectImportProductGroup(this.flags, this.drizzleOwning);
-    const preload = drizzle
+    // Packet54-G shadow (OFF): preload legs dual-read compare
+    // before any row is written; product/order/stock writes are
+    // never shadowed/dual-executed.
+    const prismaPreload = async (): Promise<ProductImportPreload> => {
+      const categories = await this.prisma.category.findMany();
+      const tags = await this.prisma.tag.findMany();
+      const brands = await this.prisma.brand.findMany();
+      const attributes = await this.prisma.attribute.findMany({
+        include: { values: true },
+      });
+      const mediaItems = await this.prisma.media.findMany({
+        where: { sourceUrl: { not: null } },
+        select: { sourceUrl: true, url: true },
+      });
+      const dbProducts = await this.prisma.product.findMany({
+        select: { id: true, sku: true, slug: true, availabilityMode: true },
+      });
+      const dbVariants = await this.prisma.productVariant.findMany({
+        select: { id: true, sku: true },
+      });
+      const maxSortOrderResult = await this.prisma.category.aggregate({
+        _max: { sortOrder: true },
+      });
+      return {
+        categories,
+        tags,
+        brands,
+        attributes,
+        mediaItems,
+        dbProducts,
+        dbVariants,
+        maxSortOrderResult,
+      } as unknown as ProductImportPreload;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const preload: ProductImportPreload = drizzle
       ? await drizzle.repository.preloadProductImport(drizzle.tenantId)
-      : null;
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'import.reads',
+          tenantId,
+          prismaPreload,
+          repo && tenantId ? () => repo.preloadProductImport(tenantId) : null,
+        )) ?? (await prismaPreload()));
 
     // 1. Categories
-    const categories = preload
-      ? preload.categories
-      : await this.prisma.category.findMany();
+    const categories = preload.categories;
     const categoryMap = new Map(categories.map((c) => [c.id, c]));
     const getCategoryPath = (catId: string | null): string => {
       if (!catId) return '';
@@ -316,21 +365,15 @@ export class ImportService {
     }
 
     // 2. Tags
-    const tags = preload ? preload.tags : await this.prisma.tag.findMany();
+    const tags = preload.tags;
     const tagCache = new Map(tags.map((t) => [t.slug, t.id]));
 
     // 2.5. Brands
-    const brands = preload
-      ? preload.brands
-      : await this.prisma.brand.findMany();
+    const brands = preload.brands;
     const brandCache = new Map(brands.map((b) => [b.slug, b.id]));
 
     // 3. Attributes and values
-    const attributes = preload
-      ? preload.attributes
-      : await this.prisma.attribute.findMany({
-          include: { values: true },
-        });
+    const attributes = preload.attributes;
     const attributeCache = new Map<string, CachedAttribute>();
     for (const attr of attributes) {
       const valMap = new Map<string, string>();
@@ -344,12 +387,7 @@ export class ImportService {
     }
 
     // 4. Media URLs
-    const mediaItems = preload
-      ? preload.mediaItems
-      : await this.prisma.media.findMany({
-          where: { sourceUrl: { not: null } },
-          select: { sourceUrl: true, url: true },
-        });
+    const mediaItems = preload.mediaItems;
     const mediaCache = new Map<string, string>();
     for (const m of mediaItems) {
       if (m.sourceUrl) {
@@ -358,11 +396,7 @@ export class ImportService {
     }
 
     // 5. Products (SKUs and Slugs)
-    const dbProducts = preload
-      ? preload.dbProducts
-      : await this.prisma.product.findMany({
-          select: { id: true, sku: true, slug: true, availabilityMode: true },
-        });
+    const dbProducts = preload.dbProducts;
     const productCache = new Map<string, string>();
     const productModeBySku = new Map<string, string>();
     const slugSet = new Set<string>();
@@ -378,11 +412,7 @@ export class ImportService {
     }
 
     // 6. Variants
-    const dbVariants = preload
-      ? preload.dbVariants
-      : await this.prisma.productVariant.findMany({
-          select: { id: true, sku: true },
-        });
+    const dbVariants = preload.dbVariants;
     const variantCache = new Map<string, string>();
     for (const v of dbVariants) {
       if (v.sku) variantCache.set(v.sku.trim(), v.id);
@@ -390,11 +420,7 @@ export class ImportService {
 
     this.logger.log('Caching completed. Starting import processing...');
 
-    const maxSortOrderResult = preload
-      ? preload.maxSortOrderResult
-      : await this.prisma.category.aggregate({
-          _max: { sortOrder: true },
-        });
+    const maxSortOrderResult = preload.maxSortOrderResult;
     const sortOrderObj = {
       value: (maxSortOrderResult._max.sortOrder ?? 0) + 1,
     };

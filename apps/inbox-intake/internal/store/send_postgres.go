@@ -96,8 +96,16 @@ func dbNowTx(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 
 // leaseUntilDB converts a caller app-clock lease deadline to
 // the DB clock, preserving only the requested duration.
+// Packet54-D: a non-positive duration (past/zero
+// LeaseUntil) clamps to the D1 default instead of
+// stamping a born-expired lease liveClaimSQL cannot see
+// (claim + part-progress extension, Node parity).
 func leaseUntilDB(dbNow, appLeaseUntil time.Time) time.Time {
-	return dbNow.Add(appLeaseUntil.Sub(nowMS()))
+	d := appLeaseUntil.Sub(nowMS())
+	if d <= 0 {
+		d = DefaultClaimLease
+	}
+	return dbNow.Add(d)
 }
 
 // writeSendStamp merges metadata.send into the row's metadata jsonb
@@ -123,16 +131,28 @@ func writeSendStamp(ctx context.Context, tx pgx.Tx, tenantID, messageID string, 
 	return tag.RowsAffected() > 0, nil
 }
 
+// Packet54-D: the stored owner must be non-empty — an
+// empty caller owner otherwise matches a seeded/corrupt
+// claimOwner=” stamp and finalizes a row it never
+// claimed (Node OWNER_FENCE parity).
 const ownerFence = ` AND m.status = 'QUEUED'
+		AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 		AND m.metadata -> 'send' ->> 'claimOwner' = $4`
 
 // stampFence fences the stamp rewrite by owner only: fn may
 // already have flipped status SENT/FAILED in this tx (the
 // column UPDATE itself carried ownerFence), while the stored
 // stamp still names the owner until this rewrite clears it.
-const stampFence = ` AND m.metadata -> 'send' ->> 'claimOwner' = $4`
+const stampFence = ` AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
+		AND m.metadata -> 'send' ->> 'claimOwner' = $4`
 
 func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID string, stamp ClaimStamp) (SendContext, ClaimOutcome, error) {
+	// Packet54-D non-live claim stamp fence (Node parity):
+	// an empty owner stamps a lease liveClaimSQL cannot
+	// see — every parallel copy would also win and send.
+	if stamp.Owner == "" {
+		return SendContext{}, "", errEmptyClaimOwner
+	}
 	tx, err := s.beginTenantTx(ctx, tenantID)
 	if err != nil {
 		return SendContext{}, "", err
@@ -300,6 +320,11 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 // updates (fn issues them) — shared by progress/finalize paths.
 func (s *PostgresStore) mutateOwnedSend(ctx context.Context, tenantID, messageID, owner string,
 	fn func(ctx context.Context, tx pgx.Tx, msg *domain.Message) error) (*domain.Message, bool, error) {
+	// Packet54-D: empty owner never owns a row (it would
+	// match a seeded/corrupt claimOwner='' stamp).
+	if owner == "" {
+		return nil, false, nil
+	}
 	tx, err := s.beginTenantTx(ctx, tenantID)
 	if err != nil {
 		return nil, false, err
@@ -419,6 +444,7 @@ func (s *PostgresStore) FailSend(ctx context.Context, tenantID, messageID, owner
 				    "updatedAt" = (now() AT TIME ZONE 'UTC')
 				WHERE m.tenant_id = $1::uuid AND m.id = $2
 				  AND m.status = 'QUEUED'
+				  AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
 				  AND m.metadata -> 'send' ->> 'claimOwner' = $5`,
 				tenantID, messageID, reason, countAttempt, owner); err != nil {
 				return err

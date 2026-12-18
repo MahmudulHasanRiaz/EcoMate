@@ -231,9 +231,19 @@ describeGolden('packet28-D inbox claim/outbox golden', () => {
   });
 
   it('lease expiry reclaim + release/fail attempts parity', async () => {
-    await seed(TENANT_B, 'msg-lease');
-    const first = await repo.claimSend(TENANT_B, 'msg-lease', 'node:slow', -1);
-    expect(first.outcome).toBe('claimed');
+    // Packet54-D: a non-positive lease no longer stamps a
+    // born-expired claim (it clamps to the D1 default), so
+    // seed the expired lease directly.
+    await seed(TENANT_B, 'msg-lease', {
+      metadata: {
+        send: {
+          actor: { kind: 'staff', userId: 'user-1' },
+          approvalState: 'approved',
+          claimOwner: 'node:slow',
+          claimUntil: new Date(Date.now() - 60_000).toISOString(),
+        },
+      },
+    });
     const second = await repo.claimSend(TENANT_B, 'msg-lease', 'node:next');
     expect(second.outcome).toBe('claimed');
     expect(

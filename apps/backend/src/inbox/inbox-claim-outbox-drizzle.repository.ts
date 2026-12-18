@@ -235,6 +235,31 @@ import {
  * before. Malformed claimUntil is still not a live lease
  * (Packet47/48-D), so a corrupt stamp stays reclaimable.
  *
+ * Packet54-D non-live claim stamp fence (Node +
+ * standalone Go, flag OFF): LIVE_CLAIM only recognizes a
+ * non-empty string claimOwner with a future claimUntil,
+ * but claimSend stamped whatever it was handed — an
+ * empty/non-string owner or a non-positive/non-finite
+ * leaseSeconds won a claim its own fence could not see,
+ * so every parallel copy also won (serialized by the row
+ * lock, each re-stamping a dead lease) and all sent to
+ * the provider. The empty owner also matched the ledger
+ * OWNER_FENCE against a seeded/corrupt claimOwner=''
+ * stamp, letting a caller that never claimed complete/
+ * fail/release the row. Canonical both engines: a claim
+ * must stamp a lease LIVE_CLAIM recognizes — empty/
+ * non-string owner is a caller bug and throws (no stamp,
+ * no attempt burn; Node mints node:<uuid>, Go defaults
+ * a process owner, so no live caller passes one), a
+ * non-positive/non-finite lease falls back to the D1
+ * 120s default (Go ClaimLease withDefaults parity; the
+ * caller never reads the exact lease back, so clamping
+ * cannot fence it out), recordPartProgress lease
+ * extension clamps identically, and the ledger fence
+ * requires a non-empty stored owner. A seeded
+ * claimOwner='' stamp stays claimable/sweepable exactly
+ * as before — it is still not a live lease.
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -261,6 +286,18 @@ export const INBOX_STUCK_QUEUED_SECONDS = 300;
  * never grants a second provider budget.
  */
 export const INBOX_SEND_MAX_ATTEMPTS = 5;
+
+/**
+ * Packet54-D: a non-positive/non-finite lease is a caller
+ * bug that would stamp a born-expired lease LIVE_CLAIM
+ * cannot see; fall back to the D1 default (Go ClaimLease
+ * withDefaults parity) instead of winning a dead claim.
+ */
+function effectiveLeaseSeconds(leaseSeconds: number): number {
+  return Number.isFinite(leaseSeconds) && leaseSeconds > 0
+    ? leaseSeconds
+    : INBOX_CLAIM_LEASE_SECONDS;
+}
 
 export interface InboxStuckQueuedRow {
   id: string;
@@ -508,7 +545,15 @@ function sanitizeStampParts(parts: unknown): unknown[] | undefined {
   return kept;
 }
 
-const OWNER_FENCE = `m.metadata -> 'send' ->> 'claimOwner' = $3`;
+/**
+ * Packet54-D: the stored owner must be non-empty — an
+ * empty caller owner otherwise matches a seeded/corrupt
+ * claimOwner='' stamp and finalizes a row it never
+ * claimed (equality then implies the caller is non-empty).
+ */
+const OWNER_FENCE =
+  `COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> '' ` +
+  `AND m.metadata -> 'send' ->> 'claimOwner' = $3`;
 /**
  * Packet47-D: pg_input_is_valid guard — a malformed
  * claimUntil is not a live lease (claimSend JS parity),
@@ -590,6 +635,14 @@ export class InboxClaimOutboxDrizzleRepository {
     owner: string,
     leaseSeconds: number = INBOX_CLAIM_LEASE_SECONDS,
   ): Promise<InboxClaimResult> {
+    // Packet54-D non-live claim stamp fence (Go ClaimSend
+    // parity): an empty/non-string owner stamps a lease
+    // LIVE_CLAIM cannot see — every parallel copy would
+    // also win and send. Caller bug, fail loud, no stamp.
+    if (typeof owner !== 'string' || owner === '') {
+      throw new Error('inbox claim owner must be a non-empty string');
+    }
+    const lease = effectiveLeaseSeconds(leaseSeconds);
     return this.database.withTenant(
       tenantId,
       async (tx) => {
@@ -686,9 +739,7 @@ export class InboxClaimOutboxDrizzleRepository {
           approvalState: sanitizeStampApproval(send.approvalState),
           ...(parts ? { parts } : {}),
           claimOwner: owner,
-          claimUntil: new Date(
-            now.getTime() + leaseSeconds * 1000,
-          ).toISOString(),
+          claimUntil: new Date(now.getTime() + lease * 1000).toISOString(),
           updatedAt: now.toISOString(),
         };
         if (!parts) delete stamp.parts;
@@ -758,7 +809,17 @@ export class InboxClaimOutboxDrizzleRepository {
             `"updatedAt" = ${NOW_UTC} ` +
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND ${OWNER_FENCE} RETURNING m.id`,
-          [tenantId, messageId, owner, externalMessageId, patch, leaseSeconds],
+          // Packet54-D: lease extension clamps like the claim
+          // stamp — a non-positive lease must not kill a live
+          // lease mid-send and invite a duplicate claim.
+          [
+            tenantId,
+            messageId,
+            owner,
+            externalMessageId,
+            patch,
+            effectiveLeaseSeconds(leaseSeconds),
+          ],
         );
         return rows.length > 0;
       },

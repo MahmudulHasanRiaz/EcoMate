@@ -52,6 +52,10 @@ import {
   EmployeesAttendanceMethodGateDrizzleRepository,
   selectEmployeesAttendanceMethodGate,
 } from './employees-attendance-method-gate-drizzle.repository';
+import {
+  EmployeesEmployeeExistenceDrizzleRepository,
+  selectEmployeesEmployeeExistence,
+} from './employees-employee-existence-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -200,6 +204,7 @@ export const DEFAULT_ACCESS_PRESET_ID = 'system-preset-manager';
 export class EmployeesService {
   private readonly drizzleReads?: EmployeesDrizzleRepository;
   private readonly attendanceMethodGateRepo?: EmployeesAttendanceMethodGateDrizzleRepository;
+  private readonly employeeExistenceRepo?: EmployeesEmployeeExistenceDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
@@ -226,6 +231,9 @@ export class EmployeesService {
       : undefined;
     this.attendanceMethodGateRepo = database
       ? new EmployeesAttendanceMethodGateDrizzleRepository(database)
+      : undefined;
+    this.employeeExistenceRepo = database
+      ? new EmployeesEmployeeExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -647,10 +655,22 @@ export class EmployeesService {
   }
 
   private async ensureEmployeeExists(id: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id },
-      select: { id: true },
-    });
+    // Packet54-B dual-path ('employees.employee-existence',
+    // flag OFF = exact Prisma leg below): the id-only
+    // existence read only; the 404 throw and every bank-
+    // account leg it gates stay shared/Prisma on both paths.
+    // Context-less stays Prisma; enabled-but-unwired throws.
+    // See employees-employee-existence-drizzle.repository.ts.
+    const drizzle = selectEmployeesEmployeeExistence(
+      this.flags,
+      this.employeeExistenceRepo,
+    );
+    const employee = drizzle
+      ? await drizzle.repository.findEmployeeId(drizzle.tenantId, id)
+      : await this.prisma.employee.findFirst({
+          where: { id },
+          select: { id: true },
+        });
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }

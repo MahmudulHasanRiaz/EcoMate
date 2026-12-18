@@ -181,7 +181,12 @@ function mockFetch(
           ]) {
         headers.append('set-cookie', sc);
       }
-      return new Response(JSON.stringify({ token: opts.bodyToken ?? token }), {
+      // 54 F: real BA sign-in/email success shape.
+      return new Response(JSON.stringify({
+        redirect: false,
+        token: opts.bodyToken ?? token,
+        user: { id: 'u1', email: 'proof@example.test' },
+      }), {
         status: opts.signInStatus ?? 200,
         headers,
       });
@@ -1752,4 +1757,60 @@ test('53F JSON media-type + bare-null exactness refused', async () => {
     assert.match(out, /PASS cleanup.*already unresolved/);
     assert.equal(m.get(), null);
   }
+});
+
+test('54F sign-in body exactness: garbage/token-less/mixed mint refused', async () => {
+  // 46/53 F pinned the mint's media type, and 45 F pinned the body
+  // token WHEN PRESENT — but the body itself was never required to
+  // be BA's session JSON. A 200 application/json sign-in carrying a
+  // live mint cookie with an unparseable / null / token-less body
+  // passed baseline on cookie + get-session alone, as did a body
+  // naming a different user, redirect:true (harness sends no
+  // callbackURL), or the two-factor intercept shape beside a live
+  // cookie (real 2FA deletes the session). BA 1.7.30 sign-in/email
+  // success is exactly {redirect:false, token, user:{id,email,...}}
+  // (url dropped when no callbackURL).
+  const rewriteBody = (fetchFn: typeof fetch, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-in/email')) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  for (const body of [
+    'not-json',
+    'null',
+    '{}',
+    '{"success":true}',
+    JSON.stringify({ redirect: false, token: 'token-1', user: { id: 'u2', email: 'other@example.test' } }),
+    JSON.stringify({ redirect: true, url: 'https://example.test/next', token: 'token-1', user: goodUser }),
+    JSON.stringify({ twoFactorRedirect: true, twoFactorMethods: ['totp'], token: 'token-1', user: goodUser }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), rewriteBody(fetchFn, body), m.io, { nowMs: NOW }),
+      /sign-in body .*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Positive control: exact BA shape (extra user fields from
+  // parseUserOutput allowed) still passes baseline.
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  const out = await runPhase(
+    'baseline-prisma',
+    baseEnv('prisma', -60_000),
+    rewriteBody(fetchFn, JSON.stringify({
+      redirect: false,
+      token: 'token-1',
+      user: { ...goodUser, name: 'Proof', emailVerified: true },
+    })),
+    m.io,
+    { nowMs: NOW },
+  );
+  assert.match(out, /PASS baseline-prisma/);
 });

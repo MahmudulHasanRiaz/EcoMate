@@ -180,7 +180,7 @@ SELECT
                       AND con.contype IN ('u', 'x', 'p')
                       AND a.attnum = ANY (con.conkey))
          OR EXISTS (SELECT 1 FROM pg_index i
-                    WHERE i.indrelid = c.oid AND i.indisunique
+                    WHERE i.indrelid = c.oid AND (i.indisunique OR i.indisexclusion)
                       AND (a.attnum = ANY
                              (string_to_array(i.indkey::text, ' ')::int[])
                            OR EXISTS (SELECT 1 FROM pg_depend d

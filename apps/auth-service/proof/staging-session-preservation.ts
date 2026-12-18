@@ -65,7 +65,12 @@
 // sign-out clearing allowed) + packet 53 batch F (JSON shape
 // exactness: exact application/json media type — json-patch /
 // text/application/json no longer pass the 46 F pin — and bare
-// null padded only by JSON whitespace, not NBSP trim).
+// null padded only by JSON whitespace, not NBSP trim) + packet
+// 54 batch F (sign-in body exactness: a 200 application/json mint
+// must carry BA's exact session JSON {redirect:false, token,
+// user:{id,email}} matching the resolved session — garbage/null/
+// token-less/mixed-user/redirect/2FA-intercept bodies beside a
+// live cookie self-revoke instead of passing on cookie alone).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -491,6 +496,10 @@ export function parseState(raw: unknown): ProofState {
 interface SessionBody {
   /** Sign-in response body token (must match the resolved session). */
   token?: string;
+  /** BA sign-in/email success: redirect=false (no callbackURL sent). */
+  redirect?: unknown;
+  /** Two-factor intercept shape; never beside a live mint (54 F). */
+  twoFactorRedirect?: unknown;
   session?: { token?: string; expiresAt?: string; userId?: string };
   user?: { id?: string; email?: string };
   status?: string;
@@ -1219,7 +1228,7 @@ async function signIn(
   // / email-mismatch / expired-mint paths all used to).
   try {
     return await validateMint(
-      fetchFn, url, bootTs, nowMs, email, r.setCookie, r.json?.token,
+      fetchFn, url, bootTs, nowMs, email, r.setCookie, r.json,
     );
   } catch (err) {
     const cookies = revocableCookies(r.setCookie);
@@ -1238,15 +1247,42 @@ async function validateMint(
   nowMs: number,
   email: string,
   setCookie: string[],
-  bodyToken: string | undefined,
+  body: SessionBody | null,
 ): Promise<ProofState> {
   const { cookie, cookieAttrs } = cookiePair(setCookie, url);
   const s = await getSession(fetchFn, url, cookie);
+  // 54 F: the mint body must be BA's exact session JSON. 45 F
+  // pinned the body token only when present, so a 200
+  // application/json sign-in with an unparseable / null /
+  // token-less body passed on cookie + get-session alone — as
+  // did a body naming a different user (45 F mixed identity,
+  // body side), redirect:true (the harness sends no callbackURL,
+  // so BA 1.7.30 returns redirect:false and drops url), or the
+  // two-factor intercept shape beside a live cookie (real 2FA
+  // deletes the session before answering). Every other counted
+  // response already requires its exact parsed shape; the mint
+  // was the exception. Extra user fields (parseUserOutput) stay
+  // allowed; id/email must match the resolved session.
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new Error('sign-in body is not the BA session JSON object; refusing proof');
+  }
+  if (body.twoFactorRedirect !== undefined || body.redirect !== false) {
+    throw new Error('sign-in body is not the BA session shape (redirect/two-factor); refusing proof');
+  }
   // 45 F: the sign-in body token and the cookie-resolved session
   // must be the same session; a mismatch means the response mixed
-  // two sessions and state would pin the wrong one.
-  if (bodyToken !== undefined && bodyToken !== s.token) {
+  // two sessions and state would pin the wrong one. 54 F: the
+  // token is required, not optional-when-present.
+  if (typeof body.token !== 'string' || body.token !== s.token) {
     throw new Error('sign-in body token does not match the cookie-resolved session token');
+  }
+  if (
+    !body.user || typeof body.user !== 'object' ||
+    body.user.id !== s.userId ||
+    typeof body.user.email !== 'string' ||
+    body.user.email.toLowerCase() !== email.toLowerCase()
+  ) {
+    throw new Error('sign-in body user does not match the cookie-resolved session user; refusing proof');
   }
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
     throw new Error('sign-in session email does not match AUTH_STAGING_PROOF_EMAIL');

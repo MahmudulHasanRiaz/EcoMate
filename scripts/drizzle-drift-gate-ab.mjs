@@ -65,6 +65,18 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 54 batch H: index-drift tracks key-column IDENTITY --
+ * RENAME COLUMN replay (index created on id, id renamed away and a
+ * fresh id added: the index is on the renamed column, yet replay
+ * kept columns=[id] and passed; a legit rename TO the declared
+ * column false-missinged), inline column UNIQUE constraints
+ * (CREATE TABLE x text CONSTRAINT m_id_key UNIQUE registered with
+ * unknown columns, so a declared unique on id passed on x; ADD
+ * COLUMN ... CONSTRAINT ... UNIQUE was invisible), and DEFERRABLE
+ * after index_parameters (UNIQUE (id) INCLUDE (x) DEFERRABLE /
+ * WITH (...) DEFERRABLE / USING INDEX TABLESPACE t DEFERRABLE
+ * passed -- 52H only checked immediately after the column list).
+ * Adoption NOT-READY.
  * Packet 53 batch H: index-drift parses opclass/collation key
  * elements instead of treating them as unknown (unknown stayed
  * present): a declared Gin trgm index created on the WRONG column
@@ -514,6 +526,47 @@ function parseKeyShape(listText) {
 }
 
 /**
+ * 54H: DEFERRABLE / INITIALLY DEFERRED may follow index_parameters
+ * (INCLUDE (...), WITH (...), USING INDEX [TABLESPACE t],
+ * TABLESPACE t) -- 52H checked only immediately after the column
+ * list, so UNIQUE (id) INCLUDE (x) DEFERRABLE passed as immediate.
+ * NOT DEFERRABLE / INITIALLY IMMEDIATE alone is the declared shape.
+ */
+function deferrableAfter(text) {
+  let rest = text;
+  for (;;) {
+    rest = rest.replace(/^\s+/, '');
+    const m = rest.match(
+      /^(?:INCLUDE\s*\([^()]*\)|WITH\s*\([^()]*\)|USING\s+INDEX(?:\s+TABLESPACE\s+(?:"[^"]+"|[A-Za-z_]\w*))?|TABLESPACE\s+(?:"[^"]+"|[A-Za-z_]\w*))/i);
+    if (!m) break;
+    rest = rest.slice(m[0].length);
+  }
+  return /^(?:DEFERRABLE\b|INITIALLY\s+DEFERRED\b)/i.test(rest)
+    || /^NOT\s+DEFERRABLE\s+INITIALLY\s+DEFERRED\b/i.test(rest);
+}
+
+/**
+ * 54H: column of an inline column constraint inside CREATE TABLE
+ * (`x text CONSTRAINT m_id_key UNIQUE`): the first identifier of
+ * the top-level element carrying the CONSTRAINT. Null when the
+ * element itself starts with CONSTRAINT (table-level form, e.g.
+ * UNIQUE USING INDEX -- columns genuinely unknown) or unparseable.
+ * Before 54H the inline form registered with unknown columns, so
+ * a declared unique on id passed when the constraint was on x.
+ */
+function inlineConstraintColumn(createTableMatch) {
+  const at = createTableMatch.search(/\bCONSTRAINT\b/i);
+  if (at < 0) return null;
+  const open = createTableMatch.indexOf('(');
+  if (open < 0 || open > at) return null;
+  const elements = splitTopLevel(createTableMatch.slice(open + 1, at));
+  const element = (elements[elements.length - 1] ?? '').trim();
+  if (/^CONSTRAINT\b/i.test(element)) return null;
+  const m = element.match(new RegExp(String.raw`^${IDENT}`));
+  return m ? identAt(m, 1) : null;
+}
+
+/**
  * LIVE index/unique-constraint names after replaying migration history
  * in order (44H). Previously created/dropped were independent sets and
  * indexDrift checked only `created`, so an index created in one
@@ -590,6 +643,24 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+RENAME TO\s+${IDENT}`, 'gi'),
     'rename-table');
+    // 54H: RENAME COLUMN moves the index's key column with it --
+    // replay kept the creation-time column name, so create-on-id +
+    // rename id away + add fresh id false-passed (index on the
+    // renamed column), and a legit rename TO the declared column
+    // false-missinged. COLUMN keyword is optional in PG syntax;
+    // RENAME TO (table) and RENAME CONSTRAINT cannot match (the
+    // first ident would have to be followed by TO).
+    scan(new RegExp(
+      String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+RENAME\s+(?:COLUMN\s+)?${IDENT}\s+TO\s+${IDENT}`, 'gi'),
+    'rename-column');
+    // 54H: ADD COLUMN ... CONSTRAINT x UNIQUE is a column unique
+    // constraint (bare form; table via alterContext). Invisible
+    // before -- false-missing for the legit form. Type text between
+    // column and CONSTRAINT may carry paren groups (numeric(10,2))
+    // but no top-level comma (that would be the next action).
+    scan(new RegExp(
+      String.raw`\bADD COLUMN\s+(?:IF NOT EXISTS\s+)?${IDENT}(?:\([^()]*\)|[^,;()])*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?\b`, 'gi'),
+    'add-column-constraint');
     scan(new RegExp(
       String.raw`ALTER INDEX\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
     'index-set-schema');
@@ -697,16 +768,29 @@ export function parseMigrationIndexes(sqlTexts) {
         const tbl = qualParts(m, isTemp || kind === 'create-table-constraint' ? 2 : 1);
         const name = identAt(m, kind === 'create-table-constraint' ? 6 : 5);
         const colsText = m[kind === 'create-table-constraint' ? 8 : 7];
+        // 54H: no column list inside CREATE TABLE = inline column
+        // constraint; its column is the element's first identifier
+        // (unknown before, so wrong-column inline uniques passed).
+        const inlineCol = colsText == null
+          && kind === 'create-table-constraint'
+          ? inlineConstraintColumn(m[0]) : null;
         const shape = {
           unique: true,
-          ...parseKeyShape(colsText),
+          ...(inlineCol != null
+            ? {
+                columns: [inlineCol],
+                ordering: [{ sort: 'asc', nulls: 'last' }],
+                opclasses: [null],
+                collations: [null],
+              }
+            : parseKeyShape(colsText)),
           partial: false,
           method: 'btree',
-          // 52H: NULLS NOT DISTINCT is inside the match; DEFERRABLE
-          // / INITIALLY DEFERRED immediately follows it.
+          // 52H: NULLS NOT DISTINCT is inside the match. 54H:
+          // DEFERRABLE may follow index_parameters, not only the
+          // column list (INCLUDE/WITH/USING INDEX/TABLESPACE).
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
-          deferrable: /^\s*(?:DEFERRABLE\b|INITIALLY\s+DEFERRED\b)/i
-            .test(clean.slice(at + m[0].length)),
+          deferrable: deferrableAfter(clean.slice(at + m[0].length)),
         };
         // 52H: CREATE TABLE IF NOT EXISTS re-declaring a live
         // constraint name is a no-op for that constraint.
@@ -734,8 +818,7 @@ export function parseMigrationIndexes(sqlTexts) {
           unique: true, ...parseKeyShape(m[3]), partial: false,
           method: 'btree',
           nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
-          deferrable: /^\s*(?:DEFERRABLE\b|INITIALLY\s+DEFERRED\b)/i
-            .test(clean.slice(at + m[0].length)),
+          deferrable: deferrableAfter(clean.slice(at + m[0].length)),
         };
         if (ctx && ctx.schema !== 'public') {
           away.set(`${ctx.schema}.${name}`, `${ctx.schema}.${ctx.table}`);
@@ -815,6 +898,53 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const [key, table] of away) {
           if (table === `${schema}.${tbl.name}`) away.set(key, `${schema}.${to}`);
         }
+      } else if (kind === 'rename-column') {
+        // 54H: key columns follow the rename for every index/
+        // constraint owned by the table (live and away). Unknown
+        // columns stay unknown; unknown-owner objects cannot be
+        // attributed and are left (documented residual, as 50H).
+        const tbl = qualParts(m, 1);
+        const target = `${tbl.schema ?? 'public'}.${tbl.name}`;
+        const from = identAt(m, 5);
+        const to = identAt(m, 7);
+        const renameCols = (shape) => {
+          if (shape?.columns != null) {
+            shape.columns = shape.columns.map((c) => (c === from ? to : c));
+          }
+        };
+        for (const [idx, table] of owner) {
+          if (table === target) renameCols(detail.get(idx));
+        }
+        for (const [key, table] of away) {
+          if (table === target) renameCols(awayDetail.get(key));
+        }
+      } else if (kind === 'add-column-constraint') {
+        // 54H: column unique constraint via ADD COLUMN. Require the
+        // enclosing ALTER TABLE context (fail-closed: no context,
+        // no registration -- missing stays visible).
+        const ctx = alterContext(at);
+        if (!ctx) continue;
+        const column = identAt(m, 1);
+        const name = identAt(m, 3);
+        const shape = {
+          unique: true,
+          columns: [column],
+          ordering: [{ sort: 'asc', nulls: 'last' }],
+          opclasses: [null],
+          collations: [null],
+          partial: false,
+          method: 'btree',
+          nullsNotDistinct: /\bNULLS\s+NOT\s+DISTINCT\b/i.test(m[0]),
+          deferrable: deferrableAfter(clean.slice(at + m[0].length)),
+        };
+        if (ctx.schema !== 'public') {
+          away.set(`${ctx.schema}.${name}`, `${ctx.schema}.${ctx.table}`);
+          awayDetail.set(`${ctx.schema}.${name}`, shape);
+          continue;
+        }
+        live.add(name); dropped.delete(name);
+        detail.set(name, shape);
+        owner.set(name, `public.${ctx.table}`);
       } else if (kind === 'drop-table' || kind === 'drop-matview') {
         const list = m[0].replace(
           /^DROP (?:TABLE|MATERIALIZED VIEW)\s+(?:IF EXISTS\s+)?/i, '');

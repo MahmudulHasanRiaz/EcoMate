@@ -37,6 +37,12 @@ import {
   type CustomerSegment,
 } from './analytics-filter.dto';
 import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 export { MARKETING_UNATTRIBUTED };
 
@@ -306,6 +312,9 @@ export class AnalyticsFilterService {
     // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new BusinessAnalyticsDrizzleRepository(database)
@@ -526,17 +535,29 @@ export class AnalyticsFilterService {
   async resolveMarketingOrderIds(source: string): Promise<string[]> {
     const d = this.drizzleRead();
     if (source === MARKETING_UNATTRIBUTED) {
+      // Packet54-G shadow (OFF): unattributed order-id rows
+      // dual-read compare; rollup writes never shadowed.
+      const prismaLeg = () =>
+        this.prisma.order.findMany({
+          where: {
+            trashedAt: null,
+            kind: 'SALE',
+            orderAttribution: null as any,
+          },
+          select: { id: true },
+        });
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
       const rows = (await (d
         ? d.repository.unattributedOrderIds(d.tenantId)
-        : this.prisma.order.findMany({
-            where: {
-              trashedAt: null,
-              kind: 'SALE',
-              orderAttribution: null as any,
-            },
-            select: { id: true },
-          }))) as any;
-      return rows.map((r) => r.id);
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'business-analytics.reads',
+            tenantId,
+            prismaLeg,
+            repo && tenantId ? () => repo.unattributedOrderIds(tenantId) : null,
+          )) ?? (await prismaLeg())))) as any;
+      return rows.map((r: any) => r.id);
     }
     // The attribution-chain and session lookups are independent reads —
     // issue them together (the session-token → order lookup below still

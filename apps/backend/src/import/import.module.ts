@@ -12,6 +12,7 @@ import { ImportJobManager } from './import-job-manager';
 import { EntitlementsModule } from '../entitlements/entitlements.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -45,6 +46,7 @@ import { ClosureFlagsModule } from '../database/flags';
     EntitlementsModule,
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
   ],
   exports: [ImportService, OrderImportService, ImportJobManager],
 })

@@ -104,8 +104,8 @@ describe('packet53-G companions + surfaces (OFF, +18 pending coordinator)', () =
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(104);
-    expect(allShadowCompanionEnvNames()).toHaveLength(312);
+    expect(SHADOW_COMPANIONS).toHaveLength(110); // +6 packet54-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(330); // +18 packet54-G, appended OFF all surfaces
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -167,8 +167,8 @@ describe('packet53-G companions + surfaces (OFF, +18 pending coordinator)', () =
       'DRIZZLE_SHADOW_CLOSURE_COMMISSIONS_READS_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_COMMISSIONS_READS_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(294)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(294)) {
+    expect(allShadowCompanionEnvNames().slice(294, 312)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(294, 312)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -181,7 +181,7 @@ describe('packet53-G companions + surfaces (OFF, +18 pending coordinator)', () =
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
       // Coordinator appends the packet53 +18 empty/OFF to all 4.
-      expect(distinct.size).toBe(312);
+      expect(distinct.size).toBe(330);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(HR|HR_SELF_SERVICE|POS_ANALYTICS|GATEWAYS|SYSTEM_SETTINGS|COMMISSIONS)_READS[=:] ?true/,
       );

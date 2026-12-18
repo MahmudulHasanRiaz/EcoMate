@@ -462,7 +462,34 @@ export async function createCouponRow(
   return coupon;
 }
 
-export async function updateCouponRow(
+export interface UpdateCouponWholeOpResult {
+  row: BillingRow;
+  before: BillingRow;
+  /** Exact 2dp text of the stored value; audit descriptor reuses it. */
+  valueText: string;
+}
+
+/**
+ * Packet54-E: BillingService.updateCoupon whole-op deepen (follows
+ * Packet53-E coupon/offer create, same entity). The coupon row is
+ * read FOR UPDATE inside the billing.writes tx, serialising against
+ * recordRedemptionWholeOpRow / the cap-conditional counter update
+ * (Packet45-E, same row lock), so the maxRedemptions >=
+ * redeemedCount guard can no longer race a concurrent redemption
+ * increment into landing a cap below the redeemed count —
+ * previously an unlocked read-then-unconditional-update. The UPDATE
+ * repeats the cap guard conditionally (defence in depth). The
+ * stored value (numeric(12,2), not editable here) is returned as
+ * exact bignumber text rounded ONCE HALF_UP 2dp for the caller's
+ * D1 audit descriptor in-tx fail-closed, with before/after taken
+ * from the locked/stored rows — previously the audit carried only
+ * the raw requested `data` and an unlocked before snapshot, with
+ * no value/redeemedCount context. Existing billing.writes
+ * closure/purpose only, flag OFF; no secret columns selected
+ * (COUPON_COLS only). Prisma leg byte-identical. Validation
+ * order/messages kept: 404, then cap 400.
+ */
+export async function updateCouponWholeOpRow(
   tx: PlatformTx,
   id: string,
   data: {
@@ -470,9 +497,17 @@ export async function updateCouponRow(
     maxRedemptions?: number;
     expiresAt?: Date;
   },
-): Promise<{ row: BillingRow; before: BillingRow }> {
-  const before = await rowById(tx, 'Coupon', COUPON_COLS, id);
-  if (!before) throw new NotFoundException('Coupon not found');
+): Promise<UpdateCouponWholeOpResult> {
+  const beforeRows = await query(
+    tx,
+    `SELECT ${returning(COUPON_COLS)} FROM "Coupon" WHERE id = $1 ` +
+      'LIMIT 1 FOR UPDATE',
+    [id],
+  );
+  if (beforeRows.length === 0) {
+    throw new NotFoundException('Coupon not found');
+  }
+  const before = mapRow(COUPON_COLS, beforeRows[0]);
   if (
     data.maxRedemptions !== undefined &&
     data.maxRedemptions < before.redeemedCount
@@ -498,14 +533,45 @@ export async function updateCouponRow(
   params.push(wallTime(new Date()));
   sets.push(`"updatedAt" = $${params.length}::timestamp`);
   params.push(id);
+  const idParam = params.length;
+  let guard = '';
+  if (data.maxRedemptions !== undefined) {
+    params.push(data.maxRedemptions);
+    guard = ` AND "redeemedCount" <= $${params.length}`;
+  }
   const rows = await query(
     tx,
-    `UPDATE "Coupon" SET ${sets.join(', ')} WHERE id = $${params.length} ` +
+    `UPDATE "Coupon" SET ${sets.join(', ')} WHERE id = $${idParam}${guard} ` +
       `RETURNING ${returning(COUPON_COLS)}`,
     params,
   );
-  if (rows.length === 0) throw new NotFoundException('Coupon not found');
-  return { row: mapRow(COUPON_COLS, rows[0]), before };
+  if (rows.length === 0) {
+    if (data.maxRedemptions !== undefined) {
+      throw new BadRequestException(
+        'maxRedemptions cannot be below the redeemed count',
+      );
+    }
+    throw new NotFoundException('Coupon not found');
+  }
+  const row = mapRow(COUPON_COLS, rows[0]);
+  const valueText = new BigNumber(String(row.value))
+    .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+    .toFixed(2);
+  return { row, before, valueText };
+}
+
+/** Row+before shape kept for existing golden callers (P5-A). */
+export async function updateCouponRow(
+  tx: PlatformTx,
+  id: string,
+  data: {
+    isActive?: boolean;
+    maxRedemptions?: number;
+    expiresAt?: Date;
+  },
+): Promise<{ row: BillingRow; before: BillingRow }> {
+  const { row, before } = await updateCouponWholeOpRow(tx, id, data);
+  return { row, before };
 }
 
 // ── payment proofs: reject + tenant submit ──────────────────────────

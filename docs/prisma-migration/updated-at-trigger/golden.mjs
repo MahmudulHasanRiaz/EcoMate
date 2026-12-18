@@ -25,6 +25,14 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 54H: expression EXCLUDE constraint on the expected column
+// (conkey {0}, backing index indisunique=false/indisexclusion=true)
+// escaped the 52H unique count -- identical stamps collide yet
+// verify/preflight passed. Planted per DB in empty-range form:
+// existing rows share/near-share stamps, so a +window form cannot
+// even be created on them -- the collision itself (scratch probe
+// with +1s: stamped UPDATE violates the constraint). Counting is
+// shape-based/adjudicate-first, like a partial unique WHERE false.
 // Packet 52H: verify/preflight also count unique/exclusion/PK
 // constraints + unique indexes and FKs referencing the expected
 // column -- a UNIQUE on updatedAt or an FK from/to it makes stamped
@@ -956,6 +964,27 @@ async function plantedBlockers(db, app, table) {
       Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
   }
 
+  // 54H planted: expression exclusion constraint on updatedAt.
+  const planted54 = [
+    ['expression exclusion on updatedAt', 'unexpected_unique_constraints',
+     `ALTER TABLE public."Department" ADD CONSTRAINT p54_excl
+        EXCLUDE USING gist (tsrange("updatedAt", "updatedAt") WITH &&)`,
+     'ALTER TABLE public."Department" DROP CONSTRAINT p54_excl'],
+  ];
+  for (const [label, field, plant, cleanup] of planted54) {
+    await db.exec(plant);
+    const v = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify planted ${label} fails`,
+      Number(v.extra) >= 1 && Number(v.missing) === 0, v);
+    const pre = await one(db, sql('preflight-backend.sql'));
+    ok(`backend preflight planted ${label} blocks`,
+      Number(pre[field]) === 1 && Number(pre.blockers) >= 1, pre);
+    await db.exec(cleanup);
+    const clean = await one(db, sql('verify-backend.sql'));
+    ok(`backend verify clean after ${label} restore`,
+      Number(clean.missing) === 0 && Number(clean.extra) === 0, clean);
+  }
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1253,6 +1282,20 @@ async function plantedBlockers(db, app, table) {
     Number(pUqPre.unexpected_unique_constraints) === 1
       && Number(pUqPre.blockers) >= 1, pUqPre);
   await db.exec('DROP INDEX public.p52_uq');
+  // 54H planted: expression exclusion on updatedAt (post-rollback).
+  await db.exec(
+    `ALTER TABLE public."PlatformSetting" ADD CONSTRAINT p54_excl
+       EXCLUDE USING gist
+         (tsrange("updatedAt", "updatedAt") WITH &&)`);
+  const pExVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted expression exclusion on updatedAt fails',
+    Number(pExVerify.extra) >= 1, pExVerify);
+  const pExPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted expression exclusion on updatedAt blocks',
+    Number(pExPre.unexpected_unique_constraints) === 1
+      && Number(pExPre.blockers) >= 1, pExPre);
+  await db.exec(
+    'ALTER TABLE public."PlatformSetting" DROP CONSTRAINT p54_excl');
   await db.close();
 }
 
@@ -1567,6 +1610,19 @@ async function plantedBlockers(db, app, table) {
       && Number(aFkPre.blockers) >= 1, aFkPre);
   await db.exec(`ALTER TABLE public.login_lockout DROP CONSTRAINT p52_fk;
     DROP TABLE public.p52_ref`);
+  // 54H planted: expression exclusion on updatedAt (post-rollback).
+  await db.exec(
+    `ALTER TABLE public.login_lockout ADD CONSTRAINT p54_excl
+       EXCLUDE USING gist
+         (tsrange("updatedAt", "updatedAt") WITH &&)`);
+  const aExVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted expression exclusion on updatedAt fails',
+    Number(aExVerify.extra) >= 1, aExVerify);
+  const aExPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted expression exclusion on updatedAt blocks',
+    Number(aExPre.unexpected_unique_constraints) === 1
+      && Number(aExPre.blockers) >= 1, aExPre);
+  await db.exec('ALTER TABLE public.login_lockout DROP CONSTRAINT p54_excl');
   await db.close();
 }
 

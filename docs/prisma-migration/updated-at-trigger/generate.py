@@ -370,6 +370,14 @@ RLS_COUNT = """(SELECT count(*) FROM (SELECT DISTINCT relname FROM expected) e
 # violate the FK, defeating DEC-5/6/7, while verify/preflight
 # passed. History carries none (no @@unique/FK on an @updatedAt
 # column in any schema, measured); adjudicate-first like CHECK.
+# 54H: an EXPRESSION exclusion constraint still escaped both
+# branches -- conkey is {0} (no direct column) and its backing
+# index has indisunique=false (indisexclusion=true), so
+# EXCLUDE USING gist (tsrange(updatedAt, updatedAt+1s) WITH &&)
+# passed verify/preflight while identical stamps collide
+# (measured scratch PG: stamped UPDATE violates p54_excl). The
+# index branch now counts indisexclusion too; pg_depend already
+# links the expression to the expected column.
 UNIQUE_COUNT = """(SELECT count(*) FROM expected e
       JOIN pg_class c ON c.relname = e.relname AND c.relkind IN ('r', 'p')
       JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -380,7 +388,7 @@ UNIQUE_COUNT = """(SELECT count(*) FROM expected e
                       AND con.contype IN ('u', 'x', 'p')
                       AND a.attnum = ANY (con.conkey))
          OR EXISTS (SELECT 1 FROM pg_index i
-                    WHERE i.indrelid = c.oid AND i.indisunique
+                    WHERE i.indrelid = c.oid AND (i.indisunique OR i.indisexclusion)
                       AND (a.attnum = ANY
                              (string_to_array(i.indkey::text, ' ')::int[])
                            OR EXISTS (SELECT 1 FROM pg_depend d

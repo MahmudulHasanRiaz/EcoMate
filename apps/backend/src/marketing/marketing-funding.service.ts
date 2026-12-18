@@ -23,6 +23,12 @@ import {
   MARKETING_PREPAID_ACCOUNT_CODE,
   MARKETING_PREPAID_ACCOUNT_NAME,
 } from './marketing.constants';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 @Injectable()
 export class MarketingFundingService {
@@ -40,6 +46,9 @@ export class MarketingFundingService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new MarketingDrizzleRepository(database)
@@ -119,20 +128,23 @@ export class MarketingFundingService {
     const drizzle = this.drizzleRead();
     const { data, total } = drizzle
       ? await drizzle.repository.fundingEntriesPage(
-          drizzle.tenantId, page, perPage, adAccountId,
+          drizzle.tenantId,
+          page,
+          perPage,
+          adAccountId,
         )
       : await (async () => {
           const [data, total] = await Promise.all([
             this.prisma.marketingFundingEntry.findMany({
-        where,
-        include: {
-          adAccount: true,
-          ledger: { orderBy: { createdAt: 'asc' } },
-        },
-        orderBy: [{ fundingDate: 'desc' }, { createdAt: 'desc' }],
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
+              where,
+              include: {
+                adAccount: true,
+                ledger: { orderBy: { createdAt: 'asc' } },
+              },
+              orderBy: [{ fundingDate: 'desc' }, { createdAt: 'desc' }],
+              skip: (page - 1) * perPage,
+              take: perPage,
+            }),
             this.prisma.marketingFundingEntry.count({ where }),
           ]);
           return { data, total };
@@ -148,20 +160,34 @@ export class MarketingFundingService {
 
   async summary() {
     const drizzle = this.drizzleRead();
+    // Packet54-G shadow (OFF): funding summary dual-read compare,
+    // accounts projected to id/name; funding post/allocation/send/
+    // OAuth secrets never shadowed/dual-executed.
+    const prismaLeg = async () => {
+      const rows = await this.prisma.marketingFundingLedger.groupBy({
+        by: ['adAccountId'],
+        _sum: {
+          remainingAmount: true,
+          receivedAmount: true,
+          consumedAmount: true,
+        },
+      });
+      const accounts = (await this.prisma.adAccount.findMany()).map(
+        (a: any) => ({ id: a.id, name: a.name }),
+      );
+      return { rows, accounts };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
     const { rows, accounts } = drizzle
       ? await drizzle.repository.fundingSummary(drizzle.tenantId)
-      : await (async () => {
-          const rows = await this.prisma.marketingFundingLedger.groupBy({
-            by: ['adAccountId'],
-            _sum: {
-              remainingAmount: true,
-              receivedAmount: true,
-              consumedAmount: true,
-            },
-          });
-          const accounts = await this.prisma.adAccount.findMany();
-          return { rows, accounts };
-        })();
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'marketing.reads',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.fundingSummary(tenantId) : null,
+        )) ?? (await prismaLeg()));
     const accountById = new Map(accounts.map((a) => [a.id, a]));
     return rows.map((r) => ({
       adAccountId: r.adAccountId,

@@ -14,6 +14,7 @@ import {
   runBillingWrite,
   submitProofRow,
   updateCouponRow,
+  updateCouponWholeOpRow,
 } from './billing.writes.drizzle';
 
 /**
@@ -209,6 +210,48 @@ describe('updateCouponRow', () => {
       updateCouponRow(tx, 'coupon-1', { maxRedemptions: 3 }),
     ).rejects.toThrow('maxRedemptions cannot be below the redeemed count');
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('updateCouponWholeOpRow (Packet54-E)', () => {
+  it('coupon FOR UPDATE, conditional cap guard, exact valueText for audit', async () => {
+    const before = { ...COUPON_ROW, value: '10.01', redeemedCount: 2 };
+    const updated = { ...before, maxRedemptions: 5, isActive: false };
+    const { tx, calls } = fakeTx([[before], [updated]]);
+    const result = await updateCouponWholeOpRow(tx, 'coupon-1', {
+      isActive: false,
+      maxRedemptions: 5,
+    });
+    expect(calls[0].text).toContain('FROM "Coupon"');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].params).toEqual(['coupon-1']);
+    // Cap guard repeated in the UPDATE itself, bound exact.
+    expect(calls[1].text).toContain('"redeemedCount" <= $5');
+    expect(calls[1].params[0]).toBe(false);
+    expect(calls[1].params[1]).toBe(5);
+    expect(calls[1].params[3]).toBe('coupon-1');
+    expect(calls[1].params[4]).toBe(5);
+    // Stored value and audit valueText are the same exact text.
+    expect(result.valueText).toBe('10.01');
+    expect(String(result.row.value)).toBe('10.01');
+    expect(result.before.redeemedCount).toBe(2);
+    expect(result.row.maxRedemptions).toBe(5);
+  });
+  it('cap below redeemedCount under lock is 400, no UPDATE', async () => {
+    const { tx, calls } = fakeTx([[{ ...COUPON_ROW, redeemedCount: 5 }]]);
+    await expect(
+      updateCouponWholeOpRow(tx, 'coupon-1', { maxRedemptions: 3 }),
+    ).rejects.toThrow('maxRedemptions cannot be below the redeemed count');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).toContain('FOR UPDATE');
+  });
+  it('missing coupon is 404 under lock probe, no UPDATE', async () => {
+    const { tx, calls } = fakeTx([[]]);
+    await expect(
+      updateCouponWholeOpRow(tx, 'coupon-x', { isActive: false }),
+    ).rejects.toThrow('Coupon not found');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).toContain('FOR UPDATE');
   });
 });
 

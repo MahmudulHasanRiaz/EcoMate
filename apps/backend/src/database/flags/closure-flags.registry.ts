@@ -2035,6 +2035,22 @@ export const CLOSURE_REGISTRY = {
       'inbox.disconnect-presence dual-path (packet53, pure parameterized SQL withTenant explicit tenant_id, disconnect existence gate presence booleans in SQL token ciphertext never selected, token-nulling update/release/audit/publish legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the inbox.disconnect-presence Prisma path at L3.',
   },
+  'employees.employee-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet54',
+    description:
+      'employees.employee-existence dual-path (packet54, pure parameterized SQL withTenant explicit tenant_id, ensureEmployeeExists id-only lookup, 404 throw shared, bank-account legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the employees.employee-existence Prisma path at L3.',
+  },
+  'feed.regenerate-token-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet54',
+    description:
+      'feed.regenerate-token-presence dual-path (packet54, pure parameterized SQL withTenant explicit tenant_id, regenerateToken existence gate presence boolean in SQL stored secureToken never selected, token generation/update legs stay Prisma write-only, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the feed.regenerate-token-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

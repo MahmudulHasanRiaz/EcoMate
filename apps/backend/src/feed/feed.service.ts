@@ -31,6 +31,10 @@ import {
   selectFeedWrites,
   type FeedProductFilter,
 } from './feed-drizzle.repository';
+import {
+  FeedRegenerateTokenPresenceDrizzleRepository,
+  selectFeedRegenerateTokenPresence,
+} from './feed-regenerate-token-presence-drizzle.repository';
 
 /** Per-platform product-feed micro add-on keys (packaging slice C).
  * Each key gates feed generation for that platform only (public
@@ -124,6 +128,7 @@ export class FeedService {
   }
 
   private readonly drizzleReads?: FeedDrizzleRepository;
+  private readonly drizzleRegenerateTokenPresence?: FeedRegenerateTokenPresenceDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -138,6 +143,9 @@ export class FeedService {
   ) {
     this.drizzleReads = database
       ? new FeedDrizzleRepository(database)
+      : undefined;
+    this.drizzleRegenerateTokenPresence = database
+      ? new FeedRegenerateTokenPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -971,9 +979,22 @@ export class FeedService {
   }
 
   async regenerateToken(id: string) {
-    const config = await this.prisma.productFeedConfig.findFirst({
-      where: { id },
-    });
+    // Packet54-C 'feed.regenerate-token-presence' (flag OFF):
+    // existence gate only — id/platform + hasSecureToken
+    // presence boolean in SQL, stored secureToken never
+    // selected. Token generation + update stay Prisma
+    // write-only; missing row falls through to the update
+    // leg exactly as the Prisma gate did. Flag OFF /
+    // context-less = exact pre-packet Prisma findFirst.
+    const presence = selectFeedRegenerateTokenPresence(
+      this.drizzleRegenerateTokenPresence,
+      this.flags,
+    );
+    const config = presence
+      ? await presence.repository.findConfigExistence(presence.tenantId, id)
+      : await this.prisma.productFeedConfig.findFirst({
+          where: { id },
+        });
     if (config) this.assertFeedFeature(config.platform);
     const token = crypto.randomBytes(32).toString('hex');
     return this.prisma.productFeedConfig.update({

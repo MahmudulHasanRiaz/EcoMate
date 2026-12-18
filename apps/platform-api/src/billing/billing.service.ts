@@ -55,7 +55,7 @@ import {
   rejectProofRow,
   runBillingWrite,
   submitProofRow,
-  updateCouponRow,
+  updateCouponWholeOpRow,
   updatePaymentMethod,
 } from './billing.writes.drizzle';
 import {
@@ -2403,6 +2403,9 @@ export class BillingService {
         data.maxRedemptions = dto.maxRedemptions;
       }
       if (dto.expiresAt !== undefined) data.expiresAt = new Date(dto.expiresAt);
+      // Packet54-E whole-op: coupon FOR UPDATE vs redemption,
+      // exact valueText + locked before/stored after in the D1
+      // audit in one tx (fail-closed). Prisma leg below unchanged.
       const { row } = await runBillingWrite(
         this.readDeps(),
         { actor },
@@ -2414,10 +2417,18 @@ export class BillingService {
             isActive: result.before.isActive,
             maxRedemptions: result.before.maxRedemptions,
             expiresAt: result.before.expiresAt,
+            redeemedCount: result.before.redeemedCount,
+            value: result.valueText,
           },
-          after: data,
+          after: {
+            isActive: result.row.isActive,
+            maxRedemptions: result.row.maxRedemptions,
+            expiresAt: result.row.expiresAt,
+            redeemedCount: result.row.redeemedCount,
+            value: result.valueText,
+          },
         }),
-        (tx) => updateCouponRow(tx, id, data),
+        (tx) => updateCouponWholeOpRow(tx, id, data),
       );
       return row;
     }

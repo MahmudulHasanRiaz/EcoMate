@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { PrismaModule } from '../prisma/prisma.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { AccountingModule } from '../accounting/accounting.module';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { MarketingConnectionsService } from './marketing-connections.service';
@@ -63,6 +64,7 @@ import { processorsEnabled, schedulersEnabled } from '../common/worker-mode';
     // integration packet; defaults off (fail-to-Prisma).
     DatabaseModule,
     ClosureFlagsModule,
+    ShadowModule,
     BullModule.registerQueue({ name: MARKETING_QUEUE }),
   ],
   controllers: [
