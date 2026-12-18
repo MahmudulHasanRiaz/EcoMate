@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../generated/prisma/client';
 import type { PlatformTx } from '../database';
 
 /**
@@ -715,3 +715,4 @@ export async function tenantEntitlements(
     })),
   };
 }
+
