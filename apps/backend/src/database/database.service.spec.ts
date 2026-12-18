@@ -342,6 +342,9 @@ describe('DatabaseService.withSystemLookup', () => {
     expect(pool.client.queries[1].params).toEqual([
       'system-lookup',
       'domain-resolution',
+      '30000ms',
+      '5000ms',
+      '60000ms',
     ]);
     expect(texts.join('\n')).not.toContain('app.tenant_id');
   });
