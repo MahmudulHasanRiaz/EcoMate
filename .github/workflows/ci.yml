@@ -416,7 +416,7 @@ jobs:
           # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules.
           # Memory caps (Build #451: 3 suites SIGKILL/OOM, 12,447 tests
           # passed, 0 failures): default workers (cores-1) with ts-jest
-          # each grow unbounded across ~700 suites and the runner OOM-kills
+          # each grow unbounded across 1,100+ suites and the runner OOM-kills
           # workers. Cap parallelism at 2, recycle a worker whose idle heap
           # passes 2GB so accumulation cannot build up, and bound each
           # process heap at 4GB (2 workers + main stays inside the 16GB
