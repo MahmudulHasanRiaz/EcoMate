@@ -53,6 +53,12 @@ async function fetchSectionProducts(sec: any, config: any): Promise<SectionData>
         hasStock: hideOos || undefined,
       });
       products = res.data;
+    } else {
+      // Unknown/misconfigured section type must not vanish silently.
+      console.error(
+        `Homepage section "${sec.title}" has unknown type "${sec.type}"` +
+          (sec.type === 'category' ? ' (missing categoryId)' : ''),
+      );
     }
     return { title: sec.title, products, href };
   } catch (e) {
@@ -75,11 +81,23 @@ async function HomeBrands() {
 
 export default async function HomePage() {
   const config = await getStorefrontConfigServer().catch(() => null);
-  const sections = config?.homepageSections || [
-    { id: '1', title: 'Featured Gadgets', type: 'featured', limit: 4, enabled: true },
+  const defaultSections = [
+    { id: '1', title: 'Featured Products', type: 'featured', limit: 4, enabled: true },
     { id: '2', title: 'New Arrivals', type: 'new_arrivals', limit: 4, enabled: true },
     { id: '3', title: 'Popular Items', type: 'popular', limit: 4, enabled: true },
   ];
+  // Never blank main (Boss 2026-12-18, ZAMMAM prod): bootstrap seeds
+  // homepage_sections='[]' and [] is truthy, so the old `||` fallback
+  // never fired and every other block nulls on empty data. An empty or
+  // all-disabled section list falls back to defaults; a configured
+  // list with any enabled section is honoured exactly.
+  const configured = Array.isArray(config?.homepageSections)
+    ? config.homepageSections
+    : null;
+  const sections =
+    configured && configured.some((sec: any) => sec?.enabled)
+      ? configured
+      : defaultSections;
   // Enabled sections are known synchronously from config. Pre-P2 the
   // Brand/Combo interleave position was computed over sections whose
   // FETCH succeeded; with streaming, position follows the enabled list
