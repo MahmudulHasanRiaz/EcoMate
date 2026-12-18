@@ -40,7 +40,8 @@ function envNumber(
   min: number,
 ): number {
   const raw = env[name];
-  const value = raw === undefined ? fallback : Number(raw);
+  const value =
+    raw === undefined || raw.trim() === '' ? fallback : Number(raw);
   return Number.isFinite(value) ? Math.max(min, Math.floor(value)) : fallback;
 }
 
