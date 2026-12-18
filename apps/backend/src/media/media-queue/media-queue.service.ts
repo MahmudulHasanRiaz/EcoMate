@@ -16,7 +16,16 @@ import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
-import { mediaQueueDrizzleScans } from './media-queue-drizzle.repository';
+import {
+  MediaQueueDrizzleRepository,
+  mediaQueueDrizzleScans,
+} from './media-queue-drizzle.repository';
+import { getTenantContext } from '../../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
 
 const BACKUP_MAINTENANCE_CACHE_KEY = 'system:backup-maintenance';
 
@@ -27,6 +36,7 @@ export interface MediaJob extends TenantJobData {
 @Injectable()
 export class MediaQueueService implements OnModuleInit {
   private readonly logger = new Logger(MediaQueueService.name);
+  private readonly queueScansRepo?: MediaQueueDrizzleRepository;
 
   constructor(
     @InjectQueue('media') private mediaQueue: Queue,
@@ -37,7 +47,16 @@ export class MediaQueueService implements OnModuleInit {
     private readonly tenantRegistry?: TenantRegistryService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
-  ) {}
+    // Packet62-G shadow (OFF): backfill page dual-read
+    // compare only; MediaQueueModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.queueScansRepo = database
+      ? new MediaQueueDrizzleRepository(database)
+      : undefined;
+  }
 
   async onModuleInit(): Promise<void> {
     // Worker split (WORKER_MODE): pause/resume + the recover scheduler +
@@ -285,19 +304,37 @@ export class MediaQueueService implements OnModuleInit {
 
     while (queued < maxEnqueue) {
       const drizzle = mediaQueueDrizzleScans(this.database, this.flags);
+      // Packet62-G shadow (OFF): UPLOADED page id dual-read
+      // compare only (page cursor captured per iteration);
+      // enqueue + other scan legs never dual-executed.
+      const pageCursor = cursor;
+      const prismaLeg = async () =>
+        this.prisma.media.findMany({
+          where: { processingStatus: 'UPLOADED' },
+          ...(pageCursor
+            ? { cursor: { id: pageCursor }, skip: 1 }
+            : {}),
+          take: batchSize,
+          orderBy: { id: 'asc' },
+          select: { id: true },
+        });
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.queueScansRepo;
       const batch = drizzle
         ? await drizzle.repository.uploadedPage(
             drizzle.tenantId,
-            cursor,
+            pageCursor,
             batchSize,
           )
-        : await this.prisma.media.findMany({
-            where: { processingStatus: 'UPLOADED' },
-            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-            take: batchSize,
-            orderBy: { id: 'asc' },
-            select: { id: true },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'media.queue-scans',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.uploadedPage(tenantId, pageCursor, batchSize)
+              : null,
+          )) ?? (await prismaLeg()));
 
       if (batch.length === 0) break;
 

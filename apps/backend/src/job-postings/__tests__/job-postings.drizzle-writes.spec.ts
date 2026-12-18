@@ -23,6 +23,14 @@ function makeFlags(key: string, on: boolean): ClosureFlagsService {
         description: 'test',
         expiry: 'test',
       },
+      // Packet62-B: create Prisma leg consults this probe
+      // key too; registered here OFF (env lists only
+      // `key`) so the writes paths under test are unchanged.
+      'job-postings.unique-slug-probe': {
+        owner: 'drizzle-migration',
+        description: 'test',
+        expiry: 'test',
+      },
     },
     auditLog: () => {},
     warnLog: () => {},

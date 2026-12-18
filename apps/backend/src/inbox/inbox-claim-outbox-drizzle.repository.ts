@@ -391,6 +391,34 @@ import {
  * may already be delivered). Canonical-channel rows
  * behave exactly as before.
  *
+ * Packet62-D empty-thread conversation fence (Node +
+ * standalone Go, flag OFF): Packet61-D fenced the
+ * conversation channel shape, but claim/sweep/
+ * markFailed still never checked the recipient —
+ * InboxConversation.externalThreadId is TEXT NOT NULL
+ * with no CHECK (ingest writes the provider sender id /
+ * website visitorId; corrupt/import/manual edit can
+ * leave '' or whitespace-only). Node attemptSend then
+ * sent to recipient '' (provider error, attempts burned
+ * to FAILED) or, WEBSITE, completeSend marked it SENT
+ * and published to no visitor — silently delivered to
+ * nobody; Go sent RecipientID '' the same way. The
+ * sweep relayed such rows every tick (bounded-batch
+ * starvation) and both alert counts included them.
+ * Canonical both engines: the conversation's
+ * externalThreadId must carry a non-whitespace
+ * character (POSIX [:space:] set, identical JS/Go/SQL)
+ * — the VALID_SEND_CONVERSATION predicate carries it
+ * beside the Packet61-D channel check. Claim refuses
+ * 'not_queued' (no stamp, no attempt burn; conditional
+ * UPDATE carries the predicate), sweep relay + both
+ * counts exclude it, ownerless markFailed flips it
+ * FAILED even when held/deferred (no approval/retry
+ * path can invent a recipient), still refused under a
+ * live claim. Owner-fenced ledger unchanged (parts may
+ * already be delivered). Non-empty-thread rows behave
+ * exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -840,18 +868,23 @@ export const INBOX_SEND_CHANNELS = [
 ] as const;
 /**
  * Packet61-D valid-channel conversation predicate (Go
- * validChannelConversationSQL verbatim): the message's
+ * validSendConversationSQL verbatim), extended
+ * Packet62-D with the recipient shape: the message's
  * conversation exists in its own tenant with a canonical
- * channel. NOT EXISTS = malformed channel, cross-tenant
+ * channel AND a non-whitespace externalThreadId (the
+ * provider recipient / website visitorId). NOT EXISTS =
+ * malformed channel, empty thread, cross-tenant
  * conversationId (FK is id-only), or orphan — terminal
- * for claim/sweep, markFailed-cleanable.
+ * for claim/sweep, markFailed-cleanable. [:space:] is
+ * the exact JS/Go whitespace set checked at claim.
  */
-const VALID_CHANNEL_CONVERSATION = `EXISTS (
+const VALID_SEND_CONVERSATION = `EXISTS (
   SELECT 1 FROM "InboxConversation" c
   WHERE c.tenant_id = m.tenant_id
     AND c.id = m."conversationId"
     AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
       'TIKTOK', 'WEBSITE')
+    AND c."externalThreadId" ~ '[^[:space:]]'
 )`;
 const METADATA_BASE = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
   THEN m.metadata ELSE '{}'::jsonb END)`;
@@ -1003,7 +1036,14 @@ export class InboxClaimOutboxDrizzleRepository {
         if (
           !(INBOX_SEND_CHANNELS as readonly string[]).includes(
             conversation.channel,
-          )
+          ) ||
+          // Packet62-D empty-thread fence (Go ClaimSend
+          // parity): no recipient — provider send to ''
+          // burns attempts, WEBSITE marks SENT to no
+          // visitor. Terminal, never claimed. Whitespace
+          // set is POSIX [:space:], VALID_SEND_CONVERSATION
+          // parity (not JS trim's unicode superset).
+          !/[^ \t\n\v\f\r]/.test(conversation.externalThreadId)
         ) {
           return { outcome: 'not_queued' as const };
         }
@@ -1039,7 +1079,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.id = $2 ` +
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
             `AND m."deletedAt" IS NULL ` +
-            `AND ${VALID_CHANNEL_CONVERSATION} ` +
+            `AND ${VALID_SEND_CONVERSATION} ` +
             `AND m.attempts >= 0 AND m.attempts < $4 ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1154,9 +1194,10 @@ export class InboxClaimOutboxDrizzleRepository {
    * owner=null: markFailed leg — tenant-scoped, OUTBOUND
    * only, refuses rows under a live claim, held for
    * approval, or deferred by a future nextAttemptAt
-   * (Packet52-D); a soft-deleted or malformed-channel /
-   * cross-tenant-conversation row flips regardless of
-   * held/deferred (Packet60/61-D terminal cleanup).
+   * (Packet52-D); a soft-deleted, malformed-channel /
+   * empty-thread / cross-tenant-conversation row flips
+   * regardless of held/deferred (Packet60/61/62-D
+   * terminal cleanup).
    * Returns whether a row flipped.
    */
   async failSend(
@@ -1182,11 +1223,11 @@ export class InboxClaimOutboxDrizzleRepository {
           // when held/deferred (terminal cleanup; no
           // approval/retry path to protect), still
           // refused under a live claim (Go parity).
-          // Packet61-D: same for a malformed-channel /
-          // cross-tenant-conversation row.
+          // Packet61/62-D: same for a malformed-channel /
+          // empty-thread / cross-tenant-conversation row.
           `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
           `AND (m."deletedAt" IS NOT NULL OR ` +
-          `NOT ${VALID_CHANNEL_CONVERSATION} OR ` +
+          `NOT ${VALID_SEND_CONVERSATION} OR ` +
           `(${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED}))`;
     const params: unknown[] =
       owner !== null
@@ -1296,7 +1337,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AS "approvalState" FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
-            `AND ${VALID_CHANNEL_CONVERSATION} ` +
+            `AND ${VALID_SEND_CONVERSATION} ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1343,7 +1384,7 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
-            `AND ${VALID_CHANNEL_CONVERSATION} ` +
+            `AND ${VALID_SEND_CONVERSATION} ` +
             `AND ${STUCK_AGE} ` +
             `AND (m.attempts < 0 OR m.attempts >= $3) ` +
             `AND NOT ${LIVE_CLAIM}`,
@@ -1376,7 +1417,7 @@ export class InboxClaimOutboxDrizzleRepository {
           `SELECT count(*)::int AS n FROM "InboxMessage" m ` +
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
-            `AND ${VALID_CHANNEL_CONVERSATION} ` +
+            `AND ${VALID_SEND_CONVERSATION} ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +

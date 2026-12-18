@@ -5522,6 +5522,22 @@
       "value": ""
     },
     {
+      "name": "DRIZZLE_CLOSURE_JOB_POSTINGS_UNIQUE_SLUG_PROBE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_JOB_POSTINGS_UNIQUE_SLUG_PROBE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INBOX_INTERNAL_START_CONNECTION_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_INBOX_INTERNAL_START_CONNECTION_PRESENCE_TENANTS",
+      "value": ""
+    },
+    {
       "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_DEVICE_EXISTENCE_PRESENCE",
       "value": ""
     },
@@ -6699,6 +6715,96 @@
       "default": "",
       "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_COURIER_SETTLEMENT_SETTINGS_SAMPLE_RATE (dual-read shadow, packet60)",
       "name": "DRIZZLE_SHADOW_CLOSURE_COURIER_SETTLEMENT_SETTINGS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_DEFAULT_PRESET_RESOLUTION (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_DEFAULT_PRESET_RESOLUTION"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_DEFAULT_PRESET_RESOLUTION_TENANTS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_DEFAULT_PRESET_RESOLUTION_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_DEFAULT_PRESET_RESOLUTION_SAMPLE_RATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_EMPLOYEES_DEFAULT_PRESET_RESOLUTION_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_INBOX_CONNECT_INTENT_PRESENCE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_INBOX_CONNECT_INTENT_PRESENCE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_INBOX_CONNECT_INTENT_PRESENCE_TENANTS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_INBOX_CONNECT_INTENT_PRESENCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_INBOX_CONNECT_INTENT_PRESENCE_SAMPLE_RATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_INBOX_CONNECT_INTENT_PRESENCE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TRACKING_ELIGIBILITY_GATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TRACKING_ELIGIBILITY_GATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TRACKING_ELIGIBILITY_GATE_TENANTS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TRACKING_ELIGIBILITY_GATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TRACKING_ELIGIBILITY_GATE_SAMPLE_RATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TRACKING_ELIGIBILITY_GATE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE_TENANTS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE_SAMPLE_RATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_BUSINESS_ANALYTICS_ROLLUP_COVERAGE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_STORES_SYNC_PROCESSOR_READS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_STORES_SYNC_PROCESSOR_READS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_STORES_SYNC_PROCESSOR_READS_TENANTS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_STORES_SYNC_PROCESSOR_READS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_STORES_SYNC_PROCESSOR_READS_SAMPLE_RATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_STORES_SYNC_PROCESSOR_READS_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_MEDIA_QUEUE_SCANS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_MEDIA_QUEUE_SCANS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_MEDIA_QUEUE_SCANS_TENANTS (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_MEDIA_QUEUE_SCANS_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_MEDIA_QUEUE_SCANS_SAMPLE_RATE (dual-read shadow, packet62)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_MEDIA_QUEUE_SCANS_SAMPLE_RATE"
     }
   ]
 }

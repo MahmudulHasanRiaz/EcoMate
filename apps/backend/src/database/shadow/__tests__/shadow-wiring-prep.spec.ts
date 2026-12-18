@@ -96,6 +96,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/brands/brands.service.ts',
       'apps/backend/src/business-analytics/analytics-filter.service.ts',
       'apps/backend/src/business-analytics/business-analytics.module.ts',
+      'apps/backend/src/business-analytics/rollups/rollup-refresh.service.ts',
       'apps/backend/src/cache-purge/cache-purge.module.ts',
       'apps/backend/src/cache-purge/cache-purge.service.ts',
       'apps/backend/src/campaigns/campaigns.module.ts',
@@ -185,6 +186,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/marketing/marketing-connections.service.ts',
       'apps/backend/src/marketing/marketing-funding.service.ts',
       'apps/backend/src/marketing/marketing.module.ts',
+      'apps/backend/src/media/media-queue/media-queue.module.ts',
+      'apps/backend/src/media/media-queue/media-queue.service.ts',
       'apps/backend/src/media/media.module.ts',
       'apps/backend/src/media/media.service.ts',
       'apps/backend/src/notifications/notifications.module.ts',
@@ -247,6 +250,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/store-locations/store-locations.service.ts',
       'apps/backend/src/stores/distribution/distribution.service.ts',
       'apps/backend/src/stores/stores.module.ts',
+      'apps/backend/src/stores/sync/sync.processors.ts',
       'apps/backend/src/suppliers/suppliers.module.ts',
       'apps/backend/src/suppliers/suppliers.service.ts',
       'apps/backend/src/system-settings/system-settings.controller.ts',
@@ -258,6 +262,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/tenancy/tenancy.module.ts',
       'apps/backend/src/tenancy/tenant-entitlements.service.ts',
       'apps/backend/src/tracking/monitoring.service.ts',
+      'apps/backend/src/tracking/tracking-eligibility-gate.ts',
       'apps/backend/src/tracking/tracking-settings.service.ts',
       'apps/backend/src/tracking/tracking.module.ts',
       'apps/backend/src/users/users.module.ts',
@@ -322,7 +327,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(456);
+      expect(distinct.size).toBe(474);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

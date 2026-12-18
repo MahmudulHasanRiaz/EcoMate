@@ -261,7 +261,29 @@ import {
  * list). settings.reads stays deferred (write-in-read).
  * The +18 env names are reported to the packet61
  * coordinator for the shared surfaces (append empty/
- * OFF); surfaces still carry 438 in this batch.
+ * OFF); packet61 integration appended them (surfaces
+ * carry 456).
+ * Packet62-G adds the resolution/presence/gate/coverage/
+ * processor/scan tranche (employees.default-preset-
+ * resolution id-only/inbox.connect-intent-presence/
+ * tracking.eligibility-gate idempotency prefix only/
+ * business-analytics.rollup-coverage coverage-report leg
+ * only/stores.sync-processor-reads fanOut id/kind leg
+ * only/media.queue-scans backfill page leg only), same
+ * wiring — 158 companions / 474 env names, OFF. Their
+ * write/money/stock/secret/send legs (employee create,
+ * channel asserts/apps/OAuth, tracking capture/dispatch,
+ * rollup refresh/backfill + earliest-order leg, sweep/
+ * gate reads + sync enqueue/run writes, media enqueue +
+ * other scan legs) are NOT shadowed/dual-executed;
+ * compare shapes are secret-free projections only
+ * (resolved id, channelView fields + token presence,
+ * source fields + idempotency prefix, coverage dates/
+ * count, store id/kind, media id page). settings.reads
+ * stays deferred (write-in-read). The +18 env names are
+ * reported to the packet62 coordinator for the shared
+ * surfaces (append empty/OFF); surfaces still carry 456
+ * in this batch.
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -775,6 +797,34 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'courier-manager.legacy-credential-secret',
     'masked credential list read leg only (seed/upsert/reveal excluded)',
+  ),
+  // Packet62-G tranche: resolution/presence/gate/coverage/
+  // processor/scan pure reads (secret-free projections
+  // compared; write/money/stock/secret/send legs
+  // excluded, see header).
+  dual(
+    'employees.default-preset-resolution',
+    'default preset id resolution only (employee create excluded)',
+  ),
+  dual(
+    'inbox.connect-intent-presence',
+    'existing-accounts presence probe (asserts/apps/OAuth excluded)',
+  ),
+  dual(
+    'tracking.eligibility-gate',
+    'order source-fields gate read (capture/dispatch excluded)',
+  ),
+  dual(
+    'business-analytics.rollup-coverage',
+    'coverage report dates/count leg only (rollup writes excluded)',
+  ),
+  dual(
+    'stores.sync-processor-reads',
+    'fanOut store id/kind leg only (sweep/gate/enqueue excluded)',
+  ),
+  dual(
+    'media.queue-scans',
+    'backfill UPLOADED id page leg only (enqueue/other scans excluded)',
   ),
 ];
 

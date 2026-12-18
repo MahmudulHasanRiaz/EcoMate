@@ -106,8 +106,9 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	if conv == nil || conv.TenantID != tenantID {
 		return SendContext{}, ClaimNotFound, nil
 	}
-	// Packet61-D malformed-channel fence (PG/Node parity).
-	if !validSendChannel(conv.Channel) {
+	// Packet61-D malformed-channel + Packet62-D
+	// empty-thread fence (PG/Node parity).
+	if !validSendConversation(conv) {
 		return SendContext{}, ClaimNotQueued, nil
 	}
 	// Stamp/refresh the claim, preserving delivered-part progress.
@@ -425,11 +426,11 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 			liveClaimed(m, now) {
 			continue
 		}
-		// Packet61-D malformed-channel fence (PG/Node
-		// parity): conversation must exist in-tenant
-		// with a canonical channel.
+		// Packet61/62-D malformed-channel/empty-thread
+		// fence (PG/Node parity): conversation must
+		// exist in-tenant, canonical channel, recipient.
 		if conv := s.conversations[m.ConversationID]; conv == nil ||
-			conv.TenantID != tenantID || !validSendChannel(conv.Channel) {
+			conv.TenantID != tenantID || !validSendConversation(conv) {
 			continue
 		}
 		switch class {
@@ -525,14 +526,14 @@ func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, rea
 	// by a future nextAttemptAt; exhausted still flips.
 	// Packet60-D: a soft-deleted row flips even when
 	// held/deferred (terminal cleanup), still refused
-	// under a live claim. Packet61-D: same for a
-	// malformed-channel / cross-tenant-conversation row.
+	// under a live claim. Packet61/62-D: same for a
+	// malformed-channel / empty-thread / cross-tenant row.
 	conv := (*domain.Conversation)(nil)
 	if ok {
 		conv = s.conversations[m.ConversationID]
 	}
 	terminal := ok && (m.DeletedAt != nil || conv == nil ||
-		conv.TenantID != tenantID || !validSendChannel(conv.Channel))
+		conv.TenantID != tenantID || !validSendConversation(conv))
 	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued ||
 		m.Direction != domain.DirectionOutbound ||
 		liveClaimed(m, now) ||

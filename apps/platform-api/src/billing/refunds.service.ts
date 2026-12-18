@@ -29,7 +29,7 @@ import {
   runBillingWrite,
 } from './billing.writes.drizzle';
 import {
-  approveRefundRow,
+  approveRefundWholeOpRow,
   billingMoneyEnabled,
   runBillingMoney,
 } from './billing.money.drizzle';
@@ -203,6 +203,10 @@ export class RefundService {
     // APPROVED mints open credit — billing.money dual-path (P6-A).
     // REJECTED is a conditional claim only — billing.writes.
     if (decision === 'APPROVED' && billingMoneyEnabled(this.readDeps())) {
+      // Packet62-E whole-op: refund FOR UPDATE narrowed cols (no
+      // reason/subscription/invoice), exact amountText
+      // row=credit-note=audit before/after in one tx
+      // (fail-closed). Prisma leg below unchanged.
       const { request, creditNote } = await runBillingMoney(
         this.readDeps(),
         { actor },
@@ -211,12 +215,19 @@ export class RefundService {
           action: 'billing.refund.approved',
           entity: 'RefundRequest',
           entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
           after: {
-            amount: Number(result.request.amount),
+            status: 'APPROVED',
+            amount: result.amountText,
+            currency: result.currency,
             creditNoteId: result.creditNote.id,
           },
         }),
-        (tx) => approveRefundRow(tx, id, reviewerId),
+        (tx) => approveRefundWholeOpRow(tx, id, reviewerId),
       );
       return { request, creditNote };
     }

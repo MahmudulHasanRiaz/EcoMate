@@ -6,6 +6,7 @@ import {
   approveDepositRow,
   approveDepositWholeOpRow,
   approveRefundRow,
+  approveRefundWholeOpRow,
   billingMoneyEnabled,
   createOpenCreditNoteRow,
   enableTrustedRow,
@@ -193,6 +194,48 @@ describe('approveRefundRow', () => {
       'This refund request has already been decided',
     );
     expect(calls).toHaveLength(1);
+    // Packet62-E: locked narrowed pre-read.
+    expect(calls[0].text).toContain('FOR UPDATE');
+  });
+  it('whole-op: exact amountText rounded once HALF_UP, shared credit bind, narrowed lock', async () => {
+    const decided = {
+      id: 'ref-2', tenantId: 't1', subscriptionId: null, invoiceId: null,
+      amount: '2500.01', currency: 'BDT', reason: 'x', status: 'APPROVED',
+      reviewedById: 'op-1', rejectionReason: null, decidedAt: NOW,
+      createdAt: NOW, updatedAt: NOW,
+    };
+    const { tx, calls } = fakeTx([
+      [{ tenantId: 't1', amount: '2500.005', currency: 'BDT', status: 'PENDING' }],
+      [decided],
+      [{ ...NOTE, amount: '2500.01' }],
+    ]);
+    const result = await approveRefundWholeOpRow(tx, 'ref-2', 'op-1');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('reason');
+    expect(calls[0].text).not.toContain('subscriptionId');
+    expect(calls[0].text).not.toContain('invoiceId');
+    expect(calls[1].text).toContain('status = $6');
+    expect(calls[1].params).toContain('PENDING');
+    // 2500.005 exact HALF_UP once -> 2500.01, bound as text.
+    expect(result.amountText).toBe('2500.01');
+    expect(result.currency).toBe('BDT');
+    expect(calls[2].params[2]).toBe('2500.01');
+    expect(calls[2].params[4]).toBe('Refund approved (request ref-2)');
+    expect(result.request.status).toBe('APPROVED');
+  });
+  it('whole-op: missing 404s; lost claim 409s, no credit mint', async () => {
+    const missing = fakeTx([[]]);
+    await expect(
+      approveRefundWholeOpRow(missing.tx, 'ref-x', 'op-1'),
+    ).rejects.toThrow('Refund request not found');
+    const { tx, calls } = fakeTx([
+      [{ tenantId: 't1', amount: '500.00', currency: 'BDT', status: 'PENDING' }],
+      [],
+    ]);
+    await expect(approveRefundWholeOpRow(tx, 'ref-1', 'op-1')).rejects.toThrow(
+      'This refund request has already been decided',
+    );
+    expect(calls).toHaveLength(2);
   });
 });
 

@@ -2704,3 +2704,126 @@ test('61F inner session/user field-type exactness refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('62F inner date-string canonical spelling refused', async () => {
+  // 61 F pinned date fields to a parseable ISO instant; the
+  // SPELLING was still open, so offset ("...+06:00"), no-millis
+  // and µs-fraction forms of the same instant passed beside the
+  // exact keys/types. Neither adapter emits those: Prisma Date
+  // and Drizzle timestamp(3) date-mode both reach
+  // JSON.stringify as a JS Date, whose only spelling is
+  // canonical toISOString() ("...T...sssZ"). An offset/µs
+  // spelling is a re-encoding proxy/wrong-app body, and
+  // raw-text readers see a different expiresAt than the proof
+  // attests — the TZ-form divergence the flip must not add.
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  const expMs = NOW + 7 * 24 * 3600_000;
+  const session = {
+    token: 'token-1',
+    expiresAt: new Date(expMs).toISOString(),
+    userId: 'u1',
+  };
+  // Same instant, non-canonical spellings.
+  const offsetDhaka =
+    new Date(expMs + 6 * 3600_000).toISOString().slice(0, -1) + '+06:00';
+  const offsetUtc = new Date(expMs).toISOString().slice(0, -1) + '+00:00';
+  const noMillis = new Date(expMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const micros = new Date(expMs).toISOString().replace(/Z$/, '000Z');
+  // Sign-in mint whose user dates are non-canonically spelled:
+  // refused, mint self-revoked, no state.
+  for (const extra of [
+    { createdAt: offsetDhaka },
+    { updatedAt: noMillis },
+    { banExpires: micros },
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/sign-in/email', JSON.stringify({
+          redirect: false,
+          token: 'token-1',
+          user: { ...goodUser, ...extra },
+        })),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-in body user carries field types outside the BA output shape.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session non-canonical inside session or user (incl.
+  // expiresAt itself, same instant in +06:00 form): cleanup
+  // keeps state, nothing signed out behind the fake body.
+  for (const body of [
+    JSON.stringify({ session: { ...session, expiresAt: offsetDhaka }, user: goodUser }),
+    JSON.stringify({ session: { ...session, createdAt: noMillis }, user: goodUser }),
+    JSON.stringify({ session: { ...session, updatedAt: micros }, user: goodUser }),
+    JSON.stringify({ session, user: { ...goodUser, createdAt: offsetUtc } }),
+    JSON.stringify({ session, user: { ...goodUser, banExpires: offsetDhaka } }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), rewrite(fetchFn, '/get-session', body), m.io, { nowMs: NOW }),
+      /get-session session\/user carries field types outside the BA output shape; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on non-canonical-date get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind a fake body');
+  }
+  // Positive control: canonical toISOString() dates everywhere
+  // (the only spelling either adapter emits) passes baseline +
+  // cleanup.
+  {
+    const fullUser = {
+      ...goodUser,
+      name: 'Proof',
+      emailVerified: true,
+      createdAt: bootAt(-86_400_000),
+      updatedAt: bootAt(-60_000),
+      banExpires: bootAt(86_400_000),
+    };
+    const fullSession = {
+      ...session,
+      id: 's1',
+      createdAt: bootAt(0),
+      updatedAt: bootAt(0),
+    };
+    const { fetchFn, sessions } = mockFetch();
+    const both = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-in/email')) {
+        return new Response(
+          JSON.stringify({ redirect: false, token: 'token-1', user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      if (String(input).includes('/get-session') && sessions.size > 0) {
+        return new Response(
+          JSON.stringify({ session: fullSession, user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      return res;
+    }) as typeof fetch;
+    const m = memIo();
+    const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), both, m.io, { nowMs: NOW });
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), both, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

@@ -53,9 +53,15 @@ import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
 import {
+  SyncProcessorReadsDrizzleRepository,
   storesDrizzleSyncProcessorReads,
-  type SyncProcessorReadsDrizzleRepository,
 } from './sync-processor-reads-drizzle.repository';
+import { getTenantContext } from '../../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
 
 async function boundedMap<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -115,6 +121,7 @@ export async function sweepProductIds(
 @Processor('store-product-sync', { concurrency: 5, limiter: { max: 20, duration: 1000 } })
 export class StoreProductSyncProcessor extends TenantWorkerHost {
   private readonly logger = new Logger(StoreProductSyncProcessor.name);
+  private readonly syncReadsRepo?: SyncProcessorReadsDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     private readonly products: ProductSyncService,
@@ -128,8 +135,16 @@ export class StoreProductSyncProcessor extends TenantWorkerHost {
     @Optional() private readonly distribution?: DistributionService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet62-G shadow (OFF): fanOut store-list dual-read
+    // compare only; StoresModule already imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     super(tenantRegistry);
+    this.syncReadsRepo = database
+      ? new SyncProcessorReadsDrizzleRepository(database)
+      : undefined;
   }
 
   protected async handle(job: Job): Promise<unknown> {
@@ -232,9 +247,35 @@ export class StoreProductSyncProcessor extends TenantWorkerHost {
     const { batchRunId, scope } = job.data as { batchRunId: string; scope: string };
     // Tenant-scoped by the worker's tenant context (Prisma middleware).
     const dual = storesDrizzleSyncProcessorReads(this.database, this.flags);
+    // Packet62-G shadow (OFF): fanOut id/kind dual-read
+    // compare only (Prisma leg projected/sorted before
+    // compare, store credentials/settings never compared);
+    // sweep/gate reads + sync enqueue/run writes never
+    // dual-executed.
+    const prismaLeg = async () => {
+      const rows = await this.prisma.store.findMany({
+        where: { status: { not: 'DISCONNECTED' } },
+      });
+      return rows
+        .map((s) => ({ id: s.id, kind: s.kind as string }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.syncReadsRepo;
     const stores = dual
       ? await dual.repository.fanOutStores(dual.tenantId)
-      : await this.prisma.store.findMany({ where: { status: { not: 'DISCONNECTED' } } });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'stores.sync-processor-reads',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () =>
+                (await repo.fanOutStores(tenantId)).sort((a, b) =>
+                  a.id.localeCompare(b.id),
+                )
+            : null,
+        )) ?? (await prismaLeg()));
     const external = (stores as any[]).filter((s) => s.kind !== 'NATIVE');
     const excludedNativeCount = (stores as any[]).length - external.length;
     const limit = fanoutConcurrency() || SYNC_FANOUT_CONCURRENCY_DEFAULT;

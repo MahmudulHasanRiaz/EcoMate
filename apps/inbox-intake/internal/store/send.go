@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
@@ -226,6 +227,34 @@ type SendStore interface {
 // only after claiming. A non-canonical channel is
 // terminal in effect: claim refuses ClaimNotQueued,
 // sweep/counts exclude, MarkSendFailed cleans up.
+// validExternalThreadID is the Packet62-D empty-thread
+// fence predicate (Node claimSend parity, flag OFF, Go
+// 0 live): externalThreadId is TEXT NOT NULL with no
+// CHECK, so ”/whitespace-only (corrupt/import/manual
+// edit) claimed normally — the sender used it as the
+// provider RecipientID ” (error, attempts burned) and
+// Node WEBSITE marked the row SENT to no visitor. The
+// sweep relayed such rows every tick (bounded-batch
+// starvation) with both alert counts including them.
+// Canonical: a non-whitespace character must exist;
+// the whitespace set is POSIX [:space:], identical to
+// the SQL predicate and the Node claim check (not
+// strings.TrimSpace's unicode superset). Terminal:
+// claim refuses ClaimNotQueued, sweep/counts exclude,
+// MarkSendFailed cleans up even when held/deferred.
+func validExternalThreadID(threadID string) bool {
+	return strings.Trim(threadID, " \t\n\v\f\r") != ""
+}
+
+// validSendConversation is the Packet61/62-D combined
+// conversation shape (channel canonical + recipient
+// present), memory-store form of
+// validSendConversationSQL.
+func validSendConversation(conv *domain.Conversation) bool {
+	return validSendChannel(conv.Channel) &&
+		validExternalThreadID(conv.ExternalThreadID)
+}
+
 func validSendChannel(channel string) bool {
 	switch channel {
 	case domain.ChannelMessenger, domain.ChannelInstagram,

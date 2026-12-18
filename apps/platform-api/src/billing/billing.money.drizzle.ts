@@ -74,7 +74,9 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   FOR UPDATE whole-op with exact amountText row=credit-note=
  *   audit before/after, mirror of Packet57-E rejectDeposit).
  * - RefundService.review APPROVED: PENDING claim + open-credit
- *   mint (same DB-text copy).
+ *   mint (Packet62-E deepens it into a FOR UPDATE whole-op with
+ *   exact amountText row=credit-note=audit before/after, mirror
+ *   of Packet61-E approveDeposit / Packet58-E rejectRefund).
  * - BillingService.createCreditNote OPEN branch (no
  *   appliedInvoiceId): tenant check + open-credit mint.
  * - BillingModeService.enableTrusted / monthEndTopUp whole-ops
@@ -417,11 +419,43 @@ export async function approveDepositRow(
   return { deposit, creditNote };
 }
 
-export async function approveRefundRow(
+export interface ApproveRefundWholeOpResult {
+  request: BillingRow;
+  creditNote: BillingRow;
+  /** Exact 2dp text of the locked row amount; audit reuses it. */
+  amountText: string;
+  currency: string;
+}
+
+/**
+ * Packet62-E: RefundService.review APPROVED branch whole-op
+ * deepen (mirror of Packet61-E approveDeposit, its deposit
+ * counterpart, and Packet58-E rejectRefund). The refund row is
+ * read FOR UPDATE inside the billing.money tx with narrowed
+ * columns only (never reason/subscriptionId/invoiceId/
+ * rejectionReason), so a concurrent rejectRefund whole-op
+ * (billing.writes, same row) blocks on the lock and then
+ * re-evaluates PENDING to the already-decided 409 instead of
+ * racing this approve — and vice versa — previously an
+ * unlocked pre-read then conditional claim. The stored amount
+ * (numeric(12,2)) is taken as exact bignumber text rounded
+ * ONCE HALF_UP 2dp; that same text is bound into the minted
+ * credit note (identical to the DB-text copy for a 12,2 column)
+ * and returned for the caller's D1 audit descriptor in-tx
+ * fail-closed (row amount = credit-note amount = audit amount,
+ * before/after status + currency) — previously the audit
+ * carried Number(request.amount) float, no before/status/
+ * currency. The PENDING conditional claim is kept as defence
+ * in depth; RETURNING keeps the existing response row shapes.
+ * Existing billing.money closure/purpose only, flag OFF.
+ * Prisma leg byte-identical. Validation order/messages kept:
+ * 404, already-decided 409.
+ */
+export async function approveRefundWholeOpRow(
   tx: PlatformTx,
   id: string,
   reviewerId: string | undefined,
-): Promise<{ request: BillingRow; creditNote: BillingRow }> {
+): Promise<ApproveRefundWholeOpResult> {
   const existing = await query<{
     tenantId: string;
     amount: string;
@@ -430,7 +464,7 @@ export async function approveRefundRow(
   }>(
     tx,
     'SELECT "tenantId", amount::text AS amount, currency, status ' +
-      'FROM "RefundRequest" WHERE id = $1 LIMIT 1',
+      'FROM "RefundRequest" WHERE id = $1 LIMIT 1 FOR UPDATE',
     [id],
   );
   const request = existing[0];
@@ -440,6 +474,7 @@ export async function approveRefundRow(
       'This refund request has already been decided',
     );
   }
+  const amountText = text2(bn(request.amount));
   const now = wallTime(new Date());
   const claimed = await query(
     tx,
@@ -453,9 +488,10 @@ export async function approveRefundRow(
       'This refund request has already been decided',
     );
   }
+  // Exact amountText (above) bound DB-text -> DB: no float.
   const creditNote = await insertCreditNote(tx, {
     tenantId: request.tenantId,
-    amountText: request.amount,
+    amountText,
     currency: request.currency,
     reason: `Refund approved (request ${id})`,
     appliedInvoiceId: null,
@@ -463,7 +499,23 @@ export async function approveRefundRow(
   return {
     request: mapRow(REFUND_REQUEST_COLS, claimed[0]),
     creditNote,
+    amountText,
+    currency: request.currency,
   };
+}
+
+/** Row-only shape kept for existing golden callers (P6-A). */
+export async function approveRefundRow(
+  tx: PlatformTx,
+  id: string,
+  reviewerId: string | undefined,
+): Promise<{ request: BillingRow; creditNote: BillingRow }> {
+  const { request, creditNote } = await approveRefundWholeOpRow(
+    tx,
+    id,
+    reviewerId,
+  );
+  return { request, creditNote };
 }
 
 // ── open credit note mint (applied branch pinned: paid effects) ─────

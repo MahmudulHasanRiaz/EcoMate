@@ -77,6 +77,11 @@ import {
   selectBusinessAnalyticsRollupCoverage,
 } from '../business-analytics-drizzle.repository';
 import { schedulersEnabled } from '../../common/worker-mode';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
 import { LEGACY_CHANNEL_TO_V2 } from '../../sales-channel/legacy-channel-map';
 import { UnavailableSettlementSource } from '../settlement-source';
 import { RECEIVED_RETURN_STATUSES } from '../../common/finance/return-impact';
@@ -264,6 +269,12 @@ export class AnalyticsDailyRollupRefreshService
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet62-G shadow (OFF): rollup-coverage report
+    // dual-read compare only; BusinessAnalyticsModule
+    // already imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleWrites = database
       ? new BusinessAnalyticsDrizzleRepository(database)
@@ -671,28 +682,61 @@ export class AnalyticsDailyRollupRefreshService
       // one read tx vs Prisma's two parallel queries (snapshot
       // stabilisation, noted in the repository).
       const drizzle = this.drizzleCoverage();
+      // Packet62-G shadow (OFF): coverage dates/count
+      // dual-read compare only (grouped sorted by date in
+      // both snapshot legs; live use is a Set); rollup
+      // refresh/backfill writes + earliest-order leg never
+      // dual-executed.
+      const sortGrouped = <T extends { date: Date | string }>(
+        rows: T[],
+      ): T[] =>
+        [...rows].sort(
+          (a, b) =>
+            new Date(a.date).getTime() - new Date(b.date).getTime(),
+        );
+      const prismaLeg = async () =>
+        Promise.all([
+          this.prisma.analyticsDailyRollup.groupBy({
+            by: ['date'],
+            where: {
+              date: {
+                gte: dhakaDayDateFromKey(fromDay),
+                lte: dhakaDayDateFromKey(toDay),
+              },
+            },
+          }),
+          this.prisma.analyticsDailyRollup.aggregate({
+            _min: { date: true },
+            _max: { date: true },
+            _count: { _all: true },
+          }),
+        ]).then(([grouped, agg]) => ({
+          grouped: sortGrouped(grouped),
+          agg,
+        }));
+      const repo = this.drizzleWrites;
       const { grouped, agg } = drizzle
         ? await drizzle.repository.rollupCoverage(
             drizzle.tenantId,
             fromDay,
             toDay,
           )
-        : await Promise.all([
-            this.prisma.analyticsDailyRollup.groupBy({
-              by: ['date'],
-              where: {
-                date: {
-                  gte: dhakaDayDateFromKey(fromDay),
-                  lte: dhakaDayDateFromKey(toDay),
-                },
-              },
-            }),
-            this.prisma.analyticsDailyRollup.aggregate({
-              _min: { date: true },
-              _max: { date: true },
-              _count: { _all: true },
-            }),
-          ]).then(([grouped, agg]) => ({ grouped, agg }));
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'business-analytics.rollup-coverage',
+            tenantId,
+            prismaLeg,
+            repo
+              ? async () => {
+                  const r = await repo.rollupCoverage(
+                    tenantId,
+                    fromDay,
+                    toDay,
+                  );
+                  return { grouped: sortGrouped(r.grouped), agg: r.agg };
+                }
+              : null,
+          )) ?? (await prismaLeg()));
 
       // date is stored as UTC midnight of the Dhaka day; the ISO date
       // part IS the Dhaka day key by construction (see dhakaDayDate).

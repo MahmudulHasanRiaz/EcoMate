@@ -74,8 +74,8 @@ describe('packet41-G pos.customer-lookup-create companion', () => {
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_POS_CUSTOMER_LOOKUP_CREATE_SAMPLE_RATE',
     ]);
-    expect(SHADOW_COMPANIONS).toHaveLength(152) // +6 packet61-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet47-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(456) // +18 packet61-G, surfaces pending coordinator; // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator // +18 packet55-G // +18 packet54-G, appended OFF all surfaces // +18 packet53-G, surfaces pending coordinator // +18 packet51-G, surfaces pending coordinator // packet47-G, +18 pending coordinator surfaces
+    expect(SHADOW_COMPANIONS).toHaveLength(158) // +6 packet61-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet47-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(474) // +18 packet61-G, surfaces pending coordinator; // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator // +18 packet55-G // +18 packet54-G, appended OFF all surfaces // +18 packet53-G, surfaces pending coordinator // +18 packet51-G, surfaces pending coordinator // packet47-G, +18 pending coordinator surfaces
   });
 
   it('204 companions OFF verbatim on all four surfaces (packet48-G +18 pending)', () => {

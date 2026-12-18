@@ -889,23 +889,53 @@ export class InboxChannelsService {
     const configured = this.oauthConfiguredFor(channel, apps);
     // Packet61-C probe leg (flag OFF = exact Prisma findMany).
     const presence = this.drizzleConnectIntentPresence();
+    // Packet62-G shadow (OFF): existing-accounts presence
+    // dual-read compare (Prisma leg projected/redacted
+    // before compare, stored tokens never compared);
+    // asserts/apps/OAuth legs never dual-executed.
+    const prismaLeg = async () => {
+      const rows = await this.prisma.inboxChannelConnection.findMany({
+        where: { tenantId, channel },
+        orderBy: { createdAt: 'asc' },
+        include: {
+          salesChannelEntity: {
+            select: {
+              id: true, name: true, platform: true, username: true,
+              phone: true, link: true, isActive: true, logoUrl: true,
+            },
+          },
+        },
+      });
+      return rows.map((row) => ({
+        id: row.id,
+        channel: row.channel,
+        status: row.status,
+        externalAccountId: row.externalAccountId ?? null,
+        displayName: row.displayName ?? null,
+        salesChannelEntityId: row.salesChannelEntityId ?? null,
+        metadata: row.metadata ?? null,
+        lastError: row.lastError ?? null,
+        connectedAt: row.connectedAt ?? null,
+        hasAccessToken: Boolean(row.accessTokenEnc),
+        hasRefreshToken: Boolean(row.refreshTokenEnc),
+        salesChannelEntity: row.salesChannelEntity ?? null,
+      }));
+    };
+    const repo = this.drizzleConnectIntentPresenceRepo;
     const existingRows = presence
       ? await presence.repository.findChannelConnections(
           presence.tenantId,
           channel,
         )
-      : await this.prisma.inboxChannelConnection.findMany({
-          where: { tenantId, channel },
-          orderBy: { createdAt: 'asc' },
-          include: {
-            salesChannelEntity: {
-              select: {
-                id: true, name: true, platform: true, username: true,
-                phone: true, link: true, isActive: true, logoUrl: true,
-              },
-            },
-          },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'inbox.connect-intent-presence',
+          tenantId,
+          prismaLeg,
+          repo
+            ? () => repo.findChannelConnections(tenantId, channel)
+            : null,
+        )) ?? (await prismaLeg()));
     const existing = existingRows[0] ?? null;
     const accounts = existingRows.map((row) =>
       this.channelView(channel, row as never, configured),

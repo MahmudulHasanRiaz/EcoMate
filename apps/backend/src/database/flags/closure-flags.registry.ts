@@ -2162,6 +2162,21 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the inbox.connect-intent-presence Prisma path at L3.',
   },
+  'job-postings.unique-slug-probe': {
+    owner: 'drizzle-migration',
+    packetId: 'packet62',
+    description:
+      'job-postings.unique-slug-probe dual-path (packet62, pure parameterized SQL withTenant explicit tenant_id, uniqueSlug candidate existence probes id-only title/salary/description never selected, posting create/salary legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the job-postings.unique-slug-probe Prisma path at L3.',
+  },
+  'inbox.internal-start-connection-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet62',
+    description:
+      'inbox.internal-start-connection-presence dual-path (packet62, pure parameterized SQL withTenant explicit tenant_id, console operator startConversation CONNECTED-WhatsApp probe id/channel/status + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, operator-profile + conversation find-or-create legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the inbox.internal-start-connection-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

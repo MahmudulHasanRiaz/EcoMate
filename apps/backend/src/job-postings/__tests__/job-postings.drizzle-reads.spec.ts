@@ -180,6 +180,13 @@ const REGISTERED = {
     description: 'test registry entry (writes closure, off)',
     expiry: 'test',
   },
+  // packet62-B: known but never enabled here — the create
+  // Prisma leg's slug probe stays Prisma.
+  'job-postings.unique-slug-probe': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (unique-slug-probe closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

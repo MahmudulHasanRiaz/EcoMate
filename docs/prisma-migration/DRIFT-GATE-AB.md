@@ -1139,3 +1139,54 @@ drizzle-drift-check OK (321+78). `generate-diff` still exits
 not adoption, no push in this batch. Cautions Packet60 note
 appended (tracker ended at Packet59; sourced from
 PACKET-60-REPORT.md).
+
+## Packet 62 batch H — ALTER-added identity sequence closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
++59H-LIKE-copy+60H-unnamed-auto-name+61H-composite-type correct:
+**`ALTER TABLE ... ALTER COLUMN x ADD GENERATED ... AS IDENTITY`
+sequences were untracked**. 57H tracked identity sequences from
+CREATE TABLE / ADD COLUMN only, yet the ALTER form creates the same
+auto-named `<table>_<col>_seq` relation (measured in PostgreSQL
+17.5 via PGlite: dedup suffix around a squatter, sequence in the
+table's schema / `pg_temp` for TEMP, DROP IDENTITY and DROP COLUMN
+remove it, rename column/table keep the sequence name, SET SCHEMA
+moves it with the table, LIKE INCLUDING IDENTITY copies it) and
+squats `CREATE INDEX/TABLE IF NOT EXISTS` exactly like a serial
+sequence, yet replay registered the squatted creation live.
+ALTER-added identities now register through the same seqOwner path
+(so LIKE copy, rename, set-schema, drop-column/table lifecycle all
+apply); DROP IDENTITY removes only the identity sequence (a serial
+sequence on the column stays, measured). `SET GENERATED` on an
+existing identity creates no second sequence and a generated
+`AS (...) STORED` column creates none (both measured) — neither
+registers, no false-missing. Residuals: ADD COLUMN IF NOT EXISTS
+on an existing column (column existence untracked), unknown-column/
+unknown-owner source indexes under LIKE, unnamed index with an
+unproven key element (cannot be named, registers nothing).
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under an ALTER-added identity
+sequence's name (`p62_squat_x_seq`) is planted per DB —
+verify/preflight must stay clean (no unique exists), and the
+identical statement after DROP IDENTITY must block exactly like
+the direct form.
+
+Proof: planted tests 91 → 94 (drift 75 + verifier 19); the 3 new
+62H tests failed before the fix and pass after. Real-repo
+index-drift unchanged: backend 765 declared/1017 live,
+platform 147/220, auth 24/35, same 3 allowlisted, remaining 0 (no
+ADD GENERATED in migration history). Gate A full verify OK
+all three DBs on fresh scratch catalogs (PGlite PG17.5; rows
+backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. catalog self-diff OK. Trigger golden
+339 → 354/354. `generate.py --check` OK (153/44/6),
+drizzle-drift-check OK (323+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet61 note
+appended (tracker ended at Packet60; sourced from
+PACKET-61-REPORT.md).

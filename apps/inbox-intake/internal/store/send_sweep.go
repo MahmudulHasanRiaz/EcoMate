@@ -133,6 +133,25 @@ import (
 // refused under a live claim. Owner-fenced ledger
 // unchanged. Canonical-channel rows behave as before.
 //
+// Packet62-D empty-thread conversation fence (Node
+// identical, flag OFF, Go 0 live): Packet61-D fenced
+// the channel shape, but claim/sweep/markFailed still
+// never checked the recipient — externalThreadId is
+// TEXT NOT NULL with no CHECK, so ''/whitespace-only
+// claimed normally and the sender used RecipientID ''
+// (provider error, attempts burned; Node WEBSITE
+// marked SENT to no visitor), while the sweep relayed
+// such rows every tick with both counts including
+// them. Canonical: externalThreadId must carry a
+// non-whitespace character ([:space:] set, identical
+// Go/Node/SQL) beside the Packet61-D channel check in
+// validSendConversationSQL. Claim refuses
+// ClaimNotQueued (no stamp, no attempt burn), sweep
+// relay + both counts exclude it, MarkSendFailed
+// flips it FAILED even when held/deferred, still
+// refused under a live claim. Owner-fenced ledger
+// unchanged. Non-empty-thread rows behave as before.
+//
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
 // only on createdAt < now-300s and cast
@@ -310,18 +329,20 @@ const liveClaimSQL = `(
 		<= now() + make_interval(secs => 300)
 )`
 
-// validChannelConversationSQL is Node
-// VALID_CHANNEL_CONVERSATION verbatim (Packet61-D,
-// alias m): the message's conversation exists in its
-// own tenant with a canonical channel. NOT EXISTS =
-// malformed channel, cross-tenant conversationId, or
-// orphan.
-const validChannelConversationSQL = `EXISTS (
+// validSendConversationSQL is Node
+// VALID_SEND_CONVERSATION verbatim (Packet61-D channel
+// + Packet62-D recipient shape, alias m): the message's
+// conversation exists in its own tenant with a
+// canonical channel AND a non-whitespace
+// externalThreadId. NOT EXISTS = malformed channel,
+// empty thread, cross-tenant conversationId, or orphan.
+const validSendConversationSQL = `EXISTS (
 	SELECT 1 FROM "InboxConversation" c
 	WHERE c.tenant_id = m.tenant_id
 		AND c.id = m."conversationId"
 		AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
 			'TIKTOK', 'WEBSITE')
+		AND c."externalThreadId" ~ '[^[:space:]]'
 )`
 
 // Packet48-D merge bases (Node METADATA_BASE/SEND_BASE
@@ -385,7 +406,7 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 			FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
-			AND `+validChannelConversationSQL+`
+			AND `+validSendConversationSQL+`
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -427,7 +448,7 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
-			AND `+validChannelConversationSQL+`
+			AND `+validSendConversationSQL+`
 			AND `+stuckAgeSQL+`
 			AND (m.attempts < 0 OR m.attempts >= $3)
 		AND NOT `+liveClaimSQL,
@@ -452,7 +473,7 @@ func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID str
 		SELECT count(*)::int AS n FROM "InboxMessage" m
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
-			AND `+validChannelConversationSQL+`
+			AND `+validSendConversationSQL+`
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -499,7 +520,7 @@ func (s *PostgresStore) MarkSendFailed(ctx context.Context, tenantID, messageID,
 			AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 			AND NOT `+liveClaimSQL+`
 			AND (m."deletedAt" IS NOT NULL OR
-				NOT `+validChannelConversationSQL+` OR
+				NOT `+validSendConversationSQL+` OR
 				(`+approvalEligibleSQL+` AND `+notDeferredSQL+`))`,
 		tenantID, messageID, reason, countAttempt, patch)
 	if err != nil {

@@ -24,7 +24,7 @@ func TestMemoryMarkSendFailedGate(t *testing.T) {
 	s := NewMemoryStore()
 	// Packet61-D: canonical-channel conversation fixture.
 	s.conversations["conv-1"] = &domain.Conversation{
-		ID: "conv-1", TenantID: "tenant-a", Channel: domain.ChannelWhatsApp,
+		ID: "conv-1", TenantID: "tenant-a", Channel: domain.ChannelWhatsApp, ExternalThreadID: "thread-1",
 	}
 	ctx := context.Background()
 	now := nowMS()

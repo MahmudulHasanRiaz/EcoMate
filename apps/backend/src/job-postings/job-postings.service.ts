@@ -26,6 +26,10 @@ import {
   JobPostingsDepartmentDesignationExistenceDrizzleRepository,
   selectJobPostingsDepartmentDesignationExistence,
 } from './job-postings-department-designation-existence-drizzle.repository';
+import {
+  JobPostingsUniqueSlugProbeDrizzleRepository,
+  selectJobPostingsUniqueSlugProbe,
+} from './job-postings-unique-slug-probe-drizzle.repository';
 import { assertCareersFeature } from './careers-feature';
 import { CreateJobPostingDto } from './dto/create-job-posting.dto';
 import { UpdateJobPostingDto } from './dto/update-job-posting.dto';
@@ -73,6 +77,7 @@ function publicWhere(now: Date): Record<string, unknown> {
 export class JobPostingsService {
   private readonly drizzleReads?: JobPostingsDrizzleRepository;
   private readonly departmentDesignationExistenceRepo?: JobPostingsDepartmentDesignationExistenceDrizzleRepository;
+  private readonly uniqueSlugProbeRepo?: JobPostingsUniqueSlugProbeDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -97,6 +102,9 @@ export class JobPostingsService {
       : undefined;
     this.departmentDesignationExistenceRepo = database
       ? new JobPostingsDepartmentDesignationExistenceDrizzleRepository(database)
+      : undefined;
+    this.uniqueSlugProbeRepo = database
+      ? new JobPostingsUniqueSlugProbeDrizzleRepository(database)
       : undefined;
   }
 
@@ -590,13 +598,33 @@ export class JobPostingsService {
   }
 
   private async uniqueSlug(base: string): Promise<string> {
+    // Packet62-B dual-path ('job-postings.unique-slug-probe',
+    // flag OFF = exact Prisma probe below): the id-only
+    // slug-existence reads only, standalone before the
+    // posting create they feed (create/salary legs stay
+    // Prisma / 'job-postings.writes' on both paths; no
+    // transaction split — sequential standalone probes,
+    // one read-only tx per candidate). The candidate loop
+    // stays shared; Prisma already selects id only, so no
+    // divergence. Context-less stays Prisma;
+    // enabled-but-unwired throws before any probe. See
+    // job-postings-unique-slug-probe-drizzle.repository.ts.
+    const drizzle = selectJobPostingsUniqueSlugProbe(
+      this.flags,
+      this.uniqueSlugProbeRepo,
+    );
     let candidate = base;
     let n = 2;
     while (
-      await this.prisma.jobPosting.findFirst({
-        where: { slug: candidate },
-        select: { id: true },
-      })
+      drizzle
+        ? await drizzle.repository.findPostingIdBySlug(
+            drizzle.tenantId,
+            candidate,
+          )
+        : await this.prisma.jobPosting.findFirst({
+            where: { slug: candidate },
+            select: { id: true },
+          })
     ) {
       candidate = `${base}-${n++}`;
     }

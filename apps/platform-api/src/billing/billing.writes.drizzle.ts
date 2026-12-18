@@ -1185,7 +1185,7 @@ export interface RejectRefundWholeOpResult {
  * deepen (mirror of Packet57-E rejectDeposit). The refund row
  * is read FOR UPDATE inside the billing.writes tx with narrowed
  * columns only (never reason/subscriptionId/invoiceId), so a
- * concurrent approveRefundRow conditional claim (billing.money,
+ * concurrent approveRefundWholeOpRow claim (billing.money,
  * same row) blocks on the lock and then re-evaluates PENDING to
  * the already-decided 409 instead of racing this reject — and
  * vice versa — previously an unlocked full-row read then

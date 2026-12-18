@@ -368,6 +368,23 @@ function hasOnlyKeys(value: unknown, keys: string[]): boolean {
  * same contract expiresAt is already pinned to), null only
  * where the column is nullable. Absent stays allowed
  * (60 F subsets); present-but-wrong-typed refuses proof.
+ *
+ * 62 F: date SPELLING exactness, the level 61 F left open.
+ * 61 F pinned date fields to a parseable ISO instant, but
+ * parseIsoStrict also accepts offset forms
+ * ("2026-12-25T06:00:00+06:00"), no-millis and µs-fraction
+ * spellings of the same instant — none of which either
+ * adapter ever emits: Prisma Date and Drizzle timestamp(3)
+ * date-mode both reach JSON.stringify as a JS Date, whose
+ * only spelling is canonical toISOString()
+ * ("...T...sssZ", the form state timestamps already pin).
+ * An offset/µs spelling beside the exact keys/types is a
+ * re-encoding proxy/wrong-app body, and raw-text readers
+ * (log grep, an operator comparing expiresAt across the
+ * flip) see a different string than the proof attests —
+ * the 58 F escape class in date form, and exactly the
+ * TZ-form divergence (OID-1114 / process-TZ rendering)
+ * the adapter flip must not introduce.
  */
 type FieldKind = 'string' | 'boolean' | 'date';
 const SESSION_FIELD_TYPES: Record<string, [FieldKind, boolean]> = {
@@ -412,7 +429,8 @@ function hasExactFieldTypes(
       const field = spec[k];
       if (!field) return false; // 60 F key pin, defence in depth
       if (v === null) return field[1];
-      if (field[0] === 'date') return Number.isFinite(parseIsoStrict(v));
+      // 62 F: canonical toISOString() spelling only (above).
+      if (field[0] === 'date') return isCanonicalIso(v);
       return typeof v === field[0];
     },
   );
@@ -1430,7 +1448,7 @@ async function getSessionRaw(
   }
   // 61 F: inner values too — banned:"false" / createdAt:123
   // beside the exact keys is not the BA row shape either
-  // (see SESSION_FIELD_TYPES).
+  // (see SESSION_FIELD_TYPES); 62 F: date spelling canonical.
   if (
     !hasExactFieldTypes(r.json.session, SESSION_FIELD_TYPES) ||
     !hasExactFieldTypes(r.json.user, USER_FIELD_TYPES)
@@ -1746,7 +1764,8 @@ async function validateMint(
   }
   // 61 F: inner user values too — emailVerified:"true" /
   // platformRole:["superadmin"] beside the matching id/email
-  // is not the BA mint body (see USER_FIELD_TYPES).
+  // is not the BA mint body (see USER_FIELD_TYPES);
+  // 62 F: date spelling canonical.
   if (!hasExactFieldTypes(body.user, USER_FIELD_TYPES)) {
     throw new Error(
       'sign-in body user carries field types outside the BA output shape; refusing proof',

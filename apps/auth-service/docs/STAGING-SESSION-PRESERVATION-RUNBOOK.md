@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F + 59 F + 60 F + 61 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F + 59 F + 60 F + 61 F + 62 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -205,7 +205,11 @@ carry the BA column types too (String/Boolean/DateTime-as-ISO
 instant, null only where nullable) — `emailVerified:"true"`,
 `banned:"false"`, `platformRole:["superadmin"]` or
 `createdAt:123` beside the exact keys refuses proof the same
-way.
+way; 62 F: date fields carry the canonical `toISOString()`
+spelling only (`...T...sssZ`, the only form Prisma Date /
+Drizzle timestamp(3) date-mode emit) — an offset (`+06:00`),
+no-millis or µs-fraction spelling of the same instant refuses
+proof the same way.
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -244,7 +248,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (non-canonical JSON string escapes) | counted body, boot-log line, state file, or a prior evidence line spells a string with an escape `JSON.stringify` never emits (`\u0061`-style, `\/`, uppercase hex, escaped surrogate pair; proxy/WAF re-encoding, wrong app, or hand-edited artifact): the proof would attest a string raw-text readers never see, NOT proven | mint self-revoked / state kept as the message says; investigate staging routing/app, paste the untouched full logger line, or start a fresh evidence file; an escaped-spelling state is never edited back — revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
 | any FAIL (evidence line is not a harness evidence record) | a prior evidence line is parseable JSON but not exactly the record shape the harness writes (missing/extra keys, `FAIL`/scalar line, phase/adapter/boot/token/expiry cross-fields no phase constructs; hand-edited/corrupted packet): the filed evidence is NOT proven harness proof | nothing minted/signed out behind it; start a fresh evidence file and re-run the sequence — never edit the line back into shape |
 | any FAIL (fields outside the BA output shape) | get-session/sign-in inner session/user object carries a key outside the BA row shape (`session.adapter`, `user.isAdmin`, `user.password`; proxy/WAF rewriting or wrong app): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
-| any FAIL (field types outside the BA output shape) | inner session/user values are not the BA column types (`emailVerified:"true"`, `banned:"false"`, `createdAt:123`; proxy/WAF rewriting or wrong app): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
+| any FAIL (field types outside the BA output shape) | inner session/user values are not the BA column types (`emailVerified:"true"`, `banned:"false"`, `createdAt:123`), or a date field is not canonical `toISOString()` spelling (offset `+06:00`/no-millis/µs form of the same instant; proxy/WAF re-encoding or wrong app): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

@@ -60,6 +60,8 @@ import {
   Delete,
   Get,
   Headers,
+  Inject,
+  Optional,
   Param,
   Patch,
   Post,
@@ -74,7 +76,17 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { SkipTenant } from '../tenancy/skip-tenant.decorator';
 import { runWithTenant } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
 import { InboxChannelsService } from './inbox-channels.service';
+import {
+  InboxInternalStartConnectionPresenceDrizzleRepository,
+  selectInboxInternalStartConnectionPresence,
+} from './inbox-internal-start-connection-presence-drizzle.repository';
 import { InboxService } from './inbox.service';
 import {
   ConnectIntentDto,
@@ -136,11 +148,41 @@ function splitName(name: string): { firstName: string; lastName: string } {
 @UseGuards(PlatformServiceTokenGuard)
 @Controller('internal/console-inbox')
 export class InboxInternalController {
+  private readonly drizzleInternalStartPresenceRepo?: InboxInternalStartConnectionPresenceDrizzleRepository;
+
   constructor(
     private readonly svc: InboxService,
     private readonly channels: InboxChannelsService,
     private readonly prisma: PrismaService,
-  ) {}
+    // Packet62-C presence probe (flag OFF, fail-to-Prisma);
+    // InboxModule already imports both modules, construction
+    // never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleInternalStartPresenceRepo = database
+      ? new InboxInternalStartConnectionPresenceDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Packet62-C 'inbox.internal-start-connection-presence'
+   * (flag OFF, fail-to-Prisma): operator startConversation
+   * CONNECTED-WhatsApp connection probe only — id/channel/
+   * status + token-presence booleans in SQL, ciphertext
+   * never selected. Operator-profile mapping and the
+   * conversation find-or-create/reopen legs stay Prisma
+   * either way. See
+   * inbox-internal-start-connection-presence-drizzle.repository.ts.
+   */
+  private drizzleInternalStartPresence() {
+    return selectInboxInternalStartConnectionPresence(
+      this.drizzleInternalStartPresenceRepo,
+      this.flags,
+    );
+  }
 
   // ── Request scoping ────────────────────────────────────────────────
 
@@ -417,19 +459,26 @@ export class InboxInternalController {
       }
       const phone = this.startPhone(body?.phone ?? '');
 
-      const connection = body?.connectionId
-        ? await this.prisma.inboxChannelConnection.findFirst({
-            where: {
-              tenantId,
-              id: body.connectionId,
-              channel: 'WHATSAPP',
-              status: 'CONNECTED',
-            },
-          })
-        : await this.prisma.inboxChannelConnection.findFirst({
-            where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
-            orderBy: { createdAt: 'asc' },
-          });
+      // Packet62-C probe leg (flag OFF = exact Prisma findFirst).
+      const presence = this.drizzleInternalStartPresence();
+      const connection = presence
+        ? await presence.repository.findConnectedWhatsAppConnection(
+            presence.tenantId,
+            body?.connectionId,
+          )
+        : body?.connectionId
+          ? await this.prisma.inboxChannelConnection.findFirst({
+              where: {
+                tenantId,
+                id: body.connectionId,
+                channel: 'WHATSAPP',
+                status: 'CONNECTED',
+              },
+            })
+          : await this.prisma.inboxChannelConnection.findFirst({
+              where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
+              orderBy: { createdAt: 'asc' },
+            });
       if (!connection) {
         throw new ConflictException(
           'WhatsApp is not connected for EcoMate Support; connect it in channel settings before starting a chat',

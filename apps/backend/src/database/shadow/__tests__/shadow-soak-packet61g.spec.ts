@@ -112,8 +112,8 @@ describe('packet61-G companions (OFF, +18 coordinator surfaces appended)', () =>
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(152);
-    expect(allShadowCompanionEnvNames()).toHaveLength(456);
+    expect(SHADOW_COMPANIONS).toHaveLength(158);
+    expect(allShadowCompanionEnvNames()).toHaveLength(474);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -159,8 +159,8 @@ describe('packet61-G companions (OFF, +18 coordinator surfaces appended)', () =>
       'DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_LEGACY_CREDENTIAL_SECRET_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_LEGACY_CREDENTIAL_SECRET_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(438)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(438)) {
+    expect(allShadowCompanionEnvNames().slice(438, 456)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(438, 456)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -173,7 +173,7 @@ describe('packet61-G companions (OFF, +18 coordinator surfaces appended)', () =>
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
       // Coordinator appends the +18 empty/OFF at integration.
-      expect(distinct.size).toBe(456);
+      expect(distinct.size).toBe(474);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

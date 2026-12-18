@@ -25,6 +25,13 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 62H: same squat form with an ALTER-added IDENTITY
+// sequence as the squatter (ALTER TABLE p62_squat ALTER COLUMN x
+// ADD GENERATED ALWAYS AS IDENTITY creates p62_squat_x_seq):
+// CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
+// no-op -- verify/preflight must stay clean, and after DROP
+// IDENTITY the identical statement must block exactly like the
+// direct form. Planted per DB.
 // Packet 61H: same squat form with a COMPOSITE TYPE as the
 // squatter (CREATE TYPE p61_squat_x_idx AS (...), relkind c):
 // CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
@@ -1225,6 +1232,43 @@ async function plantedBlockers(db, app, table) {
       && Number(bCompositeClean.missing) === 0,
     bCompositeClean);
 
+  // 62H planted: ALTER-added identity sequence squats CREATE
+  // UNIQUE INDEX IF NOT EXISTS (sequence p62_squat_x_seq).
+  await db.exec(`CREATE TABLE public.p62_squat (x int NOT NULL);
+    ALTER TABLE public.p62_squat ALTER COLUMN x
+      ADD GENERATED ALWAYS AS IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS p62_squat_x_seq
+      ON public."Department" ("updatedAt", id)`);
+  const bIdentityVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify identity-sequence-squatted unique index stays clean',
+    Number(bIdentityVerify.extra) === 0
+      && Number(bIdentityVerify.missing) === 0,
+    bIdentityVerify);
+  const bIdentityPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight identity-sequence-squatted unique index stays clean',
+    Number(bIdentityPre.unexpected_unique_constraints) === 0,
+    bIdentityPre);
+  await db.exec(`ALTER TABLE public.p62_squat ALTER COLUMN x DROP IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS p62_squat_x_seq
+      ON public."Department" ("updatedAt", id)`);
+  const bIdentityRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted identity-name unique index fails',
+    Number(bIdentityRealVerify.extra) >= 1
+      && Number(bIdentityRealVerify.missing) === 0,
+    bIdentityRealVerify);
+  const bIdentityRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted identity-name unique index blocks',
+    Number(bIdentityRealPre.unexpected_unique_constraints) === 1
+      && Number(bIdentityRealPre.blockers) >= 1,
+    bIdentityRealPre);
+  await db.exec('DROP INDEX public.p62_squat_x_seq;'
+    + ' DROP TABLE public.p62_squat');
+  const bIdentityClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after identity-sequence-squat restore',
+    Number(bIdentityClean.extra) === 0
+      && Number(bIdentityClean.missing) === 0,
+    bIdentityClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1728,6 +1772,40 @@ async function plantedBlockers(db, app, table) {
   ok('platform verify clean after composite-type-squat restore',
     Number(pCompositeClean.extra) === 0,
     pCompositeClean);
+
+  // 62H planted: ALTER-added identity sequence squats CREATE
+  // UNIQUE INDEX IF NOT EXISTS (sequence p62_squat_x_seq).
+  await db.exec(`CREATE TABLE public.p62_squat (x int NOT NULL);
+    ALTER TABLE public.p62_squat ALTER COLUMN x
+      ADD GENERATED ALWAYS AS IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS p62_squat_x_seq
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pIdentityVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify identity-sequence-squatted unique index stays clean',
+    Number(pIdentityVerify.extra) === 0,
+    pIdentityVerify);
+  const pIdentityPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight identity-sequence-squatted unique index stays clean',
+    Number(pIdentityPre.unexpected_unique_constraints) === 0,
+    pIdentityPre);
+  await db.exec(`ALTER TABLE public.p62_squat ALTER COLUMN x DROP IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS p62_squat_x_seq
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pIdentityRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted identity-name unique index fails',
+    Number(pIdentityRealVerify.extra) >= 1,
+    pIdentityRealVerify);
+  const pIdentityRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted identity-name unique index blocks',
+    Number(pIdentityRealPre.unexpected_unique_constraints) === 1
+      && Number(pIdentityRealPre.blockers) >= 1,
+    pIdentityRealPre);
+  await db.exec('DROP INDEX public.p62_squat_x_seq;'
+    + ' DROP TABLE public.p62_squat');
+  const pIdentityClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after identity-sequence-squat restore',
+    Number(pIdentityClean.extra) === 0,
+    pIdentityClean);
   await db.close();
 }
 
@@ -2246,6 +2324,40 @@ async function plantedBlockers(db, app, table) {
   ok('auth verify clean after composite-type-squat restore',
     Number(aCompositeClean.extra) === 0,
     aCompositeClean);
+
+  // 62H planted: ALTER-added identity sequence squats CREATE
+  // UNIQUE INDEX IF NOT EXISTS (sequence p62_squat_x_seq).
+  await db.exec(`CREATE TABLE public.p62_squat (x int NOT NULL);
+    ALTER TABLE public.p62_squat ALTER COLUMN x
+      ADD GENERATED ALWAYS AS IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS p62_squat_x_seq
+      ON public.login_lockout ("updatedAt", email)`);
+  const aIdentityVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify identity-sequence-squatted unique index stays clean',
+    Number(aIdentityVerify.extra) === 0,
+    aIdentityVerify);
+  const aIdentityPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight identity-sequence-squatted unique index stays clean',
+    Number(aIdentityPre.unexpected_unique_constraints) === 0,
+    aIdentityPre);
+  await db.exec(`ALTER TABLE public.p62_squat ALTER COLUMN x DROP IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS p62_squat_x_seq
+      ON public.login_lockout ("updatedAt", email)`);
+  const aIdentityRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted identity-name unique index fails',
+    Number(aIdentityRealVerify.extra) >= 1,
+    aIdentityRealVerify);
+  const aIdentityRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted identity-name unique index blocks',
+    Number(aIdentityRealPre.unexpected_unique_constraints) === 1
+      && Number(aIdentityRealPre.blockers) >= 1,
+    aIdentityRealPre);
+  await db.exec('DROP INDEX public.p62_squat_x_seq;'
+    + ' DROP TABLE public.p62_squat');
+  const aIdentityClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after identity-sequence-squat restore',
+    Number(aIdentityClean.extra) === 0,
+    aIdentityClean);
   await db.close();
 }
 

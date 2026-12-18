@@ -476,26 +476,51 @@ export class EmployeesService {
       this.flags,
       this.defaultPresetResolutionRepo,
     );
-    if (drizzle) {
-      return drizzle.repository.resolveDefaultPresetId(
-        drizzle.tenantId,
-        DEFAULT_ACCESS_PRESET_ID,
-      );
-    }
-    const legacy = await this.prisma.accessPreset.findFirst({
-      where: { id: DEFAULT_ACCESS_PRESET_ID },
-      select: { id: true },
-    });
-    if (legacy) return legacy.id;
-
-    // SaaS: the fixed id above only exists on single-tenant installs, and a
-    // shared PK cannot repeat per tenant. New tenants get their own system
-    // "Manager" row (auto id); resolve it by name, RLS-scoped to the tenant.
-    const manager = await this.prisma.accessPreset.findFirst({
-      where: { isSystem: true, name: 'Manager' },
-      select: { id: true },
-    });
-    return manager?.id;
+    // Packet62-G shadow (OFF): id-only resolution dual-read
+    // compare ({ id } snapshot, null = unresolved);
+    // employee create legs never dual-executed.
+    const prismaLeg = async (): Promise<{ id: string | null }> => {
+      const legacy = await this.prisma.accessPreset.findFirst({
+        where: { id: DEFAULT_ACCESS_PRESET_ID },
+        select: { id: true },
+      });
+      if (legacy) return { id: legacy.id };
+      // SaaS: the fixed id above only exists on single-tenant
+      // installs, and a shared PK cannot repeat per tenant. New
+      // tenants get their own system "Manager" row (auto id);
+      // resolve it by name, RLS-scoped to the tenant.
+      const manager = await this.prisma.accessPreset.findFirst({
+        where: { isSystem: true, name: 'Manager' },
+        select: { id: true },
+      });
+      return { id: manager?.id ?? null };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.defaultPresetResolutionRepo;
+    const resolved = drizzle
+      ? {
+          id:
+            (await drizzle.repository.resolveDefaultPresetId(
+              drizzle.tenantId,
+              DEFAULT_ACCESS_PRESET_ID,
+            )) ?? null,
+        }
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'employees.default-preset-resolution',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () => ({
+                id:
+                  (await repo.resolveDefaultPresetId(
+                    tenantId,
+                    DEFAULT_ACCESS_PRESET_ID,
+                  )) ?? null,
+              })
+            : null,
+        )) ?? (await prismaLeg()));
+    return resolved.id ?? undefined;
   }
 
   async findAll(query: EmployeeListQuery = {}) {

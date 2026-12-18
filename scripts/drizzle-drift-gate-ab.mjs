@@ -65,6 +65,15 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 62 batch H: index-drift tracks ALTER TABLE ... ALTER
+ * COLUMN x ADD GENERATED ... AS IDENTITY sequences -- 57H tracked
+ * identity sequences from CREATE TABLE / ADD COLUMN only, yet the
+ * ALTER form creates the same auto-named <table>_<col>_seq
+ * (dedup suffix, table-schema/pg_temp placement, DROP IDENTITY /
+ * DROP COLUMN removal, rename/set-schema owner moves, LIKE
+ * INCLUDING IDENTITY copy -- all measured) and squats CREATE
+ * INDEX/TABLE IF NOT EXISTS. SET GENERATED on an existing
+ * identity creates no second sequence. Adoption NOT-READY.
  * Packet 61 batch H: index-drift tracks COMPOSITE TYPE relations
  * -- CREATE TYPE x AS (...) owns a pg_class relation (relkind c)
  * and squats CREATE INDEX/TABLE IF NOT EXISTS exactly like a
@@ -879,6 +888,18 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`ALTER\s+(?:VIEW|SEQUENCE|MATERIALIZED\s+VIEW|FOREIGN\s+TABLE|TYPE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
     'relation-set-schema');
+    // 62H: ALTER COLUMN x ADD GENERATED ... AS IDENTITY creates
+    // the auto-named identity sequence (57H tracked CREATE TABLE /
+    // ADD COLUMN identity only); DROP IDENTITY removes it. Bare
+    // forms resolved through alterContext (multi-action lists).
+    // SET GENERATED (existing identity, no new sequence) and
+    // GENERATED ... AS (...) STORED (no sequence) never match.
+    scan(new RegExp(
+      String.raw`\bALTER\s+(?:COLUMN\s+)?${IDENT}\s+ADD\s+GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b`, 'gi'),
+    'add-identity');
+    scan(new RegExp(
+      String.raw`\bALTER\s+(?:COLUMN\s+)?${IDENT}\s+DROP\s+IDENTITY\b`, 'gi'),
+    'drop-identity');
     events.sort((a, b) => a.at - b.at);
     // 47H statement context for bare ADD/DROP CONSTRAINT: the table
     // of the enclosing ALTER TABLE (no ';' between), schema included.
@@ -888,7 +909,8 @@ export function parseMigrationIndexes(sqlTexts) {
         String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}`, 'gi'))].pop();
       if (!m || head.slice(m.index).includes(';')) return null;
       const { schema, name } = qualParts(m, 1);
-      return { schema: schema ?? 'public', table: name };
+      return { schema: schema ?? 'public', table: name,
+        qualified: schema != null };
     };
     // 57H: UNIQUE / PRIMARY KEY occurrences in a column element or
     // ADD COLUMN action, named (CONSTRAINT x ...) or unnamed.
@@ -1544,6 +1566,29 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const [key, seq] of [...seqOwner]) {
           if (seq.table === target && seq.column === column) {
             relations.delete(key); seqOwner.delete(key);
+          }
+        }
+      } else if (kind === 'add-identity' || kind === 'drop-identity') {
+        // 62H: identity sequence via ALTER COLUMN. An unqualified
+        // table that exists only as TEMP lives in pg_temp, so its
+        // sequence does too (measured; same rule as 60H indexes).
+        const ctx = alterContext(at);
+        if (!ctx) continue;
+        const column = identAt(m, 1);
+        const schema = !ctx.qualified
+            && relations.has(`pg_temp.${ctx.table}`)
+          ? 'pg_temp' : ctx.schema;
+        if (kind === 'add-identity') {
+          registerSequence(schema, ctx.table, column, true);
+        } else {
+          // DROP IDENTITY drops only the identity sequence; a
+          // serial sequence on the same column stays (measured:
+          // DROP IDENTITY IF EXISTS there is a no-op).
+          for (const [key, seq] of [...seqOwner]) {
+            if (seq.table === `${schema}.${ctx.table}`
+                && seq.column === column && seq.identity) {
+              relations.delete(key); seqOwner.delete(key);
+            }
           }
         }
       } else if (kind === 'create-relation') {

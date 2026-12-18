@@ -7,6 +7,7 @@ import { MediaQueueProcessor } from './media-queue.processor';
 import { processorsEnabled } from '../../common/worker-mode';
 import { DatabaseModule } from '../../database/database.module';
 import { ClosureFlagsModule } from '../../database/flags';
+import { ShadowModule } from '../../database/shadow';
 
 @Module({
   imports: [
@@ -14,6 +15,9 @@ import { ClosureFlagsModule } from '../../database/flags';
     PrismaModule,
     DatabaseModule,
     ClosureFlagsModule,
+    // Packet62-G shadow (OFF): media.queue-scans dual-read
+    // compare; construction parses env only, defaults OFF.
+    ShadowModule,
   ],
   providers: [
     MediaQueueService,
