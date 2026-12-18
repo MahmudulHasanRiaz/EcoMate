@@ -167,25 +167,31 @@ export class DepartmentsDrizzleRepository {
         }
         const whereSql = where.join(' AND ');
 
+        // count(*) OVER () rides the rows query (G3: one round trip).
+        // Window count is pre-LIMIT, so total is exact on any non-empty
+        // page. ::text pins bigint wire type; Number() restores the JS
+        // number Prisma's count returns (exact to 2^53).
         const rows = await tx.query(
-          `SELECT ${DEPARTMENT_COLUMNS} FROM "Department" ` +
+          `SELECT ${DEPARTMENT_COLUMNS}, count(*) OVER ()::text AS "totalCount" ` +
+            `FROM "Department" ` +
             `WHERE ${whereSql} ` +
             `ORDER BY "createdAt" DESC, id DESC ` +
             `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
           [...params, perPage, (page - 1) * perPage],
         );
-        // count(*) is bigint; ::text pins the wire type and Number()
-        // restores the JS number Prisma's count returns (exact to 2^53,
-        // far beyond any department count).
+        if (rows.length > 0) {
+          return {
+            data: rows.map(mapDepartmentRow),
+            total: Number(rows[0].totalCount ?? 0),
+          };
+        }
+        // Empty page: total is 0 OR the offset ran past the end —
+        // indistinguishable from the window alone, so count for real.
         const countRows = await tx.query<{ total: string }>(
           `SELECT count(*)::text AS total FROM "Department" WHERE ${whereSql}`,
           params,
         );
-
-        return {
-          data: rows.map(mapDepartmentRow),
-          total: Number(countRows[0]?.total ?? 0),
-        };
+        return { data: [], total: Number(countRows[0]?.total ?? 0) };
       },
       READ_OPTIONS,
     );

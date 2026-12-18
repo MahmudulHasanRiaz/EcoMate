@@ -1,5 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Logger } from '@nestjs/common';
+import {
+  Logger,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from '@nestjs/common';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolClient } from 'pg';
 import {
@@ -41,7 +45,8 @@ import {
  * Foundation database facade for the Prisma -> Drizzle migration
  * (PLAN-v3 §3, DEC-1/DEC-10). Additive and flag-off safe: Prisma is
  * untouched, nothing imports this yet, and the pool is created lazily
- * on first use so construction can never break boot.
+ * on first use; when enabled, onModuleInit pre-warms <=4 clients
+ * (non-fatal on failure) so construction/boot can never break.
  *
  * One shared pg Pool per process (§3.9); the Drizzle instance is created
  * per checked-out client, inside the transaction, and is never exported
@@ -127,12 +132,12 @@ interface TxSpec {
   isolationLevel: IsolationLevel;
   statementTimeoutMs: number;
   lockTimeoutMs: number;
-  /** First statement after BEGIN: tx-local GUC set, parameter-bound. */
-  firstStatement: { text: string; params: string[] };
+  /** Tx-local GUCs set in ONE statement after BEGIN (with timeouts). */
+  gucs: ReadonlyArray<readonly [name: string, value: string]>;
   facadeExtras: Record<string, unknown>;
 }
 
-export class DatabaseService {
+export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   readonly #logger = new Logger(DatabaseService.name);
   readonly #config: DatabaseConfig;
   readonly #auditSink?: PlatformAuditSink;
@@ -202,10 +207,7 @@ export class DatabaseService {
           options.lockTimeoutMs,
           this.#config.lockTimeoutMs,
         ),
-        firstStatement: {
-          text: `SELECT set_config('app.tenant_id', $1, true)`,
-          params: [tenantId],
-        },
+        gucs: [['app.tenant_id', tenantId]],
         facadeExtras: { __brand: 'TenantTx', tenantId, accessMode },
       },
       tenantId,
@@ -275,10 +277,10 @@ export class DatabaseService {
             meta.lockTimeoutMs,
             this.#config.lockTimeoutMs,
           ),
-          firstStatement: {
-            text: `SELECT set_config('app.context_mode', $1, true), set_config('app.platform_purpose', $2, true)`,
-            params: ['platform', meta.purpose],
-          },
+          gucs: [
+            ['app.context_mode', 'platform'],
+            ['app.platform_purpose', meta.purpose],
+          ],
           facadeExtras: { __brand: 'PlatformTx', accessMode },
         },
         undefined,
@@ -325,15 +327,46 @@ export class DatabaseService {
         isolationLevel: 'read committed',
         statementTimeoutMs: this.#config.statementTimeoutMs,
         lockTimeoutMs: this.#config.lockTimeoutMs,
-        firstStatement: {
-          text: `SELECT set_config('app.context_mode', $1, true), set_config('app.lookup_purpose', $2, true)`,
-          params: ['system-lookup', purpose],
-        },
+        gucs: [
+          ['app.context_mode', 'system-lookup'],
+          ['app.lookup_purpose', purpose],
+        ],
         facadeExtras: { __brand: 'LookupTx', accessMode: 'read-only', purpose },
       },
       undefined,
       fn as (tx: TxFacade) => Promise<T>,
     );
+  }
+
+  /**
+   * Nest lifecycle (G1): pre-warm the pool at boot when enabled so the
+   * first user requests don't pay cold-connect (~340ms measured).
+   * Non-fatal: a warm-up failure logs and boot continues — the lazy
+   * path still works and surfaces real errors on first use.
+   */
+  async onModuleInit(): Promise<void> {
+    const n = Math.min(this.#config.poolPrewarm ?? 4, this.#config.poolMax);
+    if (!this.#config.enabled || n <= 0 || !this.#config.connectionString) {
+      return;
+    }
+    try {
+      const pool = this.#getPool();
+      const clients = await Promise.all(
+        Array.from({ length: n }, () => pool.connect()),
+      );
+      try {
+        await Promise.all(clients.map((c) => c.query('SELECT 1')));
+      } finally {
+        for (const c of clients) c.release();
+      }
+      this.#logger.log(`drizzle.pool_prewarm clients=${n}`);
+    } catch (err) {
+      this.#logger.warn(
+        `drizzle.pool_prewarm failed (continuing lazy): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   /** Nest lifecycle: drain the pool if this service created it. */
@@ -379,6 +412,7 @@ export class DatabaseService {
         connectionString: this.#config.connectionString,
         max: this.#config.poolMax,
         idleTimeoutMillis: this.#config.idleTimeoutMillis,
+        keepAlive: this.#config.keepAlive ?? true,
         connectionTimeoutMillis: this.#config.connectionTimeoutMillis,
         application_name: this.#config.applicationName,
         // Session TimeZone pinned UTC (§3.9). NOTE: no app.tenant_id
@@ -419,16 +453,25 @@ export class DatabaseService {
         `BEGIN ISOLATION LEVEL ${ISOLATION_SQL[spec.isolationLevel]}` +
           (spec.accessMode === 'read-only' ? ' READ ONLY' : ''),
       );
-      await client.query(spec.firstStatement.text, spec.firstStatement.params);
-      await client.query(
-        `SELECT set_config('statement_timeout', $1, true), ` +
-          `set_config('lock_timeout', $2, true), ` +
-          `set_config('idle_in_transaction_session_timeout', $3, true)`,
+      // One statement for identity GUCs + timeouts (G3: one fewer
+      // round trip). All tx-local (is_local=true), all parameter-bound;
+      // GUC names are internal constants, never caller input. Timeout
+      // GUCs set here govern subsequent statements, as before.
+      const gucs: Array<readonly [string, string]> = [
+        ...spec.gucs,
+        ['statement_timeout', `${spec.statementTimeoutMs}ms`],
+        ['lock_timeout', `${spec.lockTimeoutMs}ms`],
         [
-          `${spec.statementTimeoutMs}ms`,
-          `${spec.lockTimeoutMs}ms`,
+          'idle_in_transaction_session_timeout',
           `${this.#config.idleInTransactionTimeoutMs}ms`,
         ],
+      ];
+      await client.query(
+        `SELECT ` +
+          gucs
+            .map(([name], i) => `set_config('${name}', $${i + 1}, true)`)
+            .join(', '),
+        gucs.map(([, value]) => value),
       );
       const result = await this.#active.run(
         {

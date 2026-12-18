@@ -12,15 +12,19 @@
  * NOTE: DRIZZLE_DATABASE_ENABLED + DRIZZLE_CLOSURES companion entries
  * landed in docker-compose.yml, .env.example, apps/backend/.env.example
  * and portainer/portainer-stack.json (defaults off). The TENANT_DB_*
- * tuning vars below still have no companions — defaults apply until a
- * tuning change adds them in the same change (change-completeness).
+ * tuning vars below: TENANT_DB_POOL_PREWARM / TENANT_DB_IDLE_TIMEOUT_MS /
+ * TENANT_DB_KEEP_ALIVE companions landed with the G1+G2 pre-warm change;
+ * the rest still default until a tuning change adds them (change-completeness).
  */
 export interface DatabaseConfig {
   /** DRIZZLE_DATABASE_ENABLED === 'true'. Default off: flag-off safe. */
   enabled: boolean;
   connectionString?: string;
   poolMax: number;
+  /** Clients opened at boot when enabled (0 = lazy). Capped at 4. */
+  poolPrewarm?: number;
   idleTimeoutMillis: number;
+  keepAlive?: boolean;
   connectionTimeoutMillis: number;
   statementTimeoutMs: number;
   lockTimeoutMs: number;
@@ -62,7 +66,14 @@ export function parseDatabaseConfig(
     // connections today). 20 is a conservative starting ceiling; final
     // sizing comes from the §3.9 connection budget + Track P load tests.
     poolMax: envNumber(env, 'TENANT_DB_POOL_MAX', 20, 1),
-    idleTimeoutMillis: envNumber(env, 'TENANT_DB_IDLE_TIMEOUT_MS', 30_000, 1_000),
+    // Pre-warm (G1): cold connect ~340ms measured on staging; opening
+    // <=4 clients at boot moves that off the first user requests.
+    // Bounded well under poolMax — no connection-budget change.
+    poolPrewarm: Math.min(envNumber(env, 'TENANT_DB_POOL_PREWARM', 4, 0), 4),
+    // G2: 30s idle eviction re-colded the pool between bursts;
+    // 600s + keepAlive keeps warm clients warm (max unchanged).
+    idleTimeoutMillis: envNumber(env, 'TENANT_DB_IDLE_TIMEOUT_MS', 600_000, 1_000),
+    keepAlive: env.TENANT_DB_KEEP_ALIVE !== 'false',
     connectionTimeoutMillis: envNumber(
       env,
       'TENANT_DB_CONNECTION_TIMEOUT_MS',

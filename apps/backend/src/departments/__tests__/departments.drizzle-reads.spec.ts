@@ -60,7 +60,11 @@ function makeDatabase(
   total = '42',
 ) {
   const query = jest.fn(async (text: string, _params?: unknown[]) =>
-    text.includes('count(*)') ? [{ total }] : rows,
+    text.includes('OVER ()')
+      ? rows.map((r) => ({ ...r, totalCount: total }))
+      : text.includes('count(*)')
+        ? [{ total }]
+        : rows,
   );
   const withTenant = jest.fn(
     async (
@@ -248,10 +252,9 @@ describe('DepartmentsService closure-flag read selection', () => {
     // isActive=false is bound, not dropped; offset = (2-1)*10.
     expect(listParams).toEqual([TENANT_ID, false, 10, 10]);
 
-    const [countSql, countParams] = query.mock.calls[1];
-    expect(countSql).toContain('SELECT count(*)::text AS total');
-    expect(countSql).toContain('WHERE tenant_id = $1 AND "isActive" = $2');
-    expect(countParams).toEqual([TENANT_ID, false]);
+    // Window count rides the rows query: exactly one round trip.
+    expect(listSql).toContain('count(*) OVER ()::text AS "totalCount"');
+    expect(query).toHaveBeenCalledTimes(1);
 
     expect(result.data).toEqual([rawRow]);
     expect(result.meta).toEqual({
@@ -283,6 +286,27 @@ describe('DepartmentsService closure-flag read selection', () => {
     expect(result).toEqual({
       data: [],
       meta: { total: 0, page: 1, perPage: 100, totalPages: 0 },
+    });
+  });
+
+  it('list enable: empty page past the end falls back to a real count', async () => {
+    const prisma = makePrisma();
+    const { database, query } = makeDatabase([], '42');
+    const service = new DepartmentsService(
+      prisma as never,
+      database as never,
+      listEnabledFlags(),
+    );
+
+    const result = await inTenant(() => service.findAll(9, 10));
+
+    expect(query).toHaveBeenCalledTimes(2);
+    const [countSql, countParams] = query.mock.calls[1];
+    expect(countSql).toContain('SELECT count(*)::text AS total');
+    expect(countParams).toEqual([TENANT_ID]);
+    expect(result).toEqual({
+      data: [],
+      meta: { total: 42, page: 9, perPage: 10, totalPages: 5 },
     });
   });
 
