@@ -26,15 +26,23 @@ export class UsageController {
 
   @Get('overview')
   @Roles(...READ_ROLES)
-  overview(@Query('days') days?: string) {
-    return this.usage.overview(days === undefined ? undefined : Number(days));
+  overview(
+    @Query('days') days?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.usage.overview(
+      days === undefined ? undefined : Number(days),
+      user,
+    );
   }
 
   /** Collects every non-deleted tenant sequentially; failures are itemised. */
   @Post('refresh')
   @Roles(...WRITE_ROLES)
-  refreshAll() {
-    return this.usage.refreshAll();
+  refreshAll(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.usage.refreshAll(user);
   }
 
   @Get('tenants/:id')
@@ -42,17 +50,22 @@ export class UsageController {
   tenantUsage(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('days') days?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     return this.usage.getTenantUsage(
       id,
       days === undefined ? undefined : Number(days),
+      user,
     );
   }
 
   @Post('tenants/:id/refresh')
   @Roles(...WRITE_ROLES)
-  refreshTenant(@Param('id', ParseUUIDPipe) id: string) {
-    return this.usage.refreshTenant(id);
+  refreshTenant(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.usage.refreshTenant(id, user);
   }
 
   @Put('tenants/:id/overrides/:key')
@@ -61,9 +74,9 @@ export class UsageController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('key') key: string,
     @Body() dto: SetLimitOverrideDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.usage.setOverride(id, key, dto, user?.id);
+    return this.usage.setOverride(id, key, dto, user?.id, user);
   }
 
   @Delete('tenants/:id/overrides/:key')
@@ -71,8 +84,8 @@ export class UsageController {
   clearOverride(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('key') key: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.usage.clearOverride(id, key, user?.id);
+    return this.usage.clearOverride(id, key, user?.id, user);
   }
 }

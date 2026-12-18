@@ -116,6 +116,21 @@ func (h *harness) messageState(t *testing.T, tenant, convID, messageID string) *
 	return msg
 }
 
+// waitPastBackoff simulates the delayed retry job arriving
+// after its backoff: Packet51-D claim refuses a future
+// nextAttemptAt, so a retry Process must wait it out
+// (real clock; the memory claim compares real time).
+func (h *harness) waitPastBackoff(t *testing.T, tenant, convID, messageID string) {
+	t.Helper()
+	msg := h.messageState(t, tenant, convID, messageID)
+	if msg.Send == nil || msg.Send.NextAttemptAt == nil {
+		return
+	}
+	if d := time.Until(*msg.Send.NextAttemptAt); d > 0 {
+		time.Sleep(d + 10*time.Millisecond)
+	}
+}
+
 type countingServer struct {
 	mu      sync.Mutex
 	calls   int
@@ -284,10 +299,12 @@ func TestRetryBackoffThenSuccessAndExhaustion(t *testing.T) {
 		t.Errorf("nextAttemptAt = %v, want +1s backoff", mid.Send)
 	}
 	job.Attempt = 2
+	h.waitPastBackoff(t, "tenant-1", convID, msg.ID)
 	if got := h.worker.Process(context.Background(), job); got != OutcomeRetry {
 		t.Fatalf("attempt2 = %s", got)
 	}
 	job.Attempt = 3
+	h.waitPastBackoff(t, "tenant-1", convID, msg.ID)
 	if got := h.worker.Process(context.Background(), job); got != OutcomeSent {
 		t.Fatalf("attempt3 = %s", got)
 	}
@@ -313,6 +330,7 @@ func TestRetryBackoffThenSuccessAndExhaustion(t *testing.T) {
 	conv2 := h2.seedConversation(t, "tenant-1", domain.ChannelMessenger, h2.now.Add(-time.Hour))
 	msg2 := h2.queueOutbound(t, "tenant-1", conv2, "doomed", nil, nil)
 	for attempt := 1; attempt <= 5; attempt++ {
+		h2.waitPastBackoff(t, "tenant-1", conv2, msg2.ID)
 		job := h2.job("tenant-1", msg2.ID)
 		job.Attempt = attempt
 		got := h2.worker.Process(context.Background(), job)
@@ -430,6 +448,38 @@ func TestUnapprovedJobNeverSends(t *testing.T) {
 	}
 }
 
+// Packet49-D: an approved job must not send a row whose
+// stamp is held — the stamp is the approval authority.
+func TestHeldStampNeverSendsOnApprovedJob(t *testing.T) {
+	graph := &countingServer{}
+	srv := httptest.NewServer(graph.handler())
+	defer srv.Close()
+	h := newHarness(t, srv.URL, srv.URL)
+	convID := h.seedConversation(t, "tenant-1", domain.ChannelMessenger, h.now.Add(-time.Hour))
+	msg, _, err := h.store.CreateMessage(context.Background(), &domain.Message{
+		TenantID: "tenant-1", ConversationID: convID,
+		Direction: domain.DirectionOutbound, Body: "ai draft",
+		Status: domain.StatusQueued, CreatedAt: h.now,
+		Send: &domain.SendStamp{
+			Actor:         domain.SendActor{Kind: domain.ActorAI},
+			ApprovalState: domain.ApprovalPending,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := h.job("tenant-1", msg.ID) // staff, approved
+	if got := h.worker.Process(context.Background(), job); got != OutcomeUnapproved {
+		t.Fatalf("outcome = %s, want unapproved", got)
+	}
+	if graph.count() != 0 {
+		t.Error("held-stamp message reached provider")
+	}
+	if state := h.messageState(t, "tenant-1", convID, msg.ID); state.Status != domain.StatusQueued || state.Attempts != 0 {
+		t.Errorf("held message = %s attempts %d, want QUEUED/0", state.Status, state.Attempts)
+	}
+}
+
 func TestTikTokRefreshSingleFlightConcurrentSends(t *testing.T) {
 	// Two concurrent TikTok sends, token near expiry: exactly one
 	// refresh call, both sends succeed with the new token.
@@ -522,6 +572,7 @@ func TestMultiPartResumeSkipsDeliveredParts(t *testing.T) {
 		t.Fatalf("attempt1 = %s", got)
 	}
 	job.Attempt = 2
+	h.waitPastBackoff(t, "tenant-1", convID, msg.ID)
 	if got := h.worker.Process(context.Background(), job); got != OutcomeSent {
 		t.Fatalf("attempt2 = %s", got)
 	}
@@ -534,5 +585,76 @@ func TestMultiPartResumeSkipsDeliveredParts(t *testing.T) {
 	}
 	if final.Send == nil || len(final.Send.Parts) != 2 {
 		t.Errorf("part records = %+v", final.Send)
+	}
+}
+
+// Packet50-D: an exhausted row (attempts >= 5) must not
+// reach a provider on a stray/duplicate job — sweep
+// alert-only binds the claim too, no second budget.
+func TestExhaustedRowNeverSendsOnStrayJob(t *testing.T) {
+	graph := &countingServer{}
+	srv := httptest.NewServer(graph.handler())
+	defer srv.Close()
+	h := newHarness(t, srv.URL, srv.URL)
+	convID := h.seedConversation(t, "tenant-1", domain.ChannelMessenger, h.now.Add(-time.Hour))
+	msg, _, err := h.store.CreateMessage(context.Background(), &domain.Message{
+		TenantID: "tenant-1", ConversationID: convID,
+		Direction: domain.DirectionOutbound, Body: "reply",
+		Status: domain.StatusQueued, CreatedAt: h.now,
+		Attempts: store.SendMaxAttempts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := h.job("tenant-1", msg.ID) // fresh job, attempt reset
+	if got := h.worker.Process(context.Background(), job); got != OutcomeExhausted {
+		t.Fatalf("outcome = %s, want exhausted", got)
+	}
+	if graph.count() != 0 {
+		t.Error("exhausted message reached provider")
+	}
+	if state := h.messageState(t, "tenant-1", convID, msg.ID); state.Status != domain.StatusQueued ||
+		state.Attempts != store.SendMaxAttempts {
+		t.Errorf("exhausted message = %s attempts %d, want QUEUED/%d",
+			state.Status, state.Attempts, store.SendMaxAttempts)
+	}
+}
+
+// Packet51-D: a row deferred by a future nextAttemptAt
+// backoff stamp must not reach a provider on an early/
+// duplicate job — sweep eligibility binds the claim too.
+func TestDeferredRowNeverSendsEarlyOnStrayJob(t *testing.T) {
+	graph := &countingServer{}
+	srv := httptest.NewServer(graph.handler())
+	defer srv.Close()
+	h := newHarness(t, srv.URL, srv.URL)
+	convID := h.seedConversation(t, "tenant-1", domain.ChannelMessenger, h.now.Add(-time.Hour))
+	next := h.now.Add(time.Minute)
+	msg, _, err := h.store.CreateMessage(context.Background(), &domain.Message{
+		TenantID: "tenant-1", ConversationID: convID,
+		Direction: domain.DirectionOutbound, Body: "reply",
+		Status: domain.StatusQueued, CreatedAt: h.now,
+		Attempts: 2,
+		Send: &domain.SendStamp{
+			Actor:         domain.SendActor{Kind: domain.ActorStaff},
+			ApprovalState: domain.ApprovalApproved,
+			Reason:        "provider 500",
+			NextAttemptAt: &next,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := h.job("tenant-1", msg.ID) // early duplicate copy
+	if got := h.worker.Process(context.Background(), job); got != OutcomeDeferredBackoff {
+		t.Fatalf("outcome = %s, want deferred_backoff", got)
+	}
+	if graph.count() != 0 {
+		t.Error("deferred message reached provider early")
+	}
+	if state := h.messageState(t, "tenant-1", convID, msg.ID); state.Status != domain.StatusQueued ||
+		state.Attempts != 2 {
+		t.Errorf("deferred message = %s attempts %d, want QUEUED/2",
+			state.Status, state.Attempts)
 	}
 }

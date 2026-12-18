@@ -3,10 +3,36 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import {
+  billingReadsEnabled,
+  listDepositsForConsole as listDepositRowsForConsole,
+  listDepositsForTenant as listDepositRowsForTenant,
+  withBillingRead,
+  type BillingActor,
+  type BillingReadDeps,
+} from './billing.drizzle';
+import {
+  billingWritesEnabled,
+  rejectDepositWholeOpRow,
+  requestDepositWholeOpRow,
+  runBillingWrite,
+} from './billing.writes.drizzle';
+import {
+  approveDepositWholeOpRow,
+  billingMoneyEnabled,
+  runBillingMoney,
+} from './billing.money.drizzle';
 
 /**
  * Flexible deposits (G12): NO fixed mandatory ৳2,000 PAYG deposit —
@@ -25,7 +51,19 @@ export class DepositService {
     private readonly prisma: PlatformPrismaService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    // billing.reads dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs / unwired modules.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readDeps(): BillingReadDeps {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
 
   async requestDeposit(
     tenantId: string,
@@ -40,6 +78,25 @@ export class DepositService {
       throw new BadRequestException(
         `Deposit amount must be at least ৳${min.toLocaleString('en-US')}`,
       );
+    }
+    // Packet52-E whole-op: payment method FOR UPDATE, exact
+    // amountText shared by minimum check, row and D1 audit in
+    // one tx (fail-closed); no raw-float audit amount. Prisma
+    // leg below unchanged.
+    if (billingWritesEnabled(this.readDeps())) {
+      const { deposit } = await runBillingWrite(
+        this.readDeps(),
+        { systemJob: 'billing.deposit-request' },
+        (result) => ({
+          tenantId,
+          action: 'billing.deposit.requested',
+          entity: 'PrepaidDeposit',
+          entityId: result.deposit.id,
+          after: { amount: result.amountText },
+        }),
+        (tx) => requestDepositWholeOpRow(tx, tenantId, input, min),
+      );
+      return deposit;
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
@@ -75,9 +132,14 @@ export class DepositService {
     return deposit;
   }
 
-  async listForConsole(status?: string) {
+  async listForConsole(status?: string, actor?: BillingActor) {
     if (status && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
       throw new BadRequestException(`Unknown deposit status "${status}"`);
+    }
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'depositsForConsole', (tx) =>
+        listDepositRowsForConsole(tx, status),
+      );
     }
     return this.prisma.prepaidDeposit.findMany({
       where: status ? { status } : {},
@@ -85,7 +147,12 @@ export class DepositService {
     });
   }
 
-  async listForTenant(tenantId: string) {
+  async listForTenant(tenantId: string, actor?: BillingActor) {
+    if (billingReadsEnabled(this.readDeps())) {
+      return withBillingRead(this.readDeps(), actor, 'depositsForTenant', (tx) =>
+        listDepositRowsForTenant(tx, tenantId),
+      );
+    }
     return this.prisma.prepaidDeposit.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
@@ -101,7 +168,67 @@ export class DepositService {
     decision: 'APPROVED' | 'REJECTED',
     reviewerId?: string,
     rejectionReason?: string,
+    actor?: BillingActor,
   ) {
+    // APPROVED mints open credit — billing.money dual-path (P6-A).
+    // REJECTED is a conditional claim only — billing.writes.
+    if (decision === 'APPROVED' && billingMoneyEnabled(this.readDeps())) {
+      // Packet61-E whole-op: deposit FOR UPDATE narrowed cols (no
+      // transactionId), exact amountText row=credit-note=audit
+      // before/after in one tx (fail-closed). Prisma leg below
+      // unchanged.
+      const { deposit, creditNote } = await runBillingMoney(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId: result.deposit.tenantId,
+          action: 'billing.deposit.approved',
+          entity: 'PrepaidDeposit',
+          entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
+          after: {
+            status: 'APPROVED',
+            amount: result.amountText,
+            currency: result.currency,
+            creditNoteId: result.creditNote.id,
+          },
+        }),
+        (tx) => approveDepositWholeOpRow(tx, id, reviewerId),
+      );
+      return { deposit, creditNote };
+    }
+    if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
+      // Packet57-E whole-op: deposit FOR UPDATE narrowed cols (no
+      // transactionId), exact amountText row=audit before/after
+      // in one tx (fail-closed). Prisma leg below unchanged.
+      const { deposit: decided } = await runBillingWrite(
+        this.readDeps(),
+        { actor },
+        (result) => ({
+          tenantId: result.deposit.tenantId,
+          action: 'billing.deposit.rejected',
+          entity: 'PrepaidDeposit',
+          entityId: id,
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
+          after: {
+            status: 'REJECTED',
+            rejectionReason: rejectionReason!.trim(),
+            amount: result.amountText,
+            currency: result.currency,
+          },
+        }),
+        (tx) => rejectDepositWholeOpRow(tx, id, reviewerId, rejectionReason),
+      );
+      return { deposit: decided, creditNote: null };
+    }
     const deposit = await this.prisma.prepaidDeposit.findUnique({
       where: { id },
     });

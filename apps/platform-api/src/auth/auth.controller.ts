@@ -75,7 +75,7 @@ export class AuthController {
 
   @Get('me')
   @UseGuards(ConsoleAuthModeGuard)
-  me(@CurrentPlatformUser() user: { id: string }, @Req() req: any) {
+  me(@CurrentPlatformUser() user: { id: string; role: string }, @Req() req: any) {
     // In central-ba mode the guard stashed the verified BA session on
     // the request; /me reads `twoFactorEnabled` from it so the shape
     // stays identical while the source of truth moves to BA.
@@ -84,16 +84,20 @@ export class AuthController {
     return this.auth.me(
       user.id,
       typeof twoFactorEnabled === 'boolean' ? twoFactorEnabled : undefined,
+      { id: user.id, role: user.role },
     );
   }
 
   @Patch('me')
   @UseGuards(ConsoleAuthModeGuard)
   updateMe(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: UpdateMeDto,
   ) {
-    return this.auth.updateMe(user.id, dto);
+    return this.auth.updateMe(user.id, dto, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   /**
@@ -106,18 +110,20 @@ export class AuthController {
   @HttpCode(200)
   @UseGuards(ConsoleAuthModeGuard)
   changePassword(
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
     @Body() dto: ChangePasswordDto,
     @Req() req: any,
   ) {
+    const actor = { id: user.id, role: user.role };
     if (this.mode.isCentralMode()) {
       return this.auth.changePasswordCentral(
         user.id,
         dto,
         req?.headers?.cookie,
         req?.headers?.host,
+        actor,
       );
     }
-    return this.auth.changePassword(user.id, dto);
+    return this.auth.changePassword(user.id, dto, actor);
   }
 }

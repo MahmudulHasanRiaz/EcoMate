@@ -48,6 +48,7 @@
  * settled-COD DCR, visible via codSettledOrders == 0.
  */
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -60,8 +61,27 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AnalyticsFulfillmentService } from '../analytics-fulfillment.service';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 import { runPerTenant } from '../../tenancy/tenant-job';
-import { runWithTenant } from '../../tenancy/tenant-context';
+import {
+  getTenantContext,
+  runWithTenant,
+} from '../../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsRollupCoverage,
+} from '../business-analytics-drizzle.repository';
 import { schedulersEnabled } from '../../common/worker-mode';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
 import { LEGACY_CHANNEL_TO_V2 } from '../../sales-channel/legacy-channel-map';
 import { UnavailableSettlementSource } from '../settlement-source';
 import { RECEIVED_RETURN_STATUSES } from '../../common/finance/return-impact';
@@ -234,13 +254,74 @@ export class AnalyticsDailyRollupRefreshService
   private readonly enabled =
     (process.env.ANALYTICS_ROLLUP_REFRESH_ENABLED ?? 'true') !== 'false';
 
+  private readonly drizzleWrites?: BusinessAnalyticsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
     private readonly fulfillment?: AnalyticsFulfillmentService,
     @Optional()
     private readonly registry?: TenantRegistryService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    // Packet62-G shadow (OFF): rollup-coverage report
+    // dual-read compare only; BusinessAnalyticsModule
+    // already imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleWrites = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path write selection (packet20j): ONLY the whole-day
+   * rollup replace (derived cache, idempotent) moves under
+   * 'business-analytics.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_BUSINESS_ANALYTICS_WRITES (+ cohort), gated
+   * by DRIZZLE_DATABASE_ENABLED. Candidate/settlement reads
+   * feeding derivation stay Prisma. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land at packet20 integration (not touched here;
+   * the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma. Enabled but unwired
+   * throws rather than silently serving Prisma.
+   */
+  private drizzleWrite(): BusinessAnalyticsDrizzleRepository | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'business-analytics.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleWrites) {
+      throw new Error(
+        'Closure "business-analytics.writes" is enabled but ' +
+          'DatabaseService is not wired into BusinessAnalyticsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return this.drizzleWrites;
+  }
+
+  /** Packet41-B dual-path read selection (flag OFF default). */
+  private drizzleCoverage() {
+    return selectBusinessAnalyticsRollupCoverage(
+      this.flags,
+      this.drizzleWrites,
+    );
+  }
 
   // -- derivation input mapping (mirrors buildReport's mapping) --------
 
@@ -437,14 +518,25 @@ export class AnalyticsDailyRollupRefreshService
         (r) => dhakaDateString(r.date) === dayKey,
       );
       const dayDate = dhakaDayDateFromKey(dayKey);
-      await this.prisma.$transaction(async (tx: any) => {
-        await tx.analyticsDailyRollup.deleteMany({ where: { date: dayDate } });
-        if (rows.length > 0) {
-          await tx.analyticsDailyRollup.createMany({
-            data: rows.map((r) => this.toDbRow(r)),
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        await drizzle.replaceRollupDay(
+          tenantId,
+          dayKey,
+          rows.map((r) => this.toDbRow(r)),
+        );
+      } else {
+        await this.prisma.$transaction(async (tx: any) => {
+          await tx.analyticsDailyRollup.deleteMany({
+            where: { date: dayDate },
           });
-        }
-      });
+          if (rows.length > 0) {
+            await tx.analyticsDailyRollup.createMany({
+              data: rows.map((r) => this.toDbRow(r)),
+            });
+          }
+        });
+      }
       return { dayKey, rowsWritten: rows.length };
     });
   }
@@ -521,10 +613,14 @@ export class AnalyticsDailyRollupRefreshService
    * orders. Caller must already be inside the tenant context.
    */
   private async earliestOrderDay(): Promise<string | null> {
-    const agg = await this.prisma.order.aggregate({
-      where: { trashedAt: null, kind: 'SALE' },
-      _min: { revenueDate: true, createdAt: true },
-    });
+    // Packet41-B 'business-analytics.rollup-coverage' (flag OFF).
+    const drizzle = this.drizzleCoverage();
+    const agg = drizzle
+      ? await drizzle.repository.earliestOrderAggregate(drizzle.tenantId)
+      : await this.prisma.order.aggregate({
+          where: { trashedAt: null, kind: 'SALE' },
+          _min: { revenueDate: true, createdAt: true },
+        });
     const candidates = [agg._min.revenueDate, agg._min.createdAt].filter(
       Boolean,
     ) as Date[];
@@ -582,22 +678,65 @@ export class AnalyticsDailyRollupRefreshService
       const fromDay = opts.fromDay ?? (await this.earliestOrderDay()) ?? toDay;
       const days = enumerateDays(fromDay, toDay);
 
-      const [grouped, agg] = await Promise.all([
-        this.prisma.analyticsDailyRollup.groupBy({
-          by: ['date'],
-          where: {
-            date: {
-              gte: dhakaDayDateFromKey(fromDay),
-              lte: dhakaDayDateFromKey(toDay),
+      // Packet41-B 'business-analytics.rollup-coverage' (flag OFF):
+      // one read tx vs Prisma's two parallel queries (snapshot
+      // stabilisation, noted in the repository).
+      const drizzle = this.drizzleCoverage();
+      // Packet62-G shadow (OFF): coverage dates/count
+      // dual-read compare only (grouped sorted by date in
+      // both snapshot legs; live use is a Set); rollup
+      // refresh/backfill writes + earliest-order leg never
+      // dual-executed.
+      const sortGrouped = <T extends { date: Date | string }>(
+        rows: T[],
+      ): T[] =>
+        [...rows].sort(
+          (a, b) =>
+            new Date(a.date).getTime() - new Date(b.date).getTime(),
+        );
+      const prismaLeg = async () =>
+        Promise.all([
+          this.prisma.analyticsDailyRollup.groupBy({
+            by: ['date'],
+            where: {
+              date: {
+                gte: dhakaDayDateFromKey(fromDay),
+                lte: dhakaDayDateFromKey(toDay),
+              },
             },
-          },
-        }),
-        this.prisma.analyticsDailyRollup.aggregate({
-          _min: { date: true },
-          _max: { date: true },
-          _count: { _all: true },
-        }),
-      ]);
+          }),
+          this.prisma.analyticsDailyRollup.aggregate({
+            _min: { date: true },
+            _max: { date: true },
+            _count: { _all: true },
+          }),
+        ]).then(([grouped, agg]) => ({
+          grouped: sortGrouped(grouped),
+          agg,
+        }));
+      const repo = this.drizzleWrites;
+      const { grouped, agg } = drizzle
+        ? await drizzle.repository.rollupCoverage(
+            drizzle.tenantId,
+            fromDay,
+            toDay,
+          )
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'business-analytics.rollup-coverage',
+            tenantId,
+            prismaLeg,
+            repo
+              ? async () => {
+                  const r = await repo.rollupCoverage(
+                    tenantId,
+                    fromDay,
+                    toDay,
+                  );
+                  return { grouped: sortGrouped(r.grouped), agg: r.agg };
+                }
+              : null,
+          )) ?? (await prismaLeg()));
 
       // date is stored as UTC midnight of the Dhaka day; the ISO date
       // part IS the Dhaka day key by construction (see dhakaDayDate).

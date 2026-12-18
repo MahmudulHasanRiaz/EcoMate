@@ -174,6 +174,10 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
         }),
       }),
       'op-1',
+      undefined,
+      // Packet39-F: standalone identity threaded (actor undefined
+      // here — enableTrusted called without the actor param).
+      { actor: undefined },
     );
     expect(invoices.createInvoice.mock.calls[0][0].subscriptionId).toBeUndefined();
     expect(result.status).toMatchObject({
@@ -247,6 +251,38 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
       applied: 0,
     });
     expect((await service.getTrustedStatus('tenant-1')).depositHeld).toBe(0);
+  });
+
+  it('standalone applyPaidDeposit (tx=null, packet44-E): Prisma tx + gated audit once, replay no audit', async () => {
+    const { service, audit, invoiceRows } = makeService();
+    await service.enableTrusted('tenant-1', 900, 'op-1');
+    audit.record.mockClear();
+    invoiceRows[0].status = 'PAID';
+    expect(
+      await service.applyPaidDeposit(null, invoiceRows[0].id, {
+        actor: { id: 'op-1', role: 'BILLING' } as never,
+      }),
+    ).toEqual({ applied: 900 });
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: 'op-1',
+        tenantId: 'tenant-1',
+        action: 'billing.trusted_postpaid.deposit_applied',
+        entity: 'Invoice',
+        entityId: invoiceRows[0].id,
+        after: { applied: 900 },
+      }),
+    );
+    // Replay + missing invoice: applied 0, no further audit rows.
+    expect(await service.applyPaidDeposit(null, invoiceRows[0].id)).toEqual({
+      applied: 0,
+    });
+    expect(await service.applyPaidDeposit(null, 'inv-missing')).toEqual({
+      applied: 0,
+    });
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect((await service.getTrustedStatus('tenant-1')).depositHeld).toBe(900);
   });
 
   it('disable revokes trusted but keeps held + peak recorded', async () => {

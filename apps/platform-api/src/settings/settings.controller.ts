@@ -37,7 +37,7 @@ import { UpdateSmsGatewaySettingsDto } from './dto/update-sms-gateway-settings.d
 import { UpdateSmtpSettingsDto } from './dto/update-smtp-settings.dto';
 import { UpdateTaxSettingsDto } from './dto/update-tax-settings.dto';
 import { UpdateTrialSettingsDto } from './dto/update-trial-settings.dto';
-import { SettingsService } from './settings.service';
+import { SettingsService, type SettingsWriteContext } from './settings.service';
 import { SmsGatewayService } from '../sms-gateway/sms-gateway.service';
 import { SmsGatewayError } from '../sms-gateway/sms-gateway.types';
 
@@ -47,7 +47,6 @@ function maskPhone(to: string): string {
   if (digits.length < 7) return '***';
   return `${digits.slice(0, 5)}****${digits.slice(-3)}`;
 }
-
 
 @Controller('settings')
 @UseGuards(ConsoleAuthModeGuard, RolesGuard)
@@ -59,6 +58,27 @@ export class SettingsController {
     private readonly smsGateway: SmsGatewayService,
   ) {}
 
+  /**
+   * P4-D settings.writes: when the SQL closure serves this
+   * non-secret key, the audit row lands in-tx (D1) and the handler
+   * skips AuditService.record. Flag state is env-fixed at boot, so
+   * this check and store()'s cannot disagree mid-request.
+   */
+  private writeCtx(
+    key: string,
+    action: string,
+    before: unknown,
+    user?: { id: string; role: string },
+  ): SettingsWriteContext | undefined {
+    // P12-C: secret keys ride settings.secret with the same
+    // in-tx audit contract (before = public view; the service
+    // writes presence-only after, never the stored value).
+    return this.settings.writesEnabledFor(key) ||
+      this.settings.secretWritesEnabledFor(key)
+      ? { actor: user, action, entityId: key, before }
+      : undefined;
+  }
+
   @Get()
   @Roles(...READ_ROLES)
   getAll() {
@@ -69,21 +89,24 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateSmtp(
     @Body() dto: UpdateSmtpSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSmtpPublic();
-    const next = await this.settings.updateSmtp(dto);
+    const ctx = this.writeCtx('smtp', 'settings.smtp.update', before, user);
+    const next = await this.settings.updateSmtp(dto, ctx);
     // The mail transporter is lazy; drop the cached one so the next send
     // uses the new effective config.
     this.mail.refresh();
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.smtp.update',
-      entity: 'PlatformSetting',
-      entityId: 'smtp',
-      before,
-      after: next,
-    });
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.smtp.update',
+        entity: 'PlatformSetting',
+        entityId: 'smtp',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -91,7 +114,7 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async testSmtp(
     @Body() dto: TestSmtpDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     let result: { delivered: boolean };
     try {
@@ -121,18 +144,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateTrial(
     @Body() dto: UpdateTrialSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getTrialDefaults();
-    const next = await this.settings.updateTrial(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.trial.update',
-      entity: 'PlatformSetting',
-      entityId: 'trial_defaults',
+    const ctx = this.writeCtx(
+      'trial_defaults',
+      'settings.trial.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateTrial(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.trial.update',
+        entity: 'PlatformSetting',
+        entityId: 'trial_defaults',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -141,18 +172,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateBilling(
     @Body() dto: UpdateBillingSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getBillingSettings();
-    const next = await this.settings.updateBillingSettings(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.billing.update',
-      entity: 'PlatformSetting',
-      entityId: 'billing_settings',
+    const ctx = this.writeCtx(
+      'billing_settings',
+      'settings.billing.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateBillingSettings(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.billing.update',
+        entity: 'PlatformSetting',
+        entityId: 'billing_settings',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -160,18 +199,21 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateTax(
     @Body() dto: UpdateTaxSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getTax();
-    const next = await this.settings.updateTax(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.tax.update',
-      entity: 'PlatformSetting',
-      entityId: 'tax',
-      before,
-      after: next,
-    });
+    const ctx = this.writeCtx('tax', 'settings.tax.update', before, user);
+    const next = await this.settings.updateTax(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.tax.update',
+        entity: 'PlatformSetting',
+        entityId: 'tax',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -179,18 +221,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateBranding(
     @Body() dto: UpdateBrandingSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getBranding();
-    const next = await this.settings.updateBranding(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.branding.update',
-      entity: 'PlatformSetting',
-      entityId: 'branding',
+    const ctx = this.writeCtx(
+      'branding',
+      'settings.branding.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateBranding(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.branding.update',
+        entity: 'PlatformSetting',
+        entityId: 'branding',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -198,18 +248,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateMaintenance(
     @Body() dto: UpdateMaintenanceSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getMaintenance();
-    const next = await this.settings.updateMaintenance(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.maintenance.update',
-      entity: 'PlatformSetting',
-      entityId: 'maintenance',
+    const ctx = this.writeCtx(
+      'maintenance',
+      'settings.maintenance.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateMaintenance(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.maintenance.update',
+        entity: 'PlatformSetting',
+        entityId: 'maintenance',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -217,18 +275,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateLanding(
     @Body() dto: UpdateLandingSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getLanding();
-    const next = await this.settings.updateLanding(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.landing.update',
-      entity: 'PlatformSetting',
-      entityId: 'landing',
+    const ctx = this.writeCtx(
+      'landing',
+      'settings.landing.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateLanding(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.landing.update',
+        entity: 'PlatformSetting',
+        entityId: 'landing',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -242,18 +308,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateOrganizationLimit(
     @Body() dto: UpdateOrganizationLimitSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getOrganizationLimit();
-    const next = await this.settings.updateOrganizationLimit(dto.limit);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.organization-limit.update',
-      entity: 'PlatformSetting',
-      entityId: 'organization_limit',
+    const ctx = this.writeCtx(
+      'organization_limit',
+      'settings.organization-limit.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateOrganizationLimit(dto.limit, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.organization-limit.update',
+        entity: 'PlatformSetting',
+        entityId: 'organization_limit',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -267,18 +341,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateSaasSmtp(
     @Body() dto: UpdateSaasSmtpSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSaasSmtp();
-    const next = await this.settings.updateSaasSmtp(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.saas-smtp.update',
-      entity: 'PlatformSetting',
-      entityId: 'saas_smtp',
+    const ctx = this.writeCtx(
+      'saas_smtp',
+      'settings.saas-smtp.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateSaasSmtp(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.saas-smtp.update',
+        entity: 'PlatformSetting',
+        entityId: 'saas_smtp',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -296,18 +378,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateSmsGateway(
     @Body() dto: UpdateSmsGatewaySettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSmsGatewayPublic();
-    const next = await this.settings.updateSmsGateway(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.sms-gateway.update',
-      entity: 'PlatformSetting',
-      entityId: 'sms_gateway',
+    const ctx = this.writeCtx(
+      'sms_gateway',
+      'settings.sms-gateway.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateSmsGateway(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.sms-gateway.update',
+        entity: 'PlatformSetting',
+        entityId: 'sms_gateway',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -327,18 +417,21 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateOAuth(
     @Body() dto: UpdateOAuthSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getOAuthPublic();
-    const next = await this.settings.updateOAuth(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.oauth.update',
-      entity: 'PlatformSetting',
-      entityId: 'oauth',
-      before,
-      after: next,
-    });
+    const ctx = this.writeCtx('oauth', 'settings.oauth.update', before, user);
+    const next = await this.settings.updateOAuth(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.oauth.update',
+        entity: 'PlatformSetting',
+        entityId: 'oauth',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -359,18 +452,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateShopifyOAuth(
     @Body() dto: UpdateShopifyOAuthSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getShopifyOAuthPublic();
-    const next = await this.settings.updateShopifyOAuth(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.shopify-oauth.update',
-      entity: 'PlatformSetting',
-      entityId: 'shopify_oauth',
+    const ctx = this.writeCtx(
+      'shopify_oauth',
+      'settings.shopify-oauth.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateShopifyOAuth(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.shopify-oauth.update',
+        entity: 'PlatformSetting',
+        entityId: 'shopify_oauth',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -390,18 +491,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateInboxChannelApps(
     @Body() dto: UpdateInboxChannelAppsSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getInboxChannelAppsPublic();
-    const next = await this.settings.updateInboxChannelApps(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.inbox-channel-apps.update',
-      entity: 'PlatformSetting',
-      entityId: 'inbox_channel_apps',
+    const ctx = this.writeCtx(
+      'inbox_channel_apps',
+      'settings.inbox-channel-apps.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateInboxChannelApps(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.inbox-channel-apps.update',
+        entity: 'PlatformSetting',
+        entityId: 'inbox_channel_apps',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -422,18 +531,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateMarketingAttributionApps(
     @Body() dto: UpdateMarketingAttributionAppsSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getMarketingAttributionAppsPublic();
-    const next = await this.settings.updateMarketingAttributionApps(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.marketing-attribution-apps.update',
-      entity: 'PlatformSetting',
-      entityId: 'marketing_attribution_apps',
+    const ctx = this.writeCtx(
+      'marketing_attribution_apps',
+      'settings.marketing-attribution-apps.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateMarketingAttributionApps(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.marketing-attribution-apps.update',
+        entity: 'PlatformSetting',
+        entityId: 'marketing_attribution_apps',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -441,7 +558,7 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async testSmsGateway(
     @Body() dto: TestSmsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     let result: {
       sent: boolean;
@@ -498,18 +615,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateSaasSms(
     @Body() dto: UpdateSaasSmsSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getSaasSms();
-    const next = await this.settings.updateSaasSms(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.saas-sms.update',
-      entity: 'PlatformSetting',
-      entityId: 'saas_sms',
+    const ctx = this.writeCtx(
+      'saas_sms',
+      'settings.saas-sms.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateSaasSms(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.saas-sms.update',
+        entity: 'PlatformSetting',
+        entityId: 'saas_sms',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -528,18 +653,26 @@ export class SettingsController {
   @Roles('SUPERADMIN')
   async updateRetention(
     @Body() dto: UpdateRetentionSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getRetentionSettings();
-    const next = await this.settings.updateRetentionSettings(dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.retention.update',
-      entity: 'PlatformSetting',
-      entityId: 'retention_settings',
+    const ctx = this.writeCtx(
+      'retention_settings',
+      'settings.retention.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateRetentionSettings(dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.retention.update',
+        entity: 'PlatformSetting',
+        entityId: 'retention_settings',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 
@@ -559,18 +692,26 @@ export class SettingsController {
   async updateAdTracking(
     @Param('platform') platform: string,
     @Body() dto: UpdateAdTrackingSettingsDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     const before = this.settings.getAdTracking()[platform] ?? null;
-    const next = await this.settings.updateAdTracking(platform, dto);
-    await this.audit.record({
-      actorId: user?.id,
-      action: 'settings.ad-tracking.update',
-      entity: 'PlatformSetting',
-      entityId: 'ad_tracking',
+    const ctx = this.writeCtx(
+      'ad_tracking',
+      'settings.ad-tracking.update',
       before,
-      after: next,
-    });
+      user,
+    );
+    const next = await this.settings.updateAdTracking(platform, dto, ctx);
+    if (!ctx) {
+      await this.audit.record({
+        actorId: user?.id,
+        action: 'settings.ad-tracking.update',
+        entity: 'PlatformSetting',
+        entityId: 'ad_tracking',
+        before,
+        after: next,
+      });
+    }
     return next;
   }
 }

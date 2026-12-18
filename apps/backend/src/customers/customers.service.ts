@@ -10,9 +10,40 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { CentralAuthClient } from '../auth/central-auth.client';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  CustomersDrizzleRepository,
+  type CustomerSearchPlan,
+} from './customers-drizzle.repository';
+import {
+  CustomersOrderMoneySummaryDrizzleRepository,
+  selectCustomersOrderMoneySummary,
+} from './customers-order-money-summary-drizzle.repository';
 
 @Injectable()
 export class CustomersService {
+  private readonly drizzleReads?: CustomersDrizzleRepository;
+  private readonly drizzleMoneySummary?: CustomersOrderMoneySummaryDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing params) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). CustomersModule imports both; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ConfigService) private config: ConfigService,
@@ -20,7 +51,152 @@ export class CustomersService {
     // construct the service by hand keep working.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new CustomersDrizzleRepository(database)
+      : undefined;
+    this.drizzleMoneySummary = database
+      ? new CustomersOrderMoneySummaryDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Packet49-B 'customers.order-money-summary' (flag OFF):
+   * findOne/getOrderSummary aggregate + recent-orders money
+   * legs only; everything else keeps its existing closure.
+   * Money is never shadowed/dual-executed.
+   */
+  private drizzleMoney() {
+    return selectCustomersOrderMoneySummary(
+      this.drizzleMoneySummary,
+      this.flags,
+    );
+  }
+
+  /**
+   * Dual-path read selection (packet8 batch A, hr-leave pattern):
+   * the closure-flag system is the only enable path —
+   * 'customers.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CUSTOMERS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort
+   * mismatch — is the Prisma path. Rollback is flipping the
+   * closure flag off.
+   *
+   * Scope is the lowest-risk profile reads ONLY: findAll in full
+   * and findOne's initial profile header. findOne's money
+   * aggregate/stats/recent orders, getOrderSummary, all writes
+   * (block/unblock, findOrCreateCustomer, linkPhones) and their
+   * internal checks stay on Prisma even with the closure enabled.
+   * See customers-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma path
+   * never gains a tenant-context requirement it did not have.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'customers.reads' registry entry + env companions land in
+   * the packet8 integration packet (not touched here; the cast
+   * below goes away then); defaults off (fail-to-Prisma) until
+   * then.
+   */
+  private drizzleRead(): {
+    repository: CustomersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('customers.reads', tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customers.reads" is enabled but DatabaseService ' +
+          'is not wired into CustomersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * What a findAll search string means, computed once for both
+   * paths so they can never disagree: exact phone (all stored
+   * forms) or partial phone fragment, never both.
+   */
+  /**
+   * Dual-path write selection (packet18c, categories pattern):
+   * 'customers.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CUSTOMERS_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not
+   * touched here; the ClosureKey cast goes away then) — until
+   * registered, production warns + fails to Prisma and dev/test
+   * throw on the unknown key. Flags-unwired short-circuits first.
+   * Scope: block/unblock + linkPhones without a caller tx.
+   * findOrCreateCustomer (identity/exactly-once + central check)
+   * and money aggregates stay PINNED on Prisma.
+   */
+  private drizzleWrite(): {
+    repository: CustomersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('customers.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customers.writes" is enabled but DatabaseService ' +
+          'is not wired into CustomersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  private customerSearchPlan(search: string): CustomerSearchPlan {
+    const normalizedPhone = normalizePhone(search);
+    if (normalizedPhone) {
+      // Legacy rows store the number as +880…, 880… or 01… — an exact
+      // match on the normalised form alone silently misses them
+      // (phoneVariants exists for exactly this). Same for link rows.
+      return {
+        search,
+        variants: phoneVariants(normalizedPhone),
+        partialDigits: null,
+      };
+    }
+    // Partial phone search: a phone-shaped fragment (digits with
+    // optional +/spaces/dashes, 4+ digits) must match the stored
+    // number and linked numbers by substring. The digit fragment is
+    // a substring of every stored form for the common cases
+    // ('01712' ⊂ '+8801712…', '171234' ⊂ all three forms), so one
+    // contains covers primary + legacy forms. Without this, typing
+    // a partial number in the customers search returned nothing.
+    const digits = search.replace(/[^\d]/g, '');
+    const partialDigits =
+      digits.length >= 4 && /^[\d+\-\s()]+$/.test(search.trim())
+        ? digits
+        : null;
+    return { search, variants: null, partialDigits };
+  }
 
   /**
    * True when the central user id holds an org membership in this
@@ -98,6 +274,21 @@ export class CustomersService {
     // by membership (the profile stores no role any more); profile rows
     // with no central id (guest checkouts) are customers by definition.
     const memberIds = await this.orgMemberIds();
+    const plan = query.search ? this.customerSearchPlan(query.search) : null;
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(
+        drizzle.tenantId,
+        page,
+        perPage,
+        memberIds,
+        plan,
+      );
+    }
+    // Packet44-G shadow dual-read (customers.reads), OFF default.
+    // memberIds/plan computed once above and shared by both thunks;
+    // money aggregate/findOrCreate/block legs never shadowed.
+    const prismaRead = async () => {
     const where: any = {
       AND: [
         {
@@ -109,49 +300,34 @@ export class CustomersService {
       ],
     };
 
-    if (query.search) {
-      const normalizedPhone = normalizePhone(query.search);
+    if (plan) {
       const searchOr: any[] = [
-        { firstName: { contains: query.search, mode: 'insensitive' } },
-        { lastName: { contains: query.search, mode: 'insensitive' } },
-        { email: { contains: query.search, mode: 'insensitive' } },
+        { firstName: { contains: plan.search, mode: 'insensitive' } },
+        { lastName: { contains: plan.search, mode: 'insensitive' } },
+        { email: { contains: plan.search, mode: 'insensitive' } },
       ];
-      if (normalizedPhone) {
-        // Legacy rows store the number as +880…, 880… or 01… — an exact
-        // match on the normalised form alone silently misses them
-        // (phoneVariants exists for exactly this). Same for link rows.
-        const variants = phoneVariants(normalizedPhone);
-        searchOr.push({ phoneNumber: { in: variants } });
+      if (plan.variants) {
+        searchOr.push({ phoneNumber: { in: plan.variants } });
         // Typing ANY linked number (primary or secondary) must surface the
         // same customer: link-table ids join the OR. userProfile.id and
         // customerProfile.id share the same value by construction.
         const linked = await this.prisma.customerPhone.findMany({
-          where: { phone: { in: variants } },
+          where: { phone: { in: plan.variants } },
           select: { customerProfileId: true },
         });
         if (linked.length > 0) {
           searchOr.push({ id: { in: linked.map((l) => l.customerProfileId) } });
         }
-      } else {
-        // Partial phone search: a phone-shaped fragment (digits with
-        // optional +/spaces/dashes, 4+ digits) must match the stored
-        // number and linked numbers by substring. The digit fragment is
-        // a substring of every stored form for the common cases
-        // ('01712' ⊂ '+8801712…', '171234' ⊂ all three forms), so one
-        // contains covers primary + legacy forms. Without this, typing
-        // a partial number in the customers search returned nothing.
-        const digits = query.search.replace(/[^\d]/g, '');
-        if (digits.length >= 4 && /^[\d+\-\s()]+$/.test(query.search.trim())) {
-          searchOr.push({ phoneNumber: { contains: digits } });
-          const linked = await this.prisma.customerPhone.findMany({
-            where: { phone: { contains: digits } },
-            select: { customerProfileId: true },
+      } else if (plan.partialDigits) {
+        searchOr.push({ phoneNumber: { contains: plan.partialDigits } });
+        const linked = await this.prisma.customerPhone.findMany({
+          where: { phone: { contains: plan.partialDigits } },
+          select: { customerProfileId: true },
+        });
+        if (linked.length > 0) {
+          searchOr.push({
+            id: { in: linked.map((l) => l.customerProfileId) },
           });
-          if (linked.length > 0) {
-            searchOr.push({
-              id: { in: linked.map((l) => l.customerProfileId) },
-            });
-          }
         }
       }
       where.AND.push({ OR: searchOr });
@@ -216,49 +392,93 @@ export class CustomersService {
       data: rows.map((r) => ({ ...r, linkedPhones: linksById.get(r.id) || [] })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'customers.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.findAll(tenantId, page, perPage, memberIds, plan)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        betterAuthUserId: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    });
+    // Only this header lookup flips with 'customers.reads'; the
+    // org-member check and everything below (money aggregate,
+    // orders, phones/IPs + block state, addresses, stats) stay on
+    // Prisma on both paths. Null here (or org member below) is
+    // the controller's 404, identically on both paths.
+    const drizzle = this.drizzleRead();
+    const prismaHeader = () =>
+      this.prisma.userProfile.findFirst({
+          where: { id },
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            email: true,
+            phoneNumber: true,
+            betterAuthUserId: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const user = drizzle
+      ? await drizzle.repository.findOneProfile(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'customers.reads',
+          tenantId,
+          prismaHeader,
+          repo && tenantId
+            ? () => repo.findOneProfile(tenantId, id)
+            : null,
+        ) ?? prismaHeader());
     if (!user) return null;
     if (await this.isOrgMember(user.betterAuthUserId)) return null;
 
-    const [aggregation, recentOrders] = await Promise.all([
-      this.prisma.order.aggregate({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.order.findMany({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        orderBy: { createdAt: 'desc' },
-        take: 15,
-        select: {
-          id: true,
-          displayId: true,
-          total: true,
-          statusId: true,
-          createdAt: true,
-          secondaryPhone: true,
-          status: { select: { name: true, color: true } },
-          _count: { select: { items: true } },
-        },
-      }),
-    ]);
+    const money = this.drizzleMoney();
+    const { aggregation, recentOrders } = money
+      ? await money.repository.orderMoneySummary(
+          money.tenantId,
+          user.id,
+          true,
+        )
+      : await Promise.all([
+          this.prisma.order.aggregate({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            _count: true,
+            _sum: { total: true },
+          }),
+          this.prisma.order.findMany({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              statusId: true,
+              createdAt: true,
+              secondaryPhone: true,
+              status: { select: { name: true, color: true } },
+              _count: { select: { items: true } },
+            },
+          }),
+        ]).then(([aggregation, recentOrders]) => ({
+          aggregation,
+          recentOrders,
+        }));
 
     const lastOrder = recentOrders[0] || null;
 
@@ -269,16 +489,23 @@ export class CustomersService {
     // previously matched ANY historical row, so an unblocked or expired
     // number showed "Blocked" forever and Unblock appeared to do nothing
     // (owner report 2026-10-31).
+    const drizzleExtras = this.drizzleRead();
     const phoneBlockRows = linkedPhones.length
-      ? await this.prisma.blockedPhone.findMany({
+      ? drizzleExtras
+        ? await drizzleExtras.repository.blockedPhones(
+            drizzleExtras.tenantId,
+            linkedPhones.map((p) => p.phone),
+            new Date(),
+          )
+        : await this.prisma.blockedPhone.findMany({
           where: {
             phone: { in: linkedPhones.map((p) => p.phone) },
             isActive: true,
             whitelisted: false,
             OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
           },
-          select: { id: true, phone: true },
-        })
+            select: { id: true, phone: true },
+          })
       : [];
     const blockedPhoneIds = new Set(phoneBlockRows.map((b) => b.phone));
     const phones = linkedPhones.map((p) => ({
@@ -291,12 +518,14 @@ export class CustomersService {
     // Never the global block list: only addresses this customer's own orders
     // carried, plus profile telemetry. Each carries its live block state so
     // the UI can block/unblock inline.
-    const ipRows = await this.prisma.order.findMany({
-      where: { customerId: user.id, trashedAt: null, ipAddress: { not: null } },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-      select: { ipAddress: true, createdAt: true, displayId: true },
-    });
+    const ipRows = drizzleExtras
+      ? await drizzleExtras.repository.orderIpRows(drizzleExtras.tenantId, user.id)
+      : await this.prisma.order.findMany({
+          where: { customerId: user.id, trashedAt: null, ipAddress: { not: null } },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+          select: { ipAddress: true, createdAt: true, displayId: true },
+        });
     const ipMap = new Map<string, { lastSeen: Date; orderCount: number; lastOrder: string | null }>();
     const touchIp = (ip: string | null, at: Date, order: string | null) => {
       if (!ip) return;
@@ -312,22 +541,32 @@ export class CustomersService {
       }
     };
     for (const r of ipRows) touchIp(r.ipAddress, r.createdAt, r.displayId);
-    const profileIps = await this.prisma.customerProfile.findFirst({
-      where: { id: user.id },
-      select: { lastOrderIp: true },
-    }).catch(() => null);
+    const profileIps = drizzleExtras
+      ? await drizzleExtras.repository
+          .profileLastOrderIp(drizzleExtras.tenantId, user.id)
+          .catch(() => null)
+      : await this.prisma.customerProfile.findFirst({
+          where: { id: user.id },
+          select: { lastOrderIp: true },
+        }).catch(() => null);
     if (profileIps?.lastOrderIp) touchIp(profileIps.lastOrderIp, user.updatedAt, null);
     const ipList = [...ipMap.keys()];
     const ipBlockRows = ipList.length
-      ? await this.prisma.blockedIp.findMany({
+      ? drizzleExtras
+        ? await drizzleExtras.repository.blockedIps(
+            drizzleExtras.tenantId,
+            ipList,
+            new Date(),
+          )
+        : await this.prisma.blockedIp.findMany({
           where: {
             ip: { in: ipList },
             isActive: true,
             whitelisted: false,
             OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
           },
-          select: { id: true, ip: true, reason: true },
-        })
+            select: { id: true, ip: true, reason: true },
+          })
       : [];
     const ips = [...ipMap.entries()].map(([ip, info]) => {
       const block = ipBlockRows.find((b) => b.ip === ip);
@@ -342,15 +581,22 @@ export class CustomersService {
     }).sort((a, b) => b.orderCount - a.orderCount);
 
     // ---- Address book: shipping in serial, billing separate ----
-    const addresses = await this.prisma.customerAddress.findMany({
-      where: { customerProfileId: user.id },
-      orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
-    });
+    const addresses = drizzleExtras
+      ? await drizzleExtras.repository.customerAddresses(
+          drizzleExtras.tenantId,
+          user.id,
+        )
+      : await this.prisma.customerAddress.findMany({
+          where: { customerProfileId: user.id },
+          orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
+        });
 
     // ---- Performance: delivered / cancelled / success rate ----
-    const statuses = await this.prisma.orderStatus.findMany({
-      select: { id: true, name: true },
-    });
+    const statuses = drizzleExtras
+      ? await drizzleExtras.repository.orderStatuses(drizzleExtras.tenantId)
+      : await this.prisma.orderStatus.findMany({
+          select: { id: true, name: true },
+        });
     const deliveredIds = statuses.filter((s) => s.name === 'Delivered').map((s) => s.id);
     const cancelledIds = statuses
       .filter((s) => ['Cancelled', 'Returned', 'Return Pending', 'Damaged', 'Partial'].includes(s.name))
@@ -358,10 +604,14 @@ export class CustomersService {
     const baseWhere = { customerId: user.id, trashedAt: null, kind: 'SALE' as const };
     const [deliveredCount, cancelledCount] = await Promise.all([
       deliveredIds.length
-        ? this.prisma.order.count({ where: { ...baseWhere, statusId: { in: deliveredIds } } })
+        ? drizzleExtras
+          ? drizzleExtras.repository.orderCountByStatuses(drizzleExtras.tenantId, user.id, deliveredIds)
+          : this.prisma.order.count({ where: { ...baseWhere, statusId: { in: deliveredIds } } })
         : Promise.resolve(0),
       cancelledIds.length
-        ? this.prisma.order.count({ where: { ...baseWhere, statusId: { in: cancelledIds } } })
+        ? drizzleExtras
+          ? drizzleExtras.repository.orderCountByStatuses(drizzleExtras.tenantId, user.id, cancelledIds)
+          : this.prisma.order.count({ where: { ...baseWhere, statusId: { in: cancelledIds } } })
         : Promise.resolve(0),
     ]);
     const totalOrders = aggregation._count;
@@ -396,10 +646,13 @@ export class CustomersService {
   async isPhoneBlocked(phone: string): Promise<boolean> {
     const normalized = normalizePhone(phone);
     if (!normalized) return false;
-    const user = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: normalized, status: 'suspended' },
-      select: { id: true, betterAuthUserId: true },
-    });
+    const drizzle = this.drizzleRead();
+    const user = drizzle
+      ? await drizzle.repository.suspendedUserByPhone(drizzle.tenantId, normalized)
+      : await this.prisma.userProfile.findFirst({
+          where: { phoneNumber: normalized, status: 'suspended' },
+          select: { id: true, betterAuthUserId: true },
+        });
     if (!user) return false;
     // A suspended STAFF profile must not block orders on its phone.
     return !(await this.isOrgMember(user.betterAuthUserId));
@@ -418,10 +671,13 @@ export class CustomersService {
     const normalized = [...new Set(phones.map((p) => (p ? normalizePhone(p) : null)).filter(Boolean))] as string[];
     if (normalized.length === 0) return { customerId: null, conflicted: false };
 
-    const rows = await this.prisma.customerPhone.findMany({
-      where: { phone: { in: normalized } },
-      select: { phone: true, customerProfileId: true },
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.customerPhonesByPhones(drizzle.tenantId, normalized)
+      : await this.prisma.customerPhone.findMany({
+          where: { phone: { in: normalized } },
+          select: { phone: true, customerProfileId: true },
+        });
     if (rows.length === 0) return { customerId: null, conflicted: false };
 
     const byPhone = new Map(rows.map((r) => [r.phone, r.customerProfileId]));
@@ -446,8 +702,22 @@ export class CustomersService {
     source: 'primary' | 'secondary' = 'secondary',
     tx?: any,
   ): Promise<string[]> {
-    const client = tx ?? this.prisma;
     const normalized = [...new Set(phones.map((p) => (p ? normalizePhone(p) : null)).filter(Boolean))] as string[];
+    // A caller Prisma tx pins this call to Prisma (never split a
+    // write closure across pools); without one, the writes
+    // closure folds check+inserts into one withTenant tx.
+    if (!tx) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        return drizzle.repository.linkPhones(
+          drizzle.tenantId,
+          customerProfileId,
+          normalized,
+          source,
+        );
+      }
+    }
+    const client = tx ?? this.prisma;
     const linked: string[] = [];
     for (const phone of normalized) {
       const existing = await client.customerPhone.findFirst({
@@ -475,17 +745,23 @@ export class CustomersService {
   async getLinkedPhones(customerProfileId: string): Promise<
     Array<{ phone: string; source: string; isPrimary: boolean }>
   > {
-    const [profile, rows] = await Promise.all([
-      this.prisma.customerProfile.findFirst({
-        where: { id: customerProfileId },
-        select: { phone: true },
-      }),
-      this.prisma.customerPhone.findMany({
-        where: { customerProfileId },
-        orderBy: [{ source: 'asc' }, { createdAt: 'asc' }],
-        select: { phone: true, source: true },
-      }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const parts = drizzle
+      ? await drizzle.repository.linkedPhoneParts(drizzle.tenantId, customerProfileId)
+      : null;
+    const [profile, rows] = parts
+      ? [{ phone: parts.profilePhone }, parts.rows] as const
+      : await Promise.all([
+          this.prisma.customerProfile.findFirst({
+            where: { id: customerProfileId },
+            select: { phone: true },
+          }),
+          this.prisma.customerPhone.findMany({
+            where: { customerProfileId },
+            orderBy: [{ source: 'asc' }, { createdAt: 'asc' }],
+            select: { phone: true, source: true },
+          }),
+        ]);
     const seen = new Set<string>();
     const out: Array<{ phone: string; source: string; isPrimary: boolean }> = [];
     if (profile?.phone && normalizePhone(profile.phone)) {
@@ -506,13 +782,24 @@ export class CustomersService {
   }
 
   async blockPhone(id: string): Promise<void> {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: { id: true, betterAuthUserId: true },
-    });
+    const drizzle = this.drizzleWrite();
+    const user = drizzle
+      ? await drizzle.repository.userForBlock(drizzle.tenantId, id)
+      : await this.prisma.userProfile.findFirst({
+          where: { id },
+          select: { id: true, betterAuthUserId: true },
+        });
     if (!user || (await this.isOrgMember(user.betterAuthUserId)))
       throw new NotFoundException('Customer not found');
 
+    if (drizzle) {
+      await drizzle.repository.setUserStatus(
+        drizzle.tenantId,
+        id,
+        'suspended',
+      );
+      return;
+    }
     await this.prisma.userProfile.update({
       where: { id },
       data: { status: 'suspended' },
@@ -520,13 +807,24 @@ export class CustomersService {
   }
 
   async unblockPhone(id: string): Promise<void> {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: { id: true, betterAuthUserId: true },
-    });
+    const drizzle = this.drizzleWrite();
+    const user = drizzle
+      ? await drizzle.repository.userForBlock(drizzle.tenantId, id)
+      : await this.prisma.userProfile.findFirst({
+          where: { id },
+          select: { id: true, betterAuthUserId: true },
+        });
     if (!user || (await this.isOrgMember(user.betterAuthUserId)))
       throw new NotFoundException('Customer not found');
 
+    if (drizzle) {
+      await drizzle.repository.setUserStatus(
+        drizzle.tenantId,
+        id,
+        'active',
+      );
+      return;
+    }
     await this.prisma.userProfile.update({
       where: { id },
       data: { status: 'active' },
@@ -665,10 +963,13 @@ export class CustomersService {
    * no book, never an error.
    */
   async getAddresses(customerProfileId: string) {
-    const addresses = await this.prisma.customerAddress.findMany({
-      where: { customerProfileId },
-      orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
-    });
+    const drizzle = this.drizzleRead();
+    const addresses = drizzle
+      ? await drizzle.repository.customerAddresses(drizzle.tenantId, customerProfileId)
+      : await this.prisma.customerAddress.findMany({
+          where: { customerProfileId },
+          orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
+        });
     return {
       shipping: addresses.filter((a) => a.type === 'SHIPPING'),
       billing: addresses.filter((a) => a.type === 'BILLING'),
@@ -691,60 +992,86 @@ export class CustomersService {
     // at order time resolves the same customer the list search finds.
     // Previously both cases returned null ("new customer") for a known
     // customer.
-    let user = await this.prisma.userProfile.findFirst({
-      where: { phoneNumber: { in: phoneVariants(normalized) } },
-      select,
-    });
-    if (!user) {
-      const linked = await this.prisma.customerPhone.findFirst({
-        where: { phone: { in: phoneVariants(normalized) } },
-        select: { customerProfileId: true },
-      });
-      if (linked) {
-        user = await this.prisma.userProfile.findFirst({
-          where: { id: linked.customerProfileId },
+    const drizzle = this.drizzleRead();
+    const variants = phoneVariants(normalized);
+    let user = drizzle
+      ? await drizzle.repository.summaryUser(drizzle.tenantId, { variants })
+      : await this.prisma.userProfile.findFirst({
+          where: { phoneNumber: { in: variants } },
           select,
         });
+    if (!user) {
+      const linked = drizzle
+        ? await drizzle.repository.linkedCustomerIdByVariants(drizzle.tenantId, variants)
+        : await this.prisma.customerPhone.findFirst({
+            where: { phone: { in: variants } },
+            select: { customerProfileId: true },
+          });
+      if (linked) {
+        user = drizzle
+          ? await drizzle.repository.summaryUser(drizzle.tenantId, {
+              id: linked.customerProfileId,
+            })
+          : await this.prisma.userProfile.findFirst({
+              where: { id: linked.customerProfileId },
+              select,
+            });
       }
     }
 
     if (!user) return null;
     if (await this.isOrgMember(user.betterAuthUserId)) return null;
 
-    const statuses = await this.prisma.orderStatus.findMany({
-      select: { id: true, name: true },
-    });
+    const statuses = drizzle
+      ? await drizzle.repository.orderStatuses(drizzle.tenantId)
+      : await this.prisma.orderStatus.findMany({
+          select: { id: true, name: true },
+        });
     const deliveredIds = statuses.filter(s => s.name === 'Delivered').map(s => s.id);
     const cancelledIds = statuses.filter(s =>
       ['Cancelled', 'Returned', 'Return Pending', 'Damaged', 'Partial'].includes(s.name),
     ).map(s => s.id);
 
-    const [aggregation, recentOrders, deliveredCount, cancelledCount] = await Promise.all([
-      this.prisma.order.aggregate({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        _count: true,
-        _sum: { total: true },
-      }),
-      this.prisma.order.findMany({
-        where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
-        orderBy: { createdAt: 'desc' },
-        take: 5,
-        select: {
-          id: true,
-          displayId: true,
-          total: true,
-          statusId: true,
-          createdAt: true,
-          status: { select: { name: true, color: true } },
-        },
-      }),
+    const money = this.drizzleMoney();
+    const moneyPromise = money
+      ? money.repository.orderMoneySummary(money.tenantId, user.id, false)
+      : Promise.all([
+          this.prisma.order.aggregate({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            _count: true,
+            _sum: { total: true },
+          }),
+          this.prisma.order.findMany({
+            where: { customerId: user.id, trashedAt: null, kind: 'SALE' },
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              statusId: true,
+              createdAt: true,
+              status: { select: { name: true, color: true } },
+            },
+          }),
+        ]).then(([aggregation, recentOrders]) => ({
+          aggregation,
+          recentOrders,
+        }));
+    const [{ aggregation, recentOrders }, deliveredCount, cancelledCount] =
+      await Promise.all([
+        moneyPromise,
       deliveredIds.length > 0
-        ? this.prisma.order.count({ where: { customerId: user.id, trashedAt: null, kind: 'SALE', statusId: { in: deliveredIds } } })
+        ? drizzle
+          ? drizzle.repository.orderCountByStatuses(drizzle.tenantId, user.id, deliveredIds)
+          : this.prisma.order.count({ where: { customerId: user.id, trashedAt: null, kind: 'SALE', statusId: { in: deliveredIds } } })
         : Promise.resolve(0),
       cancelledIds.length > 0
-        ? this.prisma.order.count({ where: { customerId: user.id, trashedAt: null, kind: 'SALE', statusId: { in: cancelledIds } } })
+        ? drizzle
+          ? drizzle.repository.orderCountByStatuses(drizzle.tenantId, user.id, cancelledIds)
+          : this.prisma.order.count({ where: { customerId: user.id, trashedAt: null, kind: 'SALE', statusId: { in: cancelledIds } } })
         : Promise.resolve(0),
-    ]);
+      ]);
 
     const totalSales = aggregation._count;
     const successRate = totalSales > 0 ? Math.round((deliveredCount / totalSales) * 100) : 0;

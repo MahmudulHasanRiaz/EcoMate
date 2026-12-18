@@ -1,11 +1,39 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { HrShiftsDrizzleRepository } from './hr-shifts-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  HrShiftsRotationResolutionDrizzleRepository,
+  selectHrShiftsRotationResolution,
+} from './hr-shifts-rotation-resolution-drizzle.repository';
+import {
+  HrShiftsEmployeeExistenceDrizzleRepository,
+  selectHrShiftsEmployeeExistence,
+} from './hr-shifts-employee-existence-drizzle.repository';
+import {
+  HrShiftsPresetAssignmentGateDrizzleRepository,
+  selectHrShiftsPresetAssignmentGate,
+} from './hr-shifts-preset-assignment-gate-drizzle.repository';
 import {
   detectOvernight,
   parseWallClock,
@@ -21,7 +49,119 @@ const DAY_MS = 86400000;
 
 @Injectable()
 export class ShiftService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: HrShiftsDrizzleRepository;
+  private readonly rotationResolutionRepo?: HrShiftsRotationResolutionDrizzleRepository;
+  private readonly employeeExistenceRepo?: HrShiftsEmployeeExistenceDrizzleRepository;
+  private readonly presetAssignmentGateRepo?: HrShiftsPresetAssignmentGateDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional (appended
+   * after the existing param) so existing tests and any boot
+   * without those modules keep working on the Prisma path
+   * (fail-to-Prisma). HrShiftsModule imports both; construction
+   * never connects (lazy pool), so flag-off boot is unchanged.
+   */
+  constructor(
+    private prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new HrShiftsDrizzleRepository(database)
+      : undefined;
+    this.rotationResolutionRepo = database
+      ? new HrShiftsRotationResolutionDrizzleRepository(database)
+      : undefined;
+    this.employeeExistenceRepo = database
+      ? new HrShiftsEmployeeExistenceDrizzleRepository(database)
+      : undefined;
+    this.presetAssignmentGateRepo = database
+      ? new HrShiftsPresetAssignmentGateDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet7, notifications pattern): the
+   * closure-flag system is the only enable path — 'hr-shifts.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_HR_SHIFTS_READS
+   * (+ optional tenant cohort), gated by the
+   * DRIZZLE_DATABASE_ENABLED master switch. Anything else — flags
+   * unwired, default off, master off, cohort mismatch — is the
+   * Prisma path. Rollback is flipping the closure flag off.
+   *
+   * Scope is the pure preset reads ONLY (listPresets/getPreset,
+   * including their open-assignment includes). Preset writes and
+   * rotation mutations are 'hr-shifts.writes'; getRotation +
+   * resolveFor are 'hr-shifts.rotation-resolution' (packet44-B,
+   * whole-op, flag OFF) — neither is served by this flag.
+   * See hr-shifts-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma path
+   * never gains a tenant-context requirement it did not have.
+   * Enabled but no DatabaseService wired is a misconfiguration and
+   * throws — silently serving Prisma would mask it, and a Drizzle
+   * error likewise surfaces instead of falling back.
+   *
+   * The 'hr-shifts.reads' registry entry + env companions land in
+   * the packet7 integration packet (not touched here); defaults
+   * off (fail-to-Prisma) until then.
+   */
+  private drizzleRead(): {
+    repository: HrShiftsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('hr-shifts.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-shifts.reads" is enabled but DatabaseService ' +
+          'is not wired into HrShiftsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet17-F, designations pattern):
+   * 'hr-shifts.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_HR_SHIFTS_WRITES (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback is
+   * flipping the flag off. Registry + env companions land in the
+   * packet17 integration packet (coordinator-owned; ClosureKey
+   * cast goes away then). getRotation/resolveFor are the
+   * separate 'hr-shifts.rotation-resolution' closure (packet44-B).
+   */
+  private drizzleWrite(): {
+    repository: HrShiftsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('hr-shifts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-shifts.writes" is enabled but DatabaseService ' +
+          'is not wired into HrShiftsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   // ── Presets ──────────────────────────────────────────────────────────
 
@@ -56,23 +196,60 @@ export class ShiftService {
   }
 
   async listPresets(includeInactive = false) {
-    return this.prisma.shiftPreset.findMany({
-      where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
-      include: {
-        assignments: {
-          where: { effectiveTo: null },
-          select: { id: true, employeeId: true },
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listPresets(drizzle.tenantId, includeInactive);
+    }
+    // Packet46-G shadow dual-read (hr-shifts.reads), OFF default;
+    // preset/rotation writes never shadowed (rotation-resolution
+    // shadowed packet58-G at getRotation).
+    const prismaRead = () =>
+      this.prisma.shiftPreset.findMany({
+        where: includeInactive ? undefined : { isActive: true },
+        orderBy: { name: 'asc' },
+        include: {
+          assignments: {
+            where: { effectiveTo: null },
+            select: { id: true, employeeId: true },
+          },
         },
-      },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'hr-shifts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () => repo.listPresets(tenantId, includeInactive)
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async getPreset(id: string) {
-    const preset = await this.prisma.shiftPreset.findFirst({
-      where: { id },
-      include: { assignments: { where: { effectiveTo: null } } },
-    });
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const preset = await drizzle.repository.getPreset(drizzle.tenantId, id);
+      if (!preset) throw new NotFoundException('Shift preset not found');
+      return preset;
+    }
+    const prismaRead = () =>
+      this.prisma.shiftPreset.findFirst({
+        where: { id },
+        include: { assignments: { where: { effectiveTo: null } } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const preset = await (shadowReadOrNull(
+      this.shadow,
+      'hr-shifts.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.getPreset(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!preset) throw new NotFoundException('Shift preset not found');
     return preset;
   }
@@ -83,6 +260,24 @@ export class ShiftService {
       dto.endTime,
       dto.breakMinutes,
     );
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.createPreset(drizzle.tenantId, {
+          name: dto.name,
+          code: dto.code,
+          startTime: dto.startTime,
+          endTime: dto.endTime,
+          graceMinutes: dto.graceMinutes,
+          breakMinutes: dto.breakMinutes,
+          standardMinutes,
+          overnight: detectOvernight(dto.startTime, dto.endTime),
+          notes: dto.notes ?? null,
+        });
+      } catch (err) {
+        throw this.translateUnique(err, dto.name, dto.code);
+      }
+    }
     try {
       return await this.prisma.shiftPreset.create({
         data: {
@@ -103,6 +298,34 @@ export class ShiftService {
   }
 
   async updatePreset(id: string, dto: UpdateShiftPresetDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.updatePreset(
+          drizzle.tenantId,
+          id,
+          dto,
+          (existing) => {
+            const startTime = dto.startTime ?? existing.startTime;
+            const endTime = dto.endTime ?? existing.endTime;
+            const breakMinutes = dto.breakMinutes ?? existing.breakMinutes;
+            return {
+              startTime,
+              endTime,
+              breakMinutes,
+              standardMinutes: this.computeStandardMinutes(
+                startTime,
+                endTime,
+                breakMinutes,
+              ),
+              overnight: detectOvernight(startTime, endTime),
+            };
+          },
+        );
+      } catch (err) {
+        throw this.translateUnique(err, dto.name, undefined);
+      }
+    }
     const existing = await this.prisma.shiftPreset.findFirst({ where: { id } });
     if (!existing) throw new NotFoundException('Shift preset not found');
 
@@ -145,6 +368,10 @@ export class ShiftService {
    * deactivating it would silently strip shifts from employees mid-week.
    */
   async deactivatePreset(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.deactivatePreset(drizzle.tenantId, id);
+    }
     const active = await this.prisma.shiftAssignment.count({
       where: { shiftPresetId: id, effectiveTo: null },
     });
@@ -169,6 +396,26 @@ export class ShiftService {
   async findOrCreateCustomPreset(dto: FindOrCreateCustomPresetDto) {
     const graceMinutes = dto.graceMinutes ?? 10;
     const breakMinutes = dto.breakMinutes ?? 60;
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const name =
+        dto.name?.trim() || `Custom (${dto.startTime}–${dto.endTime})`;
+      const baseCode = `CUSTOM_${dto.startTime.replace(':', '')}_${dto.endTime.replace(':', '')}`;
+      return drizzle.repository.findOrCreateCustomPreset(
+        drizzle.tenantId,
+        {
+          startTime: dto.startTime,
+          endTime: dto.endTime,
+          graceMinutes,
+          breakMinutes,
+          name,
+          baseCode,
+          overnight: detectOvernight(dto.startTime, dto.endTime),
+        },
+        () =>
+          this.computeStandardMinutes(dto.startTime, dto.endTime, breakMinutes),
+      );
+    }
     const existing = await this.prisma.shiftPreset.findFirst({
       where: {
         startTime: dto.startTime,
@@ -213,8 +460,9 @@ export class ShiftService {
 
   private translateUnique(err: unknown, name?: string, code?: string) {
     if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === 'P2002'
+      (err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002') ||
+      (err as { code?: string } | null)?.code === 'P2002'
     ) {
       return new ConflictException(
         'A shift preset with that name or code already exists',
@@ -226,31 +474,150 @@ export class ShiftService {
   // ── Rotation ──────────────────────────────────────────────────────────
 
   private async ensureEmployee(employeeId: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-      select: { id: true },
-    });
+    // Packet55-B dual-path ('hr-shifts.employee-existence',
+    // flag OFF = exact Prisma leg below): the id-only
+    // existence read only; the 404 throw and every rotation
+    // leg it gates stay shared/Prisma on both paths.
+    // Context-less stays Prisma; enabled-but-unwired throws.
+    // See hr-shifts-employee-existence-drizzle.repository.ts.
+    const drizzle = selectHrShiftsEmployeeExistence(
+      this.flags,
+      this.employeeExistenceRepo,
+    );
+    // Packet56-G shadow (OFF): id-only existence dual-read
+    // compare; rotation writes never dual-executed.
+    const prismaLeg = () =>
+      this.prisma.employee.findFirst({
+        where: { id: employeeId },
+        select: { id: true },
+      });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.employeeExistenceRepo;
+    const employee = drizzle
+      ? await drizzle.repository.findEmployeeId(drizzle.tenantId, employeeId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-shifts.employee-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findEmployeeId(tenantId, employeeId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }
 
   async getRotation(employeeId: string) {
-    await this.ensureEmployee(employeeId);
-    const rows = await this.prisma.shiftAssignment.findMany({
-      where: { employeeId, effectiveTo: null },
-      include: { shiftPreset: true },
-    });
+    // Packet44-B 'hr-shifts.rotation-resolution' (flag OFF):
+    // employee check + open assignments in ONE read-only tx.
+    const drizzle = selectHrShiftsRotationResolution(
+      this.flags,
+      this.rotationResolutionRepo,
+    );
+    let rows: {
+      dayOfWeek: number;
+      shift: { id: string; name: string; code: string };
+    }[];
+    if (drizzle) {
+      const resolved = await drizzle.repository.getRotation(
+        drizzle.tenantId,
+        employeeId,
+      );
+      if (!resolved) throw new NotFoundException('Employee not found');
+      rows = resolved;
+    } else {
+      await this.ensureEmployee(employeeId);
+      // Packet58-G shadow (OFF): rotation rows dual-read
+      // compare at the primary getRotation site;
+      // rotation/assignment writes never dual-executed.
+      const prismaLeg = async () => {
+        const prismaRows = await this.prisma.shiftAssignment.findMany({
+          where: { employeeId, effectiveTo: null },
+          include: { shiftPreset: true },
+        });
+        return prismaRows.map((r) => ({
+          dayOfWeek: r.dayOfWeek,
+          shift: {
+            id: r.shiftPreset.id,
+            name: r.shiftPreset.name,
+            code: r.shiftPreset.code,
+          },
+        }));
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.rotationResolutionRepo;
+      rows =
+        (await shadowReadOrNull(
+          this.shadow,
+          'hr-shifts.rotation-resolution',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () =>
+                (await repo.getRotation(tenantId, employeeId)) ?? []
+            : null,
+        )) ?? (await prismaLeg());
+    }
     const byDay: Record<
       number,
       { dayOfWeek: number; shift: { id: string; name: string; code: string } }
     > = {};
     for (const r of rows) {
-      byDay[r.dayOfWeek] = {
-        dayOfWeek: r.dayOfWeek,
-        shift: { id: r.shiftPreset.id, name: r.shiftPreset.name, code: r.shiftPreset.code },
-      };
+      byDay[r.dayOfWeek] = { dayOfWeek: r.dayOfWeek, shift: r.shift };
     }
-    return { employeeId, rotation: Object.values(byDay).sort((a, b) => a.dayOfWeek - b.dayOfWeek) };
+    return {
+      employeeId,
+      rotation: Object.values(byDay).sort((a, b) => a.dayOfWeek - b.dayOfWeek),
+    };
+  }
+
+  private async ensureAssignablePreset(shiftPresetId: string) {
+    // Packet56-B dual-path ('hr-shifts.preset-assignment-gate',
+    // flag OFF = exact Prisma leg below): the preset
+    // existence/active read only, standalone before the
+    // Prisma $transaction it gates; the 404/retired throws
+    // and every assignment/history leg stay shared/Prisma on
+    // both paths. The bulkSetRotation in-transaction preset
+    // read stays pinned Prisma. Context-less stays Prisma;
+    // enabled-but-unwired throws. See
+    // hr-shifts-preset-assignment-gate-drizzle.repository.ts.
+    const drizzle = selectHrShiftsPresetAssignmentGate(
+      this.flags,
+      this.presetAssignmentGateRepo,
+    );
+    // Packet57-G shadow (OFF): name+isActive gate dual-read
+    // compare (Prisma leg projected); rotation/assignment
+    // writes are never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.shiftPreset.findFirst({
+        where: { id: shiftPresetId },
+      });
+      return row ? { name: row.name, isActive: row.isActive } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.presetAssignmentGateRepo;
+    const preset = drizzle
+      ? await drizzle.repository.findPresetGate(
+          drizzle.tenantId,
+          shiftPresetId,
+        )
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-shifts.preset-assignment-gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findPresetGate(tenantId, shiftPresetId)
+            : null,
+        )) ?? (await prismaLeg()));
+    if (!preset) throw new NotFoundException('Shift preset not found');
+    if (!preset.isActive) {
+      throw new BadRequestException(
+        'That shift preset is retired and cannot be assigned',
+      );
+    }
+    return preset;
   }
 
   /**
@@ -264,16 +631,18 @@ export class ShiftService {
     shiftPresetId: string,
     actorId?: string | null,
   ) {
-    await this.ensureEmployee(employeeId);
-    const preset = await this.prisma.shiftPreset.findFirst({
-      where: { id: shiftPresetId },
-    });
-    if (!preset) throw new NotFoundException('Shift preset not found');
-    if (!preset.isActive) {
-      throw new BadRequestException(
-        'That shift preset is retired and cannot be assigned',
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setRotationDay(
+        drizzle.tenantId,
+        employeeId,
+        dayOfWeek,
+        shiftPresetId,
+        actorId,
       );
     }
+    await this.ensureEmployee(employeeId);
+    const preset = await this.ensureAssignablePreset(shiftPresetId);
 
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
@@ -331,6 +700,15 @@ export class ShiftService {
     dayOfWeek: number,
     actorId?: string | null,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.clearRotationDay(
+        drizzle.tenantId,
+        employeeId,
+        dayOfWeek,
+        actorId,
+      );
+    }
     await this.ensureEmployee(employeeId);
     const now = new Date();
     return this.prisma.$transaction(async (tx) => {
@@ -365,6 +743,15 @@ export class ShiftService {
     rotations: { dayOfWeek: number; shiftPresetId?: string | null }[],
     actorId?: string | null,
   ) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.bulkSetRotation(
+        drizzle.tenantId,
+        employeeId,
+        rotations,
+        actorId,
+      );
+    }
     await this.ensureEmployee(employeeId);
     const now = new Date();
 
@@ -433,7 +820,9 @@ export class ShiftService {
           data: {
             employeeId,
             field: 'shift',
-            oldValue: open ? `${open.dayOfWeek}:${open.shiftPreset.name}` : null,
+            oldValue: open
+              ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+              : null,
             newValue: `${dayOfWeek}:${preset.name}`,
             effectiveFrom: now,
             changedById: actorId ?? null,
@@ -489,6 +878,21 @@ export class ShiftService {
     // 09:00 would not resolve for the very day it was assigned — the row's
     // effectiveFrom (a real timestamp) is later than the day boundary.
     const dayStart = day;
+    // Packet44-B 'hr-shifts.rotation-resolution' (flag OFF): same
+    // window/order as the Prisma leg below, one read-only tx.
+    const drizzle = selectHrShiftsRotationResolution(
+      this.flags,
+      this.rotationResolutionRepo,
+    );
+    if (drizzle) {
+      return drizzle.repository.resolveFor(
+        drizzle.tenantId,
+        employeeId,
+        dayOfWeek,
+        dayStart,
+        new Date(day.getTime() + DAY_MS),
+      );
+    }
     // Order explicitly: several rows can be in force for the same weekday when
     // a rotation is reassigned mid-day, and findFirst without an orderBy has no
     // defined result — it could return the closed row and resolve the OLD shift.

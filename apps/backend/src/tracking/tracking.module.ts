@@ -22,11 +22,23 @@ import { OrderSourcePolicyService } from './order-source-policy';
 import { OrderSourcePolicyController } from './order-source-policy.controller';
 import { TrackingEligibilityGate } from './tracking-eligibility-gate';
 import { PrismaModule } from '../prisma/prisma.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { processorsEnabled } from '../common/worker-mode';
 
 @Module({
   imports: [
     PrismaModule,
+    // DatabaseModule + ClosureFlagsModule are imported for the
+    // 'tracking.reads' dual-path reads (packet9 monitoring +
+    // packet11-B purchase-reconciliation/replay/identity/
+    // context/source-policy/reconciler-audit, flag-off
+    // fail-to-Prisma); construction never connects (lazy pool),
+    // so flag-off boot is unchanged.
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
     BullModule.registerQueue({ name: 'tracking' }),
     // DLQ mirror of DEAD outbox rows (design §7.3) — no worker: jobs are a
     // bounded ops-visibility mirror; the DB DEAD rows are the durable record.

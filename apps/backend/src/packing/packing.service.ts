@@ -4,9 +4,24 @@ import {
   ConflictException,
   BadRequestException,
   Inject,
+  Optional,
   forwardRef,
   Logger,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  PackingDrizzleRepository,
+  selectPackingReads,
+  selectPackingWrites,
+} from './packing-drizzle.repository';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
@@ -122,11 +137,29 @@ export class PackingService {
   private readonly logger = new Logger(PackingService.name);
   private readonly LOCK_DURATION_MS = 30 * 60 * 1000;
 
+  private readonly drizzleReads?: PackingDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => OrdersService))
     private readonly ordersService: OrdersService,
-  ) {}
+    // Drizzle read path (packet12-C, 'packing.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new PackingDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectPackingReads(this.flags, this.drizzleReads);
+  }
+  /** Packet18-E 'packing.writes' (flag OFF; markDone/markHold pinned Prisma). */
+  private drizzleWrite() {
+    return selectPackingWrites(this.flags, this.drizzleReads);
+  }
 
   /**
    * Deletes locks whose lease has elapsed. Only `openOrder` ever overwrote a
@@ -136,6 +169,11 @@ export class PackingService {
    */
   private async pruneExpiredLocks() {
     try {
+      const dw = this.drizzleWrite();
+      if (dw) {
+        await dw.repository.pruneExpiredLocks(dw.tenantId, new Date());
+        return;
+      }
       await this.prisma.packingLock.deleteMany({
         where: { expiresAt: { not: null, lt: new Date() } },
       });
@@ -146,43 +184,81 @@ export class PackingService {
 
   async getQueue(search?: string) {
     await this.pruneExpiredLocks();
-    const confirmedStatus = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Confirmed' },
-    });
-    const holdStatus = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Packing Hold' },
-    });
-    if (!confirmedStatus || !holdStatus)
-      throw new NotFoundException('Required statuses not found');
-
-    const where: any = {
-      trashedAt: null,
-      statusId: { in: [confirmedStatus.id, holdStatus.id] },
-    };
-    if (search) {
-      where.OR = [
-        { displayId: { contains: search, mode: 'insensitive' } },
-        { guestName: { contains: search, mode: 'insensitive' } },
-        { guestPhone: { contains: search, mode: 'insensitive' } },
-      ];
+    const dQueue = this.drizzleRead();
+    if (dQueue) {
+      const result = await dQueue.repository.queue(
+        dQueue.tenantId,
+        search,
+        PACKING_QUEUE_PAGE_SIZE,
+      );
+      if (!result) throw new NotFoundException('Required statuses not found');
+      return this.buildQueueResult(result.orders, result.total);
     }
+    // Packet49-G shadow dual-read (packing.reads), OFF default;
+    // lock/scan/mark writes never shadowed. Null = missing
+    // statuses sentinel compared both sides, throw after.
+    const prismaRead = async () => {
+      const confirmedStatus = await this.prisma.orderStatus.findFirst({
+        where: { name: 'Confirmed' },
+      });
+      const holdStatus = await this.prisma.orderStatus.findFirst({
+        where: { name: 'Packing Hold' },
+      });
+      if (!confirmedStatus || !holdStatus) return null;
 
-    // The queue is capped so a single 15s poll can never ship the whole
-    // Confirmed+Packing-Hold backlog to every packer kiosk. The cap is NOT a
-    // filter: `total` counts everything matching `where`, so the client can tell
-    // the packer that more orders exist than are loaded instead of silently
-    // stranding the ones past the limit.
-    const [orders, total] = await Promise.all([
-      this.prisma.order.findMany({
-        where,
-        include: QUEUE_ORDER_INCLUDE,
-        // Oldest-first: packing works the front of the backlog.
-        orderBy: { createdAt: 'asc' },
-        take: PACKING_QUEUE_PAGE_SIZE,
-      }),
-      this.prisma.order.count({ where }),
-    ]);
+      const where: any = {
+        trashedAt: null,
+        statusId: { in: [confirmedStatus.id, holdStatus.id] },
+      };
+      if (search) {
+        where.OR = [
+          { displayId: { contains: search, mode: 'insensitive' } },
+          { guestName: { contains: search, mode: 'insensitive' } },
+          { guestPhone: { contains: search, mode: 'insensitive' } },
+        ];
+      }
 
+      // The queue is capped so a single 15s poll can never ship the whole
+      // Confirmed+Packing-Hold backlog to every packer kiosk. The cap is NOT a
+      // filter: `total` counts everything matching `where`, so the client can tell
+      // the packer that more orders exist than are loaded instead of silently
+      // stranding the ones past the limit.
+      const [orders, total] = await Promise.all([
+        this.prisma.order.findMany({
+          where,
+          include: QUEUE_ORDER_INCLUDE,
+          // Oldest-first: packing works the front of the backlog.
+          orderBy: { createdAt: 'asc' },
+          take: PACKING_QUEUE_PAGE_SIZE,
+        }),
+        this.prisma.order.count({ where }),
+      ]);
+
+      return this.buildQueueResult(orders, total);
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const result = await (shadowReadOrNull(
+      this.shadow,
+      'packing.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => {
+            const r = await repo.queue(
+              tenantId,
+              search,
+              PACKING_QUEUE_PAGE_SIZE,
+            );
+            return r ? this.buildQueueResult(r.orders, r.total) : null;
+          }
+        : null,
+    ) ?? prismaRead());
+    if (!result) throw new NotFoundException('Required statuses not found');
+    return result;
+  }
+
+  private buildQueueResult(orders: any[], total: number) {
     // Canonical photo catalog: compact per-product variant/attribute data used
     // by the shared admin image resolver (lib/product-image.ts) to apply the
     // variant -> color-sibling -> product hierarchy client-side. Deduplicated
@@ -327,35 +403,90 @@ export class PackingService {
    * empty item list.
    */
   async getOrderDetail(orderId: string) {
-    const [confirmedStatus, holdStatus] = await Promise.all([
-      this.prisma.orderStatus.findFirst({ where: { name: 'Confirmed' } }),
-      this.prisma.orderStatus.findFirst({ where: { name: 'Packing Hold' } }),
-    ]);
-    if (!confirmedStatus || !holdStatus)
-      throw new NotFoundException('Required statuses not found');
-
-    const o = await this.prisma.order.findFirst({
-      where: {
-        id: orderId,
-        trashedAt: null,
-        statusId: { in: [confirmedStatus.id, holdStatus.id] },
-      },
-      include: QUEUE_ORDER_INCLUDE,
-    });
-    if (!o) return null;
-
-    const photoCatalog: Record<string, any> = {};
-    for (const i of o.items) {
-      this.buildCatalogEntry(
-        photoCatalog,
-        i.product ?? i.variant?.product ?? null,
-        i.variant ?? null,
+    const dDetail = this.drizzleRead();
+    if (dDetail) {
+      const { statusesFound, order } = await dDetail.repository.orderDetail(
+        dDetail.tenantId,
+        orderId,
       );
+      if (!statusesFound)
+        throw new NotFoundException('Required statuses not found');
+      if (!order) return null;
+      const photoCatalog: Record<string, any> = {};
+      for (const i of order.items) {
+        this.buildCatalogEntry(
+          photoCatalog,
+          i.product ?? i.variant?.product ?? null,
+          i.variant ?? null,
+        );
+      }
+      return { orders: [this.mapQueueOrder(order)], photoCatalog };
     }
-    return { orders: [this.mapQueueOrder(o)], photoCatalog };
+    const assembleDetail = (order: any) => {
+      if (!order) return null;
+      const photoCatalog: Record<string, any> = {};
+      for (const i of order.items) {
+        this.buildCatalogEntry(
+          photoCatalog,
+          i.product ?? i.variant?.product ?? null,
+          i.variant ?? null,
+        );
+      }
+      return { orders: [this.mapQueueOrder(order)], photoCatalog };
+    };
+    const prismaRead = async () => {
+      const [confirmedStatus, holdStatus] = await Promise.all([
+        this.prisma.orderStatus.findFirst({ where: { name: 'Confirmed' } }),
+        this.prisma.orderStatus.findFirst({ where: { name: 'Packing Hold' } }),
+      ]);
+      if (!confirmedStatus || !holdStatus)
+        throw new NotFoundException('Required statuses not found');
+
+      const o = await this.prisma.order.findFirst({
+        where: {
+          id: orderId,
+          trashedAt: null,
+          statusId: { in: [confirmedStatus.id, holdStatus.id] },
+        },
+        include: QUEUE_ORDER_INCLUDE,
+      });
+      return assembleDetail(o);
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'packing.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { statusesFound, order } = await repo.orderDetail(
+                tenantId,
+                orderId,
+              );
+              if (!statusesFound)
+                throw new NotFoundException('Required statuses not found');
+              return assembleDetail(order);
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async openOrder(orderId: string, packerId: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const lock = await dw.repository.openOrder(
+        dw.tenantId,
+        orderId,
+        packerId,
+        new Date(Date.now() + this.LOCK_DURATION_MS),
+      );
+      await this.recordEventBestEffort({ orderId, packerId, type: 'OPENED' });
+      return lock;
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: orderId, trashedAt: null },
       include: { packingLock: true, status: { select: { name: true } } },
@@ -407,6 +538,11 @@ export class PackingService {
     type: 'OPENED' | 'LOCK_RELEASED';
   }) {
     try {
+      const dw = this.drizzleWrite();
+      if (dw) {
+        await dw.repository.recordEvent(dw.tenantId, data);
+        return;
+      }
       await this.prisma.packingEvent.create({ data });
     } catch (err) {
       this.logger.warn(
@@ -442,10 +578,12 @@ export class PackingService {
     const items = order?.items ?? [];
     const allVerified =
       items.length > 0 &&
-      items.every(
-        (i) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity,
-      );
-    return { hasEvents: (events ?? []).length > 0, allVerified, verifiedByItem };
+      items.every((i) => (verifiedByItem.get(i.id) ?? 0) >= i.quantity);
+    return {
+      hasEvents: (events ?? []).length > 0,
+      allVerified,
+      verifiedByItem,
+    };
   }
 
   /**
@@ -461,6 +599,17 @@ export class PackingService {
    * events (mismatches are not recorded).
    */
   async scanOrder(orderId: string, packerId: string, code: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      // Lock/order/status checks + leak guard run inside the repo
+      // tx in Prisma error order.
+      return dw.repository.scanOrder(
+        dw.tenantId,
+        orderId,
+        packerId,
+        code ?? '',
+      );
+    }
     const lock = await this.prisma.packingLock.findFirst({
       where: { orderId },
     });
@@ -760,6 +909,22 @@ export class PackingService {
   }
 
   async releaseLock(orderId: string, packerId: string) {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      const released = await dw.repository.releaseLock(
+        dw.tenantId,
+        orderId,
+        packerId,
+      );
+      if (released) {
+        await this.recordEventBestEffort({
+          orderId,
+          packerId,
+          type: 'LOCK_RELEASED',
+        });
+      }
+      return { success: true };
+    }
     const lock = await this.prisma.packingLock.findFirst({
       where: { orderId },
     });
@@ -778,24 +943,57 @@ export class PackingService {
   }
 
   async getActiveLocks() {
-    const locks = await this.prisma.packingLock.findMany({
-      include: {
-        order: { select: { id: true, displayId: true } },
-        packer: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
-    return locks.map((l) => ({
-      id: l.id,
-      orderId: l.orderId,
-      displayId: l.order.displayId,
-      packerName: `${l.packer.firstName} ${l.packer.lastName}`,
-      startedAt: l.startedAt,
-      expiresAt: l.expiresAt,
-      isExpired: l.expiresAt ? new Date() > l.expiresAt : false,
-    }));
+    const dLocks = this.drizzleRead();
+    const now = new Date();
+    const assemble = (locks: any[]) =>
+      locks.map((l: any) => ({
+        id: l.id,
+        orderId: l.orderId,
+        displayId: l.order.displayId,
+        packerName: `${l.packer.firstName} ${l.packer.lastName}`,
+        startedAt: l.startedAt,
+        expiresAt: l.expiresAt,
+        isExpired: l.expiresAt ? now > l.expiresAt : false,
+      }));
+    if (dLocks) {
+      return assemble(await dLocks.repository.activeLocks(dLocks.tenantId));
+    }
+    const prismaRead = async () =>
+      assemble(
+        await this.prisma.packingLock.findMany({
+          include: {
+            order: { select: { id: true, displayId: true } },
+            packer: { select: { id: true, firstName: true, lastName: true } },
+          },
+        }),
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'packing.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => assemble(await repo.activeLocks(tenantId))
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async getStats(packerId?: string) {
+    const dStats = this.drizzleRead();
+    if (dStats) {
+      const counts = await dStats.repository.stats(
+        dStats.tenantId,
+        packerId,
+        startOfDhakaDay(),
+      );
+      if (!counts)
+        throw new NotFoundException('Required order status not found');
+      return counts;
+    }
     const packedStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Packed' },
     });
@@ -854,6 +1052,16 @@ export class PackingService {
    * unchanged — all 50, unfiltered.
    */
   async getHistory(packerId?: string) {
+    const dHistory = this.drizzleRead();
+    if (dHistory) {
+      const result = await dHistory.repository.history(
+        dHistory.tenantId,
+        packerId,
+      );
+      if (!result)
+        throw new NotFoundException('Required order status not found');
+      return this.mapHistory(result.orders, result.events, packerId);
+    }
     const packedStatus = await this.prisma.orderStatus.findFirst({
       where: { name: 'Packed' },
     });
@@ -877,11 +1085,8 @@ export class PackingService {
       take: 50,
     });
 
-    let visible = orders;
-    if (packerId) {
-      // One query for every order's HELD/PACKED events, newest first —
-      // the first event per order is its latest.
-      const events = orders.length
+    const events =
+      packerId && orders.length
         ? await this.prisma.packingEvent.findMany({
             where: {
               orderId: { in: orders.map((o) => o.id) },
@@ -890,6 +1095,12 @@ export class PackingService {
             orderBy: { createdAt: 'desc' },
           })
         : [];
+    return this.mapHistory(orders, events, packerId);
+  }
+
+  private mapHistory(orders: any[], events: any[], packerId?: string) {
+    let visible = orders;
+    if (packerId) {
       const latestByOrder = new Map<string, any>();
       for (const e of events ?? []) {
         if (!latestByOrder.has(e.orderId)) latestByOrder.set(e.orderId, e);
@@ -900,7 +1111,6 @@ export class PackingService {
           latestByOrder.get(o.id)?.packerId === packerId,
       );
     }
-
     return visible.map((o) => ({
       id: o.id,
       displayId: o.displayId,
@@ -914,28 +1124,48 @@ export class PackingService {
   }
 
   async checkOrderStatus(code: string) {
-    const order = await this.prisma.order.findFirst({
-      where: {
-        trashedAt: null,
-        OR: [
-          { id: code },
-          { displayId: { equals: code, mode: 'insensitive' } },
-        ],
-      },
-      include: {
-        status: { select: { name: true } },
-      },
-    });
-
-    if (!order) {
-      return { exists: false };
+    const dCheck = this.drizzleRead();
+    const assemble = (order: any) =>
+      !order
+        ? { exists: false as const }
+        : {
+            exists: true as const,
+            id: order.id,
+            displayId: order.displayId,
+            status: order.status.name,
+          };
+    if (dCheck) {
+      return assemble(
+        await dCheck.repository.checkOrderStatus(dCheck.tenantId, code),
+      );
     }
-
-    return {
-      exists: true,
-      id: order.id,
-      displayId: order.displayId,
-      status: order.status.name,
-    };
+    const prismaRead = async () =>
+      assemble(
+        await this.prisma.order.findFirst({
+          where: {
+            trashedAt: null,
+            OR: [
+              { id: code },
+              { displayId: { equals: code, mode: 'insensitive' } },
+            ],
+          },
+          include: {
+            status: { select: { name: true } },
+          },
+        }),
+      );
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'packing.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => assemble(await repo.checkOrderStatus(tenantId, code))
+          : null,
+      ) ?? prismaRead()
+    );
   }
 }

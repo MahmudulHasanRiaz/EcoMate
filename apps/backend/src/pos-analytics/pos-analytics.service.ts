@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Optional,
+} from '@nestjs/common';
 import * as ExcelJS from 'exceljs-hardened';
 import { PrismaService } from '../prisma/prisma.service';
 import { SALE_ORDER_KIND, saleOrderOnlyWhere } from '../orders/order-scope';
@@ -13,6 +18,16 @@ import {
   resolvePosRange,
 } from './pos-analytics-range';
 import { DHAKA_OFFSET_MS } from '../common/utils/dhaka-time';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { PosAnalyticsDrizzleRepository } from './pos-analytics-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 /** Order statuses that never count (spec §3/§9). Compared case-insensitively. */
 const EXCLUDED_STATUS_NAMES = new Set(['cancelled', 'returned', 'damaged']);
@@ -58,6 +73,8 @@ export interface ReportRow {
 }
 
 interface ScopeContext {
+  /** Set only when 'pos-analytics.reads' selected the Drizzle path. */
+  drizzle?: { repository: PosAnalyticsDrizzleRepository; tenantId: string };
   showroomId: string;
   showroomName: string;
   showroomSlug: string;
@@ -83,7 +100,53 @@ function dhakaWall(d: Date): { date: string; time: string } {
 
 @Injectable()
 export class PosAnalyticsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: PosAnalyticsDrizzleRepository;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new PosAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-D, hr-schedule pattern):
+   * 'pos-analytics.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_POS_ANALYTICS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Both module reads are pure
+   * (session resolve + order chunk scan); there are no writes.
+   * Enabled but unwired throws rather than silently serving
+   * Prisma.
+   */
+  private drizzleRead(): {
+    repository: PosAnalyticsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('pos-analytics.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "pos-analytics.reads" is enabled but ' +
+          'DatabaseService is not wired into PosAnalyticsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   // ---------------------------------------------------------------- scope ---
 
@@ -98,10 +161,41 @@ export class PosAnalyticsService {
         'POS session required (x-pos-session-id header)',
       );
     }
-    const session = await this.prisma.posSession.findFirst({
-      where: { id: req.sessionId },
-      include: { showroom: true, cashier: true },
-    });
+    const drizzle = this.drizzleRead();
+    // Packet53-G shadow (OFF): session resolve only, assembled
+    // {status, showroom} shape; the order-chunk scan (money
+    // aggregates) is not dual-run.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const sessionId = req.sessionId;
+    const prismaSession = async () => {
+      const row = await this.prisma.posSession.findFirst({
+        where: { id: sessionId },
+        include: { showroom: true, cashier: true },
+      });
+      return row
+        ? {
+            status: row.status as string,
+            showroom: row.showroom
+              ? {
+                  id: row.showroom.id,
+                  name: row.showroom.name,
+                  slug: row.showroom.slug,
+                  type: row.showroom.type as string,
+                }
+              : null,
+          }
+        : null;
+    };
+    const session: any = drizzle
+      ? await drizzle.repository.getSession(drizzle.tenantId, req.sessionId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'pos-analytics.reads',
+          tenantId,
+          prismaSession,
+          repo && tenantId ? () => repo.getSession(tenantId, sessionId) : null,
+        )) ?? (await prismaSession()));
     if (!session) {
       throw new BadRequestException('POS session not found');
     }
@@ -121,6 +215,7 @@ export class PosAnalyticsService {
     }
     const range = resolvePosRange(req.query ?? {});
     return {
+      ...(drizzle ? { drizzle } : {}),
       showroomId: showroom.id,
       showroomName: showroom.name,
       showroomSlug: showroom.slug,
@@ -137,7 +232,11 @@ export class PosAnalyticsService {
     const paid = (order.payments ?? []).filter((p: any) => p.status === 'PAID');
     let latest: Date | null = null;
     for (const p of paid) {
-      const at = p.verifiedAt ? new Date(p.verifiedAt) : p.createdAt ? new Date(p.createdAt) : null;
+      const at = p.verifiedAt
+        ? new Date(p.verifiedAt)
+        : p.createdAt
+          ? new Date(p.createdAt)
+          : null;
       if (at && !Number.isNaN(at.getTime()) && (!latest || at > latest)) {
         latest = at;
       }
@@ -151,7 +250,8 @@ export class PosAnalyticsService {
     return (order.refunds ?? [])
       .filter(
         (r: any) =>
-          PROCESSED_REFUND_STATUSES.has(String(r.status)) && r.processedAt != null,
+          PROCESSED_REFUND_STATUSES.has(String(r.status)) &&
+          r.processedAt != null,
       )
       .reduce((s: number, r: any) => s + num(r.amount), 0);
   }
@@ -189,7 +289,8 @@ export class PosAnalyticsService {
       : [{ name: '—', qty: 0, unitPrice: 0 }];
     const itemNames = lines.map((l) => `${l.name} ×${l.qty}`);
     const joined = itemNames.join(', ');
-    const itemsSummary = joined.length > 120 ? `${joined.slice(0, 117)}…` : joined;
+    const itemsSummary =
+      joined.length > 120 ? `${joined.slice(0, 117)}…` : joined;
 
     const paid = (order.payments ?? []).filter((p: any) => p.status === 'PAID');
     const paymentMethods: string[] = [
@@ -198,8 +299,10 @@ export class PosAnalyticsService {
 
     const cashier = order.posSession?.cashier;
     const staffName =
-      [cashier?.firstName, cashier?.lastName].filter(Boolean).join(' ').trim() ||
-      'Unknown';
+      [cashier?.firstName, cashier?.lastName]
+        .filter(Boolean)
+        .join(' ')
+        .trim() || 'Unknown';
     const customerName =
       order.guestName ||
       order.customer?.name ||
@@ -270,24 +373,32 @@ export class PosAnalyticsService {
   async *streamReportRows(ctx: ScopeContext): AsyncGenerator<ReportRow> {
     let cursor: string | undefined;
     for (;;) {
-      const batch: any[] = await this.prisma.order.findMany({
-        where: {
-          trashedAt: null,
-          source: 'POS',
-          // Real filter for the report: only SALE rows are showroom revenue.
-          ...saleOrderOnlyWhere(),
-          paymentStatus: 'PAID',
-          createdAt: { lte: ctx.range.end },
-          posSession: {
+      const batch: any[] = ctx.drizzle
+        ? await ctx.drizzle.repository.fetchOrderChunk(ctx.drizzle.tenantId, {
             showroomId: ctx.showroomId,
-            ...(ctx.mineCashierId ? { cashierId: ctx.mineCashierId } : {}),
-          },
-        },
-        take: FETCH_CHUNK,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        orderBy: { id: 'asc' },
-        include: this.orderInclude(),
-      });
+            mineCashierId: ctx.mineCashierId,
+            rangeEnd: ctx.range.end,
+            cursor,
+            take: FETCH_CHUNK,
+          })
+        : await this.prisma.order.findMany({
+            where: {
+              trashedAt: null,
+              source: 'POS',
+              // Real filter for the report: only SALE rows are showroom revenue.
+              ...saleOrderOnlyWhere(),
+              paymentStatus: 'PAID',
+              createdAt: { lte: ctx.range.end },
+              posSession: {
+                showroomId: ctx.showroomId,
+                ...(ctx.mineCashierId ? { cashierId: ctx.mineCashierId } : {}),
+              },
+            },
+            take: FETCH_CHUNK,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+            orderBy: { id: 'asc' },
+            include: this.orderInclude(),
+          });
       if (!batch.length) break;
       for (const order of batch) {
         // Belt-and-braces: the DB clause above is authoritative, but the
@@ -300,7 +411,10 @@ export class PosAnalyticsService {
         }
         const row = this.toReportRow(order);
         if (!row) continue;
-        if (row.reportingAt < ctx.range.start || row.reportingAt > ctx.range.end) {
+        if (
+          row.reportingAt < ctx.range.start ||
+          row.reportingAt > ctx.range.end
+        ) {
           continue;
         }
         yield row;
@@ -317,7 +431,9 @@ export class PosAnalyticsService {
   }
 
   /** All in-range listed rows (counted sales + flagged full refunds). */
-  async collectExportRows(req: AnalyticsRequest): Promise<{ rows: ReportRow[] }> {
+  async collectExportRows(
+    req: AnalyticsRequest,
+  ): Promise<{ rows: ReportRow[] }> {
     const ctx = await this.resolveContext(req);
     return { rows: await this.collectRows(ctx) };
   }
@@ -351,7 +467,10 @@ export class PosAnalyticsService {
     return shares.map((c) => c / 100);
   }
 
-  private sortRows(rows: ReportRow[], query: PosAnalyticsQueryDto): ReportRow[] {
+  private sortRows(
+    rows: ReportRow[],
+    query: PosAnalyticsQueryDto,
+  ): ReportRow[] {
     const dir = query.order === 'asc' ? 1 : -1;
     const key =
       query.sort === 'total'
@@ -433,7 +552,9 @@ export class PosAnalyticsService {
 
   // ----------------------------------------------------------------- export ---
 
-  async buildExport(req: AnalyticsRequest): Promise<{ buffer: Buffer; filename: string }> {
+  async buildExport(
+    req: AnalyticsRequest,
+  ): Promise<{ buffer: Buffer; filename: string }> {
     const ctx = await this.resolveContext(req);
     if (process.env.POS_EXPORT_STREAMING === '1') {
       return this.buildExportStreaming(req, ctx);
@@ -501,7 +622,10 @@ export class PosAnalyticsService {
       ['Discount (BDT)', kpi.discount],
       ['Orders counted', kpi.orders],
       ['Units sold', kpi.units],
-      ['Avg order value (BDT)', kpi.orders > 0 ? round2(kpi.net / kpi.orders) : 0],
+      [
+        'Avg order value (BDT)',
+        kpi.orders > 0 ? round2(kpi.net / kpi.orders) : 0,
+      ],
     ];
     for (const [label, value] of summaryRows) {
       ws.getCell(`A${r}`).value = label;
@@ -516,9 +640,18 @@ export class PosAnalyticsService {
 
     // Detail header.
     const headers = [
-      'Order No', 'Date', 'Time', 'Customer', 'Staff', 'Product',
-      'Qty', 'Unit Price (BDT)', 'Discount (BDT)', 'Line Total (BDT)',
-      'Payment Method', 'Status',
+      'Order No',
+      'Date',
+      'Time',
+      'Customer',
+      'Staff',
+      'Product',
+      'Qty',
+      'Unit Price (BDT)',
+      'Discount (BDT)',
+      'Line Total (BDT)',
+      'Payment Method',
+      'Status',
     ];
     const headerRowIdx = r;
     headers.forEach((h, i) => {
@@ -579,16 +712,35 @@ export class PosAnalyticsService {
     // Totals row matches dashboard net sales.
     const totalRow = ws.addRow([
       `TOTAL (Net Sales, ${kpi.orders} orders)`,
-      '', '', '', '', '', '', '', '', kpi.net, '', '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      kpi.net,
+      '',
+      '',
     ]);
     totalRow.font = labelFont;
     totalRow.fill = summaryFill;
     money(totalRow.getCell(10), kpi.net);
 
     ws.columns = [
-      { width: 18 }, { width: 12 }, { width: 8 }, { width: 18 },
-      { width: 16 }, { width: 30 }, { width: 6 }, { width: 16 },
-      { width: 14 }, { width: 16 }, { width: 14 }, { width: 12 },
+      { width: 18 },
+      { width: 12 },
+      { width: 8 },
+      { width: 18 },
+      { width: 16 },
+      { width: 30 },
+      { width: 6 },
+      { width: 16 },
+      { width: 14 },
+      { width: 16 },
+      { width: 14 },
+      { width: 12 },
     ];
 
     const buffer = Buffer.from(await wb.xlsx.writeBuffer());
@@ -666,9 +818,18 @@ export class PosAnalyticsService {
         views: [{ state: 'frozen', ySplit: 14 }],
       });
       ws.columns = [
-        { width: 18 }, { width: 12 }, { width: 8 }, { width: 18 },
-        { width: 16 }, { width: 30 }, { width: 6 }, { width: 16 },
-        { width: 14 }, { width: 16 }, { width: 14 }, { width: 12 },
+        { width: 18 },
+        { width: 12 },
+        { width: 8 },
+        { width: 18 },
+        { width: 16 },
+        { width: 30 },
+        { width: 6 },
+        { width: 16 },
+        { width: 14 },
+        { width: 16 },
+        { width: 14 },
+        { width: 12 },
       ];
 
       const BDT = '৳#,##0.00';
@@ -680,9 +841,18 @@ export class PosAnalyticsService {
         fgColor: { argb: 'FFF2F2F2' },
       };
       const headers = [
-        'Order No', 'Date', 'Time', 'Customer', 'Staff', 'Product',
-        'Qty', 'Unit Price (BDT)', 'Discount (BDT)', 'Line Total (BDT)',
-        'Payment Method', 'Status',
+        'Order No',
+        'Date',
+        'Time',
+        'Customer',
+        'Staff',
+        'Product',
+        'Qty',
+        'Unit Price (BDT)',
+        'Discount (BDT)',
+        'Line Total (BDT)',
+        'Payment Method',
+        'Status',
       ];
       // Deterministic layout: 4 title rows + blank + 7 summary rows
       // + blank = header at row 14 (same arithmetic as buildExport).
@@ -700,12 +870,17 @@ export class PosAnalyticsService {
         ['Discount (BDT)', kpi.discount],
         ['Orders counted', kpi.orders],
         ['Units sold', kpi.units],
-        ['Avg order value (BDT)', kpi.orders > 0 ? round2(kpi.net / kpi.orders) : 0],
+        [
+          'Avg order value (BDT)',
+          kpi.orders > 0 ? round2(kpi.net / kpi.orders) : 0,
+        ],
       ];
       const headRows: Array<Array<string | number>> = [
         ['POS Sales Report'],
         [`Showroom: ${ctx.showroomName}`],
-        [`Period: ${ctx.range.from} to ${ctx.range.to} (${ctx.range.periodDays} days)`],
+        [
+          `Period: ${ctx.range.from} to ${ctx.range.to} (${ctx.range.periodDays} days)`,
+        ],
         [`Generated: ${gen.date} ${gen.time} (Asia/Dhaka) by ${req.userId}`],
         [],
         ...summaryRows.map(([label, value]) => [label, value]),
@@ -772,7 +947,17 @@ export class PosAnalyticsService {
 
       const totalRow = ws.addRow([
         `TOTAL (Net Sales, ${kpi.orders} orders)`,
-        '', '', '', '', '', '', '', '', kpi.net, '', '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        kpi.net,
+        '',
+        '',
       ]);
       totalRow.font = labelFont;
       totalRow.fill = summaryFill;

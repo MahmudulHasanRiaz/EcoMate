@@ -251,4 +251,36 @@ describe('OffersService (F3)', () => {
     });
     expect(honoured.code).toBe('OLD10');
   });
+
+  it('standalone recordRedemption (tx=null, packet45-E): Prisma tx + audit once, exact discount', async () => {
+    const { service, coupons, redemptions, audit } = makeService();
+    const offer = await service.createOffer({
+      kind: 'coupon',
+      code: 'RENEW10',
+      type: 'PERCENT',
+      value: 10,
+    });
+    audit.record.mockClear();
+    await service.recordRedemption(null, offer.id, 'tenant-1', 'inv-1', {
+      identity: { systemJob: 'billing-renewal-invoices' },
+      audit: { code: 'RENEW10', discount: 900.105, invoiceStatus: 'OPEN' },
+    });
+    expect(redemptions).toHaveLength(1);
+    expect(coupons[0].redeemedCount).toBe(1);
+    // Exact bignumber HALF_UP once: 900.105 -> 900.11 in audit.
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith({
+      actorId: undefined,
+      tenantId: 'tenant-1',
+      action: 'billing.offer.redeemed',
+      entity: 'Coupon',
+      entityId: offer.id,
+      after: {
+        code: 'RENEW10',
+        invoiceId: 'inv-1',
+        discount: 900.11,
+        invoiceStatus: 'OPEN',
+      },
+    });
+  });
 });

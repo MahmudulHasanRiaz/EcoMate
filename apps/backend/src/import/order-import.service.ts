@@ -1,4 +1,30 @@
-import { Injectable, Logger, BadRequestException, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  ImportDrizzleRepository,
+  selectImportDrizzleRead,
+  selectImportEnsureStatuses,
+  type ImportDrizzleRead,
+} from './import-drizzle.repository';
+import {
+  ImportOwningDrizzleRepository,
+  selectImportOrderCreate,
+  type ImportOwningSelection,
+} from './import-owning-drizzle.repository';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
@@ -36,6 +62,8 @@ interface RawOrderRow {
 @Injectable()
 export class OrderImportService {
   private readonly logger = new Logger(OrderImportService.name);
+  private readonly drizzleReads?: ImportDrizzleRepository;
+  private readonly drizzleOwning?: ImportOwningDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -44,7 +72,29 @@ export class OrderImportService {
     // org membership — the phone lookup excludes members.
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    // Dual-path batch-preload reads (packet13-A): optional so
+    // existing tests keep working on the Prisma path
+    // (fail-to-Prisma). ImportModule imports both modules;
+    // construction never connects (lazy pool). See
+    // import-drizzle.repository.ts for scope.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+    // Packet65-G shadow (OFF): ensure-statuses existing
+    // list dual-read compare; ImportModule already
+    // imports ShadowModule (import.reads).
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new ImportDrizzleRepository(database)
+      : undefined;
+    this.drizzleOwning = database
+      ? new ImportOwningDrizzleRepository(database)
+      : undefined;
+  }
 
   async importFromCsv(
     csvContent: string,
@@ -115,12 +165,23 @@ export class OrderImportService {
     const statusCache = await this.ensureStatuses();
 
     let processedCount = 0;
+    // Dual-path batch preload (packet13-A): flag evaluated ONCE for
+    // this import operation (lazily, on the first batch, so an
+    // empty import evaluates nothing) and reused for every batch —
+    // one operation, one path. ensureStatuses, idempotency checks,
+    // customer creation and order writes stay Prisma.
+    let drizzle: ImportDrizzleRead | null | undefined;
+    // Packet29-B 'import.order-create' (flag OFF), once per operation.
+    const owning = selectImportOrderCreate(this.flags, this.drizzleOwning);
     // Process orders sequentially in batches to preserve order sequence and prevent race conditions
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
       const batch = rows.slice(i, i + BATCH_SIZE);
+      if (drizzle === undefined) {
+        drizzle = selectImportDrizzleRead(this.flags, this.drizzleReads);
+      }
 
       const { variantSkuMap, productSkuMap, productNameMap, customerPhoneMap } =
-        await this.preloadBatchEntities(batch);
+        await this.preloadBatchEntities(batch, drizzle);
 
       await this.processBatch(
         batch,
@@ -131,6 +192,7 @@ export class OrderImportService {
         customerPhoneMap,
         summary,
         allErrors,
+        owning,
       );
 
       processedCount += batch.length;
@@ -145,7 +207,10 @@ export class OrderImportService {
     return { summary, errors: allErrors };
   }
 
-  private async preloadBatchEntities(batch: OrderImportRow[]) {
+  private async preloadBatchEntities(
+    batch: OrderImportRow[],
+    drizzle: ImportDrizzleRead | null = null,
+  ) {
     const itemSkus = new Set<string>();
     const itemNames = new Set<string>();
 
@@ -181,36 +246,55 @@ export class OrderImportService {
     const nameList = Array.from(itemNames);
     const phoneList = Array.from(phones);
 
+    const preloaded = drizzle
+      ? await drizzle.repository.preloadOrderBatch(
+          drizzle.tenantId,
+          skuList,
+          nameList,
+          phoneList,
+        )
+      : null;
+
     const [dbProducts, dbVariants, dbCustomers] = await Promise.all([
-      skuList.length > 0 || nameList.length > 0
-        ? this.prisma.product.findMany({
-            where: {
-              OR: [
-                skuList.length > 0
-                  ? { sku: { in: skuList, mode: 'insensitive' } }
-                  : {},
-                nameList.length > 0
-                  ? { name: { in: nameList, mode: 'insensitive' } }
-                  : {},
-              ].filter((cond) => Object.keys(cond).length > 0) as any,
-            },
-            select: { id: true, name: true, sku: true },
-          })
-        : [],
-      skuList.length > 0
-        ? this.prisma.productVariant.findMany({
-            where: {
-              sku: { in: skuList, mode: 'insensitive' },
-            },
-            select: { id: true, productId: true, sku: true },
-          })
-        : [],
-      phoneList.length > 0
-        ? this.prisma.userProfile.findMany({
-            where: { phoneNumber: { in: phoneList } },
-            select: { id: true, phoneNumber: true, betterAuthUserId: true },
-          })
-        : [] as { id: string; phoneNumber: string | null; betterAuthUserId: string | null }[],
+      preloaded
+        ? preloaded.dbProducts
+        : skuList.length > 0 || nameList.length > 0
+          ? this.prisma.product.findMany({
+              where: {
+                OR: [
+                  skuList.length > 0
+                    ? { sku: { in: skuList, mode: 'insensitive' } }
+                    : {},
+                  nameList.length > 0
+                    ? { name: { in: nameList, mode: 'insensitive' } }
+                    : {},
+                ].filter((cond) => Object.keys(cond).length > 0) as any,
+              },
+              select: { id: true, name: true, sku: true },
+            })
+          : [],
+      preloaded
+        ? preloaded.dbVariants
+        : skuList.length > 0
+          ? this.prisma.productVariant.findMany({
+              where: {
+                sku: { in: skuList, mode: 'insensitive' },
+              },
+              select: { id: true, productId: true, sku: true },
+            })
+          : [],
+      preloaded
+        ? preloaded.dbCustomers
+        : phoneList.length > 0
+          ? this.prisma.userProfile.findMany({
+              where: { phoneNumber: { in: phoneList } },
+              select: { id: true, phoneNumber: true, betterAuthUserId: true },
+            })
+          : ([] as {
+              id: string;
+              phoneNumber: string | null;
+              betterAuthUserId: string | null;
+            }[]),
     ]);
 
     const variantSkuMap = new Map<string, { id: string; productId: string }>();
@@ -270,6 +354,7 @@ export class OrderImportService {
     customerPhoneMap: Map<string, string>,
     summary: OrderImportSummary,
     errors: OrderImportError[],
+    owning: ImportOwningSelection | null = null,
   ): Promise<void> {
     for (const row of rows) {
       try {
@@ -281,6 +366,7 @@ export class OrderImportService {
           productNameMap,
           customerPhoneMap,
           summary,
+          owning,
         );
       } catch (err) {
         errors.push({
@@ -302,13 +388,18 @@ export class OrderImportService {
     productNameMap: Map<string, string>,
     customerPhoneMap: Map<string, string>,
     summary: OrderImportSummary,
+    owning: ImportOwningSelection | null = null,
   ): Promise<void> {
     // 1. Idempotency Check & Deterministic Display ID
     const displayId = `WC-${row.orderNumber || row.orderId}`;
-    const existingOrder = await this.prisma.order.findFirst({
-      where: { displayId },
-      select: { id: true },
-    });
+    const existingOrder = owning
+      ? (await owning.repository.orderExists(owning.tenantId, displayId))
+        ? { id: 'existing' }
+        : null
+      : await this.prisma.order.findFirst({
+          where: { displayId },
+          select: { id: true },
+        });
 
     if (existingOrder) {
       summary.ordersSkipped++;
@@ -417,7 +508,8 @@ export class OrderImportService {
         // which match timeline status 'Returned') dates the return.
         // Other rows keep the raw Woo status (e.g. 'COMPLETED' stays
         // unrecognised by design — see recognitionPatch note below).
-        status: row.status === 'refunded' ? 'Returned' : row.status.toUpperCase(),
+        status:
+          row.status === 'refunded' ? 'Returned' : row.status.toUpperCase(),
         timestamp: orderDate.toISOString(),
         note: `Imported from WooCommerce (Order #${row.orderId})`,
         type: 'import',
@@ -435,79 +527,148 @@ export class OrderImportService {
       discountTotal += Math.abs(row.feeTotal);
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.create({
-        data: {
-          displayId,
-          customerId,
-          statusId,
-          subtotal: row.orderSubtotal,
-          shippingCharge: row.shippingTotal,
-          discount: discountTotal,
-          discountType: 'flat',
-          total: row.orderTotal,
-          shippingAddress: {
-            shipping: shippingAddress,
-            billing: billingAddress,
-          } as any,
-          customerNotes: row.customerNote || null,
-          guestName: customerId ? null : customerName,
-          guestPhone: customerId ? null : row.billingPhone || null,
-          // Order-time customer snapshot for imported orders
-          customerEmail: row.billingEmail || null,
-          customerPhone: row.billingPhone || null,
-          customerFirstName: row.shippingFirstName || customerName?.split(' ')[0] || null,
-          customerLastName: row.shippingLastName || customerName?.split(' ').slice(1).join(' ') || null,
-          customerCity: row.shippingCity || null,
-          customerState: row.shippingState || null,
-          customerZip: row.shippingPostcode || null,
-          customerCountry: row.shippingCountry || 'BD',
-          paymentOptionType: paymentOptionType as any,
-          paymentStatus: paymentStatus as any,
-          viewToken: randomUUID(),
-          timeline: timeline as any,
-          // Chunk 1, Piece A: stamp from the imported timeline. NOTE the
-          // imported first entry carries status=row.status.toUpperCase()
-          // ('COMPLETED', not 'Delivered') and notes carry status 'Note',
-          // so an imported Delivered order normally yields {} here — it
-          // stays unrecognised unless a dispatch delivers, exactly as the
-          // JS contract reads it. The patch is applied anyway so any
-          // 'Delivered' entry in the timeline is never missed.
-          ...recognitionPatchFromTimeline(timeline),
-          createdAt: orderDate,
+    if (owning) {
+      const result = await owning.repository.createOrder(owning.tenantId, {
+        displayId,
+        customerId,
+        statusId,
+        subtotal: row.orderSubtotal,
+        shippingCharge: row.shippingTotal,
+        discount: discountTotal,
+        total: row.orderTotal,
+        shippingAddress: {
+          shipping: shippingAddress,
+          billing: billingAddress,
         },
+        customerNotes: row.customerNote || null,
+        guestName: customerId ? null : customerName,
+        guestPhone: customerId ? null : row.billingPhone || null,
+        customerEmail: row.billingEmail || null,
+        customerPhone: row.billingPhone || null,
+        customerFirstName:
+          row.shippingFirstName || customerName?.split(' ')[0] || null,
+        customerLastName:
+          row.shippingLastName ||
+          customerName?.split(' ').slice(1).join(' ') ||
+          null,
+        customerCity: row.shippingCity || null,
+        customerState: row.shippingState || null,
+        customerZip: row.shippingPostcode || null,
+        customerCountry: row.shippingCountry || 'BD',
+        paymentOptionType,
+        paymentStatus,
+        viewToken: randomUUID(),
+        timeline,
+        recognition: recognitionPatchFromTimeline(timeline) as Record<
+          string,
+          unknown
+        >,
+        createdAtIso: orderDate.toISOString(),
+        items: row.items.map((item) => {
+          const skuLower = item.sku?.trim().toLowerCase();
+          const nameLower = item.name?.trim().toLowerCase();
+          let productId: string | null = null;
+          let variantId: string | null = null;
+          if (skuLower && variantSkuMap.has(skuLower)) {
+            const match = variantSkuMap.get(skuLower)!;
+            productId = match.productId;
+            variantId = match.id;
+          } else if (skuLower && productSkuMap.has(skuLower)) {
+            productId = productSkuMap.get(skuLower)!;
+          } else if (nameLower && productNameMap.has(nameLower)) {
+            productId = productNameMap.get(nameLower)!;
+          }
+          return {
+            productId,
+            variantId,
+            quantity: item.quantity,
+            price: item.price,
+          };
+        }),
       });
-
-      if (row.items.length > 0) {
-        await tx.orderItem.createMany({
-          data: row.items.map((item) => {
-            const skuLower = item.sku?.trim().toLowerCase();
-            const nameLower = item.name?.trim().toLowerCase();
-
-            let productId: string | null = null;
-            let variantId: string | null = null;
-
-            if (skuLower && variantSkuMap.has(skuLower)) {
-              const match = variantSkuMap.get(skuLower)!;
-              productId = match.productId;
-              variantId = match.id;
-            } else if (skuLower && productSkuMap.has(skuLower)) {
-              productId = productSkuMap.get(skuLower)!;
-            } else if (nameLower && productNameMap.has(nameLower)) {
-              productId = productNameMap.get(nameLower)!;
-            }
-
-            return {
-              orderId: order.id,
-              productId,
-              variantId,
-              quantity: item.quantity,
-              price: item.price,
-            };
-          }),
-        });
+      if (!result.created) {
+        summary.ordersSkipped++;
+        return;
       }
-    });
+    } else {
+      await this.prisma.$transaction(async (tx) => {
+        const order = await tx.order.create({
+          data: {
+            displayId,
+            customerId,
+            statusId,
+            subtotal: row.orderSubtotal,
+            shippingCharge: row.shippingTotal,
+            discount: discountTotal,
+            discountType: 'flat',
+            total: row.orderTotal,
+            shippingAddress: {
+              shipping: shippingAddress,
+              billing: billingAddress,
+            } as any,
+            customerNotes: row.customerNote || null,
+            guestName: customerId ? null : customerName,
+            guestPhone: customerId ? null : row.billingPhone || null,
+            // Order-time customer snapshot for imported orders
+            customerEmail: row.billingEmail || null,
+            customerPhone: row.billingPhone || null,
+            customerFirstName:
+              row.shippingFirstName || customerName?.split(' ')[0] || null,
+            customerLastName:
+              row.shippingLastName ||
+              customerName?.split(' ').slice(1).join(' ') ||
+              null,
+            customerCity: row.shippingCity || null,
+            customerState: row.shippingState || null,
+            customerZip: row.shippingPostcode || null,
+            customerCountry: row.shippingCountry || 'BD',
+            paymentOptionType: paymentOptionType as any,
+            paymentStatus: paymentStatus as any,
+            viewToken: randomUUID(),
+            timeline: timeline as any,
+            // Chunk 1, Piece A: stamp from the imported timeline. NOTE the
+            // imported first entry carries status=row.status.toUpperCase()
+            // ('COMPLETED', not 'Delivered') and notes carry status 'Note',
+            // so an imported Delivered order normally yields {} here — it
+            // stays unrecognised unless a dispatch delivers, exactly as the
+            // JS contract reads it. The patch is applied anyway so any
+            // 'Delivered' entry in the timeline is never missed.
+            ...recognitionPatchFromTimeline(timeline),
+            createdAt: orderDate,
+          },
+        });
+
+        if (row.items.length > 0) {
+          await tx.orderItem.createMany({
+            data: row.items.map((item) => {
+              const skuLower = item.sku?.trim().toLowerCase();
+              const nameLower = item.name?.trim().toLowerCase();
+
+              let productId: string | null = null;
+              let variantId: string | null = null;
+
+              if (skuLower && variantSkuMap.has(skuLower)) {
+                const match = variantSkuMap.get(skuLower)!;
+                productId = match.productId;
+                variantId = match.id;
+              } else if (skuLower && productSkuMap.has(skuLower)) {
+                productId = productSkuMap.get(skuLower)!;
+              } else if (nameLower && productNameMap.has(nameLower)) {
+                productId = productNameMap.get(nameLower)!;
+              }
+
+              return {
+                orderId: order.id,
+                productId,
+                variantId,
+                quantity: item.quantity,
+                price: item.price,
+              };
+            }),
+          });
+        }
+      });
+    }
 
     summary.ordersImported++;
   }
@@ -676,24 +837,60 @@ export class OrderImportService {
   }
 
   private async ensureStatuses(): Promise<Map<string, string>> {
-    const existing = await this.prisma.orderStatus.findMany({
-      select: { id: true, name: true },
-    });
-    const nameToId = new Map(existing.map((s) => [s.name, s.id]));
-
-    for (const wcStatus of Object.keys(STATUS_MAP)) {
-      const localName = STATUS_MAP[wcStatus];
-      if (!nameToId.has(localName)) {
-        const created = await this.prisma.orderStatus.create({
-          data: {
-            name: localName,
-            color: this.getStatusColor(localName),
-            sortOrder: 0,
-            nextStatuses: [],
-          },
+    // Packet28 'import.ensure-statuses' (flag OFF): whole
+    // closure one tx; Prisma legs below are the fallback.
+    const drizzle = selectImportEnsureStatuses(this.flags, this.drizzleReads);
+    let nameToId: Map<string, string>;
+    if (drizzle) {
+      const wanted = [...new Set(Object.values(STATUS_MAP))].map((name) => ({
+        name,
+        color: this.getStatusColor(name),
+      }));
+      const result = await drizzle.repository.ensureStatuses(
+        drizzle.tenantId,
+        wanted,
+      );
+      nameToId = result.nameToId;
+      for (const name of result.created) {
+        this.logger.log(`Created missing status: ${name}`);
+      }
+    } else {
+      // Packet65-G shadow (OFF): existing-status list
+      // dual-read compare only (id-sorted compare
+      // shape; map outcome unchanged); create-missing
+      // is never dual-executed.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaLeg = async () => {
+        const rows = await this.prisma.orderStatus.findMany({
+          select: { id: true, name: true },
         });
-        nameToId.set(localName, created.id);
-        this.logger.log(`Created missing status: ${localName}`);
+        return [...rows].sort((a, b) => a.id.localeCompare(b.id));
+      };
+      const existing =
+        (await shadowReadOrNull(
+          this.shadow,
+          'import.ensure-statuses',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.existingStatuses(tenantId) : null,
+        )) ?? (await prismaLeg());
+      nameToId = new Map(existing.map((s) => [s.name, s.id]));
+
+      for (const wcStatus of Object.keys(STATUS_MAP)) {
+        const localName = STATUS_MAP[wcStatus];
+        if (!nameToId.has(localName)) {
+          const created = await this.prisma.orderStatus.create({
+            data: {
+              name: localName,
+              color: this.getStatusColor(localName),
+              sortOrder: 0,
+              nextStatuses: [],
+            },
+          });
+          nameToId.set(localName, created.id);
+          this.logger.log(`Created missing status: ${localName}`);
+        }
       }
     }
 

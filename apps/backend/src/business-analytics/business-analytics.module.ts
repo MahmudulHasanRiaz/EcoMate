@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { InventoryModule } from '../inventory/inventory.module';
 import { BusinessAnalyticsController } from './business-analytics.controller';
 import { AnalyticsFilterService } from './analytics-filter.service';
@@ -19,7 +22,13 @@ import { InternalRollupController } from './rollups/internal-rollup.controller';
 import { PlatformServiceTokenGuard } from '../entitlements/platform-service-token.guard';
 
 @Module({
-  imports: [PrismaModule, InventoryModule],
+  imports: [
+    PrismaModule,
+    InventoryModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
+  ],
   controllers: [BusinessAnalyticsController, InternalRollupController],
   providers: [
     AnalyticsFilterService,

@@ -10,14 +10,23 @@
  * match reuses the existing row; anything else becomes a new row. The book only
  * ever grows — a new order can never replace or remove an existing address.
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
 import {
   addressFingerprint,
-  readAddressBlob,
+  addressSyncCandidates,
   type AddressInput,
 } from './customer-address.util';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { CustomersDrizzleRepository } from './customers-drizzle.repository';
 
 export type CustomerAddressType = 'SHIPPING' | 'BILLING';
 
@@ -30,7 +39,47 @@ export interface SyncFromOrderInput {
 
 @Injectable()
 export class CustomerAddressService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: CustomersDrizzleRepository;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new CustomersDrizzleRepository(database)
+      : undefined;
+  }
+
+  /** Dual-path write selection (packet18c, 'customers.writes';
+   *  see CustomersService.drizzleWrite). syncFromOrder below is
+   *  PINNED on Prisma: it runs inside the caller's Prisma order
+   *  tx, so it converts only with its owning closure. The SQL
+   *  twin for a caller TenantTx is
+   *  syncCustomerAddressesFromOrderInTx in
+   *  customers-drizzle.repository.ts (packet25-B, flag OFF — no
+   *  live caller until orders.create converts; POS sale-create
+   *  still carries its packet24-C twin, dedupe at integration). */
+  private drizzleWrite(): {
+    repository: CustomersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('customers.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customers.writes" is enabled but DatabaseService ' +
+          'is not wired into CustomersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Enrich the address book from an order. Safe to call for every order.
@@ -44,19 +93,12 @@ export class CustomerAddressService {
     const { customerProfileId } = input;
     if (!customerProfileId) return 0;
 
-    const shipping = readAddressBlob(input.shippingAddress);
-    const billing = readAddressBlob(input.billingAddress);
-
-    const candidates: { type: CustomerAddressType; addr: AddressInput }[] = [];
-    if (shipping) candidates.push({ type: 'SHIPPING', addr: shipping });
-    if (billing) {
-      candidates.push({ type: 'BILLING', addr: billing });
-    } else if (shipping) {
-      // No billing captured: seed the BILLING role from the shipping address.
-      // This is address-book initialisation for a reusable customer record —
-      // NOT a write to the order's billing snapshot, which stays empty.
-      candidates.push({ type: 'BILLING', addr: shipping });
-    }
+    // Shared with the SQL InTx leaf (addressSyncCandidates):
+    // no billing captured seeds the BILLING role from shipping.
+    const candidates = addressSyncCandidates(
+      input.shippingAddress,
+      input.billingAddress,
+    );
 
     let created = 0;
     for (const { type, addr } of candidates) {
@@ -97,6 +139,23 @@ export class CustomerAddressService {
 
   /** Full address book, shipping first, default first within each role. */
   async list(customerProfileId: string) {
+    // Packet14: read-only list dual-paths under 'customers.reads';
+    // every write below (sync/setDefault/update/remove) and its
+    // internal checks stay Prisma — never split a write closure.
+    const tenantId = getTenantContext()?.tenantId;
+    if (this.flags?.isClosureEnabled('customers.reads', tenantId)) {
+      if (!this.drizzleReads) {
+        throw new Error(
+          'Closure "customers.reads" is enabled but DatabaseService ' +
+            'is not wired into CustomersModule; refusing to silently ' +
+            'fall back to Prisma',
+        );
+      }
+      return this.drizzleReads.customerAddresses(
+        requireTenantId(),
+        customerProfileId,
+      );
+    }
     return this.prisma.customerAddress.findMany({
       where: { customerProfileId },
       orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
@@ -105,6 +164,10 @@ export class CustomerAddressService {
 
   /** Single default per (customer, role), enforced transactionally. */
   async setDefault(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.setDefaultAddress(drizzle.tenantId, id);
+    }
     return this.prisma.$transaction(async (tx) => {
       const row = await tx.customerAddress.findFirst({
         where: { id },
@@ -128,6 +191,10 @@ export class CustomerAddressService {
    * edited address is correctly recognised as new.
    */
   async update(id: string, patch: Partial<AddressInput> & { label?: string | null }) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateAddress(drizzle.tenantId, id, patch);
+    }
     const current = await this.prisma.customerAddress.findFirst({ where: { id } });
     if (!current) return null;
 
@@ -162,6 +229,10 @@ export class CustomerAddressService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.removeAddress(drizzle.tenantId, id);
+    }
     return this.prisma.customerAddress.delete({ where: { id } });
   }
 }

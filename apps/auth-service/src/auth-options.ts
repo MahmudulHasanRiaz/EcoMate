@@ -35,6 +35,8 @@ import { createImpersonationHandoffPlugin } from './impersonation-handoff.js';
 import { createSocialHandoffPlugin } from './social-handoff.js';
 import { getFakeIdpEmail } from './test-fake-idp.js';
 import type { TenantRegistry } from './tenant-registry.js';
+import type { ServiceTableDeps } from './database/service-tables.js';
+import { directReadDeps, findUserByEmail } from './database/direct-reads.js';
 
 // ---------------------------------------------------------------------------
 // Organization roles (D11=A dynamic access control; D4=A staff only members)
@@ -105,8 +107,10 @@ export function buildAuthOptions(deps: {
    * schema-generation context.
    */
   registry?: TenantRegistry | null;
+  /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
+  serviceTables?: ServiceTableDeps;
 }): BetterAuthOptions {
-  const { config, database, mailer, prisma, registry } = deps;
+  const { config, database, mailer, prisma, registry, serviceTables } = deps;
   // No-op SMS sender for the schema-generation context only (see the
   // smsSender dep comment). Production always passes a real sender.
   const smsSender: SmsSender =
@@ -762,11 +766,15 @@ export function buildAuthOptions(deps: {
         // function form blocks when the awaited return is truthy; the
         // scaffold's "reads inverted — untested" comment was wrong).
         // Shared with the provisioning path via src/org-limits.ts.
-        organizationLimit: makeOrganizationLimitChecker(prisma, {
-          platformApiUrl: config.platformApiUrl,
-          internalSecret: config.internalServiceSecret,
-          fallback: config.organizationLimit,
-        }),
+        organizationLimit: makeOrganizationLimitChecker(
+          prisma,
+          {
+            platformApiUrl: config.platformApiUrl,
+            internalSecret: config.internalServiceSecret,
+            fallback: config.organizationLimit,
+          },
+          serviceTables,
+        ),
         // Staff only are members (D4=A); 100 is plenty. Default, explicit.
         membershipLimit: config.membershipLimit,
         allowUserToCreateOrganization: false,
@@ -879,7 +887,10 @@ export function buildAuthOptions(deps: {
           // nonexistent account. `prisma` is null only in the
           // schema-generation context, where no request ever runs.
           if (prisma) {
-            const user = await prisma.user.findUnique({ where: { email } });
+            const user = await findUserByEmail(
+              directReadDeps(prisma, serviceTables),
+              email,
+            );
             if (!user) {
               throw APIError.from('BAD_REQUEST', {
                 code: 'USER_NOT_FOUND',
@@ -960,7 +971,7 @@ export function buildAuthOptions(deps: {
       // threaded through for the custom-domain host check (null =
       // Phase 1 host rules).
       ...(prisma
-        ? [createImpersonationHandoffPlugin({ prisma, config, registry })]
+        ? [createImpersonationHandoffPlugin({ prisma, config, registry, serviceTables })]
         : []),
       // Central-redirect OAuth (plan §4.2) — social session handoff:
       // the central callback lands on /social/landing, the tenant
@@ -969,7 +980,7 @@ export function buildAuthOptions(deps: {
       // schema-generation context). The registry is threaded through
       // for the return-to allowlist (null = fail closed).
       ...(prisma
-        ? [createSocialHandoffPlugin({ prisma, config, registry: registry ?? null })]
+        ? [createSocialHandoffPlugin({ prisma, config, registry: registry ?? null, serviceTables })]
         : []),
       // TEST-ONLY fake generic-OAuth IdP for the Q11 tests (config.fakeIdp
       // is populated only under NODE_ENV=test with AUTH_FAKE_IDP_* set).

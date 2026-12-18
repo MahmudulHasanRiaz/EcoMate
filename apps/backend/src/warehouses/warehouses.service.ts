@@ -1,11 +1,30 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  getTenantContext,
+  requireTenantId,
+} from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { WarehousesDrizzleRepository } from './warehouses-drizzle.repository';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
 import { UpdateWarehouseDto } from './dto/update-warehouse.dto';
 import { CreateBinLocationDto } from './dto/create-bin-location.dto';
@@ -21,32 +40,202 @@ import {
 
 @Injectable()
 export class WarehousesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: WarehousesDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so existing
+   * tests and any boot without those modules keep working on the
+   * Prisma path (fail-to-Prisma). WarehousesModule imports both;
+   * construction never connects (lazy pool), so flag-off boot is
+   * unchanged.
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new WarehousesDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (T2-prep, designations pattern): the
+   * closure-flag system is the only enable path — 'warehouses.reads'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_WAREHOUSES_READS
+   * (+ optional tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED
+   * master switch. Anything else — flags unwired, default off, master
+   * off, cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * Packet14-E expands the read flip to findAllBins/
+   * listBinLocations/listZones/listRacks/listShelves and the
+   * zone/rack/shelf guard reads. Writes have their own closure
+   * ('warehouses.writes', drizzleWrite below, packet18a) including
+   * their slug/code/name/existence/delete-guard pre-checks (§3.6
+   * conversion unit = tx/call closure). PINNED on Prisma even when
+   * writes are enabled (stock-adjacent): updateBinLocation
+   * (warehouse move) and deleteBinLocation (physical-inventory /
+   * reservation guards).
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back.
+   */
+  private drizzleRead(): {
+    repository: WarehousesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('warehouses.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "warehouses.reads" is enabled but DatabaseService ' +
+          'is not wired into WarehousesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18a, categories pattern):
+   * 'warehouses.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_WAREHOUSES_WRITES (+ optional _TENANTS cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma;
+   * rollback is flipping the flag off. Registry entry + env
+   * companions land in the packet18 integration packet (not touched
+   * here; the ClosureKey cast goes away then) — until registered,
+   * production warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits first.
+   */
+  private drizzleWrite(): {
+    repository: WarehousesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('warehouses.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "warehouses.writes" is enabled but DatabaseService ' +
+          'is not wired into WarehousesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+
+  /**
+   * Packet35-B 'warehouses.bin-manage' selection (flag OFF until
+   * coordinator registers it + env companions). Context-less
+   * callers stay Prisma; enabled-but-unwired throws.
+   */
+  private drizzleBinManage() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (!tenantId) return null;
+    if (
+      !this.flags.isClosureEnabled(
+        'warehouses.bin-manage' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "warehouses.bin-manage" is enabled but ' +
+          'DatabaseService is not wired into WarehousesModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId };
+  }
+
+  /** P2025 from a write leg -> the module's NotFound (Prisma parity). */
+  private async writeOr404<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'P2025') {
+        throw new NotFoundException(`${label} not found`);
+      }
+      throw err;
+    }
+  }
 
   async findAll(type?: string) {
-    const where: any = {};
-    if (type) {
-      where.type = type;
-      where.isActive = true;
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(drizzle.tenantId, type);
     }
-    return this.prisma.warehouse.findMany({
-      where,
-      orderBy: { name: 'asc' },
-      include: {
-        _count: {
-          select: { binLocations: true },
+    // Packet40-B shadow dual-read (warehouses.reads): Prisma live
+    // truth; Drizzle detached compare only. OFF = direct Prisma.
+    const prismaRead = () => {
+      const where: any = {};
+      if (type) {
+        where.type = type;
+        where.isActive = true;
+      }
+      return this.prisma.warehouse.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        include: {
+          _count: {
+            select: { binLocations: true },
+          },
         },
-      },
-    });
+      });
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'warehouses.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, type) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const warehouse = await this.prisma.warehouse.findFirst({
-      where: { id },
-      include: {
-        binLocations: { orderBy: { code: 'asc' } },
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.warehouse.findFirst({
+        where: { id },
+        include: {
+          binLocations: { orderBy: { code: 'asc' } },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const warehouse = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'warehouses.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!warehouse) {
       throw new NotFoundException('Warehouse not found');
     }
@@ -60,6 +249,13 @@ export class WarehousesService {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/(^-|-$)/g, '');
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createWarehouse(drizzle.tenantId, {
+        ...dto,
+        slug,
+      });
+    }
     const existing = await this.prisma.warehouse.findFirst({
       where: { slug },
     });
@@ -75,6 +271,12 @@ export class WarehousesService {
   }
 
   async update(id: string, dto: UpdateWarehouseDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Warehouse', () =>
+        drizzle.repository.updateWarehouse(drizzle.tenantId, id, dto),
+      );
+    }
     await this.findOne(id);
     if (dto.slug) {
       const existing = await this.prisma.warehouse.findFirst({
@@ -91,6 +293,23 @@ export class WarehousesService {
   }
 
   async remove(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      try {
+        return await drizzle.repository.removeWarehouse(drizzle.tenantId, id);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'P2025') {
+          throw new NotFoundException('Warehouse not found');
+        }
+        if (code === 'P2003' || code === 'P2014') {
+          throw new BadRequestException(
+            'Warehouse is in use — stock, bins or history reference it — and cannot be deleted',
+          );
+        }
+        throw err;
+      }
+    }
     await this.findOne(id);
     try {
       return await this.prisma.warehouse.delete({
@@ -119,6 +338,12 @@ export class WarehousesService {
   /* ── Bin Locations ── */
 
   async findAllBins(warehouseId?: string, search?: string, isActive?: string, zoneId?: string, rackId?: string, shelfId?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAllBins(drizzle.tenantId, {
+        warehouseId, search, isActive, zoneId, rackId, shelfId,
+      });
+    }
     const where: any = {};
     if (warehouseId) where.warehouseId = warehouseId;
     if (search) {
@@ -146,6 +371,10 @@ export class WarehousesService {
   }
 
   async listBinLocations(warehouseId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listBinLocations(drizzle.tenantId, warehouseId);
+    }
     return this.prisma.binLocation.findMany({
       where: { warehouseId },
       include: {
@@ -158,6 +387,14 @@ export class WarehousesService {
   }
 
   async createBinLocation(warehouseId: string, dto: CreateBinLocationDto) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createBinLocation(
+        drizzle.tenantId,
+        warehouseId,
+        dto,
+      );
+    }
     const existing = await this.prisma.binLocation.findFirst({
       where: {  warehouseId, code: dto.code  },
     });
@@ -182,10 +419,33 @@ export class WarehousesService {
     });
   }
 
+  // PINNED on Prisma (packet18a): stock-adjacent warehouse move of a
+  // bin that physical-inventory/reservation rows may reference.
+  // 'warehouses.writes' does NOT flip this method (test-pinned).
   async updateBinLocation(binId: string, dto: UpdateBinLocationDto) {
-    const bin = await this.prisma.binLocation.findFirst({
-      where: { id: binId },
-    });
+    const drizzle = this.drizzleBinManage();
+    if (drizzle) {
+      return drizzle.repository.updateBinLocation(
+        drizzle.tenantId, binId, dto,
+      );
+    }
+    // Packet65-G shadow (OFF): bin-row probe dual-read
+    // compare only (exact Prisma probe unchanged); bin
+    // move/delete + stock guards never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaLeg = () =>
+      this.prisma.binLocation.findFirst({
+        where: { id: binId },
+      });
+    const bin =
+      (await shadowReadOrNull(
+        this.shadow,
+        'warehouses.bin-manage',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.findBinById(tenantId, binId) : null,
+      )) ?? (await prismaLeg());
     if (!bin) throw new NotFoundException('Bin location not found');
 
     // Warehouse move (2026-11-03): the route stays nested under the CURRENT
@@ -307,7 +567,13 @@ export class WarehousesService {
     });
   }
 
+  // Packet35-B: 'warehouses.bin-manage' flips this method;
+  // 'warehouses.writes' alone does NOT (test-pinned).
   async deleteBinLocation(binId: string) {
+    const drizzle = this.drizzleBinManage();
+    if (drizzle) {
+      return drizzle.repository.deleteBinLocation(drizzle.tenantId, binId);
+    }
     const bin = await this.prisma.binLocation.findFirst({
       where: { id: binId },
       include: {
@@ -333,9 +599,45 @@ export class WarehousesService {
     return this.prisma.binLocation.delete({ where: { id: binId } });
   }
 
+
+  /* Packet14-E guard-read selection: same closure, Prisma fallback
+   * byte-identical when off. Writes below stay on Prisma. */
+  private async zoneGuardById(id: string) {
+    const d = this.drizzleRead();
+    return d ? d.repository.zoneById(d.tenantId, id)
+      : this.prisma.zone.findFirst({ where: { id } });
+  }
+  private async zoneGuardByName(warehouseId: string, name: string) {
+    const d = this.drizzleRead();
+    return d ? d.repository.zoneByWarehouseName(d.tenantId, warehouseId, name)
+      : this.prisma.zone.findFirst({ where: { warehouseId, name } });
+  }
+  private async rackGuardById(id: string) {
+    const d = this.drizzleRead();
+    return d ? d.repository.rackById(d.tenantId, id)
+      : this.prisma.rack.findFirst({ where: { id } });
+  }
+  private async rackGuardByName(zoneId: string, name: string) {
+    const d = this.drizzleRead();
+    return d ? d.repository.rackByZoneName(d.tenantId, zoneId, name)
+      : this.prisma.rack.findFirst({ where: { zoneId, name } });
+  }
+  private async shelfGuardById(id: string) {
+    const d = this.drizzleRead();
+    return d ? d.repository.shelfById(d.tenantId, id)
+      : this.prisma.shelf.findFirst({ where: { id } });
+  }
+  private async shelfGuardByName(rackId: string, name: string) {
+    const d = this.drizzleRead();
+    return d ? d.repository.shelfByRackName(d.tenantId, rackId, name)
+      : this.prisma.shelf.findFirst({ where: { rackId, name } });
+  }
+
   /* ── Zone CRUD ── */
 
   async listZones(warehouseId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.listZones(drizzle.tenantId, warehouseId);
     return this.prisma.zone.findMany({
       where: { warehouseId },
       include: { racks: { include: { shelves: { include: { bins: true } } } } },
@@ -344,9 +646,11 @@ export class WarehousesService {
   }
 
   async createZone(warehouseId: string, dto: CreateZoneDto) {
-    const existing = await this.prisma.zone.findFirst({
-      where: {  warehouseId, name: dto.name  },
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createZone(drizzle.tenantId, warehouseId, dto);
+    }
+    const existing = await this.zoneGuardByName(warehouseId, dto.name);
     if (existing) throw new ConflictException('Zone name already exists in this warehouse');
     return this.prisma.zone.create({
       data: { warehouseId, name: dto.name, isActive: dto.isActive ?? true },
@@ -354,25 +658,38 @@ export class WarehousesService {
   }
 
   async updateZone(zoneId: string, dto: UpdateZoneDto) {
-    const zone = await this.prisma.zone.findFirst({ where: { id: zoneId } });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Zone', () =>
+        drizzle.repository.updateZone(drizzle.tenantId, zoneId, dto),
+      );
+    }
+    const zone = await this.zoneGuardById(zoneId);
     if (!zone) throw new NotFoundException('Zone not found');
     if (dto.name && dto.name !== zone.name) {
-      const dup = await this.prisma.zone.findFirst({
-        where: {  warehouseId: zone.warehouseId, name: dto.name  },
-      });
+      const dup = await this.zoneGuardByName(zone.warehouseId, dto.name);
       if (dup) throw new ConflictException('Zone name already in use');
     }
     return this.prisma.zone.update({ where: { id: zoneId }, data: dto });
   }
 
   async deleteZone(zoneId: string) {
-    const zone = await this.prisma.zone.findFirst({
-      where: { id: zoneId },
-      include: {
-        racks: { select: { id: true } },
-        bins: { select: { id: true } },
-      },
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Zone', () =>
+        drizzle.repository.deleteZone(drizzle.tenantId, zoneId),
+      );
+    }
+    const drizzleZone = this.drizzleRead();
+    const zone = drizzleZone
+      ? await drizzleZone.repository.zoneDeleteGuard(drizzleZone.tenantId, zoneId)
+      : await this.prisma.zone.findFirst({
+          where: { id: zoneId },
+          include: {
+            racks: { select: { id: true } },
+            bins: { select: { id: true } },
+          },
+        });
     if (!zone) throw new NotFoundException('Zone not found');
     if (zone.racks.length > 0) {
       throw new ConflictException('Cannot delete zone with existing racks');
@@ -386,6 +703,8 @@ export class WarehousesService {
   /* ── Rack CRUD ── */
 
   async listRacks(zoneId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.listRacks(drizzle.tenantId, zoneId);
     return this.prisma.rack.findMany({
       where: { zoneId },
       include: { shelves: { include: { bins: true } } },
@@ -394,11 +713,16 @@ export class WarehousesService {
   }
 
   async createRack(dto: CreateRackDto) {
-    const zone = await this.prisma.zone.findFirst({ where: { id: dto.zoneId! } });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createRack(drizzle.tenantId, {
+        ...dto,
+        zoneId: dto.zoneId!,
+      });
+    }
+    const zone = await this.zoneGuardById(dto.zoneId!);
     if (!zone) throw new NotFoundException('Zone not found');
-    const existing = await this.prisma.rack.findFirst({
-      where: {  zoneId: dto.zoneId!, name: dto.name  },
-    });
+    const existing = await this.rackGuardByName(dto.zoneId!, dto.name);
     if (existing) throw new ConflictException('Rack name already exists in this zone');
     return this.prisma.rack.create({
       data: { zoneId: dto.zoneId!, name: dto.name, isActive: dto.isActive ?? true },
@@ -406,12 +730,16 @@ export class WarehousesService {
   }
 
   async updateRack(rackId: string, dto: UpdateRackDto) {
-    const rack = await this.prisma.rack.findFirst({ where: { id: rackId } });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Rack', () =>
+        drizzle.repository.updateRack(drizzle.tenantId, rackId, dto),
+      );
+    }
+    const rack = await this.rackGuardById(rackId);
     if (!rack) throw new NotFoundException('Rack not found');
     if (dto.name && dto.name !== rack.name) {
-      const dup = await this.prisma.rack.findFirst({
-        where: {  zoneId: rack.zoneId, name: dto.name  },
-      });
+      const dup = await this.rackGuardByName(rack.zoneId, dto.name);
       if (dup) throw new ConflictException('Rack name already in use');
     }
     const updateData: any = {};
@@ -422,13 +750,22 @@ export class WarehousesService {
   }
 
   async deleteRack(rackId: string) {
-    const rack = await this.prisma.rack.findFirst({
-      where: { id: rackId },
-      include: {
-        shelves: { select: { id: true } },
-        bins: { select: { id: true } },
-      },
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Rack', () =>
+        drizzle.repository.deleteRack(drizzle.tenantId, rackId),
+      );
+    }
+    const drizzleRack = this.drizzleRead();
+    const rack = drizzleRack
+      ? await drizzleRack.repository.rackDeleteGuard(drizzleRack.tenantId, rackId)
+      : await this.prisma.rack.findFirst({
+          where: { id: rackId },
+          include: {
+            shelves: { select: { id: true } },
+            bins: { select: { id: true } },
+          },
+        });
     if (!rack) throw new NotFoundException('Rack not found');
     if (rack.shelves.length > 0) {
       throw new ConflictException('Cannot delete rack with existing shelves');
@@ -442,6 +779,8 @@ export class WarehousesService {
   /* ── Shelf CRUD ── */
 
   async listShelves(rackId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.listShelves(drizzle.tenantId, rackId);
     return this.prisma.shelf.findMany({
       where: { rackId },
       include: { bins: true },
@@ -450,11 +789,16 @@ export class WarehousesService {
   }
 
   async createShelf(dto: CreateShelfDto) {
-    const rack = await this.prisma.rack.findFirst({ where: { id: dto.rackId! } });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createShelf(drizzle.tenantId, {
+        ...dto,
+        rackId: dto.rackId!,
+      });
+    }
+    const rack = await this.rackGuardById(dto.rackId!);
     if (!rack) throw new NotFoundException('Rack not found');
-    const existing = await this.prisma.shelf.findFirst({
-      where: {  rackId: dto.rackId!, name: dto.name  },
-    });
+    const existing = await this.shelfGuardByName(dto.rackId!, dto.name);
     if (existing) throw new ConflictException('Shelf name already exists in this rack');
     return this.prisma.shelf.create({
       data: { rackId: dto.rackId!, name: dto.name, isActive: dto.isActive ?? true },
@@ -462,12 +806,16 @@ export class WarehousesService {
   }
 
   async updateShelf(shelfId: string, dto: UpdateShelfDto) {
-    const shelf = await this.prisma.shelf.findFirst({ where: { id: shelfId } });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Shelf', () =>
+        drizzle.repository.updateShelf(drizzle.tenantId, shelfId, dto),
+      );
+    }
+    const shelf = await this.shelfGuardById(shelfId);
     if (!shelf) throw new NotFoundException('Shelf not found');
     if (dto.name && dto.name !== shelf.name) {
-      const dup = await this.prisma.shelf.findFirst({
-        where: {  rackId: shelf.rackId, name: dto.name  },
-      });
+      const dup = await this.shelfGuardByName(shelf.rackId, dto.name);
       if (dup) throw new ConflictException('Shelf name already in use');
     }
     const updateData: any = {};
@@ -478,10 +826,19 @@ export class WarehousesService {
   }
 
   async deleteShelf(shelfId: string) {
-    const shelf = await this.prisma.shelf.findFirst({
-      where: { id: shelfId },
-      include: { bins: { select: { id: true } } },
-    });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return this.writeOr404('Shelf', () =>
+        drizzle.repository.deleteShelf(drizzle.tenantId, shelfId),
+      );
+    }
+    const drizzleShelf = this.drizzleRead();
+    const shelf = drizzleShelf
+      ? await drizzleShelf.repository.shelfDeleteGuard(drizzleShelf.tenantId, shelfId)
+      : await this.prisma.shelf.findFirst({
+          where: { id: shelfId },
+          include: { bins: { select: { id: true } } },
+        });
     if (!shelf) throw new NotFoundException('Shelf not found');
     if (shelf.bins.length > 0) {
       throw new ConflictException('Cannot delete shelf with assigned bins');

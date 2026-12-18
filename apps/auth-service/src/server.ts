@@ -56,6 +56,13 @@ import {
 } from './internal-routes.js';
 import type { TenantRegistry } from './tenant-registry.js';
 import { resolveClientIp, trustedProxyRanges } from './client-ip.js';
+import type { ServiceTableDeps } from './database/service-tables.js';
+import {
+  directReadDeps,
+  findUserByEmailInsensitive,
+  findUserIdByEmailInsensitive,
+} from './database/direct-reads.js';
+import { useDrizzleAuthClosure } from './database/flags.js';
 
 export type AuthInstance = ReturnType<typeof betterAuth>;
 
@@ -71,6 +78,8 @@ export interface ServerDeps {
    * the server closes.
    */
   registry?: TenantRegistry | null;
+  /** Boot-snapshot service-table deps (packet 33 D); absent = Prisma. */
+  serviceTables?: ServiceTableDeps;
 }
 
 const BASE_PATH = '/api/better-auth';
@@ -204,7 +213,7 @@ const AUDIT_RULES: Record<string, AuditRule> = {
 };
 
 export function createServer(deps: ServerDeps): http.Server {
-  const { auth, prisma, config, registry } = deps;
+  const { auth, prisma, config, registry, serviceTables } = deps;
 
   // Tenant-registry background refresh (Phase 3): keeps the trustedOrigins
   // snapshot and the allowedHosts sync fresh independent of request
@@ -303,7 +312,19 @@ export function createServer(deps: ServerDeps): http.Server {
       // --- Non-auth operational endpoints -------------------------------
       if (pathname === '/health' && method === 'GET') {
         try {
-          await prisma.$queryRaw`SELECT 1`;
+          // Packet 36 D: probe the live BA database path. Adapter
+          // closure ON -> scoped Drizzle pool SELECT 1 (fail closed
+          // 503 if unwired); OFF -> exact Prisma $queryRaw as before.
+          if (useDrizzleAuthClosure('auth.adapter', serviceTables?.env)) {
+            if (!serviceTables?.authDb) {
+              throw new Error(
+                'auth.adapter flag is ON but no AuthDrizzleDb was supplied',
+              );
+            }
+            await serviceTables.authDb.rawQuery('SELECT 1');
+          } else {
+            await prisma.$queryRaw`SELECT 1`;
+          }
           sendJson(200, { status: 'ok', db: 'ok' });
         } catch (err) {
           logger.error('health.db_unreachable', {
@@ -372,12 +393,12 @@ export function createServer(deps: ServerDeps): http.Server {
         const peerAddress = req.socket.remoteAddress;
         const internalReq = { body: jsonBody, headers, ip, requestId, query, peerAddress };
         if (pathname === '/internal/membership' && method === 'GET') {
-          const result = await handleGetMembership({ prisma, config }, internalReq);
+          const result = await handleGetMembership({ prisma, config, serviceTables }, internalReq);
           sendJson(result.status, result.json);
           return;
         }
         if (pathname === '/internal/memberships' && method === 'GET') {
-          const result = await handleListMemberships({ prisma, config }, internalReq);
+          const result = await handleListMemberships({ prisma, config, serviceTables }, internalReq);
           sendJson(result.status, result.json);
           return;
         }
@@ -386,7 +407,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (userAccountMatch && method === 'GET') {
           const result = await handleGetUserAccount(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               ...internalReq,
               params: { userId: decodeURIComponent(userAccountMatch[1]) },
@@ -398,7 +419,7 @@ export function createServer(deps: ServerDeps): http.Server {
         // Phase 3 user CRUD (tenant backend; internal secret).
         if (pathname === '/internal/users' && method === 'POST') {
           const result = await handleCreateInternalUser(
-            { prisma, config },
+            { prisma, config, serviceTables },
             internalReq,
           );
           sendJson(result.status, result.json);
@@ -406,7 +427,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/users/by-email' && method === 'GET') {
           const result = await handleGetInternalUserByEmail(
-            { prisma, config },
+            { prisma, config, serviceTables },
             internalReq,
           );
           sendJson(result.status, result.json);
@@ -414,7 +435,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/users/search' && method === 'GET') {
           const result = await handleSearchInternalUsers(
-            { prisma, config },
+            { prisma, config, serviceTables },
             internalReq,
           );
           sendJson(result.status, result.json);
@@ -427,7 +448,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (sessionsMatch && method === 'GET') {
           const result = await handleListUserSessions(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               ...internalReq,
               params: { userId: decodeURIComponent(sessionsMatch[1]) },
@@ -441,7 +462,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (sessionMatch && method === 'DELETE') {
           const result = await handleRevokeUserSession(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               ...internalReq,
               params: {
@@ -461,7 +482,7 @@ export function createServer(deps: ServerDeps): http.Server {
           };
           if (method === 'GET') {
             const result = await handleGetInternalUserById(
-              { prisma, config },
+              { prisma, config, serviceTables },
               userReq,
             );
             sendJson(result.status, result.json);
@@ -469,7 +490,7 @@ export function createServer(deps: ServerDeps): http.Server {
           }
           if (method === 'PATCH') {
             const result = await handleUpdateInternalUser(
-              { prisma, config },
+              { prisma, config, serviceTables },
               userReq,
             );
             sendJson(result.status, result.json);
@@ -477,7 +498,7 @@ export function createServer(deps: ServerDeps): http.Server {
           }
           if (method === 'DELETE') {
             const result = await handleDeleteInternalUser(
-              { prisma, config },
+              { prisma, config, serviceTables },
               userReq,
             );
             sendJson(result.status, result.json);
@@ -491,7 +512,7 @@ export function createServer(deps: ServerDeps): http.Server {
         const internalReqPost = { body: jsonBody, headers, ip, requestId, peerAddress };
         if (pathname === '/internal/impersonation/issue') {
           const result = await handleImpersonationIssue(
-            { auth, prisma, config, registry: deps.registry },
+            { auth, prisma, config, registry: deps.registry, serviceTables },
             internalReqPost,
           );
           sendJson(result.status, result.json, result.headers);
@@ -499,7 +520,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/users/role-sync') {
           const result = await handleRoleSync(
-            { prisma, config },
+            { prisma, config, serviceTables },
             { body: jsonBody, headers, requestId, peerAddress },
           );
           sendJson(result.status, result.json);
@@ -512,7 +533,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (mfaResetMatch) {
           const result = await handleResetUserMfa(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               body: jsonBody,
               headers,
@@ -529,7 +550,7 @@ export function createServer(deps: ServerDeps): http.Server {
         );
         if (revokeAllMatch) {
           const result = await handleRevokeAllUserSessions(
-            { prisma, config },
+            { prisma, config, serviceTables },
             {
               body: jsonBody,
               headers,
@@ -543,7 +564,7 @@ export function createServer(deps: ServerDeps): http.Server {
         }
         if (pathname === '/internal/organizations/provision') {
           const result = await handleProvisionOrganization(
-            { prisma, config },
+            { prisma, config, serviceTables },
             { body: jsonBody, headers, requestId, peerAddress },
           );
           sendJson(result.status, result.json);
@@ -641,7 +662,7 @@ export function createServer(deps: ServerDeps): http.Server {
 
       // --- Pre-checks ----------------------------------------------------
       if (method === 'POST' && endpoint === SIGN_IN_PATH && email) {
-        const lockout = await checkLockout(prisma, email);
+        const lockout = await checkLockout(prisma, email, serviceTables);
         if (lockout.locked && lockout.lockedUntil) {
           const retryAfter = Math.max(
             1,
@@ -750,11 +771,10 @@ export function createServer(deps: ServerDeps): http.Server {
         config.socialTotpStrict &&
         typeof jsonBody?.loginHint === 'string'
       ) {
-        const hintUser = await prisma.user.findFirst({
-          where: {
-            email: { equals: jsonBody.loginHint, mode: 'insensitive' },
-          },
-        });
+        const hintUser = await findUserByEmailInsensitive(
+          directReadDeps(prisma, serviceTables),
+          jsonBody.loginHint,
+        );
         if (hintUser?.twoFactorEnabled) {
           logger.audit('auth.social_totp.strict_rejected', {
             requestId,
@@ -807,10 +827,10 @@ export function createServer(deps: ServerDeps): http.Server {
       // user. In-process auth.api.* calls are unaffected (they never
       // pass through server.ts).
       if (method === 'POST' && OTP_SEND_PATHS.has(endpoint) && email) {
-        const otpUser = await prisma.user.findFirst({
-          where: { email: { equals: email, mode: 'insensitive' } },
-          select: { id: true },
-        });
+        const otpUser = await findUserIdByEmailInsensitive(
+          directReadDeps(prisma, serviceTables),
+          email,
+        );
         if (!otpUser) {
           logger.audit('auth.otp.unknown_email', { requestId, email });
           sendJson(400, {
@@ -923,10 +943,10 @@ export function createServer(deps: ServerDeps): http.Server {
       // Sign-in lockout accounting (tenant parity).
       if (method === 'POST' && endpoint === SIGN_IN_PATH && email) {
         if (status === 200) {
-          await clearLockout(prisma, email);
+          await clearLockout(prisma, email, serviceTables);
           ipSignIn.reset(ip);
         } else if (status === 401) {
-          const after = await recordFailedSignIn(prisma, email, config);
+          const after = await recordFailedSignIn(prisma, email, config, serviceTables);
           ipSignIn.record(ip);
           if (after.locked) {
             logger.audit('auth.sign_in.locked_out', {

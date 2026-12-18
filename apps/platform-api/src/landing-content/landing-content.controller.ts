@@ -35,24 +35,25 @@ export class LandingContentController {
     @Query('limit') limit?: string,
     @Query('section') section?: string,
     @Query('locale') locale?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.list({ page, limit, section, locale });
+    return this.content.list({ page, limit, section, locale }, user);
   }
 
   /** Content-health summary (per-section counts + translation gap). */
   @Get('health')
   @Roles(...READ_ROLES)
-  health() {
-    return this.content.health();
+  health(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.content.health(user);
   }
 
   @Post()
   @Roles('SUPERADMIN', 'BILLING')
   create(
     @Body() dto: CreateLandingContentDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.create(dto, user?.id);
+    return this.content.create(dto, user);
   }
 
   @Patch(':id')
@@ -60,18 +61,18 @@ export class LandingContentController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateLandingContentDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.update(id, dto, user?.id);
+    return this.content.update(id, dto, user);
   }
 
   @Delete(':id')
   @Roles('SUPERADMIN', 'BILLING')
   delete(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.delete(id, user?.id);
+    return this.content.delete(id, user);
   }
 
   /**
@@ -84,16 +85,19 @@ export class LandingContentController {
   @Roles('SUPERADMIN', 'BILLING')
   publish(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.publish(id, user?.id);
+    return this.content.publish(id, user);
   }
 
   /** Revision snapshots for one row, newest first. */
   @Get(':id/revisions')
   @Roles(...READ_ROLES)
-  revisions(@Param('id', ParseUUIDPipe) id: string) {
-    return this.content.revisions(id);
+  revisions(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.content.revisions(id, user);
   }
 
   /**
@@ -106,8 +110,8 @@ export class LandingContentController {
   restore(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('revisionId', ParseUUIDPipe) revisionId: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.content.restore(id, revisionId, user?.id);
+    return this.content.restore(id, revisionId, user);
   }
 }

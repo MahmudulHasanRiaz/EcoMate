@@ -1,4 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SearchDrizzleRepository,
+  selectSearchReads,
+} from './search-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractScanIdentifier } from '../scanner/scanner-resolver';
 
@@ -29,7 +42,23 @@ export interface SearchResult {
 export class SearchService {
   private readonly logger = new Logger(SearchService.name);
 
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: SearchDrizzleRepository;
+  constructor(
+    private prisma: PrismaService,
+    // Drizzle read path (packet12-C, 'search.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new SearchDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectSearchReads(this.flags, this.drizzleReads);
+  }
 
   async search(query: string, limit = 5): Promise<SearchResult> {
     const cleanQuery = extractScanIdentifier(query || '');
@@ -47,13 +76,55 @@ export class SearchService {
     // The three searches are independent; run them concurrently instead of
     // serially. safeFetch still isolates failures per entity type, so a
     // failing branch resolves to [] without rejecting the others.
-    const [orders, products, customers] = await Promise.all([
-      this.safeFetch(() => this.searchOrders(pattern, prefix, cappedLimit), 'orders'),
-      this.safeFetch(() => this.searchProducts(pattern, prefix, cappedLimit), 'products'),
-      this.safeFetch(() => this.searchCustomers(pattern, prefix, cappedLimit), 'customers'),
-    ]);
-
-    return { orders, products, customers };
+    const prismaRead = async (): Promise<SearchResult> => {
+      const [orders, products, customers] = await Promise.all([
+        this.safeFetch(
+          () => this.searchOrders(pattern, prefix, cappedLimit, sanitized),
+          'orders',
+        ),
+        this.safeFetch(
+          () => this.searchProducts(pattern, prefix, cappedLimit, sanitized),
+          'products',
+        ),
+        this.safeFetch(
+          () => this.searchCustomers(pattern, prefix, cappedLimit, sanitized),
+          'customers',
+        ),
+      ]);
+      return { orders, products, customers };
+    };
+    // Packet47-G shadow dual-read (search.reads), OFF default;
+    // read-only closure. When the closure flag is flipped ON the
+    // branches above already serve Drizzle and runRead refuses to
+    // dual-run a flipped closure, so no double execution.
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'search.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async (): Promise<SearchResult> => {
+              const [orders, products, customers] = await Promise.all([
+                repo
+                  .orders(tenantId, sanitized, cappedLimit)
+                  .then((rows) =>
+                    rows.map((r: any) => ({ ...r, total: Number(r.total) })),
+                  ),
+                repo
+                  .products(tenantId, sanitized, cappedLimit)
+                  .then((rows) =>
+                    rows.map((r: any) => ({ ...r, price: Number(r.price) })),
+                  ),
+                repo.customers(tenantId, sanitized, cappedLimit),
+              ]);
+              return { orders, products, customers };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   private async safeFetch<T>(
@@ -70,7 +141,17 @@ export class SearchService {
     }
   }
 
-  private async searchOrders(pattern: string, prefix: string, limit: number) {
+  private async searchOrders(
+    pattern: string,
+    prefix: string,
+    limit: number,
+    sanitized: string,
+  ) {
+    const d = this.drizzleRead();
+    if (d) {
+      const rows = await d.repository.orders(d.tenantId, sanitized, limit);
+      return rows.map((r: any) => ({ ...r, total: Number(r.total) }));
+    }
     type OrderRow = {
       id: string;
       displayId: string;
@@ -112,7 +193,17 @@ export class SearchService {
     return rows.map((r) => ({ ...r, total: Number(r.total) }));
   }
 
-  private async searchProducts(pattern: string, prefix: string, limit: number) {
+  private async searchProducts(
+    pattern: string,
+    prefix: string,
+    limit: number,
+    sanitized: string,
+  ) {
+    const d = this.drizzleRead();
+    if (d) {
+      const rows = await d.repository.products(d.tenantId, sanitized, limit);
+      return rows.map((r: any) => ({ ...r, price: Number(r.price) }));
+    }
     type ProductRow = {
       id: string;
       name: string;
@@ -138,7 +229,14 @@ export class SearchService {
     return rows.map((r) => ({ ...r, price: Number(r.price) }));
   }
 
-  private async searchCustomers(pattern: string, prefix: string, limit: number) {
+  private async searchCustomers(
+    pattern: string,
+    prefix: string,
+    limit: number,
+    sanitized: string,
+  ) {
+    const d = this.drizzleRead();
+    if (d) return d.repository.customers(d.tenantId, sanitized, limit);
     type CustomerRow = {
       id: string;
       name: string;

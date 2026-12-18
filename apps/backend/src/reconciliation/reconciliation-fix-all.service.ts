@@ -149,7 +149,7 @@ export class ReconciliationFixAllService {
     // Fresh report; applicable rows use exactly apply's predicate:
     // R1/R2/R6, or R8 with r8Kind !== 'human'. R7 and R8-H are excluded
     // by construction; R3/R4 are never applicable.
-    const report = await this.finder.buildReport();
+    const report = await this.finder.buildReport({ prismaPinned: true });
     const rowIds = report.rows
       .filter(
         (row) =>
@@ -188,12 +188,11 @@ export class ReconciliationFixAllService {
     } else {
       settle = {
         ran: false,
-        reason:
-          'Q8 settle needs a superadmin — run it from the details view.',
+        reason: 'Q8 settle needs a superadmin — run it from the details view.',
       };
     }
 
-    const postReport = await this.finder.buildReport();
+    const postReport = await this.finder.buildReport({ prismaPinned: true });
     this.logger.log(
       `Reconciliation fix-all by ${input.performedBy} (backup ${backupId}): ` +
         `applied ${applyResult.applied.length}, skipped ${applyResult.skipped.length}, ` +

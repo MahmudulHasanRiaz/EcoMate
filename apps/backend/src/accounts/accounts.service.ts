@@ -1,18 +1,125 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { AccountsDrizzleRepository } from './accounts-drizzle.repository';
 
 @Injectable()
 export class AccountsService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: AccountsDrizzleRepository;
+
+  constructor(
+    private prisma: PrismaService,
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new AccountsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-E, hr-schedule pattern):
+   * 'accounts.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_ACCOUNTS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only
+   * (findAll/findOne/getChartOfAccounts); writes select via
+   * drizzleWrite below. Enabled but unwired throws rather
+   * than silently serving Prisma. The ClosureKey cast is
+   * pending the registry entry (parent packet integrates
+   * registry + env pass-throughs; do not enable before then).
+   */
+  private drizzleRead(): {
+    repository: AccountsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('accounts.reads' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "accounts.reads" is enabled but ' +
+          'DatabaseService is not wired into AccountsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet20b): 'accounts.writes'
+   * via DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_ACCOUNTS_WRITES
+   * (+ optional _TENANTS cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Default off = Prisma; rollback
+   * is flipping the flag off. create/update/remove each run
+   * as ONE Drizzle tx folding every pre-check (repository);
+   * with writes off, update/remove keep the Prisma-only
+   * loader (prismaFindOne) so a write never splits pools.
+   * Registry entry + env companions land in the parent
+   * integration packet (not touched here; the ClosureKey
+   * cast goes away then) — until registered, production
+   * warns + fails to Prisma and dev/test throw on the
+   * unknown key. Flags-unwired short-circuits before tenant
+   * context is touched.
+   */
+  private drizzleWrite(): {
+    repository: AccountsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('accounts.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "accounts.writes" is enabled but ' +
+          'DatabaseService is not wired into AccountsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async create(dto: CreateAccountDto, userId?: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createAccount(drizzle.tenantId, dto, userId);
+    }
     const existing = await this.prisma.account.findFirst({
       where: { code: dto.code },
     });
@@ -40,17 +147,69 @@ export class AccountsService {
   }
 
   async findAll(type?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(drizzle.tenantId, type);
+    }
     const where: any = {};
     if (type) where.type = type;
 
-    return this.prisma.account.findMany({
-      where,
-      include: { children: true },
-      orderBy: { code: 'asc' },
-    });
+    // Packet48-G shadow dual-read (accounts.reads), OFF default;
+    // account writes are never shadowed/dual-executed.
+    const prismaRead = () =>
+      this.prisma.account.findMany({
+        where,
+        include: { children: true },
+        orderBy: { code: 'asc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'accounts.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findAll(tenantId, type) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const account = await drizzle.repository.findOne(drizzle.tenantId, id);
+      if (!account)
+        throw new NotFoundException(`Account with ID ${id} not found`);
+      return account;
+    }
+    // Packet48-G: compare raw row/null; NotFound after, write
+    // loaders keep prismaFindOne (never shadowed).
+    const prismaRead = () =>
+      this.prisma.account.findFirst({
+        where: { id },
+        include: { children: true },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const account = await (shadowReadOrNull(
+      this.shadow,
+      'accounts.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+    ) ?? prismaRead());
+    if (!account)
+      throw new NotFoundException(`Account with ID ${id} not found`);
+    return account;
+  }
+
+  /**
+   * Prisma-only findOne for the update/remove write closures:
+   * their load must stay on the same pool as the write, never
+   * split onto the Drizzle read path when the flag is on.
+   */
+  private async prismaFindOne(id: string) {
     const account = await this.prisma.account.findFirst({
       where: { id },
       include: { children: true },
@@ -61,7 +220,11 @@ export class AccountsService {
   }
 
   async update(id: string, dto: UpdateAccountDto) {
-    const account = await this.findOne(id);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateAccount(drizzle.tenantId, id, dto);
+    }
+    const account = await this.prismaFindOne(id);
 
     if (dto.code && dto.code !== account.code) {
       const existing = await this.prisma.account.findFirst({
@@ -118,7 +281,11 @@ export class AccountsService {
   }
 
   async remove(id: string) {
-    const account = await this.findOne(id);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.removeAccount(drizzle.tenantId, id);
+    }
+    const account = await this.prismaFindOne(id);
     // D6 (standard accounting practice): system accounts are never
     // deleted — deactivate them instead so history and mappings survive.
     if ((account as any).isSystem) {
@@ -151,9 +318,22 @@ export class AccountsService {
   }
 
   async getChartOfAccounts() {
-    const allAccounts = await this.prisma.account.findMany({
-      orderBy: [{ type: 'asc' }, { code: 'asc' }],
-    });
+    const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.account.findMany({
+        orderBy: [{ type: 'asc' }, { code: 'asc' }],
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const allAccounts: any[] = drizzle
+      ? await drizzle.repository.findAllForChart(drizzle.tenantId)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'accounts.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findAllForChart(tenantId) : null,
+        ) ?? prismaRead());
 
     const map = new Map<string, any>();
     const roots: any[] = [];

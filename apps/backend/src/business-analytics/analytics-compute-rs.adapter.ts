@@ -56,10 +56,7 @@
  * factory keeps this module dependency-free (type-only imports).
  */
 
-import type {
-  PnlInput,
-  PnlResult,
-} from './analytics-pnl.service';
+import type { PnlInput, PnlResult } from './analytics-pnl.service';
 import type {
   FulfillmentOrderInput,
   FulfillmentResult,
@@ -131,10 +128,7 @@ function dateString(d: Date | string | null | undefined): string | null {
  */
 export function pnlInputToNativeJson(input: PnlInput): string {
   const wire = {
-    range: [
-      input.range.start.toISOString(),
-      input.range.end.toISOString(),
-    ],
+    range: [input.range.start.toISOString(), input.range.end.toISOString()],
     orders: input.orders.map((o) => ({
       id: o.id,
       total: moneyString(o.total),
@@ -331,10 +325,7 @@ function tryRequire(
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const mod = require(path);
     const candidate = (mod as any)?.default ?? mod;
-    if (
-      candidate &&
-      typeof candidate.computePnlAsync === 'function'
-    ) {
+    if (candidate && typeof candidate.computePnlAsync === 'function') {
       return { binding: candidate as AnalyticsComputeNative };
     }
     return { error: 'module loaded but computePnlAsync export missing' };
@@ -408,7 +399,9 @@ export function resetNativeBindingCacheForTests(): void {
 // Engine factory (no runtime import of the service — fallback is injected)
 // ---------------------------------------------------------------------------
 
-export function createPnlComputeEngine(jsFallback: JsComputePnl): PnlComputeEngine {
+export function createPnlComputeEngine(
+  jsFallback: JsComputePnl,
+): PnlComputeEngine {
   // Eager startup probe: the service constructs this engine during
   // Nest init, so loadNative's one success/fallback line lands in the
   // startup log instead of waiting for the first P&L request (which
@@ -420,7 +413,9 @@ export function createPnlComputeEngine(jsFallback: JsComputePnl): PnlComputeEngi
       const native = loadNative();
       if (native) {
         try {
-          const json = await native.computePnlAsync(pnlInputToNativeJson(input));
+          const json = await native.computePnlAsync(
+            pnlInputToNativeJson(input),
+          );
           last = 'rust-native';
           return nativeJsonToPnlResult(json);
         } catch (err) {
@@ -477,7 +472,10 @@ type EngineKind = 'rust-native' | 'js-fallback';
 async function runNative<T>(
   label: string,
   flag: string,
-  method: 'computeFulfillmentAsync' | 'computeMarketingAsync' | 'computePnlBucketsAsync',
+  method:
+    | 'computeFulfillmentAsync'
+    | 'computeMarketingAsync'
+    | 'computePnlBucketsAsync',
   wireJson: () => string,
   jsFallback: () => T,
   setLast: (k: EngineKind) => void,
@@ -599,7 +597,9 @@ export interface MarketingComputeResult {
   unrecognised: UnrecognisedSpendResult;
 }
 
-export function marketingInputToNativeJson(input: MarketingComputeInput): string {
+export function marketingInputToNativeJson(
+  input: MarketingComputeInput,
+): string {
   return JSON.stringify({
     attributed: input.attributed.map((o) => ({
       source: o.source,
@@ -640,7 +640,9 @@ export function marketingInputToNativeJson(input: MarketingComputeInput): string
 }
 
 export interface MarketingComputeEngine {
-  computeMarketing(input: MarketingComputeInput): Promise<MarketingComputeResult>;
+  computeMarketing(
+    input: MarketingComputeInput,
+  ): Promise<MarketingComputeResult>;
   lastEngine(): EngineKind;
 }
 
@@ -752,7 +754,12 @@ export function comparePnlResults(a: PnlResult, b: PnlResult): string[] {
       }
       return;
     }
-    if (x === null || y === null || typeof x !== 'object' || typeof y !== 'object') {
+    if (
+      x === null ||
+      y === null ||
+      typeof x !== 'object' ||
+      typeof y !== 'object'
+    ) {
       if (x !== y) mismatches.push(`${path}: ${String(x)} vs ${String(y)}`);
       return;
     }

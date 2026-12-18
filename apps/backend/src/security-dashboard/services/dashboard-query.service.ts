@@ -1,7 +1,30 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+  Inject,
+} from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
+import {
+  SecurityDashboardDrizzleRepository,
+  selectSecurityDashboardReads,
+  selectSecurityWrites,
+} from './security-dashboard-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { getTenantContext } from '../../tenancy/tenant-context';
-import { SecurityEventSeverity, SecurityEventCategory, SecurityActorType } from '@prisma/client';
+import {
+  SecurityEventSeverity,
+  SecurityEventCategory,
+  SecurityActorType,
+} from '@prisma/client';
 import type {
   DashboardSummary,
   EventTimelineResponse,
@@ -27,7 +50,23 @@ import type {
 export class DashboardQueryService {
   private readonly logger = new Logger(DashboardQueryService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: SecurityDashboardDrizzleRepository;
+  constructor(
+    private readonly prisma: PrismaService,
+    // Drizzle read path (packet12-D, 'security-dashboard.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new SecurityDashboardDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectSecurityDashboardReads(this.flags, this.drizzleReads);
+  }
 
   // ─── Summary ─────────────────────────────────────────────────────
 
@@ -36,8 +75,22 @@ export class DashboardQueryService {
     const oneHourAgo = new Date(now.getTime() - 3600000);
     const oneDayAgo = new Date(now.getTime() - 86400000);
 
-    const [
-      totalEvents1h,
+    const d = this.drizzleRead();
+    if (d) {
+      const summary = await d.repository.summary(
+        d.tenantId,
+        oneHourAgo,
+        oneDayAgo,
+      );
+      return { ...summary, redisStatus: 'connected' };
+    }
+    // Packet52-G shadow (OFF): summary/trend aggregates only;
+    // retention update never dual-executes.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaSummary = async (): Promise<DashboardSummary> => {
+      const [
+        totalEvents1h,
       totalEvents24h,
       activeBlocks,
       autoBlocks24h,
@@ -61,15 +114,30 @@ export class DashboardQueryService {
       this.getTopEventType24h(oneDayAgo),
     ]);
 
-    return {
-      totalEvents1h,
-      totalEvents24h,
-      activeBlocks,
-      autoBlocks24h,
-      criticalEvents24h,
-      topEventType: topEventTypeResult,
-      redisStatus: 'connected', // Gateway will override this from RateLimitCounterService
+      return {
+        totalEvents1h,
+        totalEvents24h,
+        activeBlocks,
+        autoBlocks24h,
+        criticalEvents24h,
+        topEventType: topEventTypeResult,
+        redisStatus: 'connected', // Gateway will override this from RateLimitCounterService
+      };
     };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'security-dashboard.reads',
+        tenantId,
+        prismaSummary,
+        repo && tenantId
+          ? async () => ({
+              ...(await repo.summary(tenantId, oneHourAgo, oneDayAgo)),
+              redisStatus: 'connected' as const,
+            })
+          : null,
+      )) ?? prismaSummary()
+    );
   }
 
   private async getActiveBlockCount(): Promise<number> {
@@ -114,44 +182,54 @@ export class DashboardQueryService {
       eventType?: string;
     },
   ): Promise<EventTimelineResponse> {
-    const where: any = {};
-    if (filters?.severity) where.severity = filters.severity;
-    if (filters?.category) where.category = filters.category;
-    if (filters?.eventType) where.eventType = filters.eventType;
-    if (cursor) {
-      const cursorEvent = await this.prisma.securityEvent.findFirst({
-        where: { id: cursor },
-        select: { timestamp: true },
-      });
-      if (cursorEvent) {
-        where.timestamp = { lt: cursorEvent.timestamp };
-      }
-    }
-
     const pageSize = Math.min(limit || 50, 100);
-
-    const [events, total] = await Promise.all([
-      this.prisma.securityEvent.findMany({
-        where,
-        orderBy: { timestamp: 'desc' },
-        take: pageSize + 1,
-        select: {
-          id: true,
-          eventType: true,
-          severity: true,
-          category: true,
-          source: true,
-          timestamp: true,
-          actorType: true,
-          ipAddress: true,
-          userId: true,
-          description: true,
-          riskScore: true,
-          correlationId: true,
-        },
-      }),
-      this.prisma.securityEvent.count({ where }),
-    ]);
+    const d = this.drizzleRead();
+    let events: any[];
+    let total: number;
+    if (d) {
+      ({ events, total } = await d.repository.timeline(
+        d.tenantId,
+        pageSize,
+        cursor,
+        filters,
+      ));
+    } else {
+      const where: any = {};
+      if (filters?.severity) where.severity = filters.severity;
+      if (filters?.category) where.category = filters.category;
+      if (filters?.eventType) where.eventType = filters.eventType;
+      if (cursor) {
+        const cursorEvent = await this.prisma.securityEvent.findFirst({
+          where: { id: cursor },
+          select: { timestamp: true },
+        });
+        if (cursorEvent) {
+          where.timestamp = { lt: cursorEvent.timestamp };
+        }
+      }
+      [events, total] = await Promise.all([
+        this.prisma.securityEvent.findMany({
+          where,
+          orderBy: { timestamp: 'desc' },
+          take: pageSize + 1,
+          select: {
+            id: true,
+            eventType: true,
+            severity: true,
+            category: true,
+            source: true,
+            timestamp: true,
+            actorType: true,
+            ipAddress: true,
+            userId: true,
+            description: true,
+            riskScore: true,
+            correlationId: true,
+          },
+        }),
+        this.prisma.securityEvent.count({ where }),
+      ]);
+    }
 
     const hasMore = events.length > pageSize;
     if (hasMore) events.pop();
@@ -203,23 +281,34 @@ export class DashboardQueryService {
     if (filters?.eventType) where.eventType = filters.eventType;
     if (filters?.category) where.category = filters.category;
 
-    const data =
+    const d = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaTrends = (): Promise<any[]> =>
       interval === 'hourly'
-        ? await this.prisma.securityEventHourly.findMany({
+        ? this.prisma.securityEventHourly.findMany({
             where,
             orderBy: { bucket: 'asc' },
           })
-        : await this.prisma.securityEventDaily.findMany({
+        : this.prisma.securityEventDaily.findMany({
             where,
             orderBy: { date: 'asc' },
           });
+    const data: any[] = d
+      ? await d.repository.trends(d.tenantId, interval, from, to, filters)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'security-dashboard.reads',
+          tenantId,
+          prismaTrends,
+          repo && tenantId
+            ? () => repo.trends(tenantId, interval, from, to, filters)
+            : null,
+        )) ?? (await prismaTrends()));
 
     return {
       data: data.map((d) => ({
-        bucket:
-          interval === 'hourly'
-            ? (d as any).bucket.toISOString()
-            : (d as any).date.toISOString(),
+        bucket: ((d as any).bucket ?? (d as any).date).toISOString(),
         count: d.count,
         severity: d.severity,
         eventType: d.eventType,
@@ -244,15 +333,27 @@ export class DashboardQueryService {
     // the quote. Now it is allowlisted against the enum AND bound as a
     // parameter; anything else is ignored (no filter) rather than rejected,
     // preserving the old lenient behavior for unknown values.
-    const ALLOWED_ACTOR_TYPES = ['IP', 'USER', 'SESSION', 'BROWSER_TRUST', 'SYSTEM'];
+    const ALLOWED_ACTOR_TYPES = [
+      'IP',
+      'USER',
+      'SESSION',
+      'BROWSER_TRUST',
+      'SYSTEM',
+    ];
     const safeActorType =
-      actorType && ALLOWED_ACTOR_TYPES.includes(actorType)
-        ? actorType
-        : null;
+      actorType && ALLOWED_ACTOR_TYPES.includes(actorType) ? actorType : null;
     const actorFilter = safeActorType ? `AND "actorType"::text = $3` : '';
 
-    const rows: Array<{ actorType: string; actorId: string; count: number; lastSeen: string }> =
-      await this.prisma.$queryRawUnsafe(`
+    const d = this.drizzleRead();
+    const rows: Array<{
+      actorType: string;
+      actorId: string;
+      count: number;
+      lastSeen: string;
+    }> = d
+      ? await d.repository.topOffenders(d.tenantId, since, limit, safeActorType)
+      : await this.prisma.$queryRawUnsafe(
+          `
         SELECT
           "actorType"::text as "actorType",
           COALESCE("ipAddress", "userId", 'unknown') as "actorId",
@@ -265,7 +366,11 @@ export class DashboardQueryService {
         GROUP BY "actorType", COALESCE("ipAddress", "userId", 'unknown')
         ORDER BY count DESC
         LIMIT $2
-      `, since, limit, ...(safeActorType ? [safeActorType] : []));
+      `,
+          since,
+          limit,
+          ...(safeActorType ? [safeActorType] : []),
+        );
 
     return {
       items: rows.map((r) => ({
@@ -280,19 +385,24 @@ export class DashboardQueryService {
 
   // ─── Block Activity ──────────────────────────────────────────────
 
-  async getBlockActivity(
-    from: Date,
-    to: Date,
-  ): Promise<BlockActivityResponse> {
-    const rows = await this.prisma.securityBlockDaily.findMany({
-      where: { date: { gte: from, lte: to } },
-      orderBy: { date: 'asc' },
-    });
+  async getBlockActivity(from: Date, to: Date): Promise<BlockActivityResponse> {
+    const d = this.drizzleRead();
+    const rows: any[] = d
+      ? await d.repository.blockActivity(d.tenantId, from, to)
+      : await this.prisma.securityBlockDaily.findMany({
+          where: { date: { gte: from, lte: to } },
+          orderBy: { date: 'asc' },
+        });
 
     // Group by date
     const grouped = new Map<
       string,
-      { autoBlocks: number; manualBlocks: number; ipBlocks: number; phoneBlocks: number }
+      {
+        autoBlocks: number;
+        manualBlocks: number;
+        ipBlocks: number;
+        phoneBlocks: number;
+      }
     >();
 
     for (const row of rows) {
@@ -322,9 +432,12 @@ export class DashboardQueryService {
   // ─── Event Detail ────────────────────────────────────────────────
 
   async getEventDetail(id: string): Promise<EventDetailResponse | null> {
-    const event = await this.prisma.securityEvent.findFirst({
-      where: { id },
-    });
+    const d = this.drizzleRead();
+    const event: any = d
+      ? await d.repository.eventDetail(d.tenantId, id)
+      : await this.prisma.securityEvent.findFirst({
+          where: { id },
+        });
     if (!event) return null;
 
     return {
@@ -354,28 +467,29 @@ export class DashboardQueryService {
 
   // ─── Correlation Chain ───────────────────────────────────────────
 
-  async getCorrelationChain(
-    correlationId: string,
-  ): Promise<CorrelationNode[]> {
-    const events = await this.prisma.securityEvent.findMany({
-      where: {
-        OR: [
-          { correlationId },
-          { parentCorrelationId: correlationId },
-          { id: correlationId },
-        ],
-      },
-      orderBy: { timestamp: 'asc' },
-      select: {
-        id: true,
-        eventType: true,
-        severity: true,
-        timestamp: true,
-        description: true,
-        correlationId: true,
-        parentCorrelationId: true,
-      },
-    });
+  async getCorrelationChain(correlationId: string): Promise<CorrelationNode[]> {
+    const d = this.drizzleRead();
+    const events: any[] = d
+      ? await d.repository.correlationChain(d.tenantId, correlationId)
+      : await this.prisma.securityEvent.findMany({
+          where: {
+            OR: [
+              { correlationId },
+              { parentCorrelationId: correlationId },
+              { id: correlationId },
+            ],
+          },
+          orderBy: { timestamp: 'asc' },
+          select: {
+            id: true,
+            eventType: true,
+            severity: true,
+            timestamp: true,
+            description: true,
+            correlationId: true,
+            parentCorrelationId: true,
+          },
+        });
 
     return events.map((e) => ({
       id: e.id,
@@ -383,14 +497,21 @@ export class DashboardQueryService {
       severity: e.severity,
       timestamp: e.timestamp.toISOString(),
       description: e.description,
-      depth: e.parentCorrelationId === correlationId || e.correlationId === correlationId ? 0 : 1,
+      depth:
+        e.parentCorrelationId === correlationId ||
+        e.correlationId === correlationId
+          ? 0
+          : 1,
     }));
   }
 
   // ─── Retention Config ────────────────────────────────────────────
 
   async getRetentionConfig(): Promise<RetentionConfigResponse> {
-    const policies = await this.prisma.securityRetentionPolicy.findMany();
+    const d = this.drizzleRead();
+    const policies: any[] = d
+      ? await d.repository.retentionConfig(d.tenantId)
+      : await this.prisma.securityRetentionPolicy.findMany();
     return {
       policies: policies.map((p) => ({
         id: p.id,
@@ -416,10 +537,13 @@ export class DashboardQueryService {
       );
     }
     const criticalRetentionDays =
-      data.criticalRetentionDays == null ? null : Number(data.criticalRetentionDays);
+      data.criticalRetentionDays == null
+        ? null
+        : Number(data.criticalRetentionDays);
     if (
       criticalRetentionDays !== null &&
-      (!Number.isSafeInteger(criticalRetentionDays) || criticalRetentionDays < 1)
+      (!Number.isSafeInteger(criticalRetentionDays) ||
+        criticalRetentionDays < 1)
     ) {
       throw new BadRequestException(
         'criticalRetentionDays must be a whole number >= 1 when provided',
@@ -436,27 +560,41 @@ export class DashboardQueryService {
         'tenant context required to update retention policy',
       );
     }
-    const policy = await this.prisma.securityRetentionPolicy.upsert({
-      where: {
-        tenantId_category_severity: {
+    // packet20e 'security.writes': same upsert legs via SQL.
+    const writeRepo = selectSecurityWrites(
+      this.flags,
+      this.drizzleReads,
+      tenantId,
+    );
+    const policy: any = writeRepo
+      ? await writeRepo.updateRetentionPolicyWrite(
           tenantId,
           category,
           severity,
-        },
-      },
-      create: {
-        tenantId,
-        tenant: tenantId,
-        category,
-        severity,
-        retentionDays,
-        criticalRetentionDays,
-      },
-      update: {
-        retentionDays,
-        criticalRetentionDays,
-      },
-    });
+          retentionDays,
+          criticalRetentionDays,
+        )
+      : await this.prisma.securityRetentionPolicy.upsert({
+          where: {
+            tenantId_category_severity: {
+              tenantId,
+              category,
+              severity,
+            },
+          },
+          create: {
+            tenantId,
+            tenant: tenantId,
+            category,
+            severity,
+            retentionDays,
+            criticalRetentionDays,
+          },
+          update: {
+            retentionDays,
+            criticalRetentionDays,
+          },
+        });
 
     return {
       id: policy.id,

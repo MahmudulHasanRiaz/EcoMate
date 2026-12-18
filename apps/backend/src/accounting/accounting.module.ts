@@ -1,4 +1,7 @@
 import { Logger, Module, OnModuleInit } from '@nestjs/common';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { AccountingService } from './accounting.service';
 import { AccountingController } from './accounting.controller';
 import { AccountingEnabledGuard } from './accounting-enabled.guard';
@@ -8,7 +11,13 @@ import { FinancialPeriodsModule } from '../financial-periods/financial-periods.m
 import { FinancialPeriodsService } from '../financial-periods/financial-periods.service';
 
 @Module({
-  imports: [PrismaModule, FinancialPeriodsModule],
+  imports: [
+    PrismaModule,
+    FinancialPeriodsModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
+  ],
   controllers: [AccountingController],
   providers: [AccountingService, AccountingEnabledGuard, PaymentJournalService],
   exports: [AccountingService, AccountingEnabledGuard, PaymentJournalService],

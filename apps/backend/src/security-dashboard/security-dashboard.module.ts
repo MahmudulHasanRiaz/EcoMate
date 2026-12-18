@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { PrismaModule } from '../prisma/prisma.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 import { SecurityDashboardController } from './security-dashboard.controller';
 import { SecurityEventEmitterService } from './services/security-event-emitter.service';
 import { DashboardQueryService } from './services/dashboard-query.service';
@@ -13,6 +16,9 @@ import { processorsEnabled } from '../common/worker-mode';
 @Module({
   imports: [
     PrismaModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
     BullModule.registerQueue(
       { name: 'security-events' },
       { name: 'security-aggregate' },

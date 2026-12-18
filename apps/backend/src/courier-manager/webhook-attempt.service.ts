@@ -1,6 +1,13 @@
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
-import { Injectable, Optional, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Optional, Logger, OnModuleInit, OnModuleDestroy, Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CourierManagerDrizzleRepository,
+  selectCourierManagerDrizzle,
+} from './courier-manager-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { schedulersEnabled } from '../common/worker-mode';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
@@ -42,11 +49,32 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   private readonly CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // every 24 hours
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
+  private readonly drizzleRepo?: CourierManagerDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended) so hand
+   * constructions keep working on Prisma (fail-to-Prisma). Module
+   * imports both; construction never connects (lazy pool).
+   * 'courier-manager.reads' closure: see
+   * courier-manager-drizzle.repository.ts header for scope.
+   */
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new CourierManagerDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return selectCourierManagerDrizzle(this.drizzleRepo, this.flags);
+  }
 
   onModuleInit() {
     // Worker split (WORKER_MODE): the retention cleanup sweep is scheduler
@@ -82,6 +110,29 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   async logAttempt(params: LogAttemptParams): Promise<string> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.logAttempt(drizzle.tenantId, {
+        courier: params.courier,
+        method: params.method ?? 'POST',
+        path: params.path,
+        responseStatus: params.responseStatus,
+        outcome: params.outcome,
+        failureStage: params.failureStage,
+        correlationId: params.correlationId,
+        sourceIp: params.sourceIp,
+        authResult: params.authResult,
+        notificationType: params.notificationType,
+        consignmentId: params.consignmentId,
+        invoice: params.invoice,
+        courierEvent: params.courierEvent,
+        message: params.message,
+        isDuplicate: params.isDuplicate ?? false,
+        idempotencyKey: params.idempotencyKey,
+        completedAt: new Date(),
+        durationMs: params.durationMs,
+      });
+    }
     const attempt = await this.prisma.webhookAttempt.create({
       data: {
         courier: params.courier,
@@ -120,6 +171,13 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
     sourceIp?: string,
     idempotencyKey?: string,
   ): Promise<{ id: string; receivedAt: Date }> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.startAttempt(
+        drizzle.tenantId, courier, path, correlationId, sourceIp,
+        idempotencyKey,
+      );
+    }
     const attempt = await this.prisma.webhookAttempt.create({
       data: {
         courier,
@@ -149,6 +207,23 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
       durationMs?: number;
     },
   ): Promise<void> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.completeAttempt(drizzle.tenantId, id, {
+        responseStatus: params.responseStatus,
+        outcome: params.outcome,
+        failureStage: params.failureStage,
+        authResult: params.authResult,
+        notificationType: params.notificationType,
+        consignmentId: params.consignmentId,
+        invoice: params.invoice,
+        courierEvent: params.courierEvent,
+        message: params.message,
+        isDuplicate: params.isDuplicate ?? false,
+        completedAt: new Date(),
+        durationMs: params.durationMs,
+      });
+    }
     await this.prisma.webhookAttempt.update({
       where: { id },
       data: {
@@ -169,6 +244,20 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getSummary(courier: string): Promise<WebhookAttemptSummary> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      const { lastReceived, lastSuccess, lastFailure } =
+        await drizzle.repository.attemptSummaryRows(drizzle.tenantId, courier);
+      return {
+        lastReceivedAt: lastReceived?.receivedAt ?? null,
+        lastSuccessAt: lastSuccess?.receivedAt ?? null,
+        lastFailureAt: lastFailure?.receivedAt ?? null,
+        lastHttpStatus: lastReceived?.responseStatus ?? null,
+        lastFailureReason: lastFailure
+          ? `${lastFailure.outcome}${lastFailure.message ? `: ${lastFailure.message}` : ''}`
+          : null,
+      };
+    }
     const [lastReceived, lastSuccess, lastFailure] = await Promise.all([
       this.prisma.webhookAttempt.findFirst({
         where: { courier },
@@ -203,6 +292,12 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
     opts?: { outcome?: WebhookAttemptOutcome; limit?: number },
   ): Promise<unknown[]> {
     const limit = Math.min(opts?.limit ?? 20, MAX_RECENT_ATTEMPTS);
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.recentAttempts(
+        drizzle.tenantId, courier, opts?.outcome, limit,
+      );
+    }
     return this.prisma.webhookAttempt.findMany({
       where: {
         courier,
@@ -232,6 +327,10 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getAttemptDetail(id: string): Promise<unknown> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.attemptDetail(drizzle.tenantId, id);
+    }
     return this.prisma.webhookAttempt.findFirst({
       where: { id },
       select: {
@@ -264,7 +363,16 @@ export class WebhookAttemptService implements OnModuleInit, OnModuleDestroy {
     cutoff.setDate(cutoff.getDate() - RETENTION_DAYS);
     let total = 0;
 
-    await runPerTenant(this.tenantRegistry, async () => {
+    await runPerTenant(this.tenantRegistry, async (tenant) => {
+      // Selection inside the per-tenant context: cohort + tenant id
+      // are this tenant's, evaluated once per tenant sweep.
+      const drizzle = this.drizzle();
+      if (drizzle) {
+        total += await drizzle.repository.deleteAttemptsBefore(
+          tenant.id, cutoff,
+        );
+        return;
+      }
       const result = await this.prisma.webhookAttempt.deleteMany({
         where: { receivedAt: { lt: cutoff } },
       });

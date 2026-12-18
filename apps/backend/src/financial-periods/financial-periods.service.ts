@@ -1,12 +1,28 @@
 import {
+  Inject,
   Injectable,
   ConflictException,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateFinancialPeriodDto } from './dto/create-financial-period.dto';
 import { FinancialPeriod } from '@prisma/client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { FinancialPeriodsDrizzleRepository } from './financial-periods-drizzle.repository';
 
 const MONTH_NAMES = [
   'January',
@@ -25,11 +41,102 @@ const MONTH_NAMES = [
 
 @Injectable()
 export class FinancialPeriodsService {
-  constructor(private prisma: PrismaService) {}
+  private readonly drizzleReads?: FinancialPeriodsDrizzleRepository;
+
+  constructor(
+    private prisma: PrismaService,
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new FinancialPeriodsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-G, hr-schedule pattern):
+   * 'financial-periods.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_FINANCIAL_PERIODS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only (findAll,
+   * findOne); writes have their own closure
+   * ('financial-periods.writes', drizzleWrite below) including
+   * create/close/open pre-reads and findCoveringPeriod.
+   * Enabled but unwired throws rather than silently serving
+   * Prisma.
+   */
+  private drizzleRead(): {
+    repository: FinancialPeriodsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('financial-periods.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "financial-periods.reads" is enabled but ' +
+          'DatabaseService is not wired into FinancialPeriodsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18-B, categories pattern):
+   * 'financial-periods.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_FINANCIAL_PERIODS_WRITES (+ optional
+   * _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED.
+   * Default off = Prisma; rollback is flipping the flag off.
+   * Registry entry + env companions land in the packet18
+   * integration packet (not touched here; the ClosureKey cast
+   * goes away then) — until registered, production warns +
+   * fails to Prisma and dev/test throw on the unknown key.
+   * Flags-unwired short-circuits first. ensure* orchestration
+   * delegates to create/findCoveringPeriod, so it inherits
+   * whichever path is selected per leg.
+   */
+  private drizzleWrite(): {
+    repository: FinancialPeriodsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'financial-periods.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "financial-periods.writes" is enabled but ' +
+          'DatabaseService is not wired into FinancialPeriodsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async create(dto: CreateFinancialPeriodDto) {
     if (dto.startDate > dto.endDate) {
       throw new BadRequestException('Start date must be before end date');
+    }
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.createPeriod(drizzle.tenantId, dto);
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -51,15 +158,43 @@ export class FinancialPeriodsService {
   }
 
   async findAll() {
-    return this.prisma.financialPeriod.findMany({
-      orderBy: { startDate: 'desc' },
-    });
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listPeriods(drizzle.tenantId);
+    }
+    // Packet48-G shadow dual-read; period writes/close/open excluded.
+    const prismaRead = () =>
+      this.prisma.financialPeriod.findMany({
+        orderBy: { startDate: 'desc' },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'financial-periods.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.listPeriods(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const period = await this.prisma.financialPeriod.findFirst({
-      where: { id },
-    });
+    const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.financialPeriod.findFirst({ where: { id } });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const period = drizzle
+      ? await drizzle.repository.findPeriod(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'financial-periods.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findPeriod(tenantId, id) : null,
+        ) ?? prismaRead());
 
     if (!period) {
       throw new NotFoundException(`Financial period with ID ${id} not found`);
@@ -69,6 +204,10 @@ export class FinancialPeriodsService {
   }
 
   async closePeriod(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.closePeriod(drizzle.tenantId, id);
+    }
     return this.prisma.$transaction(async (tx) => {
       const period = await tx.financialPeriod.findFirst({
         where: { id },
@@ -100,6 +239,10 @@ export class FinancialPeriodsService {
   }
 
   async openPeriod(id: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.openPeriod(drizzle.tenantId, id);
+    }
     return this.prisma.$transaction(async (tx) => {
       const period = await tx.financialPeriod.findFirst({
         where: { id },
@@ -189,6 +332,10 @@ export class FinancialPeriodsService {
   }
 
   private findCoveringPeriod(date: Date): Promise<FinancialPeriod | null> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.findCoveringPeriod(drizzle.tenantId, date);
+    }
     return this.prisma.financialPeriod.findFirst({
       where: { startDate: { lte: date }, endDate: { gte: date } },
       orderBy: { startDate: 'desc' },

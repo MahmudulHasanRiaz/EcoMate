@@ -1,5 +1,25 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  runUsageBalance,
+  upsertHeldLimitSnapshot,
+  usageBalancesEnabled,
+} from '../usage/usage.balances.drizzle';
+import {
+  PRICING_MONEY_CLOSURE,
+  latestHeldRow,
+  maxHeldForBillingRow,
+  maxHeldInPeriodRow,
+  pricingMoneyEnabled,
+  runPricingMoneySystem,
+  snapshotScanRows,
+} from './pricing.money.drizzle';
 
 /**
  * Max-held computation for priced limits (R-5, 2C).
@@ -17,7 +37,16 @@ import { PlatformPrismaService } from '../prisma/prisma.service';
  */
 @Injectable()
 export class MaxHeldService {
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    // usage.balances dual-path (flag OFF = Prisma byte-identical).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
 
   /** The Dhaka calendar day of a timestamp, as a UTC-midnight Date (matches @db.Date). */
   static dhakaDay(at: Date): Date {
@@ -43,6 +72,33 @@ export class MaxHeldService {
       throw new Error('held must be a non-negative integer');
     }
     const date = MaxHeldService.dhakaDay(at);
+    // usage.balances: system-job upsert + audit in-tx (audit-count
+    // gain vs Prisma leg — Boss call at flip). The live-count
+    // fetch stays outside this write leg in snapshotPricedLimits.
+    if (
+      usageBalancesEnabled({
+        platformDb: this.platformDb,
+        closureFlags: this.closureFlags,
+      })
+    ) {
+      return runUsageBalance(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        { job: 'max-held-snapshot' },
+        {
+          tenantId,
+          action: 'usage.max_held.snapshot',
+          entity: 'HeldLimitSnapshot',
+          entityId: tenantId,
+          after: {
+            date: date.toISOString().slice(0, 10),
+            limitKey,
+            held,
+          },
+        },
+        (tx) =>
+          upsertHeldLimitSnapshot(tx, tenantId, date, limitKey, held, new Date()),
+      );
+    }
     return this.prisma.heldLimitSnapshot.upsert({
       where: { tenantId_date_limitKey: { tenantId, date, limitKey } },
       create: { tenantId, date, limitKey, held },
@@ -54,12 +110,40 @@ export class MaxHeldService {
    * Max held in [start, end). Null when no snapshot exists in the
    * window — the caller fails closed (never guesses).
    */
+  private moneyDeps() {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  private moneyEnabled(): boolean {
+    return pricingMoneyEnabled(this.moneyDeps(), PRICING_MONEY_CLOSURE);
+  }
+
+  private static dayText(at: Date): string {
+    return MaxHeldService.dhakaDay(at).toISOString().slice(0, 10);
+  }
+
   async maxHeldInPeriod(
     tenantId: string,
     limitKey: string,
     start: Date,
     end: Date,
   ): Promise<number | null> {
+    // pricing.money P8-C read leg (sentinel rollback, no audit).
+    if (this.moneyEnabled()) {
+      return runPricingMoneySystem(
+        this.moneyDeps(),
+        'max-held-read',
+        null,
+        (tx) =>
+          maxHeldInPeriodRow(
+            tx,
+            tenantId,
+            limitKey,
+            MaxHeldService.dayText(start),
+            MaxHeldService.dayText(end),
+          ),
+      );
+    }
     const rows = await this.prisma.heldLimitSnapshot.findMany({
       where: {
         tenantId,
@@ -81,6 +165,15 @@ export class MaxHeldService {
     limitKey: string,
     at: Date,
   ): Promise<number | null> {
+    if (this.moneyEnabled()) {
+      return runPricingMoneySystem(
+        this.moneyDeps(),
+        'max-held-read',
+        null,
+        (tx) =>
+          latestHeldRow(tx, tenantId, limitKey, MaxHeldService.dayText(at)),
+      );
+    }
     const rows = await this.prisma.heldLimitSnapshot.findMany({
       where: {
         tenantId,
@@ -107,6 +200,22 @@ export class MaxHeldService {
     start: Date,
     end: Date,
   ): Promise<number | null> {
+    // One read leg for max+fallback (Prisma ran two queries).
+    if (this.moneyEnabled()) {
+      return runPricingMoneySystem(
+        this.moneyDeps(),
+        'max-held-read',
+        null,
+        (tx) =>
+          maxHeldForBillingRow(
+            tx,
+            tenantId,
+            limitKey,
+            MaxHeldService.dayText(start),
+            MaxHeldService.dayText(end),
+          ),
+      );
+    }
     const inPeriod = await this.maxHeldInPeriod(tenantId, limitKey, start, end);
     if (inPeriod !== null) return inPeriod;
     return this.latestHeldAt(tenantId, limitKey, end);
@@ -127,14 +236,30 @@ export class MaxHeldService {
     snapshotsRecorded: number;
     errors: string[];
   }> {
-    const subscriptions = await this.prisma.subscription.findMany({
-      where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } },
-      select: {
-        tenantId: true,
-        tenant: { select: { slug: true } },
-        planVersion: { select: { pricing: true } },
-      },
-    });
+    // pricing.money P8-C: scan leg in tx; the live-count
+    // fetcher stays outside, per-tenant recordSnapshot keeps
+    // its own usage.balances gate (separate ops, no tx split).
+    const subscriptions = this.moneyEnabled()
+      ? (
+          await runPricingMoneySystem(
+            this.moneyDeps(),
+            'max-held-snapshot-scan',
+            null,
+            (tx) => snapshotScanRows(tx),
+          )
+        ).map((row) => ({
+          tenantId: row.tenantId,
+          tenant: { slug: row.slug },
+          planVersion: { pricing: row.pricing },
+        }))
+      : await this.prisma.subscription.findMany({
+          where: { status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] } },
+          select: {
+            tenantId: true,
+            tenant: { select: { slug: true } },
+            planVersion: { select: { pricing: true } },
+          },
+        });
     let tenantsChecked = 0;
     let snapshotsRecorded = 0;
     const errors: string[] = [];

@@ -7,6 +7,8 @@ import { SettingsController } from './settings.controller';
 function makeController() {
   const settings: any = {
     getAll: jest.fn().mockReturnValue({ smtp: {}, trial: {} }),
+    writesEnabledFor: jest.fn().mockReturnValue(false),
+    secretWritesEnabledFor: jest.fn().mockReturnValue(false),
     getSmtpPublic: jest.fn().mockReturnValue({ configured: false }),
     getTrialDefaults: jest.fn().mockReturnValue({ trialDays: 14, graceDays: 7 }),
     getTax: jest.fn().mockReturnValue({ ratePercent: 0 }),
@@ -136,7 +138,7 @@ describe('SettingsController', () => {
       id: 'user-1',
     });
 
-    expect(settings.updateSmtp).toHaveBeenCalledWith({ host: 'smtp.test' });
+    expect(settings.updateSmtp).toHaveBeenCalledWith({ host: 'smtp.test' }, undefined);
     expect(mail.refresh).toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -283,7 +285,7 @@ describe('SettingsController', () => {
 
     expect(settings.updateBillingSettings).toHaveBeenCalledWith({
       minDepositBdt: 500,
-    });
+    }, undefined);
     expect(result).toEqual({
       minDepositBdt: 500,
       refundPolicy: { enabled: false, periodDays: null },
@@ -310,7 +312,7 @@ describe('SettingsController', () => {
     expect(settings.updateLanding).toHaveBeenCalledWith({
       defaultLocale: 'bn',
       seoIndexingEnabled: false,
-    });
+    }, undefined);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         actorId: 'user-1',
@@ -345,7 +347,7 @@ describe('SettingsController', () => {
       id: 'admin-1',
     } as any);
 
-    expect(settings.updateOrganizationLimit).toHaveBeenCalledWith(20);
+    expect(settings.updateOrganizationLimit).toHaveBeenCalledWith(20, undefined);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         actorId: 'admin-1',
@@ -377,7 +379,7 @@ describe('SettingsController — SMS gateway', () => {
     expect(settings.updateSmsGateway).toHaveBeenCalledWith({
       provider: 'mimsms',
       apiKey: 'k',
-    });
+    }, undefined);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'settings.sms-gateway.update',
@@ -432,7 +434,7 @@ describe('SettingsController — OAuth providers', () => {
     );
     expect(settings.updateOAuth).toHaveBeenCalledWith({
       google: { enabled: true, clientId: 'g-id', clientSecret: 'g-secret' },
-    });
+    }, undefined);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'settings.oauth.update',
@@ -460,7 +462,7 @@ describe('SettingsController — Marketing Attribution apps', () => {
     );
     expect(settings.updateMarketingAttributionApps).toHaveBeenCalledWith({
       meta: { enabled: true, appId: 'm-id', appSecret: 'm-secret' },
-    });
+    }, undefined);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'settings.marketing-attribution-apps.update',
@@ -486,7 +488,7 @@ describe('SettingsController — SaaS SMS', () => {
       { pricePerUnit: 0.3 } as any,
       { id: 'admin-1' } as any,
     );
-    expect(settings.updateSaasSms).toHaveBeenCalledWith({ pricePerUnit: 0.3 });
+    expect(settings.updateSaasSms).toHaveBeenCalledWith({ pricePerUnit: 0.3 }, undefined);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'settings.saas-sms.update',

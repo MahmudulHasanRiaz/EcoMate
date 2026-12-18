@@ -4,9 +4,22 @@
 // codebase uses (no dedicated settings service exists). System accounts are
 // created lazily on first use, mirroring marketing-*.service.ts.
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AccountType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  CourierSettlementDrizzleRepository,
+  courierSettlementDrizzleSettings,
+} from './courier-settlement-drizzle.repository';
 import {
   COURIER_CLEARING_ACCOUNT_CODE,
   COURIER_CLEARING_ACCOUNT_NAME,
@@ -30,11 +43,47 @@ import {
 export class CourierSettlementSettingsService {
   private readonly logger = new Logger(CourierSettlementSettingsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): raw setting read dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {}
 
   private async raw(key: string): Promise<string | null> {
-    const s = await this.prisma.systemSetting.findFirst({ where: { key } });
-    return s?.value ?? null;
+    // Packet36-A 'courier-settlement.settings' (flag OFF = Prisma).
+    const drizzle = courierSettlementDrizzleSettings(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.settingValue(drizzle.tenantId, key);
+    }
+    // Packet60-G shadow (OFF): raw setting value dual-read
+    // compare on the Prisma path only; ensure-account
+    // create-if-missing + finalize/accounting never
+    // dual-executed.
+    const prismaLeg = async (): Promise<string | null> => {
+      const s = await this.prisma.systemSetting.findFirst({ where: { key } });
+      return s?.value ?? null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const database = this.database;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'courier-settlement.settings',
+        tenantId,
+        prismaLeg,
+        database && tenantId
+          ? () =>
+              new CourierSettlementDrizzleRepository(database).settingValue(
+                tenantId,
+                key,
+              )
+          : null,
+      )) ?? (await prismaLeg())
+    );
   }
 
   async isAccountingEnabled(): Promise<boolean> {
@@ -68,7 +117,13 @@ export class CourierSettlementSettingsService {
   async cashAccountId(): Promise<string> {
     const configured = await this.defaultCashAccountId();
     if (configured) {
-      const account = await this.prisma.account.findFirst({ where: { id: configured } });
+      const drizzle = courierSettlementDrizzleSettings(
+        this.database,
+        this.flags,
+      );
+      const account = drizzle
+        ? await drizzle.repository.accountById(drizzle.tenantId, configured)
+        : await this.prisma.account.findFirst({ where: { id: configured } });
       if (account && !account.isGroup) return account.id;
     }
     return (await this.ensureAccount(
@@ -103,6 +158,21 @@ export class CourierSettlementSettingsService {
   }
 
   private async ensureAccount(code: string, name: string, type: AccountType) {
+    const drizzle = courierSettlementDrizzleSettings(this.database, this.flags);
+    if (drizzle) {
+      const { account, created } = await drizzle.repository.ensureAccount(
+        drizzle.tenantId,
+        code,
+        name,
+        type,
+      );
+      if (created) {
+        this.logger.log(
+          `Created courier settlement account ${account.code} (${account.id})`,
+        );
+      }
+      return account;
+    }
     const existing = await this.prisma.account.findFirst({ where: { code } });
     if (existing) return existing;
     const created = await this.prisma.account.create({

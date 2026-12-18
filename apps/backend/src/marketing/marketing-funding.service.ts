@@ -1,22 +1,34 @@
 import {
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from '../accounting/accounting.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
-  CreateFundingDto,
-  PostFundingDto,
-} from './dto/marketing.dto';
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
+import { CreateFundingDto, PostFundingDto } from './dto/marketing.dto';
 import {
   MARKETING_EXPENSE_ACCOUNT_CODE,
   MARKETING_EXPENSE_ACCOUNT_NAME,
   MARKETING_PREPAID_ACCOUNT_CODE,
   MARKETING_PREPAID_ACCOUNT_NAME,
 } from './marketing.constants';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 @Injectable()
 export class MarketingFundingService {
@@ -25,7 +37,30 @@ export class MarketingFundingService {
   constructor(
     private prisma: PrismaService,
     private accounting: AccountingService,
-  ) {}
+    // Drizzle read path (packet10, 'marketing.reads'). @Optional,
+    // appended after the existing params, so existing tests and any
+    // boot without those modules keep working on the Prisma path
+    // (fail-to-Prisma). MarketingModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  /** Dual-path selection; see marketing-drizzle.repository.ts. */
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   async addFunding(dto: CreateFundingDto, userId?: string) {
     const adAccount = await this.prisma.adAccount.findFirst({
@@ -90,19 +125,30 @@ export class MarketingFundingService {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (adAccountId) where.adAccountId = adAccountId;
-    const [data, total] = await Promise.all([
-      this.prisma.marketingFundingEntry.findMany({
-        where,
-        include: {
-          adAccount: true,
-          ledger: { orderBy: { createdAt: 'asc' } },
-        },
-        orderBy: [{ fundingDate: 'desc' }, { createdAt: 'desc' }],
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.marketingFundingEntry.count({ where }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.fundingEntriesPage(
+          drizzle.tenantId,
+          page,
+          perPage,
+          adAccountId,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingFundingEntry.findMany({
+              where,
+              include: {
+                adAccount: true,
+                ledger: { orderBy: { createdAt: 'asc' } },
+              },
+              orderBy: [{ fundingDate: 'desc' }, { createdAt: 'desc' }],
+              skip: (page - 1) * perPage,
+              take: perPage,
+            }),
+            this.prisma.marketingFundingEntry.count({ where }),
+          ]);
+          return { data, total };
+        })();
     return {
       data,
       total,
@@ -113,11 +159,35 @@ export class MarketingFundingService {
   }
 
   async summary() {
-    const rows = await this.prisma.marketingFundingLedger.groupBy({
-      by: ['adAccountId'],
-      _sum: { remainingAmount: true, receivedAmount: true, consumedAmount: true },
-    });
-    const accounts = await this.prisma.adAccount.findMany();
+    const drizzle = this.drizzleRead();
+    // Packet54-G shadow (OFF): funding summary dual-read compare,
+    // accounts projected to id/name; funding post/allocation/send/
+    // OAuth secrets never shadowed/dual-executed.
+    const prismaLeg = async () => {
+      const rows = await this.prisma.marketingFundingLedger.groupBy({
+        by: ['adAccountId'],
+        _sum: {
+          remainingAmount: true,
+          receivedAmount: true,
+          consumedAmount: true,
+        },
+      });
+      const accounts = (await this.prisma.adAccount.findMany()).map(
+        (a: any) => ({ id: a.id, name: a.name }),
+      );
+      return { rows, accounts };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const { rows, accounts } = drizzle
+      ? await drizzle.repository.fundingSummary(drizzle.tenantId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'marketing.reads',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.fundingSummary(tenantId) : null,
+        )) ?? (await prismaLeg()));
     const accountById = new Map(accounts.map((a) => [a.id, a]));
     return rows.map((r) => ({
       adAccountId: r.adAccountId,
@@ -134,7 +204,9 @@ export class MarketingFundingService {
     });
     if (!entry) throw new NotFoundException('Funding entry not found');
     if (entry.status !== 'draft') {
-      throw new ConflictException(`Cannot confirm entry in status "${entry.status}"`);
+      throw new ConflictException(
+        `Cannot confirm entry in status "${entry.status}"`,
+      );
     }
     const updated = await this.prisma.marketingFundingEntry.update({
       where: { id },
@@ -192,7 +264,8 @@ export class MarketingFundingService {
       const fundingAccount = await this.prisma.account.findFirst({
         where: { id: dto.fundingAccountId },
       });
-      if (!fundingAccount) throw new NotFoundException('Funding account not found');
+      if (!fundingAccount)
+        throw new NotFoundException('Funding account not found');
       if (fundingAccount.isGroup) {
         throw new BadRequestException(
           `Account "${fundingAccount.name}" is a group account and cannot be posted to`,
@@ -268,9 +341,7 @@ export class MarketingFundingService {
     });
     if (!entry) throw new NotFoundException('Funding entry not found');
     if (entry.status !== 'draft') {
-      throw new ConflictException(
-        'Only draft funding entries can be deleted',
-      );
+      throw new ConflictException('Only draft funding entries can be deleted');
     }
     await this.prisma.marketingFundingLedger.deleteMany({
       where: { fundingEntryId: id },
@@ -318,7 +389,12 @@ export class MarketingFundingService {
     return created;
   }
 
-  private async audit(action: string, entityId: string, actorId?: string, metadata?: any) {
+  private async audit(
+    action: string,
+    entityId: string,
+    actorId?: string,
+    metadata?: any,
+  ) {
     await this.prisma.marketingAuditLog.create({
       data: {
         action,

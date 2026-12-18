@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { csvCell } from '../common/csv-cell';
 import { AdDispatchService } from '../ad-dispatch/ad-dispatch.service';
@@ -26,8 +27,25 @@ import {
   InjectPlatformDatabase,
   PlatformDatabaseService,
   mintOperatorContext,
+  mintPublicCaptureContext,
+  type PlatformClosureKey,
 } from '../database';
 import {
+  assignLeadRow,
+  claimLeadRow,
+  convertLeadRow,
+  forceOpenLeadRow,
+  heartbeatLeadRow,
+  releaseLeadRow,
+  requestClaimRow,
+  insertPublicLead,
+  updateLeadFollowUpRow,
+  updateLeadNotesRow,
+  updateLeadStatusRow,
+  type LeadWriteOutcome,
+} from './leads.writes.drizzle';
+import {
+  claimStatusLead,
   detailLead,
   exportLeadRows,
   listAssignees,
@@ -174,14 +192,70 @@ export class LeadsService {
     );
   }
 
+  /**
+   * Platform P5-E dual-path public capture (flag OFF = Prisma
+   * byte-identical in create()). COORDINATOR INTEGRATION (shared
+   * files, not edited here): register closure
+   * 'leads.public-capture' + env pass-throughs OFF. Purpose
+   * 'leads.public-capture' is ALREADY registered (public-capture
+   * identity, write).
+   *
+   * Packet40-E leads.writes (flag OFF, claim-soak gate — no flip
+   * before soak/D6): audited legs (force-open, status, assign,
+   * follow-up, notes, convert) dual-path under 'leads.write' with
+   * in-tx audit. Packet41-E: audit-null claim legs (claim/
+   * heartbeat/release/request) dual-path too via the narrow
+   * PLATFORM_AUDIT_NULL_PURPOSES facade form (explicit null,
+   * operator+write only; holder change still audits in-tx).
+   * Flag ON without a threaded {id, role} actor fails closed,
+   * never SYSTEM attribution. Flip remains Boss/coordinator +
+   * claim-soak gated; flag OFF = Prisma byte-identical.
+   */
+  private publicCaptureEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled(
+        'leads.public-capture' as PlatformClosureKey,
+      )
+    );
+  }
+
+  private leadsWritesEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('leads.writes' as PlatformClosureKey)
+    );
+  }
+
+  /**
+   * Run one leads.writes leaf; descriptor inserted in-tx (D1),
+   * explicit null only from the Prisma-unaudited claim legs
+   * (Packet41-E audit-null allowlist, 'leads.write').
+   */
+  private async runLeadWrite<T>(
+    actor: LeadActor | undefined,
+    leaf: (
+      tx: Parameters<Parameters<PlatformDatabaseService['withPlatform']>[1]>[0],
+    ) => Promise<LeadWriteOutcome<T>>,
+  ): Promise<T> {
+    const outcome = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor, 'leads.write', 'write'),
+      (tx) => leaf(tx),
+      { audit: (o: LeadWriteOutcome<T>) => o.audit },
+    );
+    return outcome.result;
+  }
+
   private operatorCtx(
     actor: LeadActor | undefined,
-    purpose: 'leads.read' | 'leads.export',
+    purpose: 'leads.read' | 'leads.export' | 'leads.write',
     operationClass: 'read' | 'write',
   ) {
     if (!actor?.id || !actor?.role) {
       throw new BadRequestException(
-        'Operator identity is required for this read',
+        purpose === 'leads.write'
+        ? 'Operator identity is required for this write'
+        : 'Operator identity is required for this read',
       );
     }
     return mintOperatorContext({
@@ -387,26 +461,51 @@ export class LeadsService {
       ? dto.tiktokEventId.trim()
       : null;
 
-    const lead = await this.prisma.lead.create({
-      data: {
-        name,
-        contact,
-        contactType,
-        message,
-        monthlyOrders,
-        consentGiven: dto.consentGiven ?? false,
-        consentText,
-        utmSource,
-        utmCampaign,
-        fbp,
-        fbc,
-        eventId,
-        ttclid,
-        tiktokEventId,
-        ip: meta.ip || null,
-        userAgent: meta.userAgent || null,
-      },
-    });
+    const capture = {
+      name,
+      contact,
+      contactType,
+      message,
+      monthlyOrders,
+      consentGiven: dto.consentGiven ?? false,
+      consentText,
+      utmSource,
+      utmCampaign,
+      fbp,
+      fbc,
+      eventId,
+      ttclid,
+      tiktokEventId,
+      ip: meta.ip || null,
+      userAgent: meta.userAgent || null,
+    };
+    // Dual-path insert (P5-E): rate-limit/Turnstile above and the
+    // dispatch/mail hooks below are outside the tx on both paths.
+    // SQL path adds one SYSTEM 'lead.created' audit row in-tx (D1;
+    // Prisma path has none — audit-count gain flagged at flip).
+    const lead = this.publicCaptureEnabled()
+      ? await this.platformDb!.withPlatform(
+          mintPublicCaptureContext({
+            ip: meta.ip,
+            userAgent: meta.userAgent,
+          }),
+          (tx) => insertPublicLead(tx, capture),
+          {
+            audit: (created) => ({
+              action: 'lead.created',
+              entity: 'Lead',
+              entityId: created.id,
+              // No name/contact PII in the audit row.
+              after: {
+                contactType: created.contactType,
+                source: created.source,
+                utmSource: created.utmSource,
+                utmCampaign: created.utmCampaign,
+              },
+            }),
+          },
+        )
+      : await this.prisma.lead.create({ data: capture });
 
     // Ad dispatch (CMS batch 2, item 21): instant-mode platforms
     // enqueue a dispatch for the new lead. Fire-and-forget — the
@@ -497,7 +596,10 @@ export class LeadsService {
           }),
       );
       return {
-        data,
+        // Packet39-F: expired-claim masking parity with the Prisma
+        // branch below (presentLead) — the SQL rows now carry the
+        // claim fields, so a stale holder must not render as live.
+        data: data.map((lead: any) => this.presentLead(lead)),
         meta: {
           page,
           limit,
@@ -627,7 +729,7 @@ export class LeadsService {
         (tx) => detailLead(tx, id),
       );
       if (!lead) throw new NotFoundException('Lead not found');
-      return lead;
+      return this.presentLead(lead);
     }
     const lead = await this.prisma.lead.findUnique({
       where: { id },
@@ -646,8 +748,11 @@ export class LeadsService {
    * WHERE clause is the authoritative guard. Claim is audited when
    * the holder actually changes; heartbeat/re-claim never audits.
    */
-  async claim(id: string, actorId?: string) {
+  async claim(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => claimLeadRow(tx, id, me));
+    }
     const rows = await this.prisma.$queryRaw<
       Array<{
         claimedById: string;
@@ -709,8 +814,11 @@ export class LeadsService {
    * The response carries pending Notify requests so the holder sees
    * them while working. Never audited.
    */
-  async claimHeartbeat(id: string, actorId?: string) {
+  async claimHeartbeat(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => heartbeatLeadRow(tx, id, me));
+    }
     const rows = await this.prisma.$queryRaw<
       Array<{ claimedAt: Date; claimExpiresAt: Date }>
     >`
@@ -743,8 +851,11 @@ export class LeadsService {
    * way out. Pending Notify requests are acknowledged: the lead is
    * free for the requester to claim.
    */
-  async releaseClaim(id: string, actorId?: string) {
+  async releaseClaim(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => releaseLeadRow(tx, id, me));
+    }
     const result = await this.prisma.lead.updateMany({
       where: { id, claimedById: me },
       data: { claimedById: null, claimedAt: null, claimExpiresAt: null },
@@ -763,8 +874,18 @@ export class LeadsService {
    * written, the force-open rolls back. AuditService.record swallows
    * errors by design and must NOT be used here.
    */
-  async forceOpenClaim(id: string, actorId?: string, actorRole?: string) {
+  async forceOpenClaim(
+    id: string,
+    actorId?: string,
+    actorRole?: string,
+    actor?: LeadActor,
+  ) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) =>
+        forceOpenLeadRow(tx, id, me, actorRole),
+      );
+    }
     if (actorRole !== 'SUPERADMIN') {
       throw new ForbiddenException(
         'Only a superadmin can force-open a claimed lead',
@@ -819,7 +940,15 @@ export class LeadsService {
    * pending Notify requests. This is the holder-visibility surface
    * for Notify (no general console notification system exists).
    */
-  async claimStatus(id: string, actorId?: string) {
+  async claimStatus(id: string, actorId?: string, actor?: LeadActor) {
+    if (this.leadsReadsEnabled()) {
+      const status = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor, 'leads.read', 'read'),
+        (tx) => claimStatusLead(tx, id, actorId),
+      );
+      if (!status) throw new NotFoundException('Lead not found');
+      return status;
+    }
     const { exists, claim } = await this.liveClaim(id);
     if (!exists) throw new NotFoundException('Lead not found');
     const isHolder = !!claim && !!actorId && claim.claimedById === actorId;
@@ -842,8 +971,11 @@ export class LeadsService {
    * in-console only, no email/SMS. Deduped per requester+holder while
    * pending, so repeated taps do not spam the holder.
    */
-  async requestClaim(id: string, actorId?: string) {
+  async requestClaim(id: string, actorId?: string, actor?: LeadActor) {
     const me = this.requireActor(actorId);
+    if (this.leadsWritesEnabled()) {
+      return this.runLeadWrite(actor, (tx) => requestClaimRow(tx, id, me));
+    }
     const { exists, claim } = await this.liveClaim(id);
     if (!exists) throw new NotFoundException('Lead not found');
     if (!claim) {
@@ -881,7 +1013,17 @@ export class LeadsService {
     id: string,
     dto: UpdateLeadStatusDto,
     actorId?: string,
+    actor?: LeadActor,
   ) {
+    if (this.leadsWritesEnabled()) {
+      const updated = this.presentLead(
+        await this.runLeadWrite(actor, (tx) =>
+          updateLeadStatusRow(tx, id, dto.status, actorId),
+        ),
+      );
+      void this.adDispatch?.onLeadStatusChanged(updated as never, dto.status);
+      return updated;
+    }
     const lead = await this.prisma.lead.findUnique({ where: { id } });
     if (!lead) throw new NotFoundException('Lead not found');
     // Terminal status ends the work: release the claim in the same
@@ -942,10 +1084,22 @@ export class LeadsService {
    * triage role — assigning to a DISABLED or READONLY user is a 400,
    * an unknown id is a 404.
    */
-  async assign(id: string, dto: AssignLeadDto, actorId?: string) {
+  async assign(
+    id: string,
+    dto: AssignLeadDto,
+    actorId?: string,
+    actor?: LeadActor,
+  ) {
+    const assignedToId = dto.assignedToId?.trim() ? dto.assignedToId : null;
+    if (this.leadsWritesEnabled()) {
+      return this.presentLead(
+        await this.runLeadWrite(actor, (tx) =>
+          assignLeadRow(tx, id, assignedToId, actorId),
+        ),
+      );
+    }
     const lead = await this.prisma.lead.findUnique({ where: { id } });
     if (!lead) throw new NotFoundException('Lead not found');
-    const assignedToId = dto.assignedToId?.trim() ? dto.assignedToId : null;
     if (assignedToId) {
       const operator = await this.prisma.platformUser.findUnique({
         where: { id: assignedToId },
@@ -983,16 +1137,26 @@ export class LeadsService {
     id: string,
     dto: UpdateLeadFollowUpDto,
     actorId?: string,
+    actor?: LeadActor,
   ) {
-    const lead = await this.prisma.lead.findUnique({ where: { id } });
-    if (!lead) throw new NotFoundException('Lead not found');
-    let followUpAt: Date | null = null;
-    if (dto.followUpAt?.trim()) {
-      followUpAt = new Date(dto.followUpAt);
-      if (Number.isNaN(followUpAt.getTime())) {
+    const parseFollowUp = (): Date | null => {
+      if (!dto.followUpAt?.trim()) return null;
+      const parsed = new Date(dto.followUpAt);
+      if (Number.isNaN(parsed.getTime())) {
         throw new BadRequestException('followUpAt must be a valid date');
       }
+      return parsed;
+    };
+    if (this.leadsWritesEnabled()) {
+      return this.presentLead(
+        await this.runLeadWrite(actor, (tx) =>
+          updateLeadFollowUpRow(tx, id, parseFollowUp(), actorId),
+        ),
+      );
     }
+    const lead = await this.prisma.lead.findUnique({ where: { id } });
+    if (!lead) throw new NotFoundException('Lead not found');
+    const followUpAt = parseFollowUp();
     const updated = await this.guardedLeadUpdate(id, actorId, {
       followUpAt,
     });
@@ -1014,12 +1178,24 @@ export class LeadsService {
    * like the status change — the audit row carries the before/after
    * text, which doubles as the lead's notes history.
    */
-  async updateNotes(id: string, dto: UpdateLeadNotesDto, actorId?: string) {
-    const lead = await this.prisma.lead.findUnique({ where: { id } });
-    if (!lead) throw new NotFoundException('Lead not found');
+  async updateNotes(
+    id: string,
+    dto: UpdateLeadNotesDto,
+    actorId?: string,
+    actor?: LeadActor,
+  ) {
     const internalNotes = dto.internalNotes?.trim()
       ? dto.internalNotes.trim()
       : null;
+    if (this.leadsWritesEnabled()) {
+      return this.presentLead(
+        await this.runLeadWrite(actor, (tx) =>
+          updateLeadNotesRow(tx, id, internalNotes, actorId),
+        ),
+      );
+    }
+    const lead = await this.prisma.lead.findUnique({ where: { id } });
+    if (!lead) throw new NotFoundException('Lead not found');
     const updated = await this.guardedLeadUpdate(id, actorId, {
       internalNotes,
     });
@@ -1041,7 +1217,19 @@ export class LeadsService {
    * the lead to its tenant. The link + WON status are one audited step;
    * a lead converts at most once (409 on a second convert).
    */
-  async convert(id: string, dto: ConvertLeadDto, actorId?: string) {
+  async convert(
+    id: string,
+    dto: ConvertLeadDto,
+    actorId?: string,
+    actor?: LeadActor,
+  ) {
+    if (this.leadsWritesEnabled()) {
+      return this.presentLead(
+        await this.runLeadWrite(actor, (tx) =>
+          convertLeadRow(tx, id, dto.tenantId, actorId),
+        ),
+      );
+    }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: dto.tenantId },
       select: { id: true, name: true, slug: true },

@@ -1,7 +1,14 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
 import { MetricsService } from './metrics.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  ObservabilityDrizzleRepository,
+  selectObservabilitySecret,
+} from './observability-drizzle.repository';
 
 export interface OpsAlert {
   /** Stable kind, e.g. 'backup-failure' — used for throttling + metrics. */
@@ -52,10 +59,21 @@ export class OpsAlertsService {
   private readonly logger = new Logger(OpsAlertsService.name);
   private readonly lastSent = new Map<string, number>();
 
+  private readonly drizzleRepo?: ObservabilityDrizzleRepository;
   constructor(
     @Optional() private readonly prisma?: PrismaService,
     @Optional() private readonly metrics?: MetricsService,
-  ) {}
+    // Packet33-B dual-path (flag OFF): trailing optional so manual
+    // constructions stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new ObservabilityDrizzleRepository(database)
+      : undefined;
+  }
 
   recipients(): string[] {
     return (process.env.OPS_ALERT_EMAIL ?? '')
@@ -66,9 +84,7 @@ export class OpsAlertsService {
 
   minIntervalMs(): number {
     const raw = Number(process.env.OPS_ALERT_MIN_INTERVAL_MS);
-    return Number.isFinite(raw) && raw >= 0
-      ? raw
-      : DEFAULT_MIN_INTERVAL_MS;
+    return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_MIN_INTERVAL_MS;
   }
 
   /** Throttle check, extracted for tests. `now` is injectable. */
@@ -85,22 +101,23 @@ export class OpsAlertsService {
     return {
       host,
       port,
-      secure:
-        process.env.ALERT_SMTP_SECURE === 'true' || port === 465,
+      secure: process.env.ALERT_SMTP_SECURE === 'true' || port === 465,
       user: process.env.ALERT_SMTP_USER || undefined,
       pass: process.env.ALERT_SMTP_PASS || undefined,
-      from:
-        process.env.ALERT_SMTP_FROM || 'EcoMate Ops <ops@ecomate.bd>',
+      from: process.env.ALERT_SMTP_FROM || 'EcoMate Ops <ops@ecomate.bd>',
     };
   }
 
   /** Fallback: the smtp_* SystemSetting rows (same source as the email queue). */
   async settingsSmtpConfig(): Promise<AlertSmtpConfig | null> {
-    if (!this.prisma) return null;
+    const drizzle = selectObservabilitySecret(this.flags, this.drizzleRepo);
+    if (!drizzle && !this.prisma) return null;
     try {
-      const rows = await this.prisma.systemSetting.findMany({
-        where: { key: { in: [...SMTP_KEYS] } },
-      });
+      const rows = drizzle
+        ? await drizzle.repository.smtpSettings(drizzle.tenantId, SMTP_KEYS)
+        : await this.prisma!.systemSetting.findMany({
+            where: { key: { in: [...SMTP_KEYS] } },
+          });
       const cfg = new Map(rows.map((row) => [row.key, row.value]));
       const host = cfg.get('smtp_host');
       if (!host) return null;
@@ -138,8 +155,7 @@ export class OpsAlertsService {
       this.metrics?.incAlert(alert.kind, 'skipped');
       return { sent: false, reason: 'throttled' };
     }
-    const smtp =
-      this.envSmtpConfig() ?? (await this.settingsSmtpConfig());
+    const smtp = this.envSmtpConfig() ?? (await this.settingsSmtpConfig());
     if (!smtp) {
       this.logger.warn(
         `Ops alert not delivered (no SMTP configured): [${alert.kind}] ${alert.subject} — ${alert.text}`,
@@ -151,9 +167,7 @@ export class OpsAlertsService {
       host: smtp.host,
       port: smtp.port,
       secure: smtp.secure,
-      auth: smtp.user
-        ? { user: smtp.user, pass: smtp.pass ?? '' }
-        : undefined,
+      auth: smtp.user ? { user: smtp.user, pass: smtp.pass ?? '' } : undefined,
       connectionTimeout: 10_000,
       socketTimeout: 10_000,
     });
@@ -170,9 +184,7 @@ export class OpsAlertsService {
       return { sent: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(
-        `Ops alert failed [${alert.kind}]: ${message}`,
-      );
+      this.logger.error(`Ops alert failed [${alert.kind}]: ${message}`);
       this.metrics?.incAlert(alert.kind, 'failed');
       return { sent: false, reason: message };
     } finally {

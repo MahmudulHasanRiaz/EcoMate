@@ -18,8 +18,22 @@
  * and the assembled `raw` view gets a final redaction sweep. Hiding a secret in
  * the frontend is not an acceptable control — redaction happens here.
  */
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  OrderOthersDrizzleRepository,
+  ordersDrizzleOthersRead,
+  type OrderOthersBundle,
+} from './order-others-drizzle.repository';
 import { parseUserAgent } from './user-agent';
 import {
   acceptanceFor,
@@ -90,10 +104,66 @@ function dig(obj: unknown, path: string): unknown {
 
 @Injectable()
 export class OrderOthersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {}
 
   async getForOrder(orderId: string): Promise<Record<string, unknown>> {
-    const order = await this.prisma.order.findFirst({
+    // Packet36-A 'orders.others-read' (flag OFF = Prisma below):
+    // whole-op bundle in one read tx; shaping/sanitization shared.
+    const drizzle = ordersDrizzleOthersRead(this.database, this.flags);
+    if (drizzle) {
+      const bundle = await drizzle.repository.loadOthers(
+        drizzle.tenantId,
+        orderId,
+        (createdAt) =>
+          Date.now() - new Date(createdAt).getTime() <=
+          RETENTION_OUTBOX_DAYS * 86_400_000,
+      );
+      return this.shapeForOrder(orderId, bundle);
+    }
+    // Packet40-B shadow dual-read (orders.others-read): final shaped
+    // result compared (hashed diffs only — PII never logged); Prisma
+    // live truth, Drizzle bundle+shaping detached. Shaping with a
+    // bundle issues no Prisma queries (all legs preloaded). OFF =
+    // direct Prisma shaping.
+    const tenantId = getTenantContext()?.tenantId;
+    const database = this.database;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'orders.others-read',
+        tenantId,
+        () => this.shapeForOrder(orderId, null),
+        database && tenantId
+          ? async () => {
+              const bundle = await new OrderOthersDrizzleRepository(
+                database,
+              ).loadOthers(
+                tenantId,
+                orderId,
+                (createdAt) =>
+                  Date.now() - new Date(createdAt).getTime() <=
+                  RETENTION_OUTBOX_DAYS * 86_400_000,
+              );
+              return this.shapeForOrder(orderId, bundle);
+            }
+          : null,
+      ) ?? this.shapeForOrder(orderId, null)
+    );
+  }
+
+  private async shapeForOrder(
+    orderId: string,
+    bundle: OrderOthersBundle | null,
+  ): Promise<Record<string, unknown>> {
+    const order: any = bundle
+      ? bundle.order
+      : await this.prisma.order.findFirst({
       where: { id: orderId },
       select: {
         id: true, displayId: true, createdAt: true, customerId: true,
@@ -115,20 +185,29 @@ export class OrderOthersService {
     if (!order) throw new NotFoundException('Order not found');
 
     // Tracking rows key on the business displayId, not the internal UUID.
-    const snapshots = await this.prisma.trackingSnapshot.findMany({
-      where: { orderId: order.displayId },
-      orderBy: { createdAt: 'asc' },
-    });
+    const snapshots: { id: string }[] = bundle
+      ? bundle.snapshotIds.map((id) => ({ id }))
+      : await this.prisma.trackingSnapshot.findMany({
+          where: { orderId: order.displayId },
+          orderBy: { createdAt: 'asc' },
+        });
 
     const transitionLogAvailable =
       Date.now() - new Date(order.createdAt).getTime() <= RETENTION_OUTBOX_DAYS * 86_400_000;
 
     const events = await Promise.all(
-      snapshots.map((s) => this.buildEvent(s.id, transitionLogAvailable)),
+      snapshots.map((s) =>
+        this.buildEvent(s.id, transitionLogAvailable, bundle?.events.get(s.id)),
+      ),
     );
 
     const customerProfile = order.customerId
-      ? await this.buildCustomerProfile(order.customerId)
+      ? await this.buildCustomerProfile(
+          order.customerId,
+          bundle
+            ? { profile: bundle.profile, lastOrder: bundle.lastOrder }
+            : undefined,
+        )
       : null;
     const fieldDiffs = customerProfile
       ? this.diffSnapshotVsProfile(order, customerProfile)
@@ -136,7 +215,11 @@ export class OrderOthersService {
 
     const attribution = (order.attribution ?? null) as Record<string, any> | null;
     const resolvedAttribution = order.customerId
-      ? await this.buildResolvedAttribution(order.displayId, attribution)
+      ? await this.buildResolvedAttribution(
+          order.displayId,
+          attribution,
+          bundle ? bundle.attribution : undefined,
+        )
       : null;
 
     const snapshotFields = this.snapshotFields(order);
@@ -225,8 +308,13 @@ export class OrderOthersService {
   }
 
   // ── 2. Current customer profile (customer-owned) ──────────────────────────
-  private async buildCustomerProfile(customerProfileId: string) {
-    const profile = await this.prisma.customerProfile.findFirst({
+  private async buildCustomerProfile(
+    customerProfileId: string,
+    preloaded?: { profile: any; lastOrder: any },
+  ) {
+    const profile: any = preloaded
+      ? preloaded.profile
+      : await this.prisma.customerProfile.findFirst({
       where: { id: customerProfileId },
       select: {
         id: true, name: true, phone: true, email: true,
@@ -238,11 +326,13 @@ export class OrderOthersService {
     });
     if (!profile) return null;
 
-    const lastOrder = await this.prisma.order.findFirst({
-      where: { customerId: profile.id },
-      orderBy: { createdAt: 'desc' },
-      select: { displayId: true, createdAt: true, total: true },
-    });
+    const lastOrder = preloaded
+      ? preloaded.lastOrder
+      : await this.prisma.order.findFirst({
+          where: { customerId: profile.id },
+          orderBy: { createdAt: 'desc' },
+          select: { displayId: true, createdAt: true, total: true },
+        });
 
     return {
       ...profile,
@@ -351,11 +441,15 @@ export class OrderOthersService {
   private async buildResolvedAttribution(
     displayId: string,
     raw: Record<string, any> | null,
+    preloaded?: any,
   ): Promise<Field[]> {
     const resolved = (raw?.resolved ?? null) as Record<string, any> | null;
     const touch = (raw?.touch ?? null) as Record<string, any> | null;
 
-    const orderAttribution = await this.prisma.orderAttribution.findFirst({
+    const orderAttribution: any =
+      preloaded !== undefined
+        ? preloaded
+        : await this.prisma.orderAttribution.findFirst({
       where: { orderId: displayId },
       select: {
         method: true, confidence: true, explanation: true,
@@ -418,8 +512,19 @@ export class OrderOthersService {
   }
 
   // ── 7. Purchase events + delivery metrics ────────────────────────────────
-  private async buildEvent(snapshotId: string, transitionLogAvailable: boolean) {
-    const snapshot = await this.prisma.trackingSnapshot.findFirst({
+  private async buildEvent(
+    snapshotId: string,
+    transitionLogAvailable: boolean,
+    preloaded?: {
+      snapshot: any;
+      dispatches: any[];
+      transitions: any[];
+      outboxDead: number;
+    },
+  ) {
+    const snapshot: any = preloaded
+      ? preloaded.snapshot
+      : await this.prisma.trackingSnapshot.findFirst({
       where: { id: snapshotId },
       select: {
         id: true, eventId: true, eventType: true, eventTime: true,
@@ -428,7 +533,9 @@ export class OrderOthersService {
     });
     if (!snapshot) return null;
 
-    const dispatches = await this.prisma.trackingDispatch.findMany({
+    const dispatches: any[] = preloaded
+      ? preloaded.dispatches
+      : await this.prisma.trackingDispatch.findMany({
       where: { snapshotId },
       select: {
         id: true, provider: true, destinationId: true, pixelId: true, status: true,
@@ -438,8 +545,10 @@ export class OrderOthersService {
       orderBy: { createdAt: 'asc' },
     });
 
-    const transitions = transitionLogAvailable
-      ? await this.prisma.trackingDispatchEvent.findMany({
+    const transitions: any[] = preloaded
+      ? preloaded.transitions
+      : transitionLogAvailable
+        ? await this.prisma.trackingDispatchEvent.findMany({
           where: { snapshotId },
           select: {
             id: true, provider: true, fromStatus: true, toStatus: true,
@@ -449,9 +558,11 @@ export class OrderOthersService {
         })
       : [];
 
-    const outboxDead = await this.prisma.trackingOutbox.count({
-      where: { snapshotId, status: 'DEAD' },
-    });
+    const outboxDead = preloaded
+      ? preloaded.outboxDead
+      : await this.prisma.trackingOutbox.count({
+          where: { snapshotId, status: 'DEAD' },
+        });
 
     const states: AcceptanceState[] = [];
     const dispatchRows = dispatches.map((d) => {

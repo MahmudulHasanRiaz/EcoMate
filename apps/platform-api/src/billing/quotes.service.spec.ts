@@ -98,6 +98,7 @@ describe('QuotesService (F2)', () => {
       'tenant-1',
       { key: 'per_order_rate', value: 5, note: `Quote ${quote.id}` },
       'op-1',
+      undefined,
     );
     expect(tenants.changePlan).toHaveBeenCalledWith(
       'tenant-1',

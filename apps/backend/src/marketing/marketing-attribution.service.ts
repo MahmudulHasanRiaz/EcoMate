@@ -1,7 +1,21 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  Inject,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CaptureSessionDto } from './dto/marketing.dto';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+  marketingDrizzleWrite,
+} from './marketing-drizzle.repository';
 
 export interface AttributionInput {
   sourcePlatform?: string | null;
@@ -42,7 +56,38 @@ function firstClickId(values: Array<string | undefined | null>): string | null {
 export class MarketingAttributionService {
   private readonly logger = new Logger(MarketingAttributionService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Drizzle read path (packet10, 'marketing.reads'). @Optional,
+    // appended after the existing params, so existing tests and any
+    // boot without those modules keep working on the Prisma path
+    // (fail-to-Prisma). MarketingModule imports both; construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  /** Dual-path selection; see marketing-drizzle.repository.ts. */
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet19-B safe writes ('marketing.writes', flag OFF):
+   * setCampaignAliases only. Capture + attribution resolution
+   * stay Prisma pinned (exactly-once session/order rows).
+   */
+  private drizzleWrite() {
+    return marketingDrizzleWrite(this.flags, this.drizzleReads);
+  }
 
   /**
    * Store a landing/journey session (called by the storefront capture
@@ -133,8 +178,11 @@ export class MarketingAttributionService {
 
     // The session row the resolution landed on, if any — it may already carry
     // the ad set / ad the journey was attributed to.
-    let sessionRow: { id: string; adSetId?: string | null; adId?: string | null } | null =
-      null;
+    let sessionRow: {
+      id: string;
+      adSetId?: string | null;
+      adId?: string | null;
+    } | null = null;
 
     const sessionToken = input.trackingSessionId;
     // The campaign dimension may be carried by utm_campaign or by an explicit
@@ -173,7 +221,9 @@ export class MarketingAttributionService {
 
     if (!target?.campaignId) {
       const clickId = firstClickId(
-        CLICK_ID_KEYS.map((key) => input.attribution?.[key] as string | undefined),
+        CLICK_ID_KEYS.map(
+          (key) => input.attribution?.[key] as string | undefined,
+        ),
       );
       if (clickId) {
         const session = await this.prisma.marketingSession.findFirst({
@@ -220,10 +270,7 @@ export class MarketingAttributionService {
     // resolved from provider ids carried in utm_content (ad) / utm_term (ad set).
     // Exact lookups on unique provider ids only — a keyword in utm_term simply
     // does not match, so nothing is ever guessed.
-    const adTarget = await this.resolveAdTarget(
-      input.attribution,
-      sessionRow,
-    );
+    const adTarget = await this.resolveAdTarget(input.attribution, sessionRow);
     if (!target?.campaignId && adTarget?.campaignId) {
       target = {
         sessionId: target?.sessionId,
@@ -285,16 +332,17 @@ export class MarketingAttributionService {
     let campaignId: string | null = null;
     let campaignName: string | null = null;
 
-    const contentValue = (attribution?.utm_content ?? attribution?.utmContent) as
-      | string
-      | undefined;
+    const contentValue = (attribution?.utm_content ??
+      attribution?.utmContent) as string | undefined;
     if (!adId && contentValue) {
       const ad = await this.prisma.marketingAd.findFirst({
         where: { providerAdId: contentValue },
         select: {
           id: true,
           adSetId: true,
-          adSet: { select: { campaignId: true, campaign: { select: { name: true } } } },
+          adSet: {
+            select: { campaignId: true, campaign: { select: { name: true } } },
+          },
         },
       });
       if (ad) {
@@ -306,12 +354,15 @@ export class MarketingAttributionService {
     }
 
     const termValue = (attribution?.utm_term ?? attribution?.utmTerm) as
-      | string
-      | undefined;
+      string | undefined;
     if (!adSetId && termValue) {
       const adSet = await this.prisma.marketingAdSet.findFirst({
         where: { providerAdSetId: termValue },
-        select: { id: true, campaignId: true, campaign: { select: { name: true } } },
+        select: {
+          id: true,
+          campaignId: true,
+          campaign: { select: { name: true } },
+        },
       });
       if (adSet) {
         adSetId = adSet.id;
@@ -357,7 +408,8 @@ export class MarketingAttributionService {
 
     const results: Array<{ orderId: string; attributed: boolean }> = [];
     for (const order of orders) {
-      const snapshot = (order.attribution as Record<string, any> | null) ?? null;
+      const snapshot =
+        (order.attribution as Record<string, any> | null) ?? null;
       const attribution = await this.resolveFromOrder(order.id, {
         sourcePlatform: order.sourcePlatform,
         sourceType: order.sourceType,
@@ -378,26 +430,40 @@ export class MarketingAttributionService {
       results.push({ orderId: order.id, attributed: !!attribution });
     }
 
-    return { scanned: orders.length, attributed: results.filter((r) => r.attributed).length };
+    return {
+      scanned: orders.length,
+      attributed: results.filter((r) => r.attributed).length,
+    };
   }
 
   async listSessions(page = 1, perPage = 20, utmCampaign?: string) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (utmCampaign) where.utmCampaign = utmCampaign;
-    const [data, total] = await Promise.all([
-      this.prisma.marketingSession.findMany({
-        where,
-        include: {
-          campaign: { select: { id: true, name: true } },
-          orderAttributions: { select: { orderId: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.marketingSession.count({ where }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.listSessions(
+          drizzle.tenantId,
+          page,
+          perPage,
+          utmCampaign,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingSession.findMany({
+              where,
+              include: {
+                campaign: { select: { id: true, name: true } },
+                orderAttributions: { select: { orderId: true } },
+              },
+              orderBy: { createdAt: 'desc' },
+              skip: (page - 1) * perPage,
+              take: perPage,
+            }),
+            this.prisma.marketingSession.count({ where }),
+          ]);
+          return { data, total };
+        })();
     return {
       data,
       total,
@@ -411,19 +477,37 @@ export class MarketingAttributionService {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const where: any = {};
     if (campaignId) where.campaignId = campaignId;
-    const [data, total] = await Promise.all([
-      this.prisma.orderAttribution.findMany({
-        where,
-        include: {
-          order: { select: { id: true, displayId: true, total: true, createdAt: true } },
-          campaign: { select: { id: true, name: true } },
-        },
-        orderBy: { attributedAt: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.orderAttribution.count({ where }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.listAttributions(
+          drizzle.tenantId,
+          page,
+          perPage,
+          campaignId,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.orderAttribution.findMany({
+              where,
+              include: {
+                order: {
+                  select: {
+                    id: true,
+                    displayId: true,
+                    total: true,
+                    createdAt: true,
+                  },
+                },
+                campaign: { select: { id: true, name: true } },
+              },
+              orderBy: { attributedAt: 'desc' },
+              skip: (page - 1) * perPage,
+              take: perPage,
+            }),
+            this.prisma.orderAttribution.count({ where }),
+          ]);
+          return { data, total };
+        })();
     return {
       data,
       total,
@@ -479,23 +563,37 @@ export class MarketingAttributionService {
   /** SystemSetting key holding the operator-defined utm value → campaign map. */
   static readonly CAMPAIGN_ALIAS_KEY = 'marketing_campaign_aliases';
 
-  /** Raw alias map: lowercased utm/source value → campaign id. */
+  /** Raw alias map: lowercased utm/source value → campaign id.
+   * Prisma path (matchCampaign/capture write closure stays
+   * Prisma); listCampaignAliases uses the key-pinned Drizzle
+   * read when the closure is enabled. */
   private async campaignAliases(): Promise<Record<string, string>> {
     const setting = await this.prisma.systemSetting.findFirst({
       where: { key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY },
     });
-    if (!setting?.value) return {};
+    return this.parseCampaignAliases(setting?.value);
+  }
+
+  private parseCampaignAliases(
+    value: string | null | undefined,
+  ): Record<string, string> {
+    if (!value) return {};
     try {
-      const parsed = JSON.parse(setting.value);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const parsed = JSON.parse(value);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        return {};
       const out: Record<string, string> = {};
-      for (const [key, id] of Object.entries(parsed as Record<string, unknown>)) {
+      for (const [key, id] of Object.entries(
+        parsed as Record<string, unknown>,
+      )) {
         if (typeof id === 'string' && id) out[key.trim().toLowerCase()] = id;
       }
       return out;
     } catch {
       // A malformed setting must never break attribution — treat as no aliases.
-      this.logger.warn('marketing_campaign_aliases is not valid JSON; ignoring');
+      this.logger.warn(
+        'marketing_campaign_aliases is not valid JSON; ignoring',
+      );
       return {};
     }
   }
@@ -504,13 +602,20 @@ export class MarketingAttributionService {
   async listCampaignAliases(): Promise<
     Array<{ utmValue: string; campaignId: string; campaignName: string | null }>
   > {
-    const map = await this.campaignAliases();
+    const drizzle = this.drizzleRead();
+    const map = drizzle
+      ? this.parseCampaignAliases(
+          await drizzle.repository.campaignAliasSettingValue(drizzle.tenantId),
+        )
+      : await this.campaignAliases();
     const ids = [...new Set(Object.values(map))];
     if (!ids.length) return [];
-    const campaigns = await this.prisma.marketingCampaign.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, name: true },
-    });
+    const campaigns: any[] = drizzle
+      ? await drizzle.repository.campaignNamesByIds(drizzle.tenantId, ids)
+      : await this.prisma.marketingCampaign.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, name: true },
+        });
     const nameById = new Map(campaigns.map((c) => [c.id, c.name]));
     return Object.entries(map)
       .map(([utmValue, campaignId]) => ({
@@ -527,13 +632,29 @@ export class MarketingAttributionService {
    */
   async setCampaignAliases(
     aliases: Array<{ utmValue: string; campaignId: string }>,
-  ): Promise<Array<{ utmValue: string; campaignId: string; campaignName: string | null }>> {
+  ): Promise<
+    Array<{ utmValue: string; campaignId: string; campaignName: string | null }>
+  > {
     const cleaned = aliases
       .map((a) => ({
         utmValue: (a.utmValue || '').trim(),
         campaignId: (a.campaignId || '').trim(),
       }))
       .filter((a) => a.utmValue && a.campaignId);
+
+    const map: Record<string, string> = {};
+    for (const alias of cleaned)
+      map[alias.utmValue.toLowerCase()] = alias.campaignId;
+
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      // Campaign verify folds into the write tx (packet19-B).
+      return drizzle.repository.setCampaignAliasesWrite(
+        drizzle.tenantId,
+        cleaned,
+        map,
+      );
+    }
 
     for (const alias of cleaned) {
       const exists = await this.prisma.marketingCampaign.findFirst({
@@ -547,11 +668,12 @@ export class MarketingAttributionService {
       }
     }
 
-    const map: Record<string, string> = {};
-    for (const alias of cleaned) map[alias.utmValue.toLowerCase()] = alias.campaignId;
-
     await this.prisma.systemSetting.upsert({
-      where: { tenantId_key: tenantCompound({  key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY  }) },
+      where: {
+        tenantId_key: tenantCompound({
+          key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY,
+        }),
+      },
       create: {
         key: MarketingAttributionService.CAMPAIGN_ALIAS_KEY,
         value: JSON.stringify(map),

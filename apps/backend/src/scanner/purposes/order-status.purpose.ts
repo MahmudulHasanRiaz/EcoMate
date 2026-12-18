@@ -1,4 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  ScannerDrizzleRepository,
+  selectScannerReads,
+} from '../scanner-drizzle.repository';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersService } from '../../orders/orders.service';
 import { resolveScanIdentifier } from '../scanner-resolver';
@@ -26,10 +33,25 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ordersService: OrdersService,
-  ) {}
+    // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ScannerDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: ScannerDrizzleRepository;
+  private drizzleRead() {
+    return selectScannerReads(this.flags, this.drizzleReads);
+  }
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
-    const outcome = await resolveScanIdentifier(this.prisma, identifier);
+    const outcome = await resolveScanIdentifier(
+      this.prisma,
+      identifier,
+      this.drizzleRead(),
+    );
     if (outcome.status === 'not_found') return outcome;
     if (!outcome.order) {
       return {
@@ -96,7 +118,10 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
         try {
           const updated = await this.ordersService.updateStatus(
             order.id,
-            { statusId: params.targetStatusId, note: 'Scanner batch status update' },
+            {
+              statusId: params.targetStatusId,
+              note: 'Scanner batch status update',
+            },
             actor.userId,
             actor.email,
           );
@@ -109,7 +134,8 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
           });
           succeeded++;
         } catch (e: any) {
-          const msg = e?.response?.message ?? e?.message ?? 'Status update failed.';
+          const msg =
+            e?.response?.message ?? e?.message ?? 'Status update failed.';
           results.push({
             orderId,
             displayId: order.displayId,
@@ -119,7 +145,8 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
           failed++;
         }
       }
-      const status = failed === 0 ? 'success' : succeeded === 0 ? 'error' : 'warning';
+      const status =
+        failed === 0 ? 'success' : succeeded === 0 ? 'error' : 'warning';
       return {
         status,
         identifier: params.identifier,
@@ -128,7 +155,12 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
           failed === 0
             ? `All ${succeeded} orders transitioned to the target status.`
             : `${succeeded} succeeded, ${failed} rejected by the state machine (see details).`,
-        details: { results, succeeded, failed, targetStatusId: params.targetStatusId },
+        details: {
+          results,
+          succeeded,
+          failed,
+          targetStatusId: params.targetStatusId,
+        },
       };
     }
 

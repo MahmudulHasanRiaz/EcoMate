@@ -10,6 +10,9 @@ import { Q8SettleService } from '../reconciliation/q8-settle.service';
 import { BackupModule } from '../backup/backup.module';
 import { StockModule } from '../stock/stock.module';
 import { StoresModule } from '../stores/stores.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
   controllers: [InventoryController, PhysicalInventoryController],
@@ -30,6 +33,8 @@ import { StoresModule } from '../stores/stores.module';
     Q8SettleService,
   ],
   // P5: inventory writers notify StockStatusSyncService post-commit.
-  imports: [StockModule, BackupModule, StoresModule],
+  // DatabaseModule + ClosureFlagsModule: 'inventory.reads' dual-path
+  // (default OFF, lazy pool — flag-off boot unchanged).
+  imports: [StockModule, BackupModule, StoresModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
 })
 export class InventoryModule {}

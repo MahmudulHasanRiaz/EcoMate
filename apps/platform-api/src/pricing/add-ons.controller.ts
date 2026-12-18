@@ -31,26 +31,29 @@ export class AddOnsController {
 
   @Get('add-ons')
   @Roles(...READ_ROLES)
-  list(@Query('includeInactive') includeInactive?: string) {
-    return this.addOns.list(includeInactive === 'true');
+  list(
+    @Query('includeInactive') includeInactive?: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.list(includeInactive === 'true', user);
   }
 
   @Post('add-ons')
   @Roles('SUPERADMIN', 'BILLING')
   create(
     @Body() dto: CreateAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.create(dto, user?.id);
+    return this.addOns.create(dto, user?.id, user);
   }
 
   @Post('add-ons/from-feature')
   @Roles('SUPERADMIN', 'BILLING')
   convertFromFeature(
     @Body() dto: ConvertFeatureDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.convertFromFeature(dto, user?.id);
+    return this.addOns.convertFromFeature(dto, user?.id, user);
   }
 
   @Patch('add-ons/:id')
@@ -58,30 +61,36 @@ export class AddOnsController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.update(id, dto, user?.id);
+    return this.addOns.update(id, dto, user?.id, user);
   }
 
   @Post('add-ons/:id/archive')
   @Roles('SUPERADMIN', 'BILLING')
   archive(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.archive(id, user?.id);
+    return this.addOns.archive(id, user?.id, user);
   }
 
   @Get('add-ons/:id/attached-tenants')
   @Roles(...READ_ROLES)
-  attachedTenants(@Param('id', ParseUUIDPipe) id: string) {
-    return this.addOns.attachedTenants(id);
+  attachedTenants(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.attachedTenants(id, user);
   }
 
   @Get('tenants/:id/add-ons')
   @Roles(...READ_ROLES)
-  listAttached(@Param('id', ParseUUIDPipe) id: string) {
-    return this.addOns.listAttached(id);
+  listAttached(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.listAttached(id, user);
   }
 
   @Post('tenants/:id/add-ons/:addOnId/attach')
@@ -90,9 +99,9 @@ export class AddOnsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('addOnId', ParseUUIDPipe) addOnId: string,
     @Body() dto: AttachAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.attach(id, addOnId, dto, user?.id);
+    return this.addOns.attach(id, addOnId, dto, user?.id, user);
   }
 
   @Post('tenants/:id/add-ons/:addOnId/confirm')
@@ -100,9 +109,9 @@ export class AddOnsController {
   confirm(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('addOnId', ParseUUIDPipe) addOnId: string,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.confirm(id, addOnId, user?.id);
+    return this.addOns.confirm(id, addOnId, user?.id, user);
   }
 
   @Delete('tenants/:id/add-ons/:addOnId')
@@ -111,8 +120,8 @@ export class AddOnsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('addOnId', ParseUUIDPipe) addOnId: string,
     @Body() dto: DetachAddOnDto,
-    @CurrentPlatformUser() user?: { id: string },
+    @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
-    return this.addOns.detach(id, addOnId, dto ?? {}, user?.id);
+    return this.addOns.detach(id, addOnId, dto ?? {}, user?.id, user);
   }
 }

@@ -259,6 +259,9 @@ describe('BillingJobsService', () => {
           tenantId: 'tenant-2',
           subscriptionId: 'sub-expired',
         }),
+        undefined,
+        undefined,
+        { systemJob: 'billing-renewal-invoices' },
       );
       expect(prisma.tenant.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -533,6 +536,9 @@ describe('BillingJobsService', () => {
       expect(tenants.updateStatus).toHaveBeenCalledWith(
         'tenant-11',
         expect.objectContaining({ status: 'SUSPENDED' }),
+        undefined,
+        undefined,
+        'billing-trial-expiry',
       );
       expect(mail.sendTrialExpired).toHaveBeenCalledWith(
         expect.objectContaining({ to: 'owner@susp.test', graceEndsAt: null }),
@@ -675,6 +681,9 @@ describe('BillingJobsService', () => {
       expect(result.counts.expiredToPastDue).toBe(0);
       expect(invoices.createInvoice).toHaveBeenCalledWith(
         expect.objectContaining({ subscriptionId: 'sub-1' }),
+        undefined,
+        undefined,
+        { systemJob: 'billing-renewal-invoices' },
       );
       expect(prisma.tenant.update).not.toHaveBeenCalled();
     });
@@ -1236,10 +1245,16 @@ describe('BillingJobsService', () => {
       expect(tenants.updateStatus).toHaveBeenCalledWith(
         'tenant-1',
         expect.objectContaining({ status: 'SUSPENDED' }),
+        undefined,
+        undefined,
+        'billing-grace-suspend',
       );
       expect(tenants.updateStatus).toHaveBeenCalledWith(
         'tenant-2',
         expect.objectContaining({ status: 'CANCELLED' }),
+        undefined,
+        undefined,
+        'billing-grace-suspend',
       );
     });
   });

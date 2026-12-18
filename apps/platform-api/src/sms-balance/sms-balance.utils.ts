@@ -5,8 +5,8 @@
  * owns the stored `saas_sms` setting) and SmsBalanceService.
  */
 
-export type SaasSmsUnit = 'PER_SMS' | 'PER_1000';
-export type SaasSmsExpiryMode = 'NONE' | 'FIXED_DAYS' | 'END_OF_PERIOD';
+export type SaasSmsUnit = "PER_SMS" | "PER_1000";
+export type SaasSmsExpiryMode = "NONE" | "FIXED_DAYS" | "END_OF_PERIOD";
 
 export interface SaasSmsExpirySettings {
   mode: SaasSmsExpiryMode;
@@ -31,16 +31,16 @@ export interface SaasSmsSettings {
 export const SAAS_SMS_FREE_ALLOWANCE_MAX = 20;
 
 export const DEFAULT_SAAS_SMS: SaasSmsSettings = {
-  unit: 'PER_SMS',
+  unit: "PER_SMS",
   pricePerUnit: null,
   freeAllowance: 10,
   lowBalanceThreshold: 10,
-  expiry: { mode: 'NONE', days: 90, warnDays: 7 },
+  expiry: { mode: "NONE", days: 90, warnDays: 7 },
 };
 
 /** Unit size in SMS: 1 for PER_SMS, 1000 for PER_1000. */
 export function unitSize(unit: SaasSmsUnit): number {
-  return unit === 'PER_1000' ? 1000 : 1;
+  return unit === "PER_1000" ? 1000 : 1;
 }
 
 /**
@@ -51,7 +51,7 @@ export function unitSize(unit: SaasSmsUnit): number {
  */
 export function isRateConfigured(settings: SaasSmsSettings): boolean {
   return (
-    typeof settings.pricePerUnit === 'number' &&
+    typeof settings.pricePerUnit === "number" &&
     Number.isFinite(settings.pricePerUnit) &&
     settings.pricePerUnit > 0
   );
@@ -113,8 +113,8 @@ export function computeExpiresAt(
   currentPeriodEnd?: Date | null,
 ): Date | null {
   const mode = settings.expiry.mode;
-  if (mode === 'NONE') return null;
-  if (mode === 'FIXED_DAYS') {
+  if (mode === "NONE") return null;
+  if (mode === "FIXED_DAYS") {
     const days = Math.max(1, Math.floor(settings.expiry.days) || 1);
     return new Date(grantedAt.getTime() + days * DAY_MS);
   }

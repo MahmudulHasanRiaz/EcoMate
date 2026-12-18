@@ -3,23 +3,65 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
+  Inject,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  PayrollDrizzleRepository,
+  selectPayrollMoney,
+  selectPayrollReads,
+  selectPayrollWrites,
+  type PayrollMoneyKey,
+  type PayslipSummaryRaw,
+} from './payroll-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
 import { SetSalaryStructureDto } from './dto/set-salary-structure.dto';
-import {
-  dhakaDateString,
-  toDhakaDateOnly,
-} from '../common/utils/dhaka-time';
+import { dhakaDateString, toDhakaDateOnly } from '../common/utils/dhaka-time';
 import { LedgerStatus, PayslipStatus } from '@prisma/client';
 import { loadProfileDisplays } from '../common/identity/profile-display';
 
 @Injectable()
 export class PayrollService {
+  private readonly drizzleReads?: PayrollDrizzleRepository;
   constructor(
     private prisma: PrismaService,
     private readonly compensation: CompensationExpenseService,
-  ) {}
+    // Drizzle read path (packet11-E, 'payroll.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new PayrollDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectPayrollReads(this.flags, this.drizzleReads);
+  }
+  // packet20f 'payroll.writes' (flag OFF; registry/env lines are
+  // the coordinator's): ONLY setStatus 'reviewed' (status-only).
+  // approved/cancelled post/reverse compensation expense
+  // (exactly-once money) and stay Prisma even with the flag on.
+  private drizzleWrite() {
+    return selectPayrollWrites(this.flags, this.drizzleReads);
+  }
+  // packet22-C granular money keys (flag OFF; registry/env are the
+  // coordinator's). Never extend 'payroll.writes' with money legs.
+  private drizzleMoney(key: PayrollMoneyKey) {
+    return selectPayrollMoney(this.flags, this.drizzleReads, key);
+  }
 
   /**
    * Salary cost excludes commission lines: commissions post their own expense
@@ -52,6 +94,10 @@ export class PayrollService {
   }
 
   async setSalaryStructure(dto: SetSalaryStructureDto, actorId?: string) {
+    const dm = this.drizzleMoney('payroll.salary-structure');
+    if (dm) {
+      return dm.repository.setSalaryStructureMoney(dm.tenantId, dto, actorId);
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
@@ -98,9 +144,7 @@ export class PayrollService {
 
     // Close the active window the day before the new structure starts so
     // the two windows never overlap and never leave a gap.
-    const effectiveTo = new Date(
-      effectiveFrom.getTime() - 24 * 60 * 60 * 1000,
-    );
+    const effectiveTo = new Date(effectiveFrom.getTime() - 24 * 60 * 60 * 1000);
 
     return this.prisma.$transaction(async (tx) => {
       await tx.salaryStructure.updateMany({
@@ -141,9 +185,27 @@ export class PayrollService {
   }
 
   async getSalaryStructure(employeeId: string) {
-    const structure = await this.prisma.salaryStructure.findFirst({
-      where: { employeeId, isActive: true },
-    });
+    const d = this.drizzleRead();
+    // Packet51-G shadow (OFF): payslip/structure/payment reads
+    // only; generate/approve/status/salary money writes never
+    // dual-execute. Identity assembly stays live-only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaStructure = () =>
+      this.prisma.salaryStructure.findFirst({
+        where: { employeeId, isActive: true },
+      });
+    const structure = d
+      ? await d.repository.activeStructure(d.tenantId, employeeId)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payroll.reads',
+          tenantId,
+          prismaStructure,
+          repo && tenantId
+            ? () => repo.activeStructure(tenantId, employeeId)
+            : null,
+        ) ?? prismaStructure());
     if (!structure)
       throw new NotFoundException(
         `No active salary structure for employee ${employeeId}`,
@@ -163,8 +225,22 @@ export class PayrollService {
     // started on the period's own first day.
     const periodStart = toDhakaDateOnly(rawPeriodStart);
     const periodEnd = toDhakaDateOnly(rawPeriodEnd);
-    if (Number.isNaN(periodStart.getTime()) || Number.isNaN(periodEnd.getTime()))
+    if (
+      Number.isNaN(periodStart.getTime()) ||
+      Number.isNaN(periodEnd.getTime())
+    )
       throw new BadRequestException('A payslip period is required');
+
+    const dm = this.drizzleMoney('payroll.generate-pay');
+    if (dm) {
+      return dm.repository.generatePayslipMoney(
+        dm.tenantId,
+        employeeId,
+        periodStart,
+        periodEnd,
+        this.computePeriodKey(periodStart),
+      );
+    }
 
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
@@ -182,10 +258,7 @@ export class PayrollService {
         employeeId,
         isActive: true,
         effectiveFrom: { lte: periodEnd },
-        OR: [
-          { effectiveTo: null },
-          { effectiveTo: { gte: periodStart } },
-        ],
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: periodStart } }],
       },
     });
     if (!salaryStructure)
@@ -201,9 +274,7 @@ export class PayrollService {
       where: { employeeId, periodKey },
     });
     if (existing)
-      throw new ConflictException(
-        'Payslip already exists for this period',
-      );
+      throw new ConflictException('Payslip already exists for this period');
 
     // Decision #2 (§5.4): pro-rate the EARNINGS total by the employee's
     // tenure within the period (joining mid-period → reduced earnings).
@@ -270,55 +341,56 @@ export class PayrollService {
           ],
         },
         {
-          OR: [
-            { applicableTo: null },
-            { applicableTo: { gte: periodStart } },
-          ],
+          OR: [{ applicableTo: null }, { applicableTo: { gte: periodStart } }],
         },
       ],
     };
 
-    const [approvedEarnings, approvedDeductions, commissionEarnings, ledgerV2Earnings] =
-      await Promise.all([
-        this.prisma.employeeEarning.findMany({ where: ledgerWhere }),
-        this.prisma.employeeDeduction.findMany({ where: ledgerWhere }),
-        // Decision #2 (§G-02): only approved, NOT-yet-payslipped, NOT-reversed
-        // commission earnings feed the payslip as distinct 'Commission' items.
-        // payslipId is set inside the create tx (snapshot lock) so earnings
-        // already claimed by an earlier payslip are never double-included.
-        //
-        // NOTE the v1 limitation this carries: `reversals: { none: {} }` drops a
-        // PARTIALLY reversed earning entirely rather than paying the net, so a
-        // 25% reversal on a ৳100 earning removed all ৳100. v2 (below) nets
-        // properly; this legacy path is left as-is so existing payslip behaviour
-        // does not change retroactively.
-        this.prisma.commissionEarning.findMany({
-          where: {
-            employeeId,
-            status: LedgerStatus.approved,
-            payslipId: null,
-            createdAt: { gte: periodStart, lte: periodEnd },
-            reversals: { none: {} },
-          },
-          select: { id: true, amount: true },
-        }),
-        // Commission Engine v2. Net of reversals: an earning that was 25%
-        // reversed contributes 75%, not 0%. Fully reversed rows contribute
-        // nothing and are filtered out here.
-        this.prisma.commissionLedgerV2.findMany({
-          where: {
-            employeeId,
-            status: LedgerStatus.approved,
-            payslipId: null,
-            qualifiedAt: { gte: periodStart, lte: periodEnd },
-          },
-          select: {
-            id: true,
-            amount: true,
-            reversals: { select: { amount: true } },
-          },
-        }),
-      ]);
+    const [
+      approvedEarnings,
+      approvedDeductions,
+      commissionEarnings,
+      ledgerV2Earnings,
+    ] = await Promise.all([
+      this.prisma.employeeEarning.findMany({ where: ledgerWhere }),
+      this.prisma.employeeDeduction.findMany({ where: ledgerWhere }),
+      // Decision #2 (§G-02): only approved, NOT-yet-payslipped, NOT-reversed
+      // commission earnings feed the payslip as distinct 'Commission' items.
+      // payslipId is set inside the create tx (snapshot lock) so earnings
+      // already claimed by an earlier payslip are never double-included.
+      //
+      // NOTE the v1 limitation this carries: `reversals: { none: {} }` drops a
+      // PARTIALLY reversed earning entirely rather than paying the net, so a
+      // 25% reversal on a ৳100 earning removed all ৳100. v2 (below) nets
+      // properly; this legacy path is left as-is so existing payslip behaviour
+      // does not change retroactively.
+      this.prisma.commissionEarning.findMany({
+        where: {
+          employeeId,
+          status: LedgerStatus.approved,
+          payslipId: null,
+          createdAt: { gte: periodStart, lte: periodEnd },
+          reversals: { none: {} },
+        },
+        select: { id: true, amount: true },
+      }),
+      // Commission Engine v2. Net of reversals: an earning that was 25%
+      // reversed contributes 75%, not 0%. Fully reversed rows contribute
+      // nothing and are filtered out here.
+      this.prisma.commissionLedgerV2.findMany({
+        where: {
+          employeeId,
+          status: LedgerStatus.approved,
+          payslipId: null,
+          qualifiedAt: { gte: periodStart, lte: periodEnd },
+        },
+        select: {
+          id: true,
+          amount: true,
+          reversals: { select: { amount: true } },
+        },
+      }),
+    ]);
 
     const ledgerEarningItems = approvedEarnings.map((e) => ({
       type: 'earnings' as const,
@@ -342,7 +414,10 @@ export class PayrollService {
     const ledgerV2Items = ledgerV2Earnings
       .map((row) => {
         const gross = Number(row.amount);
-        const reversed = row.reversals.reduce((sum, r) => sum + Number(r.amount), 0);
+        const reversed = row.reversals.reduce(
+          (sum, r) => sum + Number(r.amount),
+          0,
+        );
         return { net: Math.round((gross - reversed) * 100) / 100 };
       })
       .filter((r) => r.net > 0)
@@ -395,9 +470,7 @@ export class PayrollService {
         });
       } catch (err) {
         if ((err as { code?: string } | null)?.code === 'P2002') {
-          throw new ConflictException(
-            'Payslip already exists for this period',
-          );
+          throw new ConflictException('Payslip already exists for this period');
         }
         throw err;
       }
@@ -449,32 +522,68 @@ export class PayrollService {
     const where: any = {};
     if (periodKey) where.periodKey = periodKey;
     if (employeeId) where.employeeId = employeeId;
-    const [data, total, summary] = await Promise.all([
-      this.prisma.payslip.findMany({
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        where,
-        include: {
-          employee: {
-            select: {
-              id: true,
-              employeeId: true,
-              betterAuthUserId: true,
+    const d = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaList = () =>
+      Promise.all([
+        this.prisma.payslip.findMany({
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          where,
+          include: {
+            employee: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+              },
             },
           },
-        },
-      }),
-      this.prisma.payslip.count({ where }),
-      this.buildPayslipSummary(where),
-    ]);
+        }),
+        this.prisma.payslip.count({ where }),
+        this.buildPayslipSummary(where),
+      ]);
+    const [data, total, summary] = d
+      ? await d.repository
+          .listPayslips(d.tenantId, page, perPage, periodKey, employeeId)
+          .then(
+            (r) =>
+              [
+                r.data,
+                r.total,
+                this.shapePayslipSummary(r.summaryRaw),
+              ] as const,
+          )
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payroll.reads',
+          tenantId,
+          prismaList,
+          repo && tenantId
+            ? () =>
+                repo
+                  .listPayslips(tenantId, page, perPage, periodKey, employeeId)
+                  .then(
+                    (r) =>
+                      [
+                        r.data,
+                        r.total,
+                        this.shapePayslipSummary(r.summaryRaw),
+                      ] as const,
+                  )
+            : null,
+        ) ?? prismaList());
 
     // Names/emails live on UserProfile now — re-attach the
     // `employee.betterAuthUser.{name,email}` shape the admin payslip
     // list reads (tenant BA row deleted).
     const displays = await loadProfileDisplays(
       this.prisma,
-      data.map((r: any) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+      data
+        .map((r: any) => r.employee?.betterAuthUserId)
+        .filter(Boolean) as string[],
     );
     const rows = data.map((r: any) => ({
       ...r,
@@ -533,15 +642,30 @@ export class PayrollService {
         }),
       ]);
 
-    const totalEarnings = Math.round(Number(earnAgg._sum.totalEarnings ?? 0) * 100) / 100;
-    const totalDeductions = Math.round(Number(deductAgg._sum.totalDeductions ?? 0) * 100) / 100;
-    const netPay = Math.round(Number(netAgg._sum.netPay ?? 0) * 100) / 100;
-    const totalCommission = Math.round(Number(commAgg._sum.amount ?? 0) * 100) / 100;
-    const totalPaid = Math.round(Number(payAgg._sum.amount ?? 0) * 100) / 100;
+    return this.shapePayslipSummary({
+      employeeCount: empRows.length,
+      totalEarnings: earnAgg._sum.totalEarnings?.toString() ?? null,
+      totalDeductions: deductAgg._sum.totalDeductions?.toString() ?? null,
+      netPay: netAgg._sum.netPay?.toString() ?? null,
+      totalCommission: commAgg._sum.amount?.toString() ?? null,
+      totalPaid: payAgg._sum.amount?.toString() ?? null,
+    });
+  }
+
+  /** Shared summary shaping (exact-string sums in, legacy rounding out). */
+  private shapePayslipSummary(raw: PayslipSummaryRaw) {
+    const totalEarnings =
+      Math.round(Number(raw.totalEarnings ?? 0) * 100) / 100;
+    const totalDeductions =
+      Math.round(Number(raw.totalDeductions ?? 0) * 100) / 100;
+    const netPay = Math.round(Number(raw.netPay ?? 0) * 100) / 100;
+    const totalCommission =
+      Math.round(Number(raw.totalCommission ?? 0) * 100) / 100;
+    const totalPaid = Math.round(Number(raw.totalPaid ?? 0) * 100) / 100;
     const outstanding = Math.round((netPay - totalPaid) * 100) / 100;
 
     return {
-      employeeCount: empRows.length,
+      employeeCount: raw.employeeCount,
       totalEarnings,
       totalDeductions,
       totalCommission,
@@ -552,16 +676,31 @@ export class PayrollService {
   }
 
   async findPayslip(id: string) {
-    const payslip = await this.prisma.payslip.findFirst({
-      where: { id },
-      include: { items: true, employee: true },
-    });
+    const d = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaPayslip = () =>
+      this.prisma.payslip.findFirst({
+        where: { id },
+        include: { items: true, employee: true },
+      });
+    const payslip = d
+      ? await d.repository.findPayslip(d.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payroll.reads',
+          tenantId,
+          prismaPayslip,
+          repo && tenantId ? () => repo.findPayslip(tenantId, id) : null,
+        ) ?? prismaPayslip());
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
     return payslip;
   }
 
   async approvePayslip(id: string) {
+    const dm = this.drizzleMoney('payroll.finalize');
+    if (dm) return dm.repository.approvePayslipMoney(dm.tenantId, id);
     const payslip = await this.prisma.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
@@ -604,20 +743,35 @@ export class PayrollService {
   // Decision #2 (§5.1): explicit lifecycle transition endpoint.
   // approved payslips are LOCKED — no further status edits (payments still
   // flow through the hr-payments module). Invalid transitions → 400.
-  private static readonly STATUS_TRANSITIONS: Record<
-    string,
-    PayslipStatus[]
-  > = {
-    reviewed: ['draft'],
-    approved: ['reviewed'],
-    cancelled: ['draft', 'reviewed'],
-  };
+  private static readonly STATUS_TRANSITIONS: Record<string, PayslipStatus[]> =
+    {
+      reviewed: ['draft'],
+      approved: ['reviewed'],
+      cancelled: ['draft', 'reviewed'],
+    };
 
   async setStatus(
     id: string,
     status: 'reviewed' | 'approved' | 'cancelled',
     actorId?: string,
   ) {
+    if (status === 'reviewed') {
+      const d = this.drizzleWrite();
+      if (d) {
+        return d.repository.markPayslipReviewed(
+          d.tenantId,
+          id,
+          actorId,
+          new Date(),
+        );
+      }
+    }
+    if (status === 'approved' || status === 'cancelled') {
+      const dm = this.drizzleMoney('payroll.finalize');
+      if (dm) {
+        return dm.repository.setStatusMoney(dm.tenantId, id, status, actorId);
+      }
+    }
     const payslip = await this.prisma.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
@@ -698,27 +852,93 @@ export class PayrollService {
   }
 
   async getPayments(payslipId: string) {
-    return this.prisma.payrollPayment.findMany({
-      where: { payslipId },
-      orderBy: { paidAt: 'desc' },
-    });
+    const d = this.drizzleRead();
+    if (d) return d.repository.getPayments(d.tenantId, payslipId);
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaPayments = () =>
+      this.prisma.payrollPayment.findMany({
+        where: { payslipId },
+        orderBy: { paidAt: 'desc' },
+      });
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'payroll.reads',
+        tenantId,
+        prismaPayments,
+        repo && tenantId ? () => repo.getPayments(tenantId, payslipId) : null,
+      ) ?? prismaPayments()
+    );
   }
 
   async getSalaryStructureHistory(employeeId: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-      select: { id: true },
-    });
-    if (!employee)
+    const d = this.drizzleRead();
+    if (d) {
+      const history = await d.repository.structureHistory(
+        d.tenantId,
+        employeeId,
+      );
+      if (!history)
+        throw new NotFoundException(`Employee with ID ${employeeId} not found`);
+      return history;
+    }
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaHistory = async () => {
+      const employee = await this.prisma.employee.findFirst({
+        where: { id: employeeId },
+        select: { id: true },
+      });
+      if (!employee) return null;
+      return this.prisma.salaryStructure.findMany({
+        where: { employeeId },
+        orderBy: { effectiveFrom: 'desc' },
+      });
+    };
+    const history = await (shadowReadOrNull(
+      this.shadow,
+      'payroll.reads',
+      tenantId,
+      prismaHistory,
+      repo && tenantId
+        ? () => repo.structureHistory(tenantId, employeeId)
+        : null,
+    ) ?? prismaHistory());
+    if (!history)
       throw new NotFoundException(`Employee with ID ${employeeId} not found`);
-
-    return this.prisma.salaryStructure.findMany({
-      where: { employeeId },
-      orderBy: { effectiveFrom: 'desc' },
-    });
+    return history;
   }
 
   async getSummary(employeeId: string) {
+    const d = this.drizzleRead();
+    if (d) {
+      const bundle = await d.repository.employeeSummary(d.tenantId, employeeId);
+      if (!bundle)
+        throw new NotFoundException(`Employee with ID ${employeeId} not found`);
+      const totalPaid = Number(bundle.paidAmount ?? 0);
+      const outstanding =
+        Math.round(
+          bundle.settledPayslips.reduce((sum, p) => {
+            const paid = p.payments.reduce(
+              (s, pay) => s + Number(pay.amount),
+              0,
+            );
+            return sum + (Number(p.netPay) - paid);
+          }, 0) * 100,
+        ) / 100;
+      return {
+        currentStructure: bundle.currentStructure,
+        mirrorSalary:
+          bundle.employee.salary != null
+            ? Number(bundle.employee.salary)
+            : null,
+        structures: bundle.structures,
+        payslips: bundle.recentPayslips,
+        totalPaid: Math.round(totalPaid * 100) / 100,
+        outstanding,
+      };
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: employeeId },
     });
@@ -759,17 +979,17 @@ export class PayrollService {
     });
     const totalPaid = Number(paidAgg._sum.amount ?? 0);
 
-    const outstanding = Math.round(
-      settledPayslips.reduce((sum, p) => {
-        const paid = p.payments.reduce((s, pay) => s + Number(pay.amount), 0);
-        return sum + (Number(p.netPay) - paid);
-      }, 0) * 100,
-    ) / 100;
+    const outstanding =
+      Math.round(
+        settledPayslips.reduce((sum, p) => {
+          const paid = p.payments.reduce((s, pay) => s + Number(pay.amount), 0);
+          return sum + (Number(p.netPay) - paid);
+        }, 0) * 100,
+      ) / 100;
 
     return {
       currentStructure,
-      mirrorSalary:
-        employee.salary != null ? Number(employee.salary) : null,
+      mirrorSalary: employee.salary != null ? Number(employee.salary) : null,
       structures,
       payslips: recentPayslips,
       totalPaid: Math.round(totalPaid * 100) / 100,

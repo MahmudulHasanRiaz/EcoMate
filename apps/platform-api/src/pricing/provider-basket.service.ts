@@ -7,6 +7,21 @@ import {
   parseHetznerPricing,
   parseVultrPlans,
 } from './provider-basket.parsers';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import { PricingReads, type PricingActor } from './pricing-reads';
+import { activeSuperadminEmails, providerPriceRows } from './pricing.drizzle';
+import {
+  PRICING_CONFIG_WRITES_CLOSURE,
+  PRICING_CONFIG_WRITE_PURPOSE,
+  insertProviderPrice,
+  pricingWritesEnabled,
+  runPricingWrite,
+} from './pricing.writes.drizzle';
 
 /**
  * Provider basket + drift monitoring (design add.2 §4.3 / V2-T3, task A1/A2).
@@ -190,15 +205,33 @@ export class ProviderBasketService {
      * reports it instead of pretending the reminder went out.
      */
     @Optional() private readonly mail?: PlatformMailService,
+    // pricing-config.writes dual-path (flag OFF = Prisma).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private reads(): PricingReads {
+    return new PricingReads(this.platformDb, this.closureFlags);
+  }
+
+  private writesEnabled(): boolean {
+    return pricingWritesEnabled(
+      { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      PRICING_CONFIG_WRITES_CLOSURE,
+    );
+  }
 
   /**
    * Basket overview for the console (B2): latest prices, the median
    * targeted rate per spec (suggestion only — never applied), and the
    * providers whose manual/quote price is stale for review.
    */
-  async getOverview(now: Date = new Date()) {
-    const latest = await this.getLatestPrices();
+  async getOverview(now: Date = new Date(), actor?: PricingActor) {
+    const latest = await this.getLatestPrices(actor);
     const specKeys = [...new Set(latest.map((row) => row.specKey))];
     const targetedBySpec: Record<string, number | null> = {};
     for (const specKey of specKeys) {
@@ -217,8 +250,8 @@ export class ProviderBasketService {
    * failures are reported, never thrown; with no mail configured the
    * reminder is reported undelivered, not silently dropped.
    */
-  async sendStaleReminders(actorId: string) {
-    const stale = await this.providersNeedingReview();
+  async sendStaleReminders(actorId: string, actor?: PricingActor) {
+    const stale = await this.providersNeedingReview(new Date(), BASKET_REVIEW_STALE_DAYS, actor);
     if (stale.length === 0) {
       return { stale, emailedTo: [] as string[], delivered: true, failures: [] as string[] };
     }
@@ -230,10 +263,14 @@ export class ProviderBasketService {
         failures: ['email delivery is not configured'],
       };
     }
-    const admins = await this.prisma.platformUser.findMany({
-      where: { role: 'SUPERADMIN', status: 'ACTIVE' },
-      select: { email: true },
-    });
+    // pricing.reads dual-path (P9-D): actor-conditional, mail legs
+    // stay outside the read tx; no actor = Prisma (mixed callers).
+    const admins = this.reads().useSql(actor)
+      ? await this.reads().read(actor, (tx) => activeSuperadminEmails(tx))
+      : await this.prisma.platformUser.findMany({
+          where: { role: 'SUPERADMIN', status: 'ACTIVE' },
+          select: { email: true },
+        });
     const emailedTo: string[] = [];
     const failures: string[] = [];
     for (const admin of admins as any[]) {
@@ -264,7 +301,7 @@ export class ProviderBasketService {
   }
 
   /** Store one basket price. Renewal only — a promo price is rejected. */
-  async recordPrice(input: RecordPriceInput, actorId?: string | null) {
+  async recordPrice(input: RecordPriceInput, actorId?: string | null, actor?: PricingActor) {
     if (!input.provider?.trim() || !input.specKey?.trim()) {
       throw new BadRequestException('provider and specKey are required');
     }
@@ -277,6 +314,36 @@ export class ProviderBasketService {
     if (input.isRenewalPrice === false) {
       throw new BadRequestException(
         'The basket stores RENEWAL prices only — never promo prices',
+      );
+    }
+    // pricing-config.writes: append-only insert + audit, one tx.
+    if (this.writesEnabled()) {
+      return runPricingWrite(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_CONFIG_WRITE_PURPOSE,
+        actor,
+        (row) => ({
+          action: 'pricing.provider_price_recorded',
+          entity: 'ProviderPrice',
+          entityId: row.id,
+          after: {
+            provider: row.provider,
+            specKey: row.specKey,
+            amountBdt: toNumber(row.amountBdt),
+            currency: row.currency,
+            source: row.source,
+          },
+        }),
+        (tx) =>
+          insertProviderPrice(tx, {
+            provider: input.provider.trim(),
+            specKey: input.specKey.trim(),
+            amountBdt: input.amountBdt,
+            currency: input.currency ?? 'BDT',
+            source: input.source,
+            notes: input.notes ?? null,
+            createdById: actorId ?? null,
+          }),
       );
     }
     const row = await this.prisma.providerPrice.create({
@@ -308,10 +375,12 @@ export class ProviderBasketService {
   }
 
   /** Latest price per (provider, specKey), newest first. */
-  async getLatestPrices(): Promise<BasketPriceRow[]> {
-    const rows = await this.prisma.providerPrice.findMany({
-      orderBy: { fetchedAt: 'desc' },
-    });
+  async getLatestPrices(actor?: PricingActor): Promise<BasketPriceRow[]> {
+    const rows = this.reads().useSql(actor)
+      ? await this.reads().read(actor, (tx) => providerPriceRows(tx))
+      : await this.prisma.providerPrice.findMany({
+          orderBy: { fetchedAt: 'desc' },
+        });
     const seen = new Set<string>();
     const latest: BasketPriceRow[] = [];
     for (const row of rows as any[]) {
@@ -344,8 +413,9 @@ export class ProviderBasketService {
   async providersNeedingReview(
     now: Date = new Date(),
     staleDays: number = BASKET_REVIEW_STALE_DAYS,
+    actor?: PricingActor,
   ): Promise<string[]> {
-    const latest = await this.getLatestPrices();
+    const latest = await this.getLatestPrices(actor);
     return findStaleProviders(latest, BASKET_PROVIDERS, now, staleDays);
   }
 
@@ -359,6 +429,7 @@ export class ProviderBasketService {
     plan: BasketFetchPlan,
     actorId?: string | null,
     fetchFn: FetchFn = globalThis.fetch as unknown as FetchFn,
+    actor?: PricingActor,
   ): Promise<{ results: BasketFetchResult[] }> {
     const results: BasketFetchResult[] = [];
 
@@ -383,6 +454,7 @@ export class ProviderBasketService {
           fxRateBdtPerEur,
           'EUR',
           actorId,
+          actor,
         ),
       );
     }
@@ -408,6 +480,7 @@ export class ProviderBasketService {
           fxRateBdtPerUsd,
           'USD',
           actorId,
+          actor,
         ),
       );
     }
@@ -432,6 +505,7 @@ export class ProviderBasketService {
           fxRateBdtPerUsd,
           'USD',
           actorId,
+          actor,
         ),
       );
     }
@@ -446,6 +520,7 @@ export class ProviderBasketService {
     fxRate: number,
     currency: string,
     actorId?: string | null,
+    actor?: PricingActor,
   ): Promise<BasketFetchResult> {
     try {
       if (!Number.isFinite(fxRate) || fxRate <= 0) {
@@ -462,7 +537,7 @@ export class ProviderBasketService {
         currency: 'BDT',
         source: 'API',
         notes: `fetched ${new Date().toISOString()}, FX ${currency}→BDT ${fxRate}`,
-      }, actorId);
+      }, actorId, actor);
       return { provider, ok: true, amountBdt };
     } catch (err) {
       return {

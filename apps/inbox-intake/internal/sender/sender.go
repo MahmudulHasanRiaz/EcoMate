@@ -198,15 +198,17 @@ func (w *Worker) loop(ctx context.Context) {
 type Outcome string
 
 const (
-	OutcomeSent        Outcome = "sent"
-	OutcomeFailed      Outcome = "failed"
-	OutcomeRetry       Outcome = "retry_scheduled"
-	OutcomeDeferred    Outcome = "deferred_fairness"
-	OutcomeNotQueued   Outcome = "not_queued"
-	OutcomeClaimedElse Outcome = "claimed_elsewhere"
-	OutcomeNotFound    Outcome = "not_found"
-	OutcomeUnapproved  Outcome = "unapproved"
-	OutcomeError       Outcome = "error"
+	OutcomeSent            Outcome = "sent"
+	OutcomeFailed          Outcome = "failed"
+	OutcomeRetry           Outcome = "retry_scheduled"
+	OutcomeDeferred        Outcome = "deferred_fairness"
+	OutcomeNotQueued       Outcome = "not_queued"
+	OutcomeClaimedElse     Outcome = "claimed_elsewhere"
+	OutcomeNotFound        Outcome = "not_found"
+	OutcomeUnapproved      Outcome = "unapproved"
+	OutcomeExhausted       Outcome = "exhausted"
+	OutcomeDeferredBackoff Outcome = "deferred_backoff"
+	OutcomeError           Outcome = "error"
 )
 
 // Process handles one job end to end. It never panics on provider
@@ -272,8 +274,39 @@ func (w *Worker) Process(ctx context.Context, job sendqueue.Job) Outcome {
 		return OutcomeNotFound
 	case store.ClaimNotQueued:
 		return OutcomeNotQueued
+	case store.ClaimHeldApproval:
+		// Packet49-D: stamp held (pending/rejected) even
+		// though the job said approved — row stays QUEUED,
+		// no attempt burned; human approval flips the stamp
+		// and re-enqueues. Same outcome as the job gate.
+		w.log().Info("inbox send held for approval (stamp)", "messageId", job.MessageID,
+			"actor", job.Actor.Kind)
+		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeUnapproved)})
+		return OutcomeUnapproved
+	case store.ClaimExhausted:
+		// Packet50-D: D8 budget spent — row stays QUEUED
+		// for the sweep's exhausted alert; never a second
+		// provider budget from a stray/duplicate job.
+		w.log().Info("inbox send exhausted (budget spent)", "messageId", job.MessageID,
+			"attempt", attempt)
+		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeExhausted)})
+		return OutcomeExhausted
+	case store.ClaimDeferred:
+		// Packet51-D: backoff stamp not expired — row stays
+		// QUEUED, no attempt burned. No queue defer here:
+		// the delayed retry job that stamped nextAttemptAt
+		// is already scheduled (or the D4 sweep relays after
+		// expiry); deferring this early copy too would only
+		// spin duplicates until the backoff ends.
+		w.log().Info("inbox send deferred (backoff not expired)", "messageId", job.MessageID,
+			"attempt", attempt)
+		w.metric("inbox_send_total", map[string]string{"outcome": string(OutcomeDeferredBackoff)})
+		return OutcomeDeferredBackoff
 	case store.ClaimAlreadyClaimed:
-		// Another worker owns it; if that worker dies, the lease +
+		// A live lease is held (Packet53-D: same process
+		// included — cfg.Owner is process-wide, so a
+		// duplicate copy here is fenced exactly like a
+		// foreign worker); if that worker dies, the lease +
 		// reaper redeliver. Defer briefly so this job copy does not
 		// spin, without consuming an attempt.
 		_ = w.Queue.Defer(ctx, job, 5*time.Second)

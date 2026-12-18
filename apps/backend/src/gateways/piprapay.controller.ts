@@ -1,8 +1,16 @@
 import {
-  Controller, Post, Get, Body, Query, Res, Logger, Optional,
+  Controller, Post, Get, Body, Query, Res, Logger, Optional, Inject,
   InternalServerErrorException, NotFoundException, BadRequestException,
 } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  PgwClaimDrizzleRepository,
+  gatewaysDrizzlePgwClaim,
+} from './pgw-claim-drizzle.repository';
+
 import { PipraPayService } from './piprapay.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
@@ -25,11 +33,28 @@ import type { FastifyReply } from 'fastify';
  */
 @Controller('payments/piprapay')
 export class PipraPayController {
+  private readonly drizzleClaim?: PgwClaimDrizzleRepository;
+
   constructor(
     private readonly piprapay: PipraPayService,
     private readonly prisma: PrismaService,
     @Optional() private readonly paymentJournal?: PaymentJournalService,
-  ) {}
+    // Packet38-C 'gateways.pgw-claim' dual-path (flag OFF,
+    // fail-to-Prisma; registry/env coordinator-owned).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleClaim = database
+      ? new PgwClaimDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzle() {
+    return gatewaysDrizzlePgwClaim(this.flags, this.drizzleClaim);
+  }
+
 
   @Public()
   @RequiresFeature('gateway_piprapay')
@@ -40,6 +65,31 @@ export class PipraPayController {
     @CurrentUser() user?: { userId: string },
   ) {
     await assertGatewayUsableOnSurface(this.prisma, 'piprapay', 'storefront');
+    const selected = this.drizzle();
+    if (selected) {
+      const reserved = await selected.repository.reservePayment(
+        selected.tenantId,
+        { orderId: dto.orderId, gatewayCode: 'piprapay' },
+        (order) => {
+          const ownsOrder = user?.userId && order.customerId === user.userId;
+          const hasValidToken = dto.token && order.viewToken === dto.token;
+          if (!ownsOrder && !hasValidToken) throw new NotFoundException('Order not found');
+          const email = (dto.email || order.customerEmail || '').trim();
+          if (!email) throw new BadRequestException('Email is required for PipraPay payment');
+          const totalPaidOrPending = order.payments
+            .filter((p) => p.status === PaymentStatus.PAID || p.status === PaymentStatus.PENDING)
+            .reduce((sum, p) => sum + Number(p.amount), 0);
+          const outstanding = Number(order.total) - totalPaidOrPending;
+          if (outstanding <= 0) throw new BadRequestException('Order is already fully paid');
+          return { amount: outstanding, email };
+        },
+      );
+      if (!reserved) throw new NotFoundException('Order not found');
+      return this.createWithReservation(
+        { payment: reserved.payment, order: reserved.order, email: reserved.email as string },
+        selected,
+      );
+    }
     const paymentRecord = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRawUnsafe('SELECT id FROM "Order" WHERE id = $1 FOR UPDATE', dto.orderId);
       const order = await tx.order.findFirst({
@@ -68,6 +118,13 @@ export class PipraPayController {
       return { payment, order, email };
     });
 
+    return this.createWithReservation(paymentRecord as any, null);
+  }
+
+  private async createWithReservation(
+    paymentRecord: { payment: any; order: any; email: string },
+    selected: ReturnType<PipraPayController['drizzle']>,
+  ) {
     const appUrl = process.env['APP_URL'] || `http://localhost:${process.env['PORT'] || 4000}`;
     const storefrontUrl = process.env['STOREFRONT_URL'] || 'http://localhost:3000';
     const { payment, order, email } = paymentRecord;
@@ -83,17 +140,28 @@ export class PipraPayController {
         metadata: { payment_id: payment.id, order_id: order.id },
       });
     } catch (err) {
-      await this.prisma.payment.update({
-        where: { id: payment.id },
-        data: { status: PaymentStatus.FAILED },
-      }).catch((e) => Logger.error(`PipraPay: failed to mark payment failed: ${e}`, 'PipraPayController'));
+      const markFailed = selected
+        ? selected.repository.markFailed(selected.tenantId, payment.id)
+        : this.prisma.payment.update({
+            where: { id: payment.id },
+            data: { status: PaymentStatus.FAILED },
+          });
+      await markFailed.catch((e) => Logger.error(`PipraPay: failed to mark payment failed: ${e}`, 'PipraPayController'));
       throw err;
     }
     try {
-      await this.prisma.payment.update({
-        where: { id: payment.id },
-        data: { providerPaymentId: created.ppId },
-      });
+      if (selected) {
+        await selected.repository.bindProviderPaymentId(
+          selected.tenantId,
+          payment.id,
+          created.ppId,
+        );
+      } else {
+        await this.prisma.payment.update({
+          where: { id: payment.id },
+          data: { providerPaymentId: created.ppId },
+        });
+      }
     } catch (err) {
       Logger.error(`PipraPay: providerPaymentId binding failed for payment ${payment.id}: ${err}`, 'PipraPayController');
       throw new InternalServerErrorException('Payment binding failed');
@@ -108,6 +176,36 @@ export class PipraPayController {
     if (verified?.status !== 'completed') return null;
     let result: { orderId: string; viewToken: string | null } | null = null;
     let paidPaymentId: string | null = null;
+    const selected = this.drizzle();
+    if (selected) {
+      const settled = await selected.repository.settleClaim(
+        selected.tenantId,
+        { providerPaymentId: ppId, finalGatewayCode: 'piprapay' },
+        (pending) => {
+          const meta = typeof verified.metadata === 'string'
+            ? (() => { try { return JSON.parse(verified.metadata); } catch { return {}; } })()
+            : (verified.metadata ?? {});
+          if (meta.payment_id && meta.payment_id !== pending.id) return null;
+          if (verified.currency && verified.currency !== 'BDT') return null;
+          if (Number(verified.amount) !== Number(pending.amount)) return null;
+          return {
+            transactionId: verified.transaction_id
+              ? String(verified.transaction_id)
+              : undefined,
+          };
+        },
+      );
+      if (settled.outcome === 'paid') {
+        paidPaymentId = settled.paidPaymentId;
+        if (settled.orderId) {
+          result = { orderId: settled.orderId, viewToken: settled.viewToken };
+        }
+      } else if (settled.outcome === 'duplicate') {
+        result = { orderId: settled.orderId, viewToken: null };
+      }
+      if (paidPaymentId) await this.paymentJournal?.tryPostOrderPayment(paidPaymentId);
+      return result;
+    }
     await this.prisma.$transaction(async (tx) => {
       const pending = await tx.payment.findFirst({
         where: { providerPaymentId: ppId, status: PaymentStatus.PENDING },
@@ -155,6 +253,7 @@ export class PipraPayController {
             paymentStatus: Number(paidAgg._sum.amount || 0) >= Number(orderData.total)
               ? PaymentStatus.PAID : PaymentStatus.PARTIAL_PAID,
           },
+          select: { id: true },
         });
       }
     });

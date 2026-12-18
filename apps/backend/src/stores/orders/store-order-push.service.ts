@@ -61,7 +61,7 @@
  * StoreOrderIngestService.recordExistingOrder). There is NO order-create
  * push: orders never go TO a store (Boss 2026-11-23).
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
 import { ProviderError, ProviderErrorCategory } from '../../marketing/ad-provider.adapter';
@@ -78,6 +78,13 @@ import type {
   CommerceProvider,
   RemoteRef,
 } from '../providers/provider.contract';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresOrderSyncDrizzleRepository,
+  storesOrderPush,
+} from './stores-order-sync-drizzle.repository';
 
 export type OrderPushTarget =
   | 'cancelled'
@@ -329,7 +336,71 @@ export class StoreOrderPushService {
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     @Optional() private readonly stores?: StoresService,
-  ) {}
+    // Packet31-C ('stores.order-push', flag OFF): mapping/
+    // order/store reads + lastPushedStatus record dual-path;
+    // provider push/read-back and storeWithSecrets stay
+    // outside any tx. Trailing @Optional for positional specs.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresOrderSyncDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresOrderSyncDrizzleRepository;
+
+  private drizzle() {
+    return storesOrderPush(this.flags, this.drizzleRepo);
+  }
+
+  private async mappingFor(orderId: string): Promise<any> {
+    const drizzle = this.drizzle();
+    return drizzle
+      ? drizzle.repository.mappingByOrderId(drizzle.tenantId, orderId)
+      : this.prisma.storeOrderMapping.findUnique({ where: { orderId } });
+  }
+
+  private async orderFor(
+    orderId: string,
+    withDispatches = false,
+  ): Promise<any> {
+    const drizzle = this.drizzle();
+    if (drizzle) {
+      return drizzle.repository.orderForPush(drizzle.tenantId, orderId);
+    }
+    // Flag OFF: exact pre-packet Prisma shapes per caller.
+    return withDispatches
+      ? this.prisma.order.findUnique({
+          where: { id: orderId },
+          include: {
+            status: true,
+            dispatches: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                courier: true,
+                trackingCode: true,
+                consignmentId: true,
+                trackingUrl: true,
+              },
+            },
+          },
+        })
+      : this.prisma.order.findUnique({
+          where: { id: orderId },
+          include: { status: true },
+        });
+  }
+
+  private async storeFor(storeId: string): Promise<any> {
+    const drizzle = this.drizzle();
+    return drizzle
+      ? drizzle.repository.storeGate(drizzle.tenantId, storeId)
+      : this.prisma.store.findUnique({ where: { id: storeId } });
+  }
 
   // ── Change notification (§8.6: post-commit, non-propagating) ──────────
 
@@ -344,15 +415,10 @@ export class StoreOrderPushService {
     try {
       if (!orderPushEnabled()) return;
       if (!orderId) return;
-      const mapping = await this.prisma.storeOrderMapping.findUnique({
-        where: { orderId },
-      });
+      const mapping = await this.mappingFor(orderId);
       // Non-mapped (native/manual/POS) orders are never pushed.
       if (!mapping) return;
-      const order = await this.prisma.order.findUnique({
-        where: { id: orderId },
-        include: { status: true },
-      });
+      const order = await this.orderFor(orderId);
       const statusName = (order as any)?.status?.name;
       if (!(PUSHABLE_ECO_STATUSES as readonly string[]).includes(statusName)) return;
       // Widened-only journey statuses (Packed/Shipping/…) enqueue ONLY
@@ -362,9 +428,7 @@ export class StoreOrderPushService {
       // enqueue; the worker capability-gates them as always.
       if ((WIDENED_ONLY_ECO_STATUSES as readonly string[]).includes(statusName)) {
         const widened = ECO_STATUS_TO_WIDENED_TARGET[statusName];
-        const store = await this.prisma.store.findUnique({
-          where: { id: mapping.storeId },
-        });
+        const store = await this.storeFor(mapping.storeId);
         if (!store || store.status !== 'CONNECTED') return;
         const provider = this.registry.providerFor({ kind: store.kind });
         const capabilities = await provider.resolveCapabilities({
@@ -411,15 +475,10 @@ export class StoreOrderPushService {
     try {
       if (!orderPushEnabled()) return;
       if (!orderId) return;
-      const mapping = await this.prisma.storeOrderMapping.findUnique({
-        where: { orderId },
-      });
+      const mapping = await this.mappingFor(orderId);
       // Non-mapped (native/manual/POS) orders are never pushed.
       if (!mapping) return;
-      const order = await this.prisma.order.findUnique({
-        where: { id: orderId },
-        include: { status: true },
-      });
+      const order = await this.orderFor(orderId);
       const statusName = (order as any)?.status?.name;
       // Dual-number tracking (Boss 2026-12-15): EVERY landed status
       // earns the order-number write-back (a Hold/terminal landing
@@ -493,22 +552,15 @@ export class StoreOrderPushService {
       return { status: 'SKIPPED', reason };
     };
     try {
-      const mapping = await this.prisma.storeOrderMapping.findUnique({
-        where: { orderId: job.orderId },
-      });
+      const mapping = await this.mappingFor(job.orderId);
       if (!mapping) return skip('MAPPING_GONE: order has no store mapping — no write-back');
-      const order = await this.prisma.order.findUnique({
-        where: { id: job.orderId },
-        include: { status: true },
-      });
+      const order = await this.orderFor(job.orderId);
       if (!order || (order as any).trashedAt) {
         return skip('ORDER_GONE: order missing or trashed — no write-back');
       }
       const number = String((order as any).displayId ?? '').trim();
       if (!number) return skip('NO_ORDER_NUMBER: order has no displayId — no write-back');
-      const store = await this.prisma.store.findUnique({
-        where: { id: job.storeId },
-      });
+      const store = await this.storeFor(job.storeId);
       if (!store) return skip('STORE_GONE: store row missing');
       if (store.status !== 'CONNECTED') {
         return skip(`STORE_NOT_CONNECTED:${store.status}: write-back deferred, never attempted`);
@@ -613,31 +665,14 @@ export class StoreOrderPushService {
 
     try {
       // (1) Mapping — gone (order hard-deleted cascades it) → explicit skip.
-      const mapping = await this.prisma.storeOrderMapping.findUnique({
-        where: { orderId: job.orderId },
-      });
+      const mapping = await this.mappingFor(job.orderId);
       if (!mapping) return skip('MAPPING_GONE: order has no store mapping — never pushed');
 
       // (2) Live status — never trust the payload. A re-hold/re-transition
       // after enqueue is a supersede-skip, never a stale push.
-      const order = await this.prisma.order.findUnique({
-        where: { id: job.orderId },
-        include: {
-          status: true,
-          // Latest courier booking for the widened-push courier extra
-          // (§7); canonical pushes ignore it.
-          dispatches: {
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-            select: {
-              courier: true,
-              trackingCode: true,
-              consignmentId: true,
-              trackingUrl: true,
-            },
-          },
-        },
-      });
+      // Latest courier booking for the widened-push courier
+      // extra (§7) rides orderFor; canonical pushes ignore it.
+      const order = await this.orderFor(job.orderId, true);
       const liveStatus = (order as any)?.status?.name;
       if (!order || (order as any).trashedAt) return skip('ORDER_GONE: order missing or trashed');
       // Explicit-target jobs (ingest-time Hold push) carry their own
@@ -668,9 +703,7 @@ export class StoreOrderPushService {
       }
 
       // (3) Store + provider resolution (local only — no HTTP yet).
-      const store = await this.prisma.store.findUnique({
-        where: { id: job.storeId },
-      });
+      const store = await this.storeFor(job.storeId);
       if (!store) return skip('STORE_GONE: store row missing');
       if (store.status !== 'CONNECTED') {
         return skip(`STORE_NOT_CONNECTED:${store.status}: push deferred, never attempted`);
@@ -777,10 +810,15 @@ export class StoreOrderPushService {
       await this.verifyReadBack(provider, secrets as any, ref, target, extra);
 
       // (7) Record the confirmed target — the idempotency key for replays.
-      await this.prisma.storeOrderMapping.update({
-        where: { id: mapping.id },
-        data: { lastPushedStatus: target },
-      });
+      const drizzle = this.drizzle();
+      if (drizzle) {
+        await drizzle.repository.markPushed(drizzle.tenantId, mapping.id, target);
+      } else {
+        await this.prisma.storeOrderMapping.update({
+          where: { id: mapping.id },
+          data: { lastPushedStatus: target },
+        });
+      }
       await this.runs.recordItem(runId, {
         storeId: job.storeId,
         objectType: 'ORDER',

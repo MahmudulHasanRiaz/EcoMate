@@ -239,12 +239,122 @@ registered in `InboxModule`; disable with
 | `INBOX_SEND_PER_TENANT_CONCURRENCY` | `2` | Fairness cap; `<=0` disables |
 | `APP_ENCRYPTION_KEY` / `LICENSE_ENCRYPTION_KEY` | — | Token decrypt key (Node chain); required when sender enabled |
 | `PUBLIC_API_BASE_URL` | — | Absolutizes same-origin media/product URLs for provider fetches |
-| `INBOX_GO_SEND_TENANT_IDS` | empty | Node side: tenant UUIDs (or `*`) whose staff sends enqueue to the Go queue instead of BullMQ |
+| `INBOX_GO_SEND_TENANT_IDS` | empty | Node side: tenant UUIDs (or `*`) whose staff sends enqueue to the Go queue instead of BullMQ. Go side (Packet43-D): explicit UUIDs are also the D4 stuck-QUEUED sweep tenant list (dark with `INBOX_SENDER_ENABLED`); `*` cannot be enumerated without tenant registry sync — sweep gap logged loudly, sends unaffected |
 | `INBOX_EVENTS_CONSUMER_ENABLED` | `true` | Node side: `inbox.events.v1` consumer kill switch |
 
 Metrics: `inbox_send_total{channel,outcome}`,
 `inbox_send_window_blocked_total{channel}`,
 `inbox_send_ambiguous_total{channel}` (internal `/metrics`).
+
+## Cross-engine stamp parity (Packet41-D prep)
+
+Standalone service only (own binary/container/pool; never a
+library in Node), still dark, Go gets 0 live traffic. The
+Node claim closure and this store share one `metadata.send`
+contract; `internal/store/send_parity_golden_test.go` pins it
+on real Postgres: Node-shaped stamps (explicit nulls, keyed
++ legacy string parts, unknown future keys) survive Go
+claim/progress/terminal rewrites verbatim (unknown keys via
+`SendStamp.Extra`, Node's `{...send, ...patch}` merge
+parity), actor/approval default like Node (staff sender /
+approved, never `{"kind":""}`), 16 parallel claims → 1,
+expired-lease reclaim fences the stale owner out of every
+ledger write, cross-tenant = `not_found`, status stays
+QUEUED while claimed (no SENDING). Remaining before any
+flip: GO-MESSAGING-TAKEOVER-PLAN §3 checklist (window/
+attempts counting, token/media parity, pool budget,
+standalone + resource-savings gates, DEC-27 soak/WAL).
+
+## Sweep actor/approval parity (Packet44-D)
+
+Standalone Go sweep now surfaces the row's `metadata.send`
+actor/approvalState: pending/rejected rows are held
+(alert-only, `HeldApproval`), approved AI/system rows keep
+their actor — never forged staff/approved. Warn log
+throttled 15m (Node OpsAlerts parity). Node sweep got the
+identical fix in Packet45-D (original stamp actor, held
+pending/rejected on both targets) — parity closed. Still
+dark (`INBOX_SENDER_ENABLED=false`), Go 0 live traffic.
+
+## Sweep eligibility parity (Packet46-D)
+
+Held-approval rows are excluded in SQL on both engines and
+counted by a separate leg (`StuckHeldApprovalCount` /
+`stuckHeldApprovalCount`, alert-only like exhausted), so
+>=100 held AI drafts can no longer starve the bounded
+100-row relay batch. Rows deferred by a future
+`metadata.send.nextAttemptAt` (Go backoff stamp) are not
+relayed early on either engine; a malformed
+`nextAttemptAt` stays sweepable (`pg_input_is_valid`
+guard, PG16+) instead of cast-poisoning the tenant sweep.
+Summary semantics preserved (`stuck` counts held). Flag
+OFF, send behaviour unchanged, Go still 0 live traffic,
+standalone service only (never a Node library).
+
+## Stamp-approval claim gate (Packet49-D)
+
+The sweep held pending/rejected stamps, but the claim did
+not: a stray BullMQ job sent a held draft on Node, and a Go
+job stamped approved overwrote the held stamp and sent.
+Both engines now refuse the claim (`held_approval` /
+`ClaimHeldApproval`, no stamp write, no attempt burn) when
+the row stamp — the approval authority, D2 row-as-outbox —
+is present-but-not-approved (malformed included), or the
+Go caller job is held. Absent/empty/approved claims as
+before. Only a human approval flipping the stamp to
+`approved` plus re-enqueue releases the row. Flag OFF,
+Go still 0 live traffic, standalone only.
+
+## Exhausted-budget claim gate (Packet50-D)
+
+The sweep treated attempts >= 5 QUEUED as exhausted
+alert-only (never a second provider budget), but the
+claim did not: a stray/duplicate job (fresh BullMQ
+attemptsMade on Node, reset job attempt on Go) claimed
+the row and burned a 6th+ provider attempt. Both engines
+now refuse the claim (`exhausted` / `ClaimExhausted`, no
+stamp write, no attempt burn) at attempts >= 5, with the
+attempts predicate in the conditional claim UPDATE too.
+Boundary: the 5th send runs at attempts=4 (increment on
+release/complete/fail), so attempts=4 still claims. Row
+stays QUEUED for the exhausted alert / markFailed leg.
+Flag OFF, Go still 0 live traffic, standalone only.
+
+## Deferred-backoff claim gate (Packet51-D)
+
+The sweep excluded rows deferred by a future
+`metadata.send.nextAttemptAt` (Packet46-D), but the claim
+did not: a stray/duplicate/early job claimed the row
+before its release-for-retry backoff expired, deleted the
+stamp, and burned a provider attempt early. Both engines
+now refuse the claim (`deferred` / `ClaimDeferred`, DB
+clock, no stamp write, no attempt burn), with
+`NOT_DEFERRED` in the conditional claim UPDATE too.
+Malformed/non-string `nextAttemptAt` is not a deferral
+(Packet46-48-D). The delayed retry job that stamped it,
+or the D4 sweep after expiry, recovers the row; the early
+job simply completes (no duplicate defer spin). Node's
+own release never stamps `nextAttemptAt` (BullMQ owns
+its timing), so Node-only rows are unaffected. Flag OFF,
+Go still 0 live traffic, standalone only.
+
+## Same-owner live-lease claim fence (Packet53-D)
+
+The live-lease check exempted the SAME owner, so parallel
+claims under one owner string all won. Node mints a
+per-attempt owner (`node:<uuid>`) so its duplicates read
+as foreign, but the Go worker owner is process-wide — a
+duplicate job copy on the same Go process (sweep force
+re-enqueue racing the original, queue redelivery)
+re-claimed its own live lease and both copies sent to the
+provider. Both engines now refuse every claim under a
+live lease, same owner included (`already_claimed` /
+`ClaimAlreadyClaimed`, no stamp write — lease not
+extended — no attempt burn), with `NOT LIVE_CLAIM` and no
+owner exemption in the conditional claim UPDATE. Lease
+renewal is part-progress (D1), never re-claim;
+expiry/release reclaim as before. Flag OFF, Go still 0
+live traffic, standalone only.
 
 ## Unverified
 

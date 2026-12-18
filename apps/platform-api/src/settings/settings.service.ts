@@ -75,7 +75,44 @@ import {
   parsePlatformMediaRetentionMonths,
   RETENTION_SETTING_KEY,
 } from '../retention/retention';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  NON_SECRET_SETTING_KEYS,
+  SECRET_SETTING_KEYS,
+  nonSecretSettingValue,
+  secretSettingValue,
+  upsertNonSecretSetting,
+  upsertSecretSetting,
+} from './settings.drizzle';
+
+/**
+ * P4-D settings.writes audit context, threaded from the controller
+ * (which owns the before-view + action name). When present and the
+ * closure is on, store() writes + audits in one tx (D1) and the
+ * controller skips its AuditService.record — exactly one row.
+ * `after` overrides the stored value when the public view differs
+ * (organization-limit source); landing's after is the stored shape
+ * (no seoIndexingSource) — pinned audit-content divergence.
+ */
+export interface SettingsWriteContext {
+  actor?: { id: string; role: string };
+  action: string;
+  entityId: string;
+  before?: unknown;
+  after?: unknown;
+}
 import {
   BRANDING_IMAGE_MAX_LENGTH,
   isBrandingImageUrl,
@@ -561,7 +598,60 @@ export class SettingsService implements OnModuleInit {
     // DomainConfigModule). Without it the OAuth redirect URIs are empty
     // (unit tests only — production always derives the central host).
     @Optional() private readonly domainConfig?: DomainConfigService,
+    // Platform P3-D dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects once the
+    // coordinator registers the 'settings.reads' closure /
+    // 'settings.read' purpose (registry + purpose tables + env).
+    // SQL path serves ONLY allowlisted non-secret keys — see
+    // settings.drizzle.ts; secret-bearing keys stay Prisma-pinned.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags?.isEnabled('settings.reads' as never)
+    );
+  }
+
+  /**
+   * P4-D settings.writes: true only for allowlisted non-secret keys
+   * with the closure on (coordinator registers 'settings.writes' +
+   * 'settings.write' purpose, SUPERADMIN-only per controller guard).
+   * Secret-bearing keys always stay Prisma-pinned.
+   */
+  writesEnabledFor(key: string): boolean {
+    return !!(
+      NON_SECRET_SETTING_KEYS.has(key) &&
+      this.platformDb &&
+      this.closureFlags?.isEnabled('settings.writes' as never)
+    );
+  }
+
+  /**
+   * P12-C settings.secret: secret-key read/write legs under
+   * strict purposes settings.secret.read/.write (unregistered —
+   * registry guard keeps Prisma until coordinator registers
+   * closure+purposes+env OFF). Audit payloads never carry the
+   * stored value (public before view / presence only).
+   */
+  private secretEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'settings.secret' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled('settings.secret' as PlatformClosureKey)
+    );
+  }
+
+  secretWritesEnabledFor(key: string): boolean {
+    return SECRET_SETTING_KEYS.has(key) && this.secretEnabled();
+  }
 
   async onModuleInit() {
     await this.loadAll();
@@ -631,7 +721,7 @@ export class SettingsService implements OnModuleInit {
     minDepositBdt?: number;
     refundPolicy?: { enabled?: boolean; periodDays?: number | null };
     posGraceOrders?: number;
-  }): Promise<BillingSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<BillingSettings> {
     const next: BillingSettings = {
       minDepositBdt: input.minDepositBdt ?? this.billing.minDepositBdt,
       refundPolicy: {
@@ -672,7 +762,7 @@ export class SettingsService implements OnModuleInit {
         'posGraceOrders must be an integer between 0 and 10000',
       );
     }
-    await this.store('billing_settings', next);
+    await this.store('billing_settings', next, writeCtx);
     this.billing = next;
     return this.getBillingSettings();
   }
@@ -684,7 +774,7 @@ export class SettingsService implements OnModuleInit {
   /** Update platform media retention (months, 1–120). Validated + persisted. */
   async updateRetentionSettings(input: {
     platformMediaRetentionMonths?: number;
-  }): Promise<RetentionSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<RetentionSettings> {
     const next: RetentionSettings = {
       platformMediaRetentionMonths:
         input.platformMediaRetentionMonths ??
@@ -698,7 +788,7 @@ export class SettingsService implements OnModuleInit {
         'platformMediaRetentionMonths must be an integer between 1 and 120',
       );
     }
-    await this.store(RETENTION_SETTING_KEY, next);
+    await this.store(RETENTION_SETTING_KEY, next, writeCtx);
     this.retention = next;
     return this.getRetentionSettings();
   }
@@ -982,13 +1072,14 @@ export class SettingsService implements OnModuleInit {
    */
   async updateOrganizationLimit(
     limit: number,
+    writeCtx?: SettingsWriteContext,
   ): Promise<{ limit: number; source: 'setting' | 'default' }> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
       throw new BadRequestException(
         'limit must be an integer between 1 and 100',
       );
     }
-    await this.store(ORGANIZATION_LIMIT_SETTING_KEY, { limit });
+    await this.store(ORGANIZATION_LIMIT_SETTING_KEY, { limit }, writeCtx && { ...writeCtx, after: parseOrganizationLimitSetting({ limit }) });
     this.organizationLimit = parseOrganizationLimitSetting({ limit });
     return this.getOrganizationLimit();
   }
@@ -1001,7 +1092,7 @@ export class SettingsService implements OnModuleInit {
     pass?: string;
     from?: string;
     fromName?: string;
-  }): Promise<SmtpSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<SmtpSettingsPublic> {
     const stored = await this.readSmtpStored();
     const current: Partial<SmtpSettings> = isRecord(stored) ? stored : {};
     // Omit = keep the stored password; an explicit value replaces it.
@@ -1033,7 +1124,7 @@ export class SettingsService implements OnModuleInit {
       fromName,
     };
     this.validateSmtp(next);
-    await this.store('smtp', next);
+    await this.store('smtp', next, writeCtx);
     // The effective config may still come from env; reload to recompute it.
     await this.loadSmtp();
     this.logger.log(
@@ -1049,7 +1140,7 @@ export class SettingsService implements OnModuleInit {
     trialEndPolicy?: TrialEndPolicy;
     requireEmailVerification?: boolean;
     requirePhoneVerification?: boolean;
-  }): Promise<TrialSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<TrialSettings> {
     const next: TrialSettings = {
       trialDays: input.trialDays ?? this.trial.trialDays,
       graceDays: input.graceDays ?? this.trial.graceDays,
@@ -1111,7 +1202,7 @@ export class SettingsService implements OnModuleInit {
         ...new Set(next.trialAddOnSlugs.map((slug) => slug.trim())),
       ].filter(Boolean);
     }
-    await this.store('trial_defaults', next);
+    await this.store('trial_defaults', next, writeCtx);
     this.trial = next;
     return this.getTrialDefaults();
   }
@@ -1120,7 +1211,7 @@ export class SettingsService implements OnModuleInit {
     ratePercent?: number;
     label?: string;
     inclusive?: boolean;
-  }): Promise<TaxSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<TaxSettings> {
     const next: TaxSettings = {
       ratePercent: input.ratePercent ?? this.tax.ratePercent,
       label: (input.label ?? this.tax.label).trim(),
@@ -1139,7 +1230,7 @@ export class SettingsService implements OnModuleInit {
     if (next.label.length > 100) {
       throw new BadRequestException('label must be at most 100 characters');
     }
-    await this.store('tax', next);
+    await this.store('tax', next, writeCtx);
     this.tax = next;
     return { ...next };
   }
@@ -1149,7 +1240,7 @@ export class SettingsService implements OnModuleInit {
     supportEmail?: string;
     logoUrl?: string;
     faviconUrl?: string;
-  }): Promise<BrandingSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<BrandingSettings> {
     const next: BrandingSettings = {
       platformName: (input.platformName ?? this.branding.platformName).trim(),
       supportEmail: (input.supportEmail ?? this.branding.supportEmail).trim(),
@@ -1169,7 +1260,7 @@ export class SettingsService implements OnModuleInit {
     }
     assertImageUrl(next.logoUrl, 'logoUrl');
     assertImageUrl(next.faviconUrl, 'faviconUrl');
-    await this.store('branding', next);
+    await this.store('branding', next, writeCtx);
     this.branding = next;
     return { ...next };
   }
@@ -1177,7 +1268,7 @@ export class SettingsService implements OnModuleInit {
   async updateMaintenance(input: {
     enabled?: boolean;
     message?: string;
-  }): Promise<MaintenanceSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<MaintenanceSettings> {
     const next: MaintenanceSettings = {
       enabled: input.enabled ?? this.maintenance.enabled,
       message: (input.message ?? this.maintenance.message).trim(),
@@ -1185,7 +1276,7 @@ export class SettingsService implements OnModuleInit {
     if (next.message.length > 500) {
       throw new BadRequestException('message must be at most 500 characters');
     }
-    await this.store('maintenance', next);
+    await this.store('maintenance', next, writeCtx);
     this.maintenance = next;
     this.logger.log(
       `Maintenance mode ${next.enabled ? 'ENABLED' : 'disabled'}`,
@@ -1196,7 +1287,7 @@ export class SettingsService implements OnModuleInit {
   async updateLanding(input: {
     defaultLocale?: string;
     seoIndexingEnabled?: boolean;
-  }): Promise<LandingSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<LandingSettings> {
     const defaultLocale =
       input.defaultLocale ?? this.landing.defaultLocale;
     if (defaultLocale !== 'en' && defaultLocale !== 'bn') {
@@ -1207,7 +1298,7 @@ export class SettingsService implements OnModuleInit {
     await this.store('landing', {
       defaultLocale,
       seoIndexingEnabled: storedIndexing,
-    });
+    }, writeCtx);
     // Reload so the env override (if set) recomputes the effective value.
     await this.loadLanding();
     return { ...this.landing };
@@ -1226,7 +1317,7 @@ export class SettingsService implements OnModuleInit {
     freeAllowance?: number;
     lowBalanceThreshold?: number;
     expiry?: { mode?: string; days?: number; warnDays?: number };
-  }): Promise<SaasSmtpSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<SaasSmtpSettings> {
     const current = this.saasSmtp;
     const unit = input.unit ?? current.unit;
     if (unit !== 'PER_EMAIL' && unit !== 'PER_1000') {
@@ -1288,7 +1379,7 @@ export class SettingsService implements OnModuleInit {
       lowBalanceThreshold,
       expiry: { mode: expiryMode, days: expiryDays, warnDays },
     };
-    await this.store('saas_smtp', next);
+    await this.store('saas_smtp', next, writeCtx);
     this.saasSmtp = next;
     return this.getSaasSmtp();
   }
@@ -1305,7 +1396,7 @@ export class SettingsService implements OnModuleInit {
     username?: string;
     senderId?: string;
     endpoint?: string;
-  }): Promise<SmsGatewayPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<SmsGatewayPublic> {
     const stored = await this.readSmsGatewayStored();
     const current: Partial<SmsGatewaySettings> = isRecord(stored)
       ? stored
@@ -1350,7 +1441,7 @@ export class SettingsService implements OnModuleInit {
       senderId,
       endpoint,
     };
-    await this.store('sms_gateway', next);
+    await this.store('sms_gateway', next, writeCtx);
     await this.loadSmsGateway();
     this.logger.log(
       `SMS gateway settings updated (provider: ${provider ?? 'none'})`,
@@ -1372,7 +1463,7 @@ export class SettingsService implements OnModuleInit {
     google?: Partial<OAuthProviderSettings>;
     github?: Partial<OAuthProviderSettings>;
     facebook?: Partial<OAuthProviderSettings>;
-  }): Promise<OAuthSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<OAuthSettingsPublic> {
     const stored = await this.readOAuthStored();
     const current: Partial<OAuthSettings> = isRecord(stored)
       ? (stored as Partial<OAuthSettings>)
@@ -1411,7 +1502,7 @@ export class SettingsService implements OnModuleInit {
       }
       next[provider] = { enabled, clientId, clientSecret };
     }
-    await this.store('oauth', next);
+    await this.store('oauth', next, writeCtx);
     await this.loadOAuth();
     this.logger.log('OAuth settings updated');
     return this.getOAuthPublic();
@@ -1428,6 +1519,7 @@ export class SettingsService implements OnModuleInit {
    */
   async updateShopifyOAuth(
     input: Partial<ShopifyOAuthSettings>,
+    writeCtx?: SettingsWriteContext,
   ): Promise<ShopifyOAuthSettingsPublic> {
     const stored = await this.readShopifyOAuthStored();
     const current: Partial<ShopifyOAuthSettings> = isRecord(stored)
@@ -1464,7 +1556,7 @@ export class SettingsService implements OnModuleInit {
       clientId,
       clientSecret,
     };
-    await this.store(SHOPIFY_OAUTH_SETTING_KEY, next);
+    await this.store(SHOPIFY_OAUTH_SETTING_KEY, next, writeCtx);
     await this.loadShopifyOAuth();
     this.logger.log('Shopify OAuth settings updated');
     return this.getShopifyOAuthPublic();
@@ -1482,7 +1574,7 @@ export class SettingsService implements OnModuleInit {
     meta?: Partial<InboxChannelAppsSettings['meta']>;
     whatsapp?: Partial<InboxChannelAppsSettings['whatsapp']>;
     tiktok?: Partial<InboxChannelAppsSettings['tiktok']>;
-  }): Promise<InboxChannelAppsSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<InboxChannelAppsSettingsPublic> {
     const stored = await this.readInboxChannelAppsStored();
     const current: Partial<InboxChannelAppsSettings> = isRecord(stored)
       ? (stored as Partial<InboxChannelAppsSettings>)
@@ -1576,7 +1668,7 @@ export class SettingsService implements OnModuleInit {
     };
     const validationError = validateInboxChannelApps(next);
     if (validationError) throw new BadRequestException(validationError);
-    await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, next);
+    await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, next, writeCtx);
     await this.loadInboxChannelApps();
     this.logger.log('Inbox channel app settings updated');
     return this.getInboxChannelAppsPublic();
@@ -1596,7 +1688,7 @@ export class SettingsService implements OnModuleInit {
     meta?: Partial<MarketingAttributionAppsSettings['meta']>;
     google?: Partial<MarketingAttributionAppsSettings['google']>;
     tiktok?: Partial<MarketingAttributionAppsSettings['tiktok']>;
-  }): Promise<MarketingAttributionAppsSettingsPublic> {
+  }, writeCtx?: SettingsWriteContext): Promise<MarketingAttributionAppsSettingsPublic> {
     const stored = await this.readMarketingAttributionAppsStored();
     const current: Partial<MarketingAttributionAppsSettings> = isRecord(
       stored,
@@ -1681,7 +1773,7 @@ export class SettingsService implements OnModuleInit {
     };
     const validationError = validateMarketingAttributionApps(next);
     if (validationError) throw new BadRequestException(validationError);
-    await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, next);
+    await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, next, writeCtx);
     await this.loadMarketingAttributionApps();
     this.logger.log('Marketing attribution app settings updated');
     return this.getMarketingAttributionAppsPublic();
@@ -1694,7 +1786,7 @@ export class SettingsService implements OnModuleInit {
     freeAllowance?: number;
     lowBalanceThreshold?: number;
     expiry?: { mode?: string; days?: number; warnDays?: number };
-  }): Promise<SaasSmsSettings> {
+  }, writeCtx?: SettingsWriteContext): Promise<SaasSmsSettings> {
     const current = this.saasSms;
     const unit = input.unit ?? current.unit;
     if (unit !== 'PER_SMS' && unit !== 'PER_1000') {
@@ -1756,7 +1848,7 @@ export class SettingsService implements OnModuleInit {
       lowBalanceThreshold,
       expiry: { mode: expiryMode, days: expiryDays, warnDays },
     };
-    await this.store('saas_sms', next);
+    await this.store('saas_sms', next, writeCtx);
     this.saasSms = next;
     return this.getSaasSms();
   }
@@ -1778,6 +1870,7 @@ export class SettingsService implements OnModuleInit {
       eventName?: string;
       enabled?: boolean;
     },
+    writeCtx?: SettingsWriteContext,
   ): Promise<AdPlatformSettingsPublic> {
     if (!isKnownAdPlatform(platformId)) {
       throw new BadRequestException(`Unknown ad platform: ${platformId}`);
@@ -1835,7 +1928,7 @@ export class SettingsService implements OnModuleInit {
     };
     const stored = this.getAdTrackingInternal();
     stored[platformId] = next;
-    await this.store('ad_tracking', stored);
+    await this.store('ad_tracking', stored, writeCtx);
     this.adTracking = stored;
     return this.getAdTracking()[platformId]!;
   }
@@ -2369,6 +2462,32 @@ export class SettingsService implements OnModuleInit {
 
   private async readStored(key: string): Promise<unknown> {
     try {
+      if (this.secretEnabled() && SECRET_SETTING_KEYS.has(key)) {
+        // P12-C boot/reload load path: system identity, strict
+        // secret purpose; decrypt-at-load stays in the callers.
+        return await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'internal-settings-secret',
+            purpose: 'settings.secret.read' as PlatformPurpose,
+            operationClass: 'read',
+          }),
+          (tx) => secretSettingValue(tx, key),
+        );
+      }
+      if (this.readsEnabled() && NON_SECRET_SETTING_KEYS.has(key)) {
+        // Boot/reload load path: no operator — system identity (D2).
+        return await this.platformDb!.withPlatform(
+          mintSystemContext({
+            job: 'settings-load',
+            purpose: 'settings.read' as never,
+            operationClass: 'read',
+          }),
+          (tx) => nonSecretSettingValue(tx, key),
+        );
+      }
+      // Prisma fallback: secret-bearing keys when settings.secret
+      // is OFF/unregistered, and any unreviewed future key.
+      // See settings.drizzle.ts.
       const row = await this.prisma.platformSetting.findUnique({
         where: { key },
       });
@@ -2672,7 +2791,7 @@ export class SettingsService implements OnModuleInit {
     return next;
   }
 
-  private async store(key: string, value: unknown): Promise<void> {
+  private async store(key: string, value: unknown, writeCtx?: SettingsWriteContext): Promise<void> {
     // The SMTP password is encrypted at rest (AES-256-GCM); every other
     // setting is stored as-is. An already-encrypted value is left alone.
     if (key === 'sms_gateway' && isRecord(value)) {
@@ -2764,6 +2883,85 @@ export class SettingsService implements OnModuleInit {
         }
       }
       value = next;
+    }
+    if (this.secretWritesEnabledFor(key)) {
+      // P12-C secret write, Packet27-B migrate leg wired:
+      // operator updates carry writeCtx (controller threads it);
+      // the lazy plaintext re-encryption migration (no writeCtx,
+      // read*Stored boot/reload legs) mints the registered
+      // SYSTEM job 'settings-migrate' for purpose
+      // settings.secret.write. Audit after is presence only —
+      // the stored value never enters the audit payload. The
+      // migrate leg gains one SYSTEM audit row vs Prisma's
+      // unaudited store (D1).
+      if (writeCtx && (!writeCtx.actor?.id || !writeCtx.actor.role)) {
+        throw new BadRequestException(
+          'Operator identity with role is required for this write',
+        );
+      }
+      const ctx = writeCtx
+        ? mintOperatorContext({
+            operatorId: writeCtx.actor!.id,
+            role: writeCtx.actor!.role as PlatformRole,
+            purpose: 'settings.secret.write' as PlatformPurpose,
+            operationClass: 'write',
+          })
+        : mintSystemContext({
+            job: 'settings-migrate',
+            purpose: 'settings.secret.write' as PlatformPurpose,
+            operationClass: 'write',
+          });
+      await this.platformDb!.withPlatform(
+        ctx,
+        (tx) => upsertSecretSetting(tx, key, value, new Date()),
+        {
+          audit: writeCtx
+            ? {
+                action: writeCtx.action,
+                entity: 'PlatformSetting',
+                entityId: writeCtx.entityId,
+                before: writeCtx.before,
+                after: writeCtx.after ?? { key, updated: true },
+              }
+            : {
+                action: 'settings.secret.reencrypted',
+                entity: 'PlatformSetting',
+                entityId: key,
+                after: { key, updated: true },
+              },
+        },
+      );
+      return;
+    }
+    if (this.writesEnabledFor(key)) {
+      // Fail closed: a non-secret write with the closure on must
+      // carry operator identity + audit context (D1). Secret keys
+      // never reach here — writesEnabledFor is allowlist-gated and
+      // their encryption transforms above stay Prisma-pinned.
+      if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
+        throw new BadRequestException(
+          'Operator identity with role is required for this write',
+        );
+      }
+      await this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: writeCtx.actor.id,
+          role: writeCtx.actor.role as PlatformRole,
+          purpose: 'settings.write' as never,
+          operationClass: 'write',
+        }),
+        (tx) => upsertNonSecretSetting(tx, key, value, new Date()),
+        {
+          audit: {
+            action: writeCtx.action,
+            entity: 'PlatformSetting',
+            entityId: writeCtx.entityId,
+            before: writeCtx.before,
+            after: writeCtx.after ?? value,
+          },
+        },
+      );
+      return;
     }
     await this.prisma.platformSetting.upsert({
       where: { key },

@@ -1,5 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { marketingDrizzleAllocation } from './marketing-allocation-drizzle.repository';
 
 export type AllocationMode = 'product_value' | 'equal' | 'quantity';
 
@@ -16,7 +20,11 @@ interface SpendEntry {
 export class MarketingAllocationService {
   private readonly logger = new Logger(MarketingAllocationService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {}
 
   /**
    * Distribute recorded campaign spend to the store orders attributed to that
@@ -41,6 +49,8 @@ export class MarketingAllocationService {
 
   async allocateCampaignDate(entry: SpendEntry) {
     if (entry.spend <= 0) return { allocated: 0, orders: 0 };
+    const dual = marketingDrizzleAllocation(this.database, this.flags);
+    if (dual) return dual.repository.allocateCampaignDate(dual.tenantId, entry);
 
     const dayStart = new Date(entry.date);
     dayStart.setUTCHours(0, 0, 0, 0);
@@ -196,6 +206,14 @@ export class MarketingAllocationService {
     fromDate?: Date,
     toDate?: Date,
   ) {
+    const dual = marketingDrizzleAllocation(this.database, this.flags);
+    if (dual) {
+      return dual.repository.runCampaignSpendAllocations(
+        dual.tenantId,
+        fromDate,
+        toDate,
+      );
+    }
     const where: any = {
       campaignId: { not: null },
       source: 'spend_sync',
@@ -249,6 +267,10 @@ export class MarketingAllocationService {
    * insight rows, safe for dates where funding was added later.
    */
   async rebuildFromInsights(fromDate?: string, toDate?: string) {
+    const dual = marketingDrizzleAllocation(this.database, this.flags);
+    if (dual) {
+      return dual.repository.rebuildFromInsights(dual.tenantId, fromDate, toDate);
+    }
     const where: any = {};
     if (fromDate || toDate) {
       where.date = {};

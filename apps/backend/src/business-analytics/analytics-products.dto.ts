@@ -37,9 +37,9 @@ export class ProductsQueryDto extends AnalyticsFilterDto {
 export function hasProductLineScope(query: ProductsQueryDto): boolean {
   return Boolean(
     query.productId ??
-      query.variantId ??
-      query.categoryId ??
-      query.warehouseId ??
-      query.search,
+    query.variantId ??
+    query.categoryId ??
+    query.warehouseId ??
+    query.search,
   );
 }

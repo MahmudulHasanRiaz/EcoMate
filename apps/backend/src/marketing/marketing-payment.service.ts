@@ -1,11 +1,20 @@
 import {
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  MarketingDrizzleRepository,
+  marketingDrizzleRead,
+} from './marketing-drizzle.repository';
 import { AccountingService } from '../accounting/accounting.service';
 import {
   MarketingPaymentStatus,
@@ -45,7 +54,24 @@ export class MarketingPaymentService {
   constructor(
     private prisma: PrismaService,
     private accounting: AccountingService,
-  ) {}
+    // Drizzle read path (packet13f, 'marketing.reads'): list/
+    // getById/creditDuePosition only; create/reconcile/posting
+    // (money writes) stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new MarketingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: MarketingDrizzleRepository;
+
+  private drizzleRead() {
+    return marketingDrizzleRead(this.flags, this.drizzleReads);
+  }
 
   /**
    * Simple mode: record a payment with just platform amount + actual BDT cost.
@@ -221,16 +247,24 @@ export class MarketingPaymentService {
     if (adAccountId) where.adAccountId = adAccountId;
     if (status) where.status = status;
 
-    const [data, total] = await Promise.all([
-      this.prisma.marketingPayment.findMany({
+    const drizzle = this.drizzleRead();
+    const { data, total } = drizzle
+      ? await drizzle.repository.paymentsPage(
+          drizzle.tenantId, page, perPage, adAccountId, status,
+        )
+      : await (async () => {
+          const [data, total] = await Promise.all([
+            this.prisma.marketingPayment.findMany({
         where,
         include: { adAccount: true, sourceAccount: true, journalEntry: true },
         orderBy: { paymentDate: 'desc' },
         skip: (page - 1) * perPage,
         take: perPage,
       }),
-      this.prisma.marketingPayment.count({ where }),
-    ]);
+            this.prisma.marketingPayment.count({ where }),
+          ]);
+          return { data, total };
+        })();
 
     return {
       data,
@@ -242,7 +276,10 @@ export class MarketingPaymentService {
   }
 
   async getById(id: string) {
-    const payment = await this.prisma.marketingPayment.findFirst({
+    const drizzle = this.drizzleRead();
+    const payment = drizzle
+      ? await drizzle.repository.paymentDetail(drizzle.tenantId, id)
+      : await this.prisma.marketingPayment.findFirst({
       where: { id },
       include: { adAccount: true, sourceAccount: true, journalEntry: true },
     });
@@ -261,21 +298,39 @@ export class MarketingPaymentService {
    * remaining ledger lots, not the first lot's effective rate.
    */
   async creditDuePosition(adAccountId?: string) {
-    const accounts = await this.prisma.adAccount.findMany({
-      where: adAccountId ? { id: adAccountId } : {},
-      include: {
-        fundingLedger: true,
-        payments: true,
-      },
-    });
-
-    const accountIds = accounts.map((a) => a.id);
-
-    // Build campaignId → adAccountId map for payable scoping
-    const campaigns = await this.prisma.marketingCampaign.findMany({
-      where: { adAccountId: { in: accountIds } },
-      select: { id: true, adAccountId: true },
-    });
+    const drizzle = this.drizzleRead();
+    const inputs = drizzle
+      ? await drizzle.repository.creditDueInputs(
+          drizzle.tenantId,
+          adAccountId,
+          MARKETING_PAYABLE_ACCOUNT_CODE,
+        )
+      : await (async () => {
+          const accounts = await this.prisma.adAccount.findMany({
+            where: adAccountId ? { id: adAccountId } : {},
+            include: {
+              fundingLedger: true,
+              payments: true,
+            },
+          });
+          const accountIds = accounts.map((a) => a.id);
+          const campaigns = await this.prisma.marketingCampaign.findMany({
+            where: { adAccountId: { in: accountIds } },
+            select: { id: true, adAccountId: true },
+          });
+          const payableAccount = await this.prisma.account.findFirst({
+            where: { code: MARKETING_PAYABLE_ACCOUNT_CODE },
+          });
+          const payableLines = payableAccount
+            ? await this.prisma.journalEntryLine.findMany({
+                where: { accountId: payableAccount.id, credit: { gt: 0 } },
+                select: { credit: true, entry: { select: { description: true } } },
+              })
+            : [];
+          return { accounts, campaigns, payableLines };
+        })();
+    const accounts: any[] = inputs.accounts as any[];
+    const campaigns: any[] = inputs.campaigns as any[];
     const campaignToAccount = new Map(campaigns.map((c) => [c.id, c.adAccountId]));
 
     // Get the Marketing Payable balance scoped per ad account.
@@ -288,34 +343,27 @@ export class MarketingPaymentService {
     //   table instead, which already links to the ad account.
     //
     // Due per account = threshold credits (journal) − payments (MarketingPayment table).
-    const payableAccount = await this.prisma.account.findFirst({
-      where: { code: MARKETING_PAYABLE_ACCOUNT_CODE },
-    });
     const dueByAccount = new Map<string, number>();
-    if (payableAccount) {
-      // Step 1: Get all threshold journal credits scoped to campaigns of these accounts
-      const payableLines = await this.prisma.journalEntryLine.findMany({
-        where: { accountId: payableAccount.id, credit: { gt: 0 } },
-        select: { credit: true, entry: { select: { description: true } } },
-      });
-      for (const line of payableLines) {
-        const entryDesc = line.entry?.description ?? '';
-        const campaignMatch = entryDesc.match(/campaign\s+([0-9a-f-]{36})/i);
-        if (campaignMatch) {
-          const campaignId = campaignMatch[1];
-          const accountId = campaignToAccount.get(campaignId);
-          if (accountId) {
-            dueByAccount.set(accountId, (dueByAccount.get(accountId) ?? 0) + Number(line.credit));
-          }
+    for (const line of inputs.payableLines as any[]) {
+      const entryDesc = line.entry?.description ?? '';
+      const campaignMatch = entryDesc.match(/campaign\s+([0-9a-f-]{36})/i);
+      if (campaignMatch) {
+        const campaignId = campaignMatch[1];
+        const accountId = campaignToAccount.get(campaignId);
+        if (accountId) {
+          dueByAccount.set(accountId, (dueByAccount.get(accountId) ?? 0) + Number(line.credit));
         }
       }
     }
 
     // Step 2: Subtract payments (reconciled, from MarketingPayment table)
-    const allPayments = await this.prisma.marketingPayment.findMany({
-      where: { status: 'reconciled', actualCost: { gt: 0 } },
-      select: { adAccountId: true, actualCost: true },
-    });
+    const allPayments: any[] =
+      drizzle && 'reconciledPayments' in inputs
+        ? (inputs as any).reconciledPayments
+        : await this.prisma.marketingPayment.findMany({
+            where: { status: 'reconciled', actualCost: { gt: 0 } },
+            select: { adAccountId: true, actualCost: true },
+          });
     const paymentsByAccount = new Map<string, number>();
     for (const p of allPayments) {
       paymentsByAccount.set(p.adAccountId, (paymentsByAccount.get(p.adAccountId) ?? 0) + Number(p.actualCost));

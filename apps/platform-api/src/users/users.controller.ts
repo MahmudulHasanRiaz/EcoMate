@@ -47,22 +47,26 @@ export class UsersController {
       status?: string;
       search?: string;
     },
+    @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.list(query);
+    return this.users.list(query, { id: user.id, role: user.role });
   }
 
   @Get('invites')
   @UseGuards(ConsoleAuthModeGuard, RolesGuard)
   @Roles('SUPERADMIN')
-  invites() {
-    return this.users.listInvites();
+  invites(@CurrentPlatformUser() user: PlatformRequestUser) {
+    return this.users.listInvites({ id: user.id, role: user.role });
   }
 
   @Get(':id')
   @UseGuards(ConsoleAuthModeGuard, RolesGuard)
   @Roles('SUPERADMIN')
-  detail(@Param('id') id: string) {
-    return this.users.detail(id);
+  detail(
+    @Param('id') id: string,
+    @CurrentPlatformUser() user: PlatformRequestUser,
+  ) {
+    return this.users.detail(id, { id: user.id, role: user.role });
   }
 
   @Post()
@@ -72,7 +76,7 @@ export class UsersController {
     @Body() dto: CreateUserDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.create(dto, user.id);
+    return this.users.create(dto, user.id, { id: user.id, role: user.role });
   }
 
   @Patch(':id')
@@ -83,7 +87,10 @@ export class UsersController {
     @Body() dto: UpdateUserDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.update(id, dto, user.id);
+    return this.users.update(id, dto, user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Delete(':id')
@@ -93,7 +100,7 @@ export class UsersController {
     @Param('id') id: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.remove(id, user.id);
+    return this.users.remove(id, user.id, { id: user.id, role: user.role });
   }
 
   @Post(':id/reset-password')
@@ -104,7 +111,7 @@ export class UsersController {
     @Param('id') id: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.resetPassword(id, user.id);
+    return this.users.resetPassword(id, user.id, { id: user.id, role: user.role });
   }
 
   @Post(':id/mfa/reset')
@@ -116,14 +123,17 @@ export class UsersController {
     @Body() dto: ResetMfaDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.resetMfa(id, user.id, dto ?? {});
+    return this.users.resetMfa(id, user.id, dto ?? {}, { id: user.id, role: user.role });
   }
 
   @Get(':id/sessions')
   @UseGuards(ConsoleAuthModeGuard, RolesGuard)
   @Roles('SUPERADMIN')
-  listSessions(@Param('id') id: string) {
-    return this.users.listSessions(id);
+  listSessions(
+    @Param('id') id: string,
+    @CurrentPlatformUser() user: PlatformRequestUser,
+  ) {
+    return this.users.listSessions(id, { id: user.id, role: user.role });
   }
 
   @Delete(':id/sessions/:sessionId')
@@ -134,7 +144,10 @@ export class UsersController {
     @Param('sessionId') sessionId: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.revokeSession(id, sessionId, user.id);
+    return this.users.revokeSession(id, sessionId, user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Post('invite')
@@ -144,7 +157,7 @@ export class UsersController {
     @Body() dto: InviteUserDto,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.invite(dto, user.id);
+    return this.users.invite(dto, user.id, { id: user.id, role: user.role });
   }
 
   @Delete('invites/:id')
@@ -154,7 +167,10 @@ export class UsersController {
     @Param('id') id: string,
     @CurrentPlatformUser() user: PlatformRequestUser,
   ) {
-    return this.users.revokeInvite(id, user.id);
+    return this.users.revokeInvite(id, user.id, {
+      id: user.id,
+      role: user.role,
+    });
   }
 
   @Post('invite/accept')

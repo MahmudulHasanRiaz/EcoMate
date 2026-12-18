@@ -33,6 +33,33 @@ function stockKeyOf(productId: string, variantId?: string | null): string {
  * Cycle termination:
  *   - After processing all items: set OrderStockCycle.status = TERMINATED
  */
+/**
+ * Packet24-E census REFUSED (no SQL leaf yet): every entry
+ * (releaseForCancellation/restoreForOrder/restoreForReturnItems/
+ * restoreForReturnOrder/damageWriteOff/holdReservationForReturn-
+ * Pending) is a caller-Prisma-tx or autocommit leg — 2,606 lines,
+ * ~118 Prisma/stock/cache call sites transitive (cycle, settled-
+ * returns replay, combo/standalone managed+physical+costing
+ * restore, stockRouter read outside tx, stockService.operate*
+ * legs opening their OWN txs, in-tx cache invalidate). Callers
+ * owning the tx: orders cancel/trash/status, dispatch sync,
+ * refunds cancelToo/target-Cancelled, returns/rtn/scanner,
+ * stock-reconciliation heal. A whole restoreForOrder SQL leaf
+ * is its own packet; converting a leg here splits exactly-once
+ * release/restore from the owning closure.
+ *
+ * Packet28-A: that leaf now exists
+ * (cancel-return-stock-drizzle.repository.ts restoreForOrderInTx,
+ * key 'orders.cancel-return-stock', flag OFF) with three whole-tx
+ * owning closures wired (orders trash pre-dispatch, dispatch
+ * sync-Cancelled, reconciliation heal Cancelled/Returned).
+ * This Prisma service remains the flag-OFF path and the pinned
+ * path for every other caller (orders updateStatus/
+ * cancelByCustomer/bulk, refunds target-Cancelled, rtn,
+ * returns item-level (refunds cancelToo converted packet29-A),
+ * damageWriteOff, holdReservationForReturnPending) until their
+ * owning closures convert onto the leaf.
+ */
 @Injectable()
 export class CancelReturnStockService {
   private readonly logger = new Logger(CancelReturnStockService.name);

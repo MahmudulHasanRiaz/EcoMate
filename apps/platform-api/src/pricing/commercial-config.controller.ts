@@ -35,35 +35,40 @@ export class CommercialConfigController {
 
   @Get('effective')
   @Roles(...READ_ROLES)
-  getEffective() {
-    return this.configs.getEffectiveConfig();
+  getEffective(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.configs.getEffectiveConfig(undefined, user);
   }
 
   @Get('frozen/plan-versions')
   @Roles(...READ_ROLES)
-  getFrozenPlanVersions() {
-    return this.configs.getFrozenPlanVersions();
+  getFrozenPlanVersions(
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.configs.getFrozenPlanVersions(user);
   }
 
   @Get()
   @Roles(...READ_ROLES)
-  listHistory() {
-    return this.configs.listHistory();
+  listHistory(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.configs.listHistory(user);
   }
 
   @Get(':version')
   @Roles(...READ_ROLES)
-  getOne(@Param('version', ParseIntPipe) version: number) {
-    return this.configs.getConfigByVersion(version);
+  getOne(
+    @Param('version', ParseIntPipe) version: number,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.configs.getConfigByVersion(version, user);
   }
 
   @Post()
   @Roles('SUPERADMIN')
   propose(
     @Body() dto: ProposeCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.propose(dto, user.id);
+    return this.configs.propose(dto, user.id, user);
   }
 
   @Post(':id/approve')
@@ -71,29 +76,29 @@ export class CommercialConfigController {
   approve(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ApproveCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
     return this.configs.approve(id, user.id, {
       confirmFailureCount: dto.confirmFailureCount,
-    });
+    }, user);
   }
 
   @Post(':id/activate')
   @Roles('SUPERADMIN')
   activate(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.activate(id, user.id);
+    return this.configs.activate(id, user.id, user);
   }
 
   @Post(':id/preview')
   @Roles('SUPERADMIN')
   preview(
     @Param('id', ParseUUIDPipe) id: string,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.previewCascade(id, user.id);
+    return this.configs.previewCascade(id, user.id, user);
   }
 
   @Post(':id/cancel')
@@ -101,9 +106,9 @@ export class CommercialConfigController {
   cancel(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.cancel(id, user.id, dto.reason);
+    return this.configs.cancel(id, user.id, dto.reason, user);
   }
 
   @Post(':id/reject')
@@ -111,8 +116,8 @@ export class CommercialConfigController {
   reject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RejectCommercialConfigDto,
-    @CurrentPlatformUser() user: { id: string },
+    @CurrentPlatformUser() user: { id: string; role: string },
   ) {
-    return this.configs.reject(id, user.id, dto.reason);
+    return this.configs.reject(id, user.id, dto.reason, user);
   }
 }

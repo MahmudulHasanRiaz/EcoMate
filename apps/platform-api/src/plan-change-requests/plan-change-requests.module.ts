@@ -1,14 +1,15 @@
-import { Module } from '@nestjs/common';
-import { InternalServiceGuard } from '../internal/internal-service.guard';
-import { QuotesService } from '../billing/quotes.service';
-import { BillingModule } from '../billing/billing.module';
-import { PricingModule } from '../pricing/pricing.module';
-import { TenantsModule } from '../tenants/tenants.module';
-import { InternalPlanChangeRequestsController } from './internal-plan-change-requests.controller';
-import { InternalTrialReviewController } from './internal-trial-review.controller';
-import { PlanChangeRequestsController } from './plan-change-requests.controller';
-import { PlanChangeRequestsService } from './plan-change-requests.service';
-import { QuotesController } from './quotes.controller';
+import { Module } from "@nestjs/common";
+import { ClosureFlagsModule, PlatformDatabaseModule } from "../database";
+import { InternalServiceGuard } from "../internal/internal-service.guard";
+import { QuotesService } from "../billing/quotes.service";
+import { BillingModule } from "../billing/billing.module";
+import { PricingModule } from "../pricing/pricing.module";
+import { TenantsModule } from "../tenants/tenants.module";
+import { InternalPlanChangeRequestsController } from "./internal-plan-change-requests.controller";
+import { InternalTrialReviewController } from "./internal-trial-review.controller";
+import { PlanChangeRequestsController } from "./plan-change-requests.controller";
+import { PlanChangeRequestsService } from "./plan-change-requests.service";
+import { QuotesController } from "./quotes.controller";
 
 /**
  * Tenant plan-change requests (Subscription hub): the console operator
@@ -27,7 +28,15 @@ import { QuotesController } from './quotes.controller';
  * Wiring: add PlanChangeRequestsModule to AppModule imports.
  */
 @Module({
-  imports: [TenantsModule, PricingModule, BillingModule],
+  imports: [
+    TenantsModule,
+    PricingModule,
+    BillingModule,
+    // plan-change-requests.reads dual-path (flag OFF = Prisma;
+    // construction never connects — pool is lazy, flags fail to Prisma).
+    PlatformDatabaseModule,
+    ClosureFlagsModule,
+  ],
   controllers: [
     PlanChangeRequestsController,
     InternalPlanChangeRequestsController,

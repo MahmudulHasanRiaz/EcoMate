@@ -1,0 +1,9 @@
+# Cautions append prep — Packet 48 note (packet 49 integration, NOT appended)
+
+Prep only: the line below is ready to append verbatim to
+`~/workspace/ecomate-review/prisma-migration/CAUTIONS-TRACKER.md`
+(coordinator appends at integration; tracker currently ends at the
+Packet46 note). Source: `PACKET-47-REPORT.md` in the same review
+folder. Tracker not edited in this batch; no push.
+
+- Packet47 note: 295 backend + 78 platform + auth 7 closures, push f9516aa4 base fd2617e1 (76 files, feat/drizzle-migration only); hr-attendance.report golden 3/3 unit 8/8 regression 99/99, storage.config-presence sentinel golden 6/6 unit 10/10 regression 73/73 (secret value never selected, presence bool only), standalone Go+Node malformed send-stamp parity (pg_input_is_valid guard both engines, Go stamp decode drop-garbage) Node golden 6/6 incl 16 claim->1 winner (go test 22 pkg PASS, Go still 0 live), billing applyPaidInvoiceEffects whole-op golden 5/5 leads 4/4 exact deposit 250.005->250.01, auth harness hardening unit 56/56 both TZ golden 47+309+24+19 both TZ, shadow companions 62->68 (204 env names, block-settings/hr-schedule/shipment/media/search/expenses dual-reads) shadow suite 149/149 (money/stock never dual-execute), drift false-pass closed planted 51/51 + Gate A full 242/242+65/65+12/12 + trigger golden 174/174 + cautions packet46 appended; sync no-op heads verified (staging aae05615 unchanged, main 41a03f93 untouched); recount backend 3,936/platform 873/auth 68 LB 333 (platform +1 = packet46E fallback tx+audit lookup, explained); integration drift OK 295+78, targeted jest 40/40 (flags+47b+47c), portainer JSON valid, registry +2 keys packet47 + closure/shadow companions appended all 4 surfaces OFF, casts dropped, flags audit length/order updated; CI dispatch 403 exact, green not claimed (Boss PAT item); flags OFF — no flag ON (Packet47 approval, DEC-27 soak, WAL/PITR, leads claim soak, DEC29 scan, drift adoption Boss-gated).

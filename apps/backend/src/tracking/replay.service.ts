@@ -1,9 +1,14 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { getAdapter, buildAdapterRegistry } from './adapters';
 import { TrackingNormalizer } from './tracking.normalizer';
 import { TrackingSnapshotPayload } from './tracking-snapshot.types';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 /** Input to ReplayService.archive() — written by the dispatcher when an outbox reaches DEAD. */
 export interface ReplayArchiveInput {
@@ -78,7 +83,29 @@ export class ReplayService {
   private readonly logger = new Logger(ReplayService.name);
   private readonly normalizer = new TrackingNormalizer();
 
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended last,
+   * fail-to-Prisma) — packet11-B: replay/list/scan READS ride
+   * 'tracking.reads'; archive upsert + DEAD reset + audit-event
+   * writes stay Prisma. Reads are not in a tx with those writes
+   * today, so no tx splits across pools and the status-guard
+   * race is unchanged.
+   */
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead() {
+    return selectTrackingReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Upsert the PII-stripped replay archive for a DEAD outbox (best-effort at the
@@ -110,10 +137,19 @@ export class ReplayService {
    * the row was no longer DEAD — so batch recovery can count outcomes exactly.
    */
   async replay(snapshotId: string): Promise<boolean> {
-    const [archive, outbox] = await Promise.all([
-      this.prisma.trackingReplayArchive.findFirst({ where: { snapshotId } }),
-      this.prisma.trackingOutbox.findFirst({ where: { snapshotId } }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const replayReads = drizzle
+      ? await drizzle.repository.replayArchiveAndOutbox(
+          drizzle.tenantId,
+          snapshotId,
+        )
+      : null;
+    const [archive, outbox] = replayReads
+      ? [replayReads.archive, replayReads.outbox]
+      : await Promise.all([
+          this.prisma.trackingReplayArchive.findFirst({ where: { snapshotId } }),
+          this.prisma.trackingOutbox.findFirst({ where: { snapshotId } }),
+        ]);
 
     if (!outbox) {
       throw new NotFoundException(
@@ -131,9 +167,11 @@ export class ReplayService {
 
     // Load the live snapshot too: it carries orderId/ctxId for the transition
     // event, and it IS the replay source when no archive exists yet.
-    const snapshot = await this.prisma.trackingSnapshot.findFirst({
-      where: { id: snapshotId },
-    });
+    const snapshot = drizzle
+      ? await drizzle.repository.replaySnapshot(drizzle.tenantId, snapshotId)
+      : await this.prisma.trackingSnapshot.findFirst({
+          where: { id: snapshotId },
+        });
     if (!archive && !snapshot) {
       throw new NotFoundException(
         `Replay source for snapshot ${snapshotId} not found (no archive, no live snapshot)`,
@@ -197,24 +235,32 @@ export class ReplayService {
    */
   async replayRecoverable(limit = 200): Promise<BulkReplayResult> {
     const safeLimit = Math.max(1, Math.min(limit, 500));
-    const outboxes = await this.prisma.trackingOutbox.findMany({
-      where: { status: 'DEAD' },
-      orderBy: { createdAt: 'asc' },
-      take: safeLimit,
-      select: { id: true, snapshotId: true },
-    });
+    const drizzle = this.drizzleRead();
+    const scan = drizzle
+      ? await drizzle.repository.recoverableScan(drizzle.tenantId, safeLimit)
+      : null;
+    const outboxes =
+      scan?.outboxes ??
+      (await this.prisma.trackingOutbox.findMany({
+        where: { status: 'DEAD' },
+        orderBy: { createdAt: 'asc' },
+        take: safeLimit,
+        select: { id: true, snapshotId: true },
+      }));
 
     const snapshotIds = outboxes.map((o) => o.snapshotId);
-    const [snapshots, archives] = await Promise.all([
-      this.prisma.trackingSnapshot.findMany({
-        where: { id: { in: snapshotIds } },
-        select: { id: true, payload: true },
-      }),
-      this.prisma.trackingReplayArchive.findMany({
-        where: { snapshotId: { in: snapshotIds } },
-        select: { snapshotId: true, archivedPayload: true },
-      }),
-    ]);
+    const [snapshots, archives] = scan
+      ? [scan.snapshots, scan.archives]
+      : await Promise.all([
+          this.prisma.trackingSnapshot.findMany({
+            where: { id: { in: snapshotIds } },
+            select: { id: true, payload: true },
+          }),
+          this.prisma.trackingReplayArchive.findMany({
+            where: { snapshotId: { in: snapshotIds } },
+            select: { snapshotId: true, archivedPayload: true },
+          }),
+        ]);
     const payloadBySnapshot = new Map<string, unknown>();
     for (const s of snapshots) payloadBySnapshot.set(s.id, s.payload as unknown);
     for (const a of archives) payloadBySnapshot.set(a.snapshotId, a.archivedPayload as unknown);
@@ -252,31 +298,39 @@ export class ReplayService {
   /** Admin list of DEAD outbox rows, joined with snapshot eventId/eventType + archive versions. */
   async listDead(limit = 100): Promise<ReplayDeadOutbox[]> {
     limit = Math.min(500, Math.max(1, Math.floor(limit) || 100));
-    const outboxes = await this.prisma.trackingOutbox.findMany({
-      where: { status: 'DEAD' },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-      select: {
-        id: true,
-        snapshotId: true,
-        lastError: true,
-        createdAt: true,
-        attemptCount: true,
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const deadReads = drizzle
+      ? await drizzle.repository.listDeadReads(drizzle.tenantId, limit)
+      : null;
+    const outboxes =
+      deadReads?.outboxes ??
+      (await this.prisma.trackingOutbox.findMany({
+        where: { status: 'DEAD' },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+        select: {
+          id: true,
+          snapshotId: true,
+          lastError: true,
+          createdAt: true,
+          attemptCount: true,
+        },
+      }));
     if (outboxes.length === 0) return [];
 
     const snapshotIds = outboxes.map((o) => o.snapshotId);
-    const [snapshots, archives] = await Promise.all([
-      this.prisma.trackingSnapshot.findMany({
-        where: { id: { in: snapshotIds } },
-        select: { id: true, eventId: true, eventType: true },
-      }),
-      this.prisma.trackingReplayArchive.findMany({
-        where: { snapshotId: { in: snapshotIds } },
-        select: { snapshotId: true, versions: true },
-      }),
-    ]);
+    const [snapshots, archives] = deadReads
+      ? [deadReads.snapshots, deadReads.archives]
+      : await Promise.all([
+          this.prisma.trackingSnapshot.findMany({
+            where: { id: { in: snapshotIds } },
+            select: { id: true, eventId: true, eventType: true },
+          }),
+          this.prisma.trackingReplayArchive.findMany({
+            where: { snapshotId: { in: snapshotIds } },
+            select: { snapshotId: true, versions: true },
+          }),
+        ]);
     const snapshotById = new Map(snapshots.map((s) => [s.id, s]));
     const versionsBySnapshot = new Map(archives.map((a) => [a.snapshotId, a.versions]));
 

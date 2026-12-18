@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleDestroy,
@@ -10,6 +11,11 @@ import { schedulersEnabled } from '../common/worker-mode';
 import { getRetryBackoffMs } from './outbox-relay.service';
 import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 /** Interval between reconcile sweeps when started. */
 const RECONCILE_INTERVAL_MS = 60_000;
@@ -54,11 +60,24 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ReconcilerService.name);
   private timer: NodeJS.Timeout | null = null;
 
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /**
+   * Packet11-B: only the audit-only due-pending count rides
+   * 'tracking.reads'; claim-safety cross-check reads + all
+   * release/reset writes stay Prisma.
+   */
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
 
   /** Run one reconcile sweep per active tenant. `now` is injectable. */
   async reconcile(now = new Date()): Promise<ReconcileSummary> {
@@ -77,9 +96,12 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
     const sendingCutoff = new Date(now.getTime() - HUNG_SENDING_THRESHOLD_MS);
 
     // 1. Stale PENDING — claim-eligible; the relay picks these up. Audit only.
-    const duePending = await this.prisma.trackingOutbox.count({
-      where: { status: 'PENDING', nextAttemptAt: { lte: now } },
-    });
+    const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
+    const duePending = drizzle
+      ? await drizzle.repository.duePendingCount(drizzle.tenantId, now)
+      : await this.prisma.trackingOutbox.count({
+          where: { status: 'PENDING', nextAttemptAt: { lte: now } },
+        });
     if (duePending > 0) {
       this.logger.log(
         `Reconciler: ${duePending} PENDING outbox rows are due for claim (relay picks them up)`,

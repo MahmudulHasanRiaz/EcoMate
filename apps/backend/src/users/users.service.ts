@@ -6,7 +6,7 @@ import {
   ForbiddenException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { Optional } from '@nestjs/common';
+import { Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -19,6 +19,20 @@ import {
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { sanitizeModuleAccess } from '../common/permissions/module-access';
 import type { UserRole } from '@prisma/client';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { UsersDrizzleRepository } from './users-drizzle.repository';
 
 function emptyHandover() {
   return {
@@ -51,7 +65,41 @@ export class UsersService {
     // are accepted (the admin UI still hides toggles for HR tenants).
     @Optional()
     private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // Dual-path Drizzle reads ('users.reads', packet15-H).
+    // Optional: hand-built tests / unwired boot stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly closureFlags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new UsersDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: UsersDrizzleRepository;
+
+  /** 'users.reads' selection; null = Prisma path (tags pattern). */
+  private drizzleRead(): {
+    repository: UsersDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.closureFlags?.isClosureEnabled('users.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "users.reads" is enabled but DatabaseService ' +
+          'is not wired into UsersModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Validate module-access marks (multi-app plan §4): marks exist only
@@ -136,6 +184,7 @@ export class UsersService {
     const skip = (page - 1) * perPage;
 
     const where: any = {};
+    let memberIds: { mode: 'in' | 'notIn'; ids: string[] } | undefined;
     if (query.search) {
       where.OR = [
         { firstName: { contains: query.search, mode: 'insensitive' } },
@@ -155,15 +204,19 @@ export class UsersService {
     if (query.role && query.role !== 'all') {
       const memberRoles = await this.resolveMemberRoles();
       if (query.role === 'all_except_customer') {
-        where.betterAuthUserId = { in: [...memberRoles.keys()] };
+        memberIds = { mode: 'in', ids: [...memberRoles.keys()] };
       } else if (query.role === 'customer') {
-        where.betterAuthUserId = { notIn: [...memberRoles.keys()] };
+        memberIds = { mode: 'notIn', ids: [...memberRoles.keys()] };
       } else {
         const ids = [...memberRoles.entries()]
           .filter(([, orgRole]) => mapOrgRoleToUserRole(orgRole) === query.role)
           .map(([id]) => id);
-        where.betterAuthUserId = { in: ids };
+        memberIds = { mode: 'in', ids };
       }
+      where.betterAuthUserId =
+        memberIds.mode === 'in'
+          ? { in: memberIds.ids }
+          : { notIn: memberIds.ids };
     }
 
     const orderBy: any = {};
@@ -174,28 +227,70 @@ export class UsersService {
     const sortOrder = query.order === 'asc' ? 'asc' : 'desc';
     orderBy[sortField] = sortOrder;
 
-    const [users, total] = await Promise.all([
-      this.prisma.userProfile.findMany({
-        where,
-        skip,
-        take: perPage,
-        orderBy,
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          username: true,
-          email: true,
-          phoneNumber: true,
-          status: true,
-          betterAuthUserId: true,
-          moduleAccess: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-      }),
-      this.prisma.userProfile.count({ where }),
-    ]);
+    const drizzle = this.drizzleRead();
+    // Packet50-G shadow (OFF): pre-role list shape only; role
+    // assembly + create/update/delete never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const [users, total] = await Promise.all([
+        this.prisma.userProfile.findMany({
+          where,
+          skip,
+          take: perPage,
+          orderBy,
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            username: true,
+            email: true,
+            phoneNumber: true,
+            status: true,
+            betterAuthUserId: true,
+            moduleAccess: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        }),
+        this.prisma.userProfile.count({ where }),
+      ]);
+      return { users, total };
+    };
+    const { users, total } = drizzle
+      ? await drizzle.repository.findAll(
+          drizzle.tenantId,
+          {
+            search: query.search,
+            status: query.status,
+            memberIds,
+            sortField,
+            sortOrder,
+          },
+          page,
+          perPage,
+        )
+      : await (shadowReadOrNull(
+          this.shadow,
+          'users.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () =>
+                repo.findAll(
+                  tenantId,
+                  {
+                    search: query.search,
+                    status: query.status,
+                    memberIds,
+                    sortField,
+                    sortOrder,
+                  },
+                  page,
+                  perPage,
+                )
+            : null,
+        ) ?? prismaRead());
 
     // Roles for the page, from the same bulk call shape as the filter
     // (cached 45 s in the client, so a filtered list costs one call).
@@ -223,22 +318,35 @@ export class UsersService {
   }
 
   async findByEmail(email: string) {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { email },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        status: true,
-        betterAuthUserId: true,
-        moduleAccess: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.userProfile.findFirst({
+        where: { email },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          username: true,
+          email: true,
+          phoneNumber: true,
+          status: true,
+          betterAuthUserId: true,
+          moduleAccess: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+    const user = drizzle
+      ? await drizzle.repository.findByEmail(drizzle.tenantId, email)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'users.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findByEmail(tenantId, email) : null,
+        ) ?? prismaRead());
 
     if (!user) {
       throw new NotFoundException('User not found');
@@ -250,22 +358,35 @@ export class UsersService {
   }
 
   async findOne(id: string) {
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        username: true,
-        email: true,
-        phoneNumber: true,
-        status: true,
-        betterAuthUserId: true,
-        moduleAccess: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    });
+    const drizzle = this.drizzleRead();
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.userProfile.findFirst({
+        where: { id },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          username: true,
+          email: true,
+          phoneNumber: true,
+          status: true,
+          betterAuthUserId: true,
+          moduleAccess: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+    const user = drizzle
+      ? await drizzle.repository.findById(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'users.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findById(tenantId, id) : null,
+        ) ?? prismaRead());
 
     if (!user) {
       throw new NotFoundException('User not found');
@@ -821,5 +942,4 @@ export class UsersService {
       failures,
     };
   }
-
 }

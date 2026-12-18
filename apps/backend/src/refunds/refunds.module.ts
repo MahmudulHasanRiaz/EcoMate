@@ -5,9 +5,21 @@ import { CodMismatchModule } from '../cod-mismatch/cod-mismatch.module';
 import { DispatchCancelModule } from '../dispatch-cancel/dispatch-cancel.module';
 import { RefundPermissionGuard } from './refund-permission.guard';
 import { AccountingModule } from '../accounting/accounting.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
 @Module({
-  imports: [CodMismatchModule, DispatchCancelModule, AccountingModule],
+  // DatabaseModule + ClosureFlagsModule: 'refunds.reads' dual-path
+  // (default OFF, lazy pool — flag-off boot unchanged).
+  imports: [
+    CodMismatchModule,
+    DispatchCancelModule,
+    AccountingModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
+  ],
   controllers: [RefundsController],
   providers: [RefundsService, RefundPermissionGuard],
 })

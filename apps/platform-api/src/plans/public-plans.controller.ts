@@ -1,15 +1,67 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintSystemContext,
+  type PlatformTx,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { resolveVersionPricing } from '../pricing/pricing-document';
 import { decimalToNumber } from './plan-price';
+import { publicAddOns, publicPlans } from './plans.drizzle';
+
+// Platform P10-D dual-path public catalogue (flag OFF = Prisma
+// byte-identical below). Registered at P10 integration: closure
+// 'plans.public-reads' + env pass-throughs OFF, purpose
+// 'plans.public-read' (SYSTEM-only public identity, operator
+// roles [], default operationClass 'read', allowlist ['read']).
+// DEC-27 soak before flag ON.
+const PLANS_PUBLIC_READS_CLOSURE = 'plans.public-reads' as const;
+const PLANS_PUBLIC_READ_PURPOSE = 'plans.public-read' as const;
 
 @Controller('public')
 export class PublicPlansController {
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
+
+  private publicReadsEnabled(): boolean {
+    if (!this.platformDb || !this.closureFlags) return false;
+    const known = this.closureFlags
+      .snapshot()
+      .some((state) => state.key === PLANS_PUBLIC_READS_CLOSURE);
+    return (
+      known && this.closureFlags.isEnabled(PLANS_PUBLIC_READS_CLOSURE)
+    );
+  }
+
+  private publicRead<T>(
+    job: string,
+    fn: (tx: PlatformTx) => Promise<T>,
+  ): Promise<T> {
+    return this.platformDb!.withPlatform(
+      mintSystemContext({
+        job,
+        purpose: PLANS_PUBLIC_READ_PURPOSE,
+        operationClass: 'read',
+      }),
+      fn,
+    );
+  }
 
   @Get('plans')
   async list() {
-    const plans = await this.prisma.plan.findMany({
+    const plans: any[] = this.publicReadsEnabled()
+      ? await this.publicRead('public-plans', (tx) => publicPlans(tx))
+      : await this.prisma.plan.findMany({
       where: { isActive: true, isPublic: true },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
       include: {
@@ -18,7 +70,7 @@ export class PublicPlansController {
           take: 1,
         },
       },
-    });
+        });
 
     return plans.map((plan) => {
       const currentVersion = plan.versions[0] ?? null;
@@ -61,10 +113,12 @@ export class PublicPlansController {
    * pricing page module cards + builder. Private add-ons never appear. */
   @Get('add-ons')
   async addOns() {
-    const addOns = await this.prisma.addOn.findMany({
-      where: { isActive: true, isPublic: true },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    });
+    const addOns: any[] = this.publicReadsEnabled()
+      ? await this.publicRead('public-add-ons', (tx) => publicAddOns(tx))
+      : await this.prisma.addOn.findMany({
+          where: { isActive: true, isPublic: true },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        });
     return addOns.map((a) => ({
       id: a.id, slug: a.slug, name: a.name, description: a.description,
       price: decimalToNumber(a.price), currency: a.currency,

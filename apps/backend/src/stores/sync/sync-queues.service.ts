@@ -18,7 +18,7 @@
  * with `opts.fanOut` — the processor intercepts them and sweeps ACTIVE
  * tenants inline via runPerTenant.
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import {
@@ -30,6 +30,13 @@ import { SyncRunService } from './sync-run.service';
 import { CacheService } from '../../cache/cache.service';
 import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
 import { tenantJobPayload } from '../../tenancy/tenant-job';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresSyncIngestDrizzleRepository,
+  storesSyncMaintenance,
+} from '../stores-sync-ingest-drizzle.repository';
 
 export const SYNC_QUEUE_NAMES = [
   'store-product-sync',
@@ -87,7 +94,18 @@ export class SyncQueuesService {
     // is skipped (the shared-key check above still runs). Production
     // always wires it via StoresModule (PrismaModule).
     @Optional() private readonly prisma?: PrismaService,
-  ) {}
+    // Packet30-C ('stores.sync-maintenance', flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresSyncIngestDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresSyncIngestDrizzleRepository;
 
   private queueFor(name: SyncQueueName): Queue {
     switch (name) {
@@ -245,17 +263,18 @@ export class SyncQueuesService {
       );
     }
     const storeId = typeof data.storeId === 'string' ? data.storeId : null;
-    if (!storeId || !this.prisma) return null;
+    if (!storeId) return null;
+    const dz = storesSyncMaintenance(this.flags, this.drizzleRepo);
+    if (!dz && !this.prisma) return null;
     try {
-      const store = await this.prisma.store.findUnique({
-        where: { id: storeId },
-        select: { kind: true },
-      });
-      if (!store) return null;
-      return (
-        entitlementForStoreKind((store as { kind: string }).kind)
-          ?.featureKey ?? null
-      );
+      const kind = dz
+        ? await dz.repository.storeKind(dz.tenantId, storeId)
+        : ((await this.prisma!.store.findUnique({
+            where: { id: storeId },
+            select: { kind: true },
+          })) as { kind: string } | null)?.kind;
+      if (!kind) return null;
+      return entitlementForStoreKind(kind)?.featureKey ?? null;
     } catch (err) {
       this.logger.warn(
         `provider lookup for store ${storeId} failed, proceeding on the parent key only: ${err}`,

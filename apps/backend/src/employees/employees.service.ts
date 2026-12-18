@@ -1,5 +1,10 @@
-import { tenantCompound } from '../tenancy/tenant-context';
 import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
+import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
@@ -21,9 +26,7 @@ import {
   mapOrgRoleToUserRole,
   mapUserRoleToOrgRole,
 } from '../auth/central-auth.client';
-import {
-  loadProfileDisplays,
-} from '../common/identity/profile-display';
+import { loadProfileDisplays } from '../common/identity/profile-display';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { CreateBankAccountDto } from './dto/create-bank-account.dto';
@@ -31,6 +34,32 @@ import { UpdateBankAccountDto } from './dto/update-bank-account.dto';
 import { toDhakaDateOnly, dhakaDateParts } from '../common/utils/dhaka-time';
 import { assertNoEscalation } from '../common/permissions/no-escalation';
 import { sanitizePermissions } from '../common/permissions/effective-permissions';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  EmployeesDrizzleRepository,
+  employeesDrizzleWrite,
+  EMPLOYEE_UPDATE_FIELDS,
+  type EmployeeShiftPlan,
+} from './employees-drizzle.repository';
+import {
+  EmployeesAttendanceMethodGateDrizzleRepository,
+  selectEmployeesAttendanceMethodGate,
+} from './employees-attendance-method-gate-drizzle.repository';
+import {
+  EmployeesEmployeeExistenceDrizzleRepository,
+  selectEmployeesEmployeeExistence,
+} from './employees-employee-existence-drizzle.repository';
+import {
+  EmployeesDefaultPresetResolutionDrizzleRepository,
+  selectEmployeesDefaultPresetResolution,
+} from './employees-default-preset-resolution-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
 
@@ -177,6 +206,11 @@ export const DEFAULT_ACCESS_PRESET_ID = 'system-preset-manager';
 
 @Injectable()
 export class EmployeesService {
+  private readonly drizzleReads?: EmployeesDrizzleRepository;
+  private readonly attendanceMethodGateRepo?: EmployeesAttendanceMethodGateDrizzleRepository;
+  private readonly employeeExistenceRepo?: EmployeesEmployeeExistenceDrizzleRepository;
+  private readonly defaultPresetResolutionRepo?: EmployeesDefaultPresetResolutionDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     // Central auth client (global module). @Optional so unit tests that
@@ -184,7 +218,88 @@ export class EmployeesService {
     // MUST be present (Nest injects it from CentralAuthModule).
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    // DatabaseService and ClosureFlagsService are optional so existing
+    // tests and any boot without those modules keep working on the
+    // Prisma path (fail-to-Prisma). EmployeesModule imports both;
+    // construction never connects (lazy pool), so flag-off boot is
+    // unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new EmployeesDrizzleRepository(database)
+      : undefined;
+    this.attendanceMethodGateRepo = database
+      ? new EmployeesAttendanceMethodGateDrizzleRepository(database)
+      : undefined;
+    this.employeeExistenceRepo = database
+      ? new EmployeesEmployeeExistenceDrizzleRepository(database)
+      : undefined;
+    this.defaultPresetResolutionRepo = database
+      ? new EmployeesDefaultPresetResolutionDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (designations pattern): the closure-flag
+   * system is the only enable path — 'employees.reads' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_EMPLOYEES_READS (+ optional
+   * tenant cohort), gated by the DRIZZLE_DATABASE_ENABLED master
+   * switch. Anything else — flags unwired, default off, master off,
+   * cohort mismatch — is the Prisma path. Rollback is flipping the
+   * closure flag off. The flag must stay OFF until the DEC-22
+   * golden proof passes, including Decimal salary/salary-structure
+   * equivalence (money handling is prep-only, not finalised — see
+   * employees-drizzle.repository.ts).
+   *
+   * The cohort check uses the tenant from request context when one
+   * is present (cohort configured + no tenant = off, per closure-flag
+   * semantics); requireTenantId() runs only once Drizzle is selected,
+   * for the query itself, so the Prisma path never gains a tenant-
+   * context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws — silently
+   * serving Prisma would mask it, and a Drizzle error likewise
+   * surfaces instead of falling back. Only the Employee row/include
+   * read flips: identity assembly (attachIdentity/attachIdentities)
+   * and all writes stay exactly as they are; remove() only inherits
+   * the flipped findOne.
+   */
+  private drizzleRead(): {
+    repository: EmployeesDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('employees.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "employees.reads" is enabled but DatabaseService ' +
+          'is not wired into EmployeesModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet19c): 'employees.writes'
+   * only, safe non-salary-money writes (conditional update
+   * without salary/bank/custom-access legs, remove guard +
+   * delete). Create, salary/bank/custom-access and all
+   * bank-account mutations stay Prisma even with the closure
+   * enabled — see repository header. Registry entry + env
+   * companions land in the packet19 integration packet;
+   * defaults off (fail-to-Prisma) until then.
+   */
+  private drizzleWrite() {
+    return employeesDrizzleWrite(this.drizzleReads, this.flags);
+  }
 
   /** Central client or a fail-closed 503 (central mode without the client). */
   private requireCentralAuth(): CentralAuthClient {
@@ -218,13 +333,44 @@ export class EmployeesService {
 
   /** One employee's identity parts, batched where the caller has many. */
   private async loadIdentityParts(centralIds: string[]) {
-    const [profiles, overrides, memberRoles] = await Promise.all([
-      loadProfileDisplays(this.prisma, centralIds),
-      centralIds.length
-        ? this.prisma.userPermissionOverride.findMany({
-            where: { betterAuthUserId: { in: centralIds } },
-          })
-        : Promise.resolve([] as UserPermissionOverride[]),
+    // Packet14: profile displays + overrides dual-path under
+    // 'employees.reads' (central role resolution unchanged).
+    const drizzle = this.drizzleRead();
+    const loadDb = async () => {
+      if (drizzle) {
+        const parts = await drizzle.repository.identityParts(
+          drizzle.tenantId,
+          centralIds,
+        );
+        const profiles = new Map<
+          string,
+          { centralUserId: string; name: string; email: string }
+        >();
+        for (const row of parts.profiles) {
+          if (!row.betterAuthUserId) continue;
+          profiles.set(row.betterAuthUserId, {
+            centralUserId: row.betterAuthUserId,
+            name: `${row.firstName ?? ''} ${row.lastName ?? ''}`.trim(),
+            email: row.email ?? '',
+          });
+        }
+        return {
+          profiles,
+          overrides: parts.overrides as UserPermissionOverride[],
+        };
+      }
+      const [profiles, overrides] = await Promise.all([
+        loadProfileDisplays(this.prisma, centralIds),
+        centralIds.length
+          ? this.prisma.userPermissionOverride.findMany({
+              where: { betterAuthUserId: { in: centralIds } },
+            })
+          : Promise.resolve([] as UserPermissionOverride[]),
+      ]);
+      return { profiles, overrides };
+    };
+    const [{ profiles, overrides }, memberRoles] = await Promise.all([
+      loadDb(),
       this.listMemberRolesSafe(),
     ]);
     return {
@@ -319,120 +465,207 @@ export class EmployeesService {
    * the employee is created exactly as before rather than failing.
    */
   private async resolveDefaultPresetId(): Promise<string | undefined> {
-    const legacy = await this.prisma.accessPreset.findFirst({
-      where: { id: DEFAULT_ACCESS_PRESET_ID },
-      select: { id: true },
-    });
-    if (legacy) return legacy.id;
-
-    // SaaS: the fixed id above only exists on single-tenant installs, and a
-    // shared PK cannot repeat per tenant. New tenants get their own system
-    // "Manager" row (auto id); resolve it by name, RLS-scoped to the tenant.
-    const manager = await this.prisma.accessPreset.findFirst({
-      where: { isSystem: true, name: 'Manager' },
-      select: { id: true },
-    });
-    return manager?.id;
+    // Packet61-B dual-path ('employees.default-preset-
+    // resolution', flag OFF = exact Prisma legs below):
+    // the two id-only probes only; every create leg it
+    // feeds stays shared/Prisma on both paths.
+    // Context-less stays Prisma; enabled-but-unwired
+    // throws. See employees-default-preset-resolution-
+    // drizzle.repository.ts.
+    const drizzle = selectEmployeesDefaultPresetResolution(
+      this.flags,
+      this.defaultPresetResolutionRepo,
+    );
+    // Packet62-G shadow (OFF): id-only resolution dual-read
+    // compare ({ id } snapshot, null = unresolved);
+    // employee create legs never dual-executed.
+    const prismaLeg = async (): Promise<{ id: string | null }> => {
+      const legacy = await this.prisma.accessPreset.findFirst({
+        where: { id: DEFAULT_ACCESS_PRESET_ID },
+        select: { id: true },
+      });
+      if (legacy) return { id: legacy.id };
+      // SaaS: the fixed id above only exists on single-tenant
+      // installs, and a shared PK cannot repeat per tenant. New
+      // tenants get their own system "Manager" row (auto id);
+      // resolve it by name, RLS-scoped to the tenant.
+      const manager = await this.prisma.accessPreset.findFirst({
+        where: { isSystem: true, name: 'Manager' },
+        select: { id: true },
+      });
+      return { id: manager?.id ?? null };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.defaultPresetResolutionRepo;
+    const resolved = drizzle
+      ? {
+          id:
+            (await drizzle.repository.resolveDefaultPresetId(
+              drizzle.tenantId,
+              DEFAULT_ACCESS_PRESET_ID,
+            )) ?? null,
+        }
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'employees.default-preset-resolution',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? async () => ({
+                id:
+                  (await repo.resolveDefaultPresetId(
+                    tenantId,
+                    DEFAULT_ACCESS_PRESET_ID,
+                  )) ?? null,
+              })
+            : null,
+        )) ?? (await prismaLeg()));
+    return resolved.id ?? undefined;
   }
 
   async findAll(query: EmployeeListQuery = {}) {
     const page = query.page ?? 1;
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 20) || 20));
-    const where: any = {};
-    if (query.status) where.status = query.status;
-    if (query.departmentId) where.departmentId = query.departmentId;
-    if (query.designationId) where.designationId = query.designationId;
-    if (query.reportingToId) where.reportingToId = query.reportingToId;
-    if (query.attendanceMethod) where.attendanceMethod = query.attendanceMethod;
-    if (query.search) {
-      // Names/emails live on UserProfile now — resolve the matching
-      // central ids among THIS tenant's employees first (staff-bounded),
-      // then filter on the scalar. The old query filtered through the
-      // deleted betterAuthUser relation.
-      const staffIds = await this.prisma.employee.findMany({
-        select: { betterAuthUserId: true },
-      });
-      const matching = await this.prisma.userProfile.findMany({
-        where: {
-          betterAuthUserId: {
-            in: staffIds.map((e) => e.betterAuthUserId),
-          },
-          OR: [
-            { firstName: { contains: query.search, mode: 'insensitive' } },
-            { lastName: { contains: query.search, mode: 'insensitive' } },
-            { email: { contains: query.search, mode: 'insensitive' } },
-          ],
-        },
-        select: { betterAuthUserId: true },
-      });
-      where.OR = [
-        { employeeId: { contains: query.search, mode: 'insensitive' } },
-        {
-          betterAuthUserId: {
-            in: matching
-              .map((m) => m.betterAuthUserId)
-              .filter((v): v is string => !!v),
-          },
-        },
-      ];
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 20) || 20),
+    );
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, meta } = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        { ...query, page, perPage },
+      );
+      return { data: await this.attachIdentities(data), meta };
     }
-
-    const sortDir = query.sortOrder === 'asc' ? ('asc' as const) : ('desc' as const);
-    let orderBy: Prisma.EmployeeOrderByWithRelationInput;
-    switch (query.sortBy) {
-      case 'joiningDate':
-        orderBy = { joiningDate: sortDir };
-        break;
-      case 'employeeId':
-        orderBy = { employeeId: sortDir };
-        break;
-      // NOTE (identity collapse): name lives on UserProfile, not on the
-      // Employee row — a DB sort by name is no longer possible. Fall
-      // back to createdAt; the page still carries the resolved names.
-      case 'name':
-      default:
-        orderBy = { createdAt: sortDir };
-        break;
-    }
-
-    const [data, total] = await Promise.all([
-      this.prisma.employee.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy,
-        include: {
-          department: { select: { id: true, name: true, slug: true } },
-          designation: {
-            select: { id: true, name: true, slug: true, level: true },
+    // Packet46-G shadow dual-read (employees.reads), OFF default;
+    // compares pre-identity {data,meta}; salary/bank writes and
+    // identity assembly are never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const where: any = {};
+      if (query.status) where.status = query.status;
+      if (query.departmentId) where.departmentId = query.departmentId;
+      if (query.designationId) where.designationId = query.designationId;
+      if (query.reportingToId) where.reportingToId = query.reportingToId;
+      if (query.attendanceMethod)
+        where.attendanceMethod = query.attendanceMethod;
+      if (query.search) {
+        // Names/emails live on UserProfile now — resolve the matching
+        // central ids among THIS tenant's employees first (staff-bounded),
+        // then filter on the scalar. The old query filtered through the
+        // deleted betterAuthUser relation.
+        const staffIds = await this.prisma.employee.findMany({
+          select: { betterAuthUserId: true },
+        });
+        const matching = await this.prisma.userProfile.findMany({
+          where: {
+            betterAuthUserId: {
+              in: staffIds.map((e) => e.betterAuthUserId),
+            },
+            OR: [
+              { firstName: { contains: query.search, mode: 'insensitive' } },
+              { lastName: { contains: query.search, mode: 'insensitive' } },
+              { email: { contains: query.search, mode: 'insensitive' } },
+            ],
           },
-          // Preset permissions + custom access ride along so the HR edit dialog can
-  // render the effective access (preset + adds - removes) without a second
-  // fetch. Custom access is HR-only data; this include serves findOne only.
-  accessPreset: { select: { id: true, name: true, permissions: true } },
-          reportingTo: {
-            select: {
-              id: true,
-              employeeId: true,
-              betterAuthUserId: true,
+          select: { betterAuthUserId: true },
+        });
+        where.OR = [
+          { employeeId: { contains: query.search, mode: 'insensitive' } },
+          {
+            betterAuthUserId: {
+              in: matching
+                .map((m) => m.betterAuthUserId)
+                .filter((v): v is string => !!v),
             },
           },
-        },
-      }),
-      this.prisma.employee.count({ where }),
-    ]);
+        ];
+      }
 
-    return {
-      data: await this.attachIdentities(data),
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      const sortDir =
+        query.sortOrder === 'asc' ? ('asc' as const) : ('desc' as const);
+      let orderBy: Prisma.EmployeeOrderByWithRelationInput;
+      switch (query.sortBy) {
+        case 'joiningDate':
+          orderBy = { joiningDate: sortDir };
+          break;
+        case 'employeeId':
+          orderBy = { employeeId: sortDir };
+          break;
+        // NOTE (identity collapse): name lives on UserProfile, not on the
+        // Employee row — a DB sort by name is no longer possible. Fall
+        // back to createdAt; the page still carries the resolved names.
+        case 'name':
+        default:
+          orderBy = { createdAt: sortDir };
+          break;
+      }
+
+      const [data, total] = await Promise.all([
+        this.prisma.employee.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy,
+          include: {
+            department: { select: { id: true, name: true, slug: true } },
+            designation: {
+              select: { id: true, name: true, slug: true, level: true },
+            },
+            // Preset permissions + custom access ride along so the HR edit dialog can
+            // render the effective access (preset + adds - removes) without a second
+            // fetch. Custom access is HR-only data; this include serves findOne only.
+            accessPreset: {
+              select: { id: true, name: true, permissions: true },
+            },
+            reportingTo: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+              },
+            },
+          },
+        }),
+        this.prisma.employee.count({ where }),
+      ]);
+
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const { data, meta } = await (shadowReadOrNull(
+      this.shadow,
+      'employees.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? () => repo.findAll(tenantId, { ...query, page, perPage })
+        : null,
+    ) ?? prismaRead());
+    return { data: await this.attachIdentities(data), meta };
   }
 
   async findOne(id: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id },
-      include: EMPLOYEE_DETAIL_INCLUDE,
-    });
+    const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.employee.findFirst({
+        where: { id },
+        include: EMPLOYEE_DETAIL_INCLUDE,
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const employee = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'employees.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!employee) throw new NotFoundException('Employee not found');
     return this.attachIdentity(employee);
   }
@@ -443,9 +676,38 @@ export class EmployeesService {
   // (singleton not seeded) — treat as APP, the schema default.
   private async validateAttendanceMethod(method?: AttendanceMethod) {
     if (!method) return;
-    const settings = await this.prisma.attendanceSettings.findFirst({
-      where: { id: 'global' },
-    });
+    // Packet53-B dual-path ('employees.attendance-method-gate',
+    // flag OFF = exact Prisma leg below): the mode lookup only;
+    // gate derivation/messages and every write it gates stay
+    // shared/Prisma on both paths. Context-less stays Prisma;
+    // enabled-but-unwired throws. See
+    // employees-attendance-method-gate-drizzle.repository.ts.
+    const drizzle = selectEmployeesAttendanceMethodGate(
+      this.flags,
+      this.attendanceMethodGateRepo,
+    );
+    // Packet56-G shadow (OFF): mode-only dual-read compare
+    // (Prisma leg projected to {mode}); employee writes the
+    // gate guards are never dual-executed.
+    const prismaLeg = async (): Promise<{
+      mode: 'APP' | 'MACHINE' | 'BOTH';
+    } | null> => {
+      const row = await this.prisma.attendanceSettings.findFirst({
+        where: { id: 'global' },
+      });
+      return row ? { mode: row.mode } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.attendanceMethodGateRepo;
+    const settings = drizzle
+      ? await drizzle.repository.findMode(drizzle.tenantId)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'employees.attendance-method-gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findMode(tenantId) : null,
+        )) ?? (await prismaLeg()));
     const mode: AttendanceModeSetting = settings?.mode ?? 'APP';
     if (mode === 'APP' && method === 'MACHINE') {
       throw new BadRequestException(
@@ -460,15 +722,43 @@ export class EmployeesService {
   }
 
   private async ensureEmployeeExists(id: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id },
-      select: { id: true },
-    });
+    // Packet54-B dual-path ('employees.employee-existence',
+    // flag OFF = exact Prisma leg below): the id-only
+    // existence read only; the 404 throw and every bank-
+    // account leg it gates stay shared/Prisma on both paths.
+    // Context-less stays Prisma; enabled-but-unwired throws.
+    // See employees-employee-existence-drizzle.repository.ts.
+    const drizzle = selectEmployeesEmployeeExistence(
+      this.flags,
+      this.employeeExistenceRepo,
+    );
+    // Packet55-G shadow (OFF): id-only existence dual-read
+    // compare; employee/bank writes never dual-executed.
+    const prismaLeg = () =>
+      this.prisma.employee.findFirst({
+        where: { id },
+        select: { id: true },
+      });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.employeeExistenceRepo;
+    const employee = drizzle
+      ? await drizzle.repository.findEmployeeId(drizzle.tenantId, id)
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'employees.employee-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findEmployeeId(tenantId, id) : null,
+        )) ?? (await prismaLeg()));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }
 
-  async create(dto: CreateEmployeeDto, actorId?: string, actorPermissions?: string[]) {
+  async create(
+    dto: CreateEmployeeDto,
+    actorId?: string,
+    actorPermissions?: string[],
+  ) {
     // The central-user existence check runs against the central service
     // (never the tenant BA rows — they are deleted). The user's name is
     // kept for the bank-account default below.
@@ -540,10 +830,7 @@ export class EmployeesService {
         orgId,
         dto.betterAuthUserId,
       );
-      const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set([
-        'admin',
-        'superadmin',
-      ]);
+      const ROLE_EXEMPT_FROM_HIRE_DEMOTION = new Set(['admin', 'superadmin']);
       const currentRole = currentOrgRole
         ? mapOrgRoleToUserRole(currentOrgRole)
         : null;
@@ -568,7 +855,12 @@ export class EmployeesService {
 
     const created = await this.prisma.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
-        where: { tenantId_date_family: tenantCompound({   date: this.dateStr(), family: 'EMP'   }) },
+        where: {
+          tenantId_date_family: tenantCompound({
+            date: this.dateStr(),
+            family: 'EMP',
+          }),
+        },
         create: { date: this.dateStr(), family: 'EMP', seq: 1 },
         update: { seq: { increment: 1 } },
       });
@@ -594,7 +886,9 @@ export class EmployeesService {
             exitDate: dto.exitDate ? new Date(dto.exitDate) : undefined,
             profilePictureUrl: dto.profilePictureUrl,
             notes: dto.notes,
-            dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined,
+            dateOfBirth: dto.dateOfBirth
+              ? new Date(dto.dateOfBirth)
+              : undefined,
             gender: dto.gender,
             nationality: dto.nationality,
             nidNumber: dto.nidNumber,
@@ -615,9 +909,11 @@ export class EmployeesService {
               select: { id: true, name: true, slug: true, level: true },
             },
             // Preset permissions + custom access ride along so the HR edit dialog can
-  // render the effective access (preset + adds - removes) without a second
-  // fetch. Custom access is HR-only data; this include serves findOne only.
-  accessPreset: { select: { id: true, name: true, permissions: true } },
+            // render the effective access (preset + adds - removes) without a second
+            // fetch. Custom access is HR-only data; this include serves findOne only.
+            accessPreset: {
+              select: { id: true, name: true, permissions: true },
+            },
           },
         });
       } catch (err) {
@@ -705,13 +1001,20 @@ export class EmployeesService {
       }
 
       // Shift assignment during creation
-      if (dto.shiftPresetId || (dto.shiftRotations && dto.shiftRotations.length > 0)) {
+      if (
+        dto.shiftPresetId ||
+        (dto.shiftRotations && dto.shiftRotations.length > 0)
+      ) {
         const now = new Date();
         if (dto.shiftPresetId) {
           // An explicit empty array means "no days chosen" — only an absent
           // shiftDays falls back to the Sun-Thu default.
-          const days = Array.isArray(dto.shiftDays) ? dto.shiftDays : [0, 1, 2, 3, 4];
-          const preset = await tx.shiftPreset.findFirst({ where: { id: dto.shiftPresetId } });
+          const days = Array.isArray(dto.shiftDays)
+            ? dto.shiftDays
+            : [0, 1, 2, 3, 4];
+          const preset = await tx.shiftPreset.findFirst({
+            where: { id: dto.shiftPresetId },
+          });
           if (!preset) {
             throw new BadRequestException(
               `Shift preset ${dto.shiftPresetId} does not exist`,
@@ -745,7 +1048,9 @@ export class EmployeesService {
           }
         } else if (dto.shiftRotations) {
           for (const item of dto.shiftRotations) {
-            const preset = await tx.shiftPreset.findFirst({ where: { id: item.shiftPresetId } });
+            const preset = await tx.shiftPreset.findFirst({
+              where: { id: item.shiftPresetId },
+            });
             if (!preset) {
               throw new BadRequestException(
                 `Shift preset ${item.shiftPresetId} does not exist`,
@@ -795,7 +1100,12 @@ export class EmployeesService {
     });
   }
 
-  async update(id: string, dto: UpdateEmployeeDto, actorId?: string, actorPermissions?: string[]) {
+  async update(
+    id: string,
+    dto: UpdateEmployeeDto,
+    actorId?: string,
+    actorPermissions?: string[],
+  ) {
     const current = await this.prisma.employee.findFirst({
       where: { id },
       select: {
@@ -842,20 +1152,29 @@ export class EmployeesService {
     }
 
     let newDepartment: { id: string; name: string } | null = null;
-    if (dto.departmentId !== undefined && dto.departmentId !== current.departmentId) {
+    if (
+      dto.departmentId !== undefined &&
+      dto.departmentId !== current.departmentId
+    ) {
       newDepartment = await this.prisma.department.findFirst({
         where: { id: dto.departmentId },
       });
       if (!newDepartment) throw new NotFoundException('Department not found');
     }
     let newDesignation: { id: string; name: string } | null = null;
-    if (dto.designationId !== undefined && dto.designationId !== current.designationId) {
+    if (
+      dto.designationId !== undefined &&
+      dto.designationId !== current.designationId
+    ) {
       newDesignation = await this.prisma.designation.findFirst({
         where: { id: dto.designationId },
       });
       if (!newDesignation) throw new NotFoundException('Designation not found');
     }
-    if (dto.accessPresetId !== undefined && dto.accessPresetId !== current.accessPresetId) {
+    if (
+      dto.accessPresetId !== undefined &&
+      dto.accessPresetId !== current.accessPresetId
+    ) {
       const preset = await this.prisma.accessPreset.findFirst({
         where: { id: dto.accessPresetId },
       });
@@ -867,7 +1186,10 @@ export class EmployeesService {
       employeeId: string;
       betterAuthUserId: string;
     } | null = null;
-    if (dto.reportingToId !== undefined && dto.reportingToId !== current.reportingToId) {
+    if (
+      dto.reportingToId !== undefined &&
+      dto.reportingToId !== current.reportingToId
+    ) {
       if (dto.reportingToId === current.id) {
         throw new BadRequestException('Employee cannot report to themselves');
       }
@@ -884,10 +1206,13 @@ export class EmployeesService {
 
     // Manager display names live on UserProfile now — resolve them in
     // one batch for the history rows below.
-    const managerProfiles = await loadProfileDisplays(this.prisma, [
-      current.reportingTo?.betterAuthUserId,
-      newManager?.betterAuthUserId,
-    ].filter((v): v is string => !!v));
+    const managerProfiles = await loadProfileDisplays(
+      this.prisma,
+      [
+        current.reportingTo?.betterAuthUserId,
+        newManager?.betterAuthUserId,
+      ].filter((v): v is string => !!v),
+    );
 
     // G-08: rehire = a terminal employee returning to active with a NEW
     // employment start. Requires joiningDate and clears the previous exit data.
@@ -977,10 +1302,13 @@ export class EmployeesService {
       dto.reportingToId !== undefined &&
       dto.reportingToId !== current.reportingToId
     ) {
-      const reporterLabel = (emp: {
-        employeeId: string;
-        betterAuthUserId: string | null;
-      } | null, fallback: string | null): string | null => {
+      const reporterLabel = (
+        emp: {
+          employeeId: string;
+          betterAuthUserId: string | null;
+        } | null,
+        fallback: string | null,
+      ): string | null => {
         if (!emp) return fallback;
         const name = emp.betterAuthUserId
           ? (managerProfiles.get(emp.betterAuthUserId)?.name ?? '')
@@ -1000,202 +1328,249 @@ export class EmployeesService {
       });
     }
 
-    const employee = await this.prisma.$transaction(async (tx) => {
-      // G-15 did not add nested fields to update; strip them defensively so a
-      // client cannot pass them into the scalar employee update.
-      const updateData: any = { ...dto };
-      // Custom access lives on the login row, not the employee row.
-      delete updateData.customAccessAdds;
-      delete updateData.customAccessRemoves;
-      delete updateData.salaryStructure;
-      delete updateData.bankAccount;
-      // Identity link is immutable after creation. PartialType inherits it from
-      // CreateEmployeeDto, so without this an update could silently re-point the
-      // employee at a different login — with no history row.
-      delete updateData.betterAuthUserId;
-      // Nested shift payloads are handled in their own blocks below, never as
-      // scalar columns.
-      delete updateData.shiftRotations;
-      delete updateData.shiftDays;
-      delete updateData.shiftPresetId;
-      // joiningDate is NOT NULL. A client that sends an explicit null (e.g. an
-      // edit dialog with the field blank) used to reach Prisma and throw,
-      // failing the whole save.
-      if (dto.joiningDate) updateData.joiningDate = new Date(dto.joiningDate);
-      else delete updateData.joiningDate;
-      if (dto.exitDate) updateData.exitDate = new Date(dto.exitDate);
-      if (dto.dateOfBirth) updateData.dateOfBirth = new Date(dto.dateOfBirth);
-      if (dto.confirmationDate) {
-        updateData.confirmationDate = new Date(dto.confirmationDate);
-      }
-      if (rehire) {
-        updateData.joiningDate = new Date(dto.joiningDate!);
-        updateData.exitDate = null;
-        updateData.exitReason = null;
-      }
+    // G-15 did not add nested fields to update; strip them defensively so a
+    // client cannot pass them into the scalar employee update.
+    const updateData: any = { ...dto };
+    // Custom access lives on the login row, not the employee row.
+    delete updateData.customAccessAdds;
+    delete updateData.customAccessRemoves;
+    delete updateData.salaryStructure;
+    delete updateData.bankAccount;
+    // Identity link is immutable after creation. PartialType inherits it from
+    // CreateEmployeeDto, so without this an update could silently re-point the
+    // employee at a different login — with no history row.
+    delete updateData.betterAuthUserId;
+    // Nested shift payloads are handled in their own blocks below, never as
+    // scalar columns.
+    delete updateData.shiftRotations;
+    delete updateData.shiftDays;
+    delete updateData.shiftPresetId;
+    // joiningDate is NOT NULL. A client that sends an explicit null (e.g. an
+    // edit dialog with the field blank) used to reach Prisma and throw,
+    // failing the whole save.
+    if (dto.joiningDate) updateData.joiningDate = new Date(dto.joiningDate);
+    else delete updateData.joiningDate;
+    if (dto.exitDate) updateData.exitDate = new Date(dto.exitDate);
+    if (dto.dateOfBirth) updateData.dateOfBirth = new Date(dto.dateOfBirth);
+    if (dto.confirmationDate) {
+      updateData.confirmationDate = new Date(dto.confirmationDate);
+    }
+    if (rehire) {
+      updateData.joiningDate = new Date(dto.joiningDate!);
+      updateData.exitDate = null;
+      updateData.exitReason = null;
+    }
 
-      const employee = await tx.employee.update({
-        where: { id },
-        data: updateData,
-        include: {
-          department: { select: { id: true, name: true, slug: true } },
-          designation: {
-            select: { id: true, name: true, slug: true, level: true },
-          },
-          // Preset permissions + custom access ride along so the HR edit dialog can
-  // render the effective access (preset + adds - removes) without a second
-  // fetch. Custom access is HR-only data; this include serves findOne only.
-  accessPreset: { select: { id: true, name: true, permissions: true } },
-          bankAccounts: {
-            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-          },
-        },
-      });
-
-      // G-19: audit changed personal + employment detail as structured JSON.
-      // Only fields the DTO actually touches can be "changed" — otherwise an
-      // unspecified joiningDate would appear cleared to null.
-      const oldSnap: Record<string, unknown> = {};
-      const newSnap: Record<string, unknown> = {};
-      for (const k of AUDIT_KEYS) {
-        const oldVal = serializeScalar((current as any)[k]);
-        let newVal: string | null;
-        if (k === 'joiningDate' && rehire) {
-          newVal = dto.joiningDate ? dto.joiningDate.slice(0, 10) : null;
-        } else if (k === 'exitDate' && rehire) {
-          newVal = null;
-        } else if ((dto as any)[k] === undefined) {
-          continue;
-        } else {
-          newVal = serializeScalar((dto as any)[k]);
-        }
-        if (oldVal !== newVal) {
-          oldSnap[k] = oldVal;
-          newSnap[k] = newVal;
-        }
+    // G-19: audit changed personal + employment detail as structured JSON.
+    // Only fields the DTO actually touches can be "changed" — otherwise an
+    // unspecified joiningDate would appear cleared to null. Computed
+    // before the tx (pure function of current + dto); row order in
+    // the createMany is unchanged (base, audit, shift).
+    const oldSnap: Record<string, unknown> = {};
+    const newSnap: Record<string, unknown> = {};
+    for (const k of AUDIT_KEYS) {
+      const oldVal = serializeScalar((current as any)[k]);
+      let newVal: string | null;
+      if (k === 'joiningDate' && rehire) {
+        newVal = dto.joiningDate ? dto.joiningDate.slice(0, 10) : null;
+      } else if (k === 'exitDate' && rehire) {
+        newVal = null;
+      } else if ((dto as any)[k] === undefined) {
+        continue;
+      } else {
+        newVal = serializeScalar((dto as any)[k]);
       }
-      if (Object.keys(newSnap).length > 0) {
-        for (const group of AUDIT_FIELD_GROUPS) {
-          const changedKeys = group.keys.filter((k) => k in newSnap);
-          if (changedKeys.length === 0) continue;
-          let newValue = JSON.stringify(pickRecord(newSnap, changedKeys));
-          if (rehire && group.field === 'employmentInformation') {
-            newValue = JSON.stringify({
-              ...pickRecord(newSnap, changedKeys),
-              rehire: true,
-            });
-          }
-          historyRows.push({
-            employeeId: id,
-            field: group.field,
-            oldValue: JSON.stringify(pickRecord(oldSnap, changedKeys)),
-            newValue,
-            effectiveFrom: new Date(),
-            changedById,
+      if (oldVal !== newVal) {
+        oldSnap[k] = oldVal;
+        newSnap[k] = newVal;
+      }
+    }
+    if (Object.keys(newSnap).length > 0) {
+      for (const group of AUDIT_FIELD_GROUPS) {
+        const changedKeys = group.keys.filter((k) => k in newSnap);
+        if (changedKeys.length === 0) continue;
+        let newValue = JSON.stringify(pickRecord(newSnap, changedKeys));
+        if (rehire && group.field === 'employmentInformation') {
+          newValue = JSON.stringify({
+            ...pickRecord(newSnap, changedKeys),
+            rehire: true,
           });
         }
+        historyRows.push({
+          employeeId: id,
+          field: group.field,
+          oldValue: JSON.stringify(pickRecord(oldSnap, changedKeys)),
+          newValue,
+          effectiveFrom: new Date(),
+          changedById,
+        });
       }
+    }
 
-      // Update shift rotation if passed in update DTO
-      if (dto.shiftPresetId || dto.shiftRotations) {
-        const now = new Date();
-        const changedById = actorId ?? null;
-        if (dto.shiftPresetId) {
-          const days = Array.isArray(dto.shiftDays) ? dto.shiftDays : [0, 1, 2, 3, 4];
-          const preset = await tx.shiftPreset.findFirst({ where: { id: dto.shiftPresetId } });
-          if (!preset) {
-            throw new BadRequestException(
-              `Shift preset ${dto.shiftPresetId} does not exist`,
-            );
-          }
-          if (!preset.isActive) {
-            throw new BadRequestException(
-              'That shift preset is retired and cannot be assigned',
-            );
-          }
-          for (const dayOfWeek of days) {
-              const open = await tx.shiftAssignment.findFirst({
-                where: { employeeId: id, dayOfWeek, effectiveTo: null },
-                include: { shiftPreset: true },
+    // Packet19c eligibility: salary / bank / custom-access legs
+    // (and any non-whitelisted scalar) pin the whole update to
+    // Prisma, even with 'employees.writes' enabled.
+    const writeEligible =
+      dto.salary === undefined &&
+      dto.bankAccountNo === undefined &&
+      dto.bankName === undefined &&
+      dto.salaryStructure === undefined &&
+      dto.bankAccount === undefined &&
+      dto.customAccessAdds === undefined &&
+      dto.customAccessRemoves === undefined &&
+      Object.keys(updateData).every((k) => k in EMPLOYEE_UPDATE_FIELDS);
+    const write = writeEligible ? this.drizzleWrite() : null;
+    const shiftPlan: EmployeeShiftPlan | null = dto.shiftPresetId
+      ? {
+          kind: 'preset',
+          shiftPresetId: dto.shiftPresetId,
+          days: Array.isArray(dto.shiftDays) ? dto.shiftDays : [0, 1, 2, 3, 4],
+        }
+      : dto.shiftRotations
+        ? { kind: 'rotations', items: dto.shiftRotations }
+        : null;
+
+    const employee = write
+      ? await write.repository.updateEmployeeWrite(
+          write.tenantId,
+          id,
+          updateData,
+          historyRows,
+          shiftPlan,
+          actorId,
+        )
+      : await this.prisma.$transaction(async (tx) => {
+          const employee = await tx.employee.update({
+            where: { id },
+            data: updateData,
+            include: {
+              department: { select: { id: true, name: true, slug: true } },
+              designation: {
+                select: { id: true, name: true, slug: true, level: true },
+              },
+              accessPreset: {
+                select: { id: true, name: true, permissions: true },
+              },
+              bankAccounts: {
+                orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+              },
+            },
+          });
+
+          // Update shift rotation if passed in update DTO
+          if (dto.shiftPresetId || dto.shiftRotations) {
+            const now = new Date();
+            const changedById = actorId ?? null;
+            if (dto.shiftPresetId) {
+              const days = Array.isArray(dto.shiftDays)
+                ? dto.shiftDays
+                : [0, 1, 2, 3, 4];
+              const preset = await tx.shiftPreset.findFirst({
+                where: { id: dto.shiftPresetId },
               });
-              if (open?.shiftPresetId !== dto.shiftPresetId) {
-                if (open) {
-                  await tx.shiftAssignment.update({
-                    where: { id: open.id },
-                    data: { effectiveTo: now },
+              if (!preset) {
+                throw new BadRequestException(
+                  `Shift preset ${dto.shiftPresetId} does not exist`,
+                );
+              }
+              if (!preset.isActive) {
+                throw new BadRequestException(
+                  'That shift preset is retired and cannot be assigned',
+                );
+              }
+              for (const dayOfWeek of days) {
+                const open = await tx.shiftAssignment.findFirst({
+                  where: { employeeId: id, dayOfWeek, effectiveTo: null },
+                  include: { shiftPreset: true },
+                });
+                if (open?.shiftPresetId !== dto.shiftPresetId) {
+                  if (open) {
+                    await tx.shiftAssignment.update({
+                      where: { id: open.id },
+                      data: { effectiveTo: now },
+                    });
+                  }
+                  await tx.shiftAssignment.create({
+                    data: {
+                      employeeId: id,
+                      shiftPresetId: preset.id,
+                      dayOfWeek,
+                      effectiveFrom: now,
+                      createdById: changedById,
+                    },
+                  });
+                  historyRows.push({
+                    employeeId: id,
+                    field: 'shift',
+                    oldValue: open
+                      ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+                      : null,
+                    newValue: `${dayOfWeek}:${preset.name}`,
+                    effectiveFrom: now,
+                    changedById,
                   });
                 }
-                await tx.shiftAssignment.create({
-                  data: {
+              }
+            } else if (dto.shiftRotations) {
+              for (const item of dto.shiftRotations) {
+                const open = await tx.shiftAssignment.findFirst({
+                  where: {
                     employeeId: id,
-                    shiftPresetId: preset.id,
-                    dayOfWeek,
-                    effectiveFrom: now,
-                    createdById: changedById,
+                    dayOfWeek: item.dayOfWeek,
+                    effectiveTo: null,
                   },
+                  include: { shiftPreset: true },
                 });
-                historyRows.push({
-                  employeeId: id,
-                  field: 'shift',
-                  oldValue: open ? `${open.dayOfWeek}:${open.shiftPreset.name}` : null,
-                  newValue: `${dayOfWeek}:${preset.name}`,
-                  effectiveFrom: now,
-                  changedById,
+                const preset = await tx.shiftPreset.findFirst({
+                  where: { id: item.shiftPresetId },
                 });
+                if (!preset) {
+                  throw new BadRequestException(
+                    `Shift preset ${item.shiftPresetId} does not exist`,
+                  );
+                }
+                if (!preset.isActive) {
+                  throw new BadRequestException(
+                    'That shift preset is retired and cannot be assigned',
+                  );
+                }
+                if (open?.shiftPresetId !== item.shiftPresetId) {
+                  if (open) {
+                    await tx.shiftAssignment.update({
+                      where: { id: open.id },
+                      data: { effectiveTo: now },
+                    });
+                  }
+                  await tx.shiftAssignment.create({
+                    data: {
+                      employeeId: id,
+                      shiftPresetId: preset.id,
+                      dayOfWeek: item.dayOfWeek,
+                      effectiveFrom: now,
+                      createdById: changedById,
+                    },
+                  });
+                  historyRows.push({
+                    employeeId: id,
+                    field: 'shift',
+                    oldValue: open
+                      ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+                      : null,
+                    newValue: `${item.dayOfWeek}:${preset.name}`,
+                    effectiveFrom: now,
+                    changedById,
+                  });
+                }
               }
-          }
-        } else if (dto.shiftRotations) {
-          for (const item of dto.shiftRotations) {
-            const open = await tx.shiftAssignment.findFirst({
-              where: { employeeId: id, dayOfWeek: item.dayOfWeek, effectiveTo: null },
-              include: { shiftPreset: true },
-            });
-            const preset = await tx.shiftPreset.findFirst({ where: { id: item.shiftPresetId } });
-            if (!preset) {
-              throw new BadRequestException(
-                `Shift preset ${item.shiftPresetId} does not exist`,
-              );
-            }
-            if (!preset.isActive) {
-              throw new BadRequestException(
-                'That shift preset is retired and cannot be assigned',
-              );
-            }
-            if (open?.shiftPresetId !== item.shiftPresetId) {
-              if (open) {
-                await tx.shiftAssignment.update({
-                  where: { id: open.id },
-                  data: { effectiveTo: now },
-                });
-              }
-              await tx.shiftAssignment.create({
-                data: {
-                  employeeId: id,
-                  shiftPresetId: preset.id,
-                  dayOfWeek: item.dayOfWeek,
-                  effectiveFrom: now,
-                  createdById: changedById,
-                },
-              });
-              historyRows.push({
-                employeeId: id,
-                field: 'shift',
-                oldValue: open ? `${open.dayOfWeek}:${open.shiftPreset.name}` : null,
-                newValue: `${item.dayOfWeek}:${preset.name}`,
-                effectiveFrom: now,
-                changedById,
-              });
             }
           }
-        }
-      }
 
-      if (historyRows.length > 0) {
-        await tx.employmentHistory.createMany({ data: historyRows });
-      }
+          if (historyRows.length > 0) {
+            await tx.employmentHistory.createMany({ data: historyRows });
+          }
 
-      return employee;
-    });
+          return employee;
+        });
 
     // HR-only custom access (owner Q3): additions widen the preset,
     // removals narrow it. Written to the tenant-local
@@ -1204,7 +1579,10 @@ export class EmployeesService {
     // unchanged. Additions are bounded by the actor's own access, so HR
     // staff cannot mint access they do not hold. Failure propagates,
     // exactly as the legacy update did.
-    if (dto.customAccessAdds !== undefined || dto.customAccessRemoves !== undefined) {
+    if (
+      dto.customAccessAdds !== undefined ||
+      dto.customAccessRemoves !== undefined
+    ) {
       // Sanitize first (unknown keys strip silently, as before), then bound
       // the known remainder by the actor's own access.
       assertNoEscalation(
@@ -1251,6 +1629,7 @@ export class EmployeesService {
   async remove(id: string, actorId?: string) {
     void actorId; // reserved: employee deletion is not audited in G-19
     const emp = await this.findOne(id);
+    const write = this.drizzleWrite();
 
     // The member row is removed (or re-pointed at the restored staff
     // role) BEFORE the tx, fail-closed — the tx then only deletes the
@@ -1259,15 +1638,19 @@ export class EmployeesService {
     // still re-checks for races) so a refused delete never strands a
     // removed membership behind a surviving Employee row.
     {
-      const guardFlags = await Promise.all(
-        DELETE_GUARD_MODELS.map(async (model) => {
-          const count = await (this.prisma as any)[model].count({
-            where: { employeeId: id },
-          });
-          return count > 0;
-        }),
-      );
-      if (guardFlags.some(Boolean)) {
+      const blocked = write
+        ? await write.repository.deleteGuardBlocked(write.tenantId, id)
+        : (
+            await Promise.all(
+              DELETE_GUARD_MODELS.map(async (model) => {
+                const count = await (this.prisma as any)[model].count({
+                  where: { employeeId: id },
+                });
+                return count > 0;
+              }),
+            )
+          ).some(Boolean);
+      if (blocked) {
         throw new ConflictException(
           'Employee has financial/history records — archive instead of deleting.',
         );
@@ -1284,8 +1667,7 @@ export class EmployeesService {
       const currentRole = currentOrgRole
         ? mapOrgRoleToUserRole(currentOrgRole)
         : null;
-      const restoredRole =
-        currentRole === 'employee' ? null : currentRole;
+      const restoredRole = currentRole === 'employee' ? null : currentRole;
       await client.updateCentralUser(emp.betterAuthUserId, {
         organizationId: client.resolveTenantIdForOrg(),
         orgRole: restoredRole ? mapUserRoleToOrgRole(restoredRole) : null,
@@ -1304,6 +1686,18 @@ export class EmployeesService {
       return flags.some(Boolean);
     };
 
+    if (write) {
+      try {
+        return await write.repository.deleteEmployeeWrite(write.tenantId, id);
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2003') {
+          throw new ConflictException(
+            'Employee has financial/history records — archive instead of deleting.',
+          );
+        }
+        throw err;
+      }
+    }
     return this.prisma.$transaction(async (tx) => {
       if (await guard(tx)) {
         throw new ConflictException(
@@ -1332,6 +1726,15 @@ export class EmployeesService {
   // ---------- Bank accounts (sub-resource) ----------
 
   async listBankAccounts(employeeId: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const rows = await drizzle.repository.bankAccountsForEmployee(
+        drizzle.tenantId,
+        employeeId,
+      );
+      if (!rows) throw new NotFoundException('Employee not found');
+      return rows;
+    }
     await this.ensureEmployeeExists(employeeId);
     return this.prisma.employeeBankAccount.findMany({
       where: { employeeId },
@@ -1527,11 +1930,14 @@ export class EmployeesService {
     // any more; a non-member is a customer).
     const found = await this.requireCentralAuth().searchCentralUsers(query);
     const ids = found.map((u) => u.id);
+    const drizzle = this.drizzleRead();
     const [employed, memberRoles] = await Promise.all([
-      this.prisma.employee.findMany({
-        where: { betterAuthUserId: { in: ids } },
-        select: { betterAuthUserId: true },
-      }),
+      drizzle
+        ? drizzle.repository.employedCentralIds(drizzle.tenantId, ids)
+        : this.prisma.employee.findMany({
+            where: { betterAuthUserId: { in: ids } },
+            select: { betterAuthUserId: true },
+          }),
       this.listMemberRolesSafe(),
     ]);
     const employedIds = new Set(employed.map((e) => e.betterAuthUserId));
@@ -1542,7 +1948,8 @@ export class EmployeesService {
           const orgRole = memberRoles.get(u.id);
           return {
             ...u,
-            role: (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer',
+            role:
+              (orgRole ? mapOrgRoleToUserRole(orgRole) : null) ?? 'customer',
           };
         }),
     };

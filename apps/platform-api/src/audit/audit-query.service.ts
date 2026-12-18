@@ -1,6 +1,47 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { csvCell } from '../common/csv-cell';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from '../database';
 import { PlatformPrismaService } from '../prisma/prisma.service';
+import { auditLogById, exportAuditRows, listAuditLogs } from './audit.drizzle';
+
+/** Authenticated operator identity for dual-path context minting. */
+export interface AuditActor {
+  id: string;
+  role: string;
+}
+
+// Coordinator integration (P3): register 'audit.reads' in
+// closure-flags.registry.ts and 'audit.read' in PLATFORM_PURPOSES /
+// PLATFORM_PURPOSE_ROLES (PLATFORM_READ_ROLES — list/detail are
+// READ_ROLES-guarded) / PLATFORM_PURPOSE_DEFAULT_OPERATION_CLASS,
+// plus PLATFORM_DRIZZLE_CLOSURE_AUDIT_READS env pass-throughs.
+// Casts drop once registered; until then the flag cannot enable.
+const AUDIT_READS = 'audit.reads' as PlatformClosureKey;
+const AUDIT_READ_PURPOSE = 'audit.read' as PlatformPurpose;
+
+// Platform P10-D exportRows dual-path (flag OFF = Prisma
+// byte-identical). Registered at P10 integration: closure
+// 'audit.export' + env pass-throughs OFF, purpose 'audit.export'
+// (operator roles SUPERADMIN/BILLING — the export controller
+// guard; default operationClass 'read', allowlist
+// ['read', 'write'] so the audited export overrides to 'write',
+// leads.export precedent). DEC-27 soak before flag ON.
+const AUDIT_EXPORT_CLOSURE = 'audit.export' as const;
+const AUDIT_EXPORT_PURPOSE = 'audit.export' as const;
 
 // Re-exported for existing importers; the guard lives in common/csv-cell.
 export { csvCell };
@@ -35,7 +76,46 @@ const tenantSelect = {
 
 @Injectable()
 export class AuditQueryService {
-  constructor(private readonly prisma: PlatformPrismaService) {}
+  constructor(
+    private readonly prisma: PlatformPrismaService,
+    // Platform P3-A dual-path (flag OFF = Prisma byte-identical).
+    // Optional for direct-construction specs; Nest injects via
+    // AuditQueryModule's PlatformDatabaseModule + ClosureFlagsModule.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
+  ) {}
+
+  private readsEnabled(): boolean {
+    return !!(
+      this.platformDb && this.closureFlags?.isEnabled(AUDIT_READS)
+    );
+  }
+
+  private exportEnabled(): boolean {
+    if (!this.platformDb || !this.closureFlags) return false;
+    const known = this.closureFlags
+      .snapshot()
+      .some((state) => state.key === (AUDIT_EXPORT_CLOSURE as string));
+    return known && this.closureFlags.isEnabled(AUDIT_EXPORT_CLOSURE);
+  }
+
+  private operatorCtx(actor: AuditActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this read',
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: AUDIT_READ_PURPOSE,
+      operationClass: 'read',
+    });
+  }
 
   private buildWhere(query: AuditQuery): any {
     const where: any = {};
@@ -68,9 +148,21 @@ export class AuditQueryService {
     return where;
   }
 
-  async list(query: AuditQuery) {
+  async list(query: AuditQuery, actor?: AuditActor) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+
+    if (this.readsEnabled()) {
+      const { data, total } = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => listAuditLogs(tx, query, page, limit),
+      );
+      return {
+        data,
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      };
+    }
+
     const where = this.buildWhere(query);
 
     const [data, total] = await this.prisma.$transaction([
@@ -95,7 +187,15 @@ export class AuditQueryService {
     };
   }
 
-  async detail(id: string) {
+  async detail(id: string, actor?: AuditActor) {
+    if (this.readsEnabled()) {
+      const row = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => auditLogById(tx, id),
+      );
+      if (!row) throw new NotFoundException('Audit entry not found');
+      return row;
+    }
     const row = await this.prisma.auditLog.findUnique({
       where: { id },
       include: { actor: { select: actorSelect }, tenant: { select: tenantSelect } },
@@ -104,7 +204,47 @@ export class AuditQueryService {
     return row;
   }
 
-  async exportRows(query: AuditQuery) {
+  async exportRows(query: AuditQuery, actor?: AuditActor) {
+    if (this.exportEnabled()) {
+      // D1: audited fail-closed export (design §4) — the
+      // audit.export row lands in the same write tx; a failed
+      // audit insert rolls the export back. Prisma exported
+      // unaudited (audit-count gain, Boss call at flip).
+      // Operator identity required (fail closed, leads pattern).
+      if (!actor?.id || !actor?.role) {
+        throw new BadRequestException(
+          'Operator identity is required for this read',
+        );
+      }
+      return this.platformDb!.withPlatform(
+        mintOperatorContext({
+          operatorId: actor.id,
+          role: actor.role as PlatformRole,
+          purpose: AUDIT_EXPORT_PURPOSE,
+          operationClass: 'write',
+        }),
+        (tx) => exportAuditRows(tx, query, AUDIT_EXPORT_ROW_CAP),
+        {
+          audit: (r: { rows: unknown[]; truncated: boolean }) => ({
+            action: 'audit.export',
+            entity: 'AuditLog',
+            entityId: 'export',
+            after: {
+              rows: r.rows.length,
+              truncated: r.truncated,
+              actorId: query.actorId ?? null,
+              tenantId: query.tenantId ?? null,
+              entity: query.entity ?? null,
+              entityId: query.entityId ?? null,
+              action: query.action ?? null,
+              from: query.from ?? null,
+              to: query.to ?? null,
+              search: query.search ?? null,
+            },
+          }),
+        },
+      );
+    }
     const where = this.buildWhere(query);
     const rows = await this.prisma.auditLog.findMany({
       where,

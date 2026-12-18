@@ -40,6 +40,13 @@ import { expectedCod } from './economics';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
 import { CourierSettlementActivityService } from './activity.service';
 import { dhakaDateParts } from '../common/utils/dhaka-time';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  courierSettlementImportCommitDrizzle,
+  type CourierSettlementImportDrizzleRepository,
+} from './courier-settlement-import-drizzle.repository';
 import {
   ASYNC_COMMIT_MIN_ROWS,
   INVOICE_DISPLAY_PREFIX,
@@ -214,6 +221,10 @@ export class CourierSettlementImportService {
     // §17 async threshold: registered by the module; optional so unit tests and
     // queue-less environments fall back to the synchronous import path.
     @Optional() @InjectQueue('courier-settlement-import') private readonly importQueue?: Queue,
+    // Packet24-D 'courier-settlement.import-commit' (flag OFF):
+    // appended optional so manual constructions keep Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {}
 
   validateUpload(buffer: Buffer, _filename: string): void {
@@ -357,10 +368,19 @@ export class CourierSettlementImportService {
     invoiceId: string,
     actor?: string | null,
   ): Promise<UploadResult & { importProgress?: number }> {
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
-      where: { id: invoiceId },
-      select: { id: true, displayId: true, provider: true, state: true, rowCount: true },
-    });
+    // Packet24-D import-commit closure (flag OFF): claim legs
+    // move to SQL; the queue enqueue stays external, between
+    // claim and restore/commit, exactly as on Prisma.
+    const drizzle = courierSettlementImportCommitDrizzle(
+      this.database,
+      this.flags,
+    );
+    const invoice = drizzle
+      ? await drizzle.repository.getInvoice(drizzle.tenantId, invoiceId)
+      : await this.prisma.courierSettlementInvoice.findFirst({
+          where: { id: invoiceId },
+          select: { id: true, displayId: true, provider: true, state: true, rowCount: true },
+        });
     if (!invoice) throw new BadRequestException('Invoice not found');
     if (!DRAFT_STATES.includes(invoice.state)) {
       throw new ConflictException('This invoice has already been imported.');
@@ -369,11 +389,19 @@ export class CourierSettlementImportService {
       return this.commit(invoiceId, actor);
     }
 
-    const claim = await this.prisma.courierSettlementInvoice.updateMany({
-      where: { id: invoiceId, state: { in: DRAFT_STATES } },
-      data: { state: 'IMPORTING', importProgress: 5, importStage: 'queued' },
-    });
-    if (claim.count !== 1) {
+    const claimCount = drizzle
+      ? await drizzle.repository.claimImporting(
+          drizzle.tenantId,
+          invoiceId,
+          DRAFT_STATES,
+        )
+      : (
+          await this.prisma.courierSettlementInvoice.updateMany({
+            where: { id: invoiceId, state: { in: DRAFT_STATES } },
+            data: { state: 'IMPORTING', importProgress: 5, importStage: 'queued' },
+          })
+        ).count;
+    if (claimCount !== 1) {
       throw new ConflictException('This invoice has already been imported.');
     }
     try {
@@ -392,10 +420,18 @@ export class CourierSettlementImportService {
       );
     } catch (e) {
       this.logger.warn(`Async enqueue failed, importing synchronously: ${(e as Error).message}`);
-      await this.prisma.courierSettlementInvoice.update({
-        where: { id: invoiceId },
-        data: { state: invoice.state, importProgress: 0, importStage: null },
-      });
+      if (drizzle) {
+        await drizzle.repository.restoreAfterEnqueueFailure(
+          drizzle.tenantId,
+          invoiceId,
+          invoice.state,
+        );
+      } else {
+        await this.prisma.courierSettlementInvoice.update({
+          where: { id: invoiceId },
+          data: { state: invoice.state, importProgress: 0, importStage: null },
+        });
+      }
       return this.commit(invoiceId, actor);
     }
     return {
@@ -414,7 +450,13 @@ export class CourierSettlementImportService {
     /** supplied by the one-shot path so tests need no file storage */
     knownBuffer?: Buffer,
   ): Promise<UploadResult> {
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
+    const drizzle = courierSettlementImportCommitDrizzle(
+      this.database,
+      this.flags,
+    );
+    const invoice = drizzle
+      ? await drizzle.repository.getInvoice(drizzle.tenantId, invoiceId)
+      : await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
     if (!invoice) throw new BadRequestException('Invoice not found');
     // IMPORTING is accepted: the background job re-enters commit() there; every
     // other non-draft state is a replay and must 409.
@@ -433,10 +475,90 @@ export class CourierSettlementImportService {
         actor,
       },
       invoice.id,
+      drizzle ?? undefined,
     );
 
     const state = prepared.state;
-    const created = await this.prisma.$transaction(async (tx) => {
+    const created = drizzle
+      ? await drizzle.repository.commitImport(drizzle.tenantId, {
+          invoiceId,
+          acceptedStates: [...DRAFT_STATES, 'IMPORTING'],
+          state,
+          rowCount: prepared.parsed.rows.length,
+          provider: prepared.provider,
+          courier: prepared.courier,
+          credentialSetId: deriveInvoiceCredentialSetId(
+            prepared.rowRecords.map((r) => r.match),
+          ),
+          invoiceNo: prepared.parsed.meta.invoiceNo ?? invoice.invoiceNo ?? null,
+          invoiceDate: prepared.parsed.meta.invoiceDate ?? invoice.invoiceDate,
+          sourceHeaders: prepared.parsed.meta.rawHeaders,
+          rows: prepared.rowRecords.map(({ row, match, findings }) => ({
+            rowNumber: row.rowNumber,
+            rowClass: row.rowClass,
+            rowKind: row.rowKind,
+            consignmentId: row.consignmentId ?? null,
+            orderId: match.orderId ?? null,
+            dispatchId: match.dispatchId ?? null,
+            credentialSetId: match.credentialSetId ?? null,
+            identifier:
+              row.consignmentId ?? row.displayId ?? row.trackingCode ?? null,
+            declaredCollected: row.collected,
+            declaredCharges: row.charges,
+            declaredNet: row.net,
+            declaredResidual: row.anomaly.residual,
+            effectiveCollected: row.effectiveCollected,
+            effectiveCharges: row.effectiveCharges,
+            effectiveNet: row.effectiveNet,
+            effectiveResidual: row.anomaly.residual,
+            matchMethod: match.matchMethod,
+            matched: match.matchMethod !== 'NONE',
+            matchContext: match.matchContext,
+            rawJson: row.raw,
+            normalized: row.declared,
+            reviewState: worstOf(findings),
+          })),
+          exceptions: [
+            ...prepared.invoiceFindings.map((f) => ({
+              rowNumber: null,
+              orderId: null,
+              dispatchId: null,
+              ruleId: f.id,
+              severity: f.severity,
+              blocked: f.blocking || f.severity === 'red',
+              message: f.message,
+              context: null,
+            })),
+            ...prepared.rowRecords.flatMap(({ row, match, findings }) =>
+              findings.map((f) => ({
+                rowNumber: row.rowNumber,
+                orderId: match.orderId ?? null,
+                dispatchId: match.dispatchId ?? null,
+                ruleId: f.id,
+                severity: f.severity,
+                blocked: f.blocking || f.severity === 'red',
+                message: f.message,
+                context: { rowNumber: row.rowNumber },
+              })),
+            ),
+          ],
+          settlementRows: prepared.rowRecords.map(({ row, match }) => ({
+            rowClass: row.rowClass,
+            rowKind: row.rowKind,
+            orderId: match.orderId ?? null,
+            effectiveCollected: row.effectiveCollected,
+          })),
+          actor,
+          grant: this.credit
+            ? (tx, args) =>
+                this.credit!.grantFromOverpaymentDrizzle(
+                  tx,
+                  drizzle.tenantId,
+                  args,
+                )
+            : undefined,
+        })
+      : await this.prisma.$transaction(async (tx) => {
       const existingRows = await tx.courierSettlementRow.count({ where: { invoiceId } });
       if (existingRows > 0) {
         throw new ConflictException('This invoice has already been imported.');
@@ -485,23 +607,38 @@ export class CourierSettlementImportService {
   }
 
   // ── Pure preparation: parse + match + rules, no DB writes. ──
-  private async prepare(input: UploadInput, selfId?: string): Promise<Prepared> {
+  private async prepare(
+    input: UploadInput,
+    selfId?: string,
+    drizzle?: {
+      repository: CourierSettlementImportDrizzleRepository;
+      tenantId: string;
+    },
+  ): Promise<Prepared> {
     this.validateUpload(input.buffer, input.filename);
     const budgetStartedAt = Date.now();
     const sha256 = createHash('sha256').update(input.buffer).digest('hex');
 
-    const existing = await this.prisma.courierSettlementInvoice.findFirst({
-      where: {
-        fileSha256: sha256,
-        isRevision: false,
-        state: { not: 'DISCARDED' },
-        ...(selfId ? { id: { not: selfId } } : {}),
-      },
-      select: { id: true },
-    });
-    const duplicateFile = !!existing && !input.revisionOfId;
+    const existing = drizzle
+      ? await drizzle.repository.duplicateExists(
+          drizzle.tenantId,
+          sha256,
+          selfId,
+        )
+      : !!(await this.prisma.courierSettlementInvoice.findFirst({
+          where: {
+            fileSha256: sha256,
+            isRevision: false,
+            state: { not: 'DISCARDED' },
+            ...(selfId ? { id: { not: selfId } } : {}),
+          },
+          select: { id: true },
+        }));
+    const duplicateFile = existing && !input.revisionOfId;
 
-    const aliases = await this.loadAliases();
+    const aliases = drizzle
+      ? await drizzle.repository.loadAliases(drizzle.tenantId)
+      : await this.loadAliases();
     const parsed = await parseInvoiceFile({
       buffer: input.buffer,
       filename: input.filename,
@@ -520,7 +657,13 @@ export class CourierSettlementImportService {
     const courier = input.courier ?? provider;
     const courierFormatMismatch = !!input.courier && input.courier !== provider;
 
-    const indexes = await this.buildMatchIndexes(parsed);
+    const indexes = drizzle
+      ? await drizzle.repository.buildMatchIndexes(drizzle.tenantId, {
+          consignments: uniq(parsed.rows.map((r) => r.consignmentId)),
+          displayIds: uniq(parsed.rows.map((r) => r.displayId)),
+          trackings: uniq(parsed.rows.map((r) => r.trackingCode)),
+        })
+      : await this.buildMatchIndexes(parsed);
     const dataRows = parsed.rows.filter((r) => r.rowClass === 'DATA');
 
     let matchedCount = 0;
@@ -538,9 +681,32 @@ export class CourierSettlementImportService {
         indexes,
       ),
     );
-    const expectedById = await this.expectedForOrders(
-      matchContexts.map((m) => m.orderId).filter((v): v is string => !!v),
-    );
+    const matchedOrderIds = matchContexts
+      .map((m) => m.orderId)
+      .filter((v): v is string => !!v);
+    const expectedById = drizzle
+      ? this.expectedFromFacts(
+          (
+            await drizzle.repository.expectedOrderFacts(
+              drizzle.tenantId,
+              matchedOrderIds,
+            )
+          ).map((o) => ({
+            id: o.id,
+            paymentOptionType: o.paymentOptionType,
+            paymentStatus: o.paymentStatus,
+            trashedAt: o.trashedAt,
+            total: num(o.totalText),
+            statusName: o.statusName,
+            payments: o.payments.map((pay) => ({
+              amount: num(pay.amountText),
+              gatewayCode: pay.gatewayCode,
+              status: pay.status,
+              appliedCreditAmount: num(pay.appliedCreditAmountText),
+            })),
+          })),
+        )
+      : await this.expectedForOrders(matchedOrderIds);
 
     let dataCursor = 0;
     for (const row of parsed.rows) {
@@ -1122,20 +1288,47 @@ export class CourierSettlementImportService {
         payments: { select: { amount: true, gatewayCode: true, status: true, appliedCreditAmount: true } },
       },
     });
-    for (const order of orders) {
-      const res = expectedCod({
+    return this.expectedFromFacts(
+      orders.map((order) => ({
+        id: order.id,
         paymentOptionType: order.paymentOptionType,
-        paymentStatus: (order as { paymentStatus?: string | null }).paymentStatus ?? null,
+        paymentStatus:
+          (order as { paymentStatus?: string | null }).paymentStatus ?? null,
         trashedAt: order.trashedAt,
-        statusName: order.status?.name ?? null,
         total: num(order.total),
+        statusName: order.status?.name ?? null,
         payments: order.payments.map((p) => ({
           amount: num(p.amount),
           gatewayCode: p.gatewayCode,
           status: String(p.status),
-          appliedCreditAmount: num((p as { appliedCreditAmount?: unknown }).appliedCreditAmount),
+          appliedCreditAmount: num(
+            (p as { appliedCreditAmount?: unknown }).appliedCreditAmount,
+          ),
         })),
-      });
+      })),
+      map,
+    );
+  }
+
+  private expectedFromFacts(
+    facts: {
+      id: string;
+      paymentOptionType: string | null;
+      paymentStatus: string | null;
+      trashedAt: Date | null;
+      total: number;
+      statusName: string | null;
+      payments: {
+        amount: number;
+        gatewayCode: string;
+        status: string;
+        appliedCreditAmount: number;
+      }[];
+    }[],
+    map = new Map<string, { value: number; divergence: boolean }>(),
+  ) {
+    for (const order of facts) {
+      const res = expectedCod(order);
       map.set(order.id, { value: res.value, divergence: res.divergence });
     }
     return map;

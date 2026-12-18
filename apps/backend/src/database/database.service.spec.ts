@@ -1,0 +1,373 @@
+import * as surface from './index';
+import {
+  DatabaseService,
+  type PgClientLike,
+  type PgPoolLike,
+} from './database.service';
+import type { DatabaseConfig } from './database.config';
+import type { PlatformAuditEvent } from './database.types';
+
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+
+interface RecordedQuery {
+  text: string;
+  params?: readonly unknown[];
+}
+
+class FakeClient implements PgClientLike {
+  readonly queries: RecordedQuery[] = [];
+  releasedWith: Error | undefined | 'not-released' = 'not-released';
+  failOn: string | undefined;
+
+  async query(
+    text: string,
+    params?: readonly unknown[],
+  ): Promise<{ rows: Record<string, unknown>[] }> {
+    this.queries.push({ text, params });
+    if (this.failOn && text.startsWith(this.failOn)) {
+      throw new Error(`fake failure on ${this.failOn}`);
+    }
+    return { rows: [{ ok: 1 }] };
+  }
+
+  release(err?: Error): void {
+    this.releasedWith = err;
+  }
+}
+
+class FakePool implements PgPoolLike {
+  readonly client = new FakeClient();
+  connectCount = 0;
+  ended = false;
+
+  async connect(): Promise<PgClientLike> {
+    this.connectCount += 1;
+    return this.client;
+  }
+
+  async end(): Promise<void> {
+    this.ended = true;
+  }
+}
+
+const enabledConfig: DatabaseConfig = {
+  enabled: true,
+  connectionString: 'postgresql://app:secret@localhost:5432/ecomate',
+  poolMax: 5,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
+  statementTimeoutMs: 30_000,
+  lockTimeoutMs: 5_000,
+  idleInTransactionTimeoutMs: 60_000,
+  applicationName: 'test',
+};
+
+function makeService(
+  overrides: Partial<ConstructorParameters<typeof DatabaseService>[0]> = {},
+): { service: DatabaseService; pool: FakePool; drizzleCalls: string[] } {
+  const pool = new FakePool();
+  const drizzleCalls: string[] = [];
+  const service = new DatabaseService({
+    config: enabledConfig,
+    pool,
+    drizzleFactory: () =>
+      ({
+        execute: () => {
+          drizzleCalls.push('execute');
+          return Promise.resolve({ rows: [] });
+        },
+        select: () => {
+          drizzleCalls.push('select');
+          return {};
+        },
+        selectDistinct: () => ({}),
+        insert: () => ({}),
+        update: () => ({}),
+        delete: () => ({}),
+        with: () => ({}),
+        $with: () => ({}),
+      }) as never,
+    ...overrides,
+  });
+  return { service, pool, drizzleCalls };
+}
+
+describe('DatabaseService.withTenant', () => {
+  it('BEGINs, sets app.tenant_id first (parameter-bound), then timeouts, commits, releases', async () => {
+    const { service, pool } = makeService();
+    const result = await service.withTenant(TENANT_A, async (tx) => {
+      expect(tx.tenantId).toBe(TENANT_A);
+      const rows = await tx.query('SELECT $1::int AS ok', [1]);
+      expect(rows).toEqual([{ ok: 1 }]);
+      return 'done';
+    });
+
+    expect(result).toBe('done');
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts[0]).toBe('BEGIN ISOLATION LEVEL READ COMMITTED');
+    expect(texts[1]).toBe(`SELECT set_config('app.tenant_id', $1, true)`);
+    expect(pool.client.queries[1].params).toEqual([TENANT_A]);
+    expect(texts[2]).toContain(`set_config('statement_timeout', $1, true)`);
+    expect(pool.client.queries[2].params).toEqual(['30000ms', '5000ms', '60000ms']);
+    expect(texts[3]).toBe('SELECT $1::int AS ok');
+    expect(texts[4]).toBe('COMMIT');
+    expect(pool.client.releasedWith).toBeUndefined();
+    // No session-level set, no startup-option tenant anywhere.
+    expect(texts.join('\n')).not.toMatch(/SET app\.tenant_id|-c app\.tenant_id/);
+  });
+
+  it('read-only mode puts READ ONLY in the BEGIN statement itself', async () => {
+    const { service, pool } = makeService();
+    await service.withTenant(TENANT_A, async () => undefined, {
+      accessMode: 'read-only',
+    });
+    expect(pool.client.queries[0].text).toBe(
+      'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY',
+    );
+  });
+
+  it('rolls back and rethrows when fn throws; client still released clean', async () => {
+    const { service, pool } = makeService();
+    await expect(
+      service.withTenant(TENANT_A, async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts[texts.length - 1]).toBe('ROLLBACK');
+    expect(texts).not.toContain('COMMIT');
+    expect(pool.client.releasedWith).toBeUndefined();
+  });
+
+  it('destroys the client when ROLLBACK itself fails (unknown state)', async () => {
+    const { service, pool } = makeService();
+    pool.client.failOn = 'ROLLBACK';
+    await expect(
+      service.withTenant(TENANT_A, async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(pool.client.releasedWith).toBeInstanceOf(Error);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['non-UUID', 'tenant-1'],
+    ['injection attempt', `${TENANT_A} -c app.tenant_id=x`],
+    ['Prisma-era fallback', '00000000-0000-4000-8000-000000000000'],
+    ['nil UUID', '00000000-0000-0000-0000-000000000000'],
+  ])('rejects %s tenant id before any pool checkout', async (_label, id) => {
+    const { service, pool } = makeService();
+    await expect(
+      service.withTenant(id as string, async () => undefined),
+    ).rejects.toThrow(/valid tenant UUID/);
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('poisons the facade after the transaction ends (stale handle throws)', async () => {
+    const { service } = makeService();
+    let captured: Parameters<Parameters<DatabaseService['withTenant']>[1]>[0];
+    await service.withTenant(TENANT_A, async (tx) => {
+      captured = tx;
+    });
+    await expect(captured!.query('SELECT 1')).rejects.toThrow(/after its transaction ended/);
+    expect(() => captured!.select()).toThrow(/after its transaction ended/);
+    // The raw client / pool are not reachable from the facade.
+    expect(captured!).not.toHaveProperty('$client');
+    expect(Object.keys(captured!)).not.toContain('client');
+  });
+
+  it('nested same-tenant call reuses the open tx (one BEGIN)', async () => {
+    const { service, pool } = makeService();
+    await service.withTenant(TENANT_A, async () => {
+      await service.withTenant(TENANT_A, async () => undefined, {
+        accessMode: 'read-only',
+      });
+    });
+    expect(pool.connectCount).toBe(1);
+    expect(
+      pool.client.queries.filter((q) => q.text.startsWith('BEGIN')),
+    ).toHaveLength(1);
+  });
+
+  it('nested different-tenant call hard-throws before checkout', async () => {
+    const { service, pool } = makeService();
+    await expect(
+      service.withTenant(TENANT_A, async () => {
+        await service.withTenant(TENANT_B, async () => undefined);
+      }),
+    ).rejects.toThrow(/nested inside tenant context/);
+    expect(pool.connectCount).toBe(1);
+  });
+
+  it('read-write inside read-only hard-throws (no mode upgrade)', async () => {
+    const { service } = makeService();
+    await expect(
+      service.withTenant(
+        TENANT_A,
+        async () => {
+          await service.withTenant(TENANT_A, async () => undefined);
+        },
+        { accessMode: 'read-only' },
+      ),
+    ).rejects.toThrow(/read-only transaction/);
+  });
+
+  it('bans money actions while impersonating and enforces the 30-min ceiling', async () => {
+    const { service, pool } = makeService();
+    const impersonation = {
+      operatorId: 'op-1',
+      reason: 'support ticket',
+      expiresAt: new Date(Date.now() + 10 * 60_000),
+    };
+    await expect(
+      service.withTenant(TENANT_A, async () => undefined, {
+        impersonation,
+        operationClass: 'money',
+      }),
+    ).rejects.toThrow(/banned while impersonating/);
+    await expect(
+      service.withTenant(TENANT_A, async () => undefined, {
+        impersonation: {
+          ...impersonation,
+          expiresAt: new Date(Date.now() + 31 * 60_000),
+        },
+      }),
+    ).rejects.toThrow(/30-minute ceiling/);
+    await expect(
+      service.withTenant(TENANT_A, async () => undefined, {
+        impersonation: {
+          ...impersonation,
+          expiresAt: new Date(Date.now() - 1_000),
+        },
+      }),
+    ).rejects.toThrow(/expired/);
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('throws DatabaseDisabledError when the flag is off, without checkout', async () => {
+    const { service, pool } = makeService({
+      config: { ...enabledConfig, enabled: false },
+    });
+    await expect(
+      service.withTenant(TENANT_A, async () => undefined),
+    ).rejects.toThrow(/disabled/);
+    expect(pool.connectCount).toBe(0);
+  });
+});
+
+describe('DatabaseService.withPlatform', () => {
+  it('fails closed without an audit sink', async () => {
+    const { service, pool } = makeService();
+    await expect(
+      service.withPlatform(
+        { operatorId: 'op-1', purpose: 'tenant-list' },
+        async () => undefined,
+      ),
+    ).rejects.toThrow(/audit sink/);
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('records audit intent before running and completion after commit; read-only by default, no tenant GUC', async () => {
+    const events: PlatformAuditEvent[] = [];
+    const order: string[] = [];
+    const { service, pool } = makeService({
+      auditSink: async (event) => {
+        events.push(event);
+        order.push(`audit:${event.phase}`);
+      },
+    });
+    await service.withPlatform(
+      { operatorId: 'op-1', purpose: 'tenant-list', tenantIds: [TENANT_A] },
+      async () => {
+        order.push('work');
+      },
+    );
+    expect(order).toEqual(['audit:intent', 'work', 'audit:completion']);
+    expect(events[1].outcome).toBe('success');
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts[0]).toContain('READ ONLY');
+    expect(texts[1]).toContain(`set_config('app.context_mode', $1, true)`);
+    expect(texts.join('\n')).not.toContain('app.tenant_id');
+  });
+
+  it('does not run the operation when the audit intent write fails', async () => {
+    const { service, pool } = makeService({
+      auditSink: async () => {
+        throw new Error('audit down');
+      },
+    });
+    let ran = false;
+    await expect(
+      service.withPlatform(
+        { operatorId: 'op-1', purpose: 'tenant-list' },
+        async () => {
+          ran = true;
+        },
+      ),
+    ).rejects.toThrow(/audit intent write failed/);
+    expect(ran).toBe(false);
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('requires operatorId and purpose', async () => {
+    const { service } = makeService({ auditSink: async () => undefined });
+    await expect(
+      service.withPlatform({ operatorId: '', purpose: 'x' }, async () => undefined),
+    ).rejects.toThrow(/operatorId and purpose/);
+  });
+});
+
+describe('DatabaseService.withSystemLookup', () => {
+  it('runs read-only with the purpose GUC and no tenant GUC', async () => {
+    const { service, pool } = makeService();
+    await service.withSystemLookup('domain-resolution', async (tx) => {
+      expect(tx.accessMode).toBe('read-only');
+      expect(tx.purpose).toBe('domain-resolution');
+    });
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts[0]).toContain('READ ONLY');
+    expect(pool.client.queries[1].params).toEqual([
+      'system-lookup',
+      'domain-resolution',
+    ]);
+    expect(texts.join('\n')).not.toContain('app.tenant_id');
+  });
+
+  it('rejects a non-allowlisted purpose before checkout', async () => {
+    const { service, pool } = makeService();
+    await expect(
+      service.withSystemLookup('orders' as never, async () => undefined),
+    ).rejects.toThrow(/allowlisted purpose/);
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('cannot nest inside a tenant context', async () => {
+    const { service } = makeService();
+    await expect(
+      service.withTenant(TENANT_A, async () => {
+        await service.withSystemLookup('domain-resolution', async () => undefined);
+      }),
+    ).rejects.toThrow(/nested inside tenant context/);
+  });
+});
+
+describe('export surface (bare-db ban, PLAN-v3 §3.4)', () => {
+  it('exports no bare db, pool, or drizzle factory', () => {
+    const keys = Object.keys(surface);
+    for (const banned of ['db', 'pool', 'drizzle', 'Pool', 'getPool', 'client']) {
+      expect(keys).not.toContain(banned);
+    }
+    expect(keys).toContain('DatabaseService');
+    expect(keys).toContain('DatabaseModule');
+  });
+
+  it('service instance exposes no reachable pool/db property', () => {
+    const { service } = makeService();
+    const own = Object.getOwnPropertyNames(service);
+    expect(own).not.toContain('pool');
+    expect(own).not.toContain('db');
+  });
+});

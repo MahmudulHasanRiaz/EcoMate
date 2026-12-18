@@ -10,7 +10,7 @@
  *
  * Double-gated: license feature + runtime flags (BR-25).
  */
-import { Body, Controller, ForbiddenException, NotFoundException, Param, Post } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Inject, NotFoundException, Optional, Param, Post } from '@nestjs/common';
 import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -21,6 +21,13 @@ import { SyncQueuesService } from '../sync/sync-queues.service';
 import { WEBHOOK_PRIORITY } from '../sync/webhook-priority';
 import { StoreOrderIngestService } from './store-order-ingest.service';
 import { orderSyncEnabled, storesEnabled } from '../store-flags';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresOrderSyncDrizzleRepository,
+  storesOrderIngest,
+} from './stores-order-sync-drizzle.repository';
 
 export class MapSkuDto {
   @IsString() sku!: string;
@@ -48,13 +55,28 @@ export class StoreOrdersController {
     private readonly ingest: StoreOrderIngestService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
-  ) {}
+    // Packet31-C ('stores.order-ingest', flag OFF): store
+    // existence gate dual-path (secrets never selected).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresOrderSyncDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresOrderSyncDrizzleRepository;
 
   @Post(':id/sku-mappings')
   @Roles('superadmin', 'admin')
   async mapSku(@Param('id') id: string, @Body() dto: MapSkuDto) {
     gate();
-    const store = await this.prisma.store.findUnique({ where: { id } });
+    const drizzle = storesOrderIngest(this.flags, this.drizzleRepo);
+    const store = drizzle
+      ? await drizzle.repository.storeGate(drizzle.tenantId, id)
+      : await this.prisma.store.findUnique({ where: { id } });
     if (!store) throw new NotFoundException('Unknown store');
     return this.ingest.mapSku(id, dto.sku, {
       productId: dto.productId,

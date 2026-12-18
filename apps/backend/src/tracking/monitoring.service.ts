@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
@@ -12,6 +12,20 @@ import {
 } from './outbox-relay.service';
 import { MonitoringDateRange } from './dto/monitoring.dto';
 import { resolveOrderSourceCategory } from './order-source-policy';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 export interface VolumeByEventTypeRow {
   eventType: string;
@@ -289,36 +303,141 @@ export interface PurchaseReconciliation {
 export class MonitoringService {
   private readonly logger = new Logger(MonitoringService.name);
 
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended last)
+   * so existing tests and any boot without those modules keep
+   * working on the Prisma path (fail-to-Prisma). TrackingModule
+   * imports both; construction never connects (lazy pool), so
+   * flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly dlq: DlqService,
     private readonly settings: TrackingSettingsService,
     @InjectQueue('tracking') private readonly trackingQueue: Queue,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet9 batch A): 'tracking.reads'
+   * closure only — see tracking-drizzle-selection.ts. Scope is
+   * the monitoring aggregates below plus (packet11-B)
+   * getPurchaseReconciliation's 8 reads; watchdog/health-score
+   * ride the closure through these methods. See
+   * tracking-drizzle.repository.ts header.
+   */
+  private drizzleRead() {
+    return selectTrackingReads(this.flags, this.drizzleReads);
+  }
 
   /** Snapshot event volume by eventType over the date range. */
   async getVolumeByEventType(range: MonitoringDateRange): Promise<VolumeByEventTypeRow[]> {
-    const rows = await this.prisma.trackingSnapshot.groupBy({
-      by: ['eventType'],
-      _count: true,
-      where: { createdAt: { gte: range.from, lte: range.to } },
-    });
-    return rows.map((row) => ({ eventType: row.eventType, count: row._count }));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const rows = await drizzle.repository.volumeByEventType(
+        drizzle.tenantId,
+        range,
+      );
+      return rows.map((row) => ({ eventType: row.key, count: row.count }));
+    }
+    // Packet52-G shadow (OFF): monitoring aggregates only;
+    // capture/dispatch/replay/DLQ never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const rows = await this.prisma.trackingSnapshot.groupBy({
+        by: ['eventType'],
+        _count: true,
+        where: { createdAt: { gte: range.from, lte: range.to } },
+      });
+      return rows.map((row) => ({
+        eventType: row.eventType,
+        count: row._count,
+      }));
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'tracking.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              (await repo.volumeByEventType(tenantId, range)).map((row) => ({
+                eventType: row.key,
+                count: row.count,
+              }))
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /** Per-provider dispatch funnel over the date range; every status defaulted to 0. */
   async getDispatchFunnel(provider: string, range: MonitoringDateRange): Promise<DispatchFunnel> {
-    const rows = await this.prisma.trackingDispatch.groupBy({
-      by: ['status'],
-      _count: true,
-      where: { provider, createdAt: { gte: range.from, lte: range.to } },
-    });
-    const funnel: DispatchFunnel = { ...EMPTY_FUNNEL };
-    for (const row of rows) {
-      const key = STATUS_TO_FUNNEL_KEY[row.status as DispatchStatus];
-      if (key) funnel[key] = row._count;
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const rows = await drizzle.repository.dispatchFunnelCounts(
+        drizzle.tenantId,
+        provider,
+        range,
+      );
+      const funnel: DispatchFunnel = { ...EMPTY_FUNNEL };
+      for (const row of rows) {
+        const key = STATUS_TO_FUNNEL_KEY[row.key as DispatchStatus];
+        if (key) funnel[key] = row.count;
+      }
+      return funnel;
     }
-    return funnel;
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async (): Promise<DispatchFunnel> => {
+      const rows = await this.prisma.trackingDispatch.groupBy({
+        by: ['status'],
+        _count: true,
+        where: { provider, createdAt: { gte: range.from, lte: range.to } },
+      });
+      const funnel: DispatchFunnel = { ...EMPTY_FUNNEL };
+      for (const row of rows) {
+        const key = STATUS_TO_FUNNEL_KEY[row.status as DispatchStatus];
+        if (key) funnel[key] = row._count;
+      }
+      return funnel;
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'tracking.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const rows = await repo.dispatchFunnelCounts(
+                tenantId,
+                provider,
+                range,
+              );
+              const funnel: DispatchFunnel = { ...EMPTY_FUNNEL };
+              for (const row of rows) {
+                const key = STATUS_TO_FUNNEL_KEY[row.key as DispatchStatus];
+                if (key) funnel[key] = row.count;
+              }
+              return funnel;
+            }
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /** Reuse the Phase 5 DEAD-outbox + DLQ-queue-depth stats verbatim. */
@@ -328,23 +447,66 @@ export class MonitoringService {
 
   /** Retry attempt distribution across all dispatches (attemptCount > 0), ascending. */
   async getRetryHistogram(range?: MonitoringDateRange): Promise<RetryHistogramRow[]> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const rows = await drizzle.repository.retryHistogram(
+        drizzle.tenantId,
+        range,
+      );
+      return rows
+        .map((row) => ({ attemptCount: row.attemptCount, count: row.count }))
+        .sort((a, b) => a.attemptCount - b.attemptCount);
+    }
     const where: any = { attemptCount: { gt: 0 } };
     if (range) {
       where.createdAt = { gte: range.from, lte: range.to };
     }
-    const rows = await this.prisma.trackingDispatch.groupBy({
-      by: ['attemptCount'],
-      _count: true,
-      where,
-    });
-    return rows
-      .map((row) => ({ attemptCount: row.attemptCount, count: row._count }))
-      .sort((a, b) => a.attemptCount - b.attemptCount);
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const rows = await this.prisma.trackingDispatch.groupBy({
+        by: ['attemptCount'],
+        _count: true,
+        where,
+      });
+      return rows
+        .map((row) => ({ attemptCount: row.attemptCount, count: row._count }))
+        .sort((a, b) => a.attemptCount - b.attemptCount);
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'tracking.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              (await repo.retryHistogram(tenantId, range))
+                .map((row) => ({
+                  attemptCount: row.attemptCount,
+                  count: row.count,
+                }))
+                .sort((a, b) => a.attemptCount - b.attemptCount)
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /** Most common terminal failure messages, truncated to a safe display length. */
   async getTopFailures(limit = 10, range?: MonitoringDateRange): Promise<TopFailureRow[]> {
     limit = Math.min(100, Math.max(1, Math.floor(limit) || 10));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const rows = await drizzle.repository.topFailures(
+        drizzle.tenantId,
+        limit,
+        range,
+      );
+      return rows.map((row) => ({
+        errorMsg: (row.errorMsg ?? '').slice(0, MAX_ERROR_MSG_LENGTH),
+        count: row.count,
+      }));
+    }
     const where: any = {
       errorMsg: { not: null },
       status: { in: ['FAILED', 'DEAD'] },
@@ -352,17 +514,36 @@ export class MonitoringService {
     if (range) {
       where.createdAt = { gte: range.from, lte: range.to };
     }
-    const rows = await this.prisma.trackingDispatch.groupBy({
-      by: ['errorMsg'],
-      _count: true,
-      where,
-      orderBy: { _count: { errorMsg: 'desc' } },
-      take: limit,
-    });
-    return rows.map((row) => ({
-      errorMsg: (row.errorMsg ?? '').slice(0, MAX_ERROR_MSG_LENGTH),
-      count: row._count,
-    }));
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const rows = await this.prisma.trackingDispatch.groupBy({
+        by: ['errorMsg'],
+        _count: true,
+        where,
+        orderBy: { _count: { errorMsg: 'desc' } },
+        take: limit,
+      });
+      return rows.map((row) => ({
+        errorMsg: (row.errorMsg ?? '').slice(0, MAX_ERROR_MSG_LENGTH),
+        count: row._count,
+      }));
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'tracking.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              (await repo.topFailures(tenantId, limit, range)).map((row) => ({
+                errorMsg: (row.errorMsg ?? '').slice(0, MAX_ERROR_MSG_LENGTH),
+                count: row.count,
+              }))
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /**
@@ -371,13 +552,16 @@ export class MonitoringService {
    * (ceil(0.95 * n)-th value, 1-based). Zero-filled when no row qualifies.
    */
   async getFreshness(range: MonitoringDateRange): Promise<FreshnessStats> {
-    const rows = await this.prisma.trackingOutbox.findMany({
-      where: {
-        dispatchedAt: { not: null },
-        createdAt: { gte: range.from, lte: range.to },
-      },
-      select: { createdAt: true, dispatchedAt: true },
-    });
+    const drizzle = this.drizzleRead();
+    const rows = drizzle
+      ? await drizzle.repository.freshnessRows(drizzle.tenantId, range)
+      : await this.prisma.trackingOutbox.findMany({
+          where: {
+            dispatchedAt: { not: null },
+            createdAt: { gte: range.from, lte: range.to },
+          },
+          select: { createdAt: true, dispatchedAt: true },
+        });
     const seconds = rows
       .filter((row) => row.dispatchedAt !== null)
       .map((row) => (row.dispatchedAt!.getTime() - row.createdAt.getTime()) / 1000)
@@ -407,6 +591,19 @@ export class MonitoringService {
    * since a context covers many snapshots.
    */
   async getDedupKeyUsage(range: MonitoringDateRange): Promise<DedupKeyUsageRow[]> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const counts = await drizzle.repository.dedupKeyUsageCounts(
+        drizzle.tenantId,
+        range,
+      );
+      return [
+        { key: 'event_id', events: counts.eventIdCount },
+        { key: 'context_external_id', events: counts.externalIdCount },
+        { key: 'fbp', events: counts.fbpCount },
+        { key: 'fbc', events: counts.fbcCount },
+      ];
+    }
     const dateFilter = { gte: range.from, lte: range.to };
     const [eventIdCount, externalIdCount, fbpCount, fbcCount] = await Promise.all([
       this.prisma.trackingSnapshot.count({ where: { createdAt: dateFilter } }),
@@ -445,15 +642,26 @@ export class MonitoringService {
       RELAY_ENABLED_SETTING_KEY,
       RELAY_ENABLED_ENV_KEY,
     );
-    const [pendingCount, oldestPending, claimedCount] = await Promise.all([
-      this.prisma.trackingOutbox.count({ where: { status: 'PENDING' } }),
-      this.prisma.trackingOutbox.findFirst({
-        where: { status: 'PENDING' },
-        orderBy: { nextAttemptAt: 'asc' },
-        select: { nextAttemptAt: true },
-      }),
-      this.prisma.trackingOutbox.count({ where: { status: 'CLAIMED' } }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const [pendingCount, oldestPending, claimedCount] = drizzle
+      ? await drizzle.repository
+          .relayHealthCounts(drizzle.tenantId)
+          .then((counts) => [
+            counts.pendingCount,
+            counts.oldestPendingNextAttemptAt
+              ? { nextAttemptAt: counts.oldestPendingNextAttemptAt }
+              : null,
+            counts.claimedCount,
+          ] as const)
+      : await Promise.all([
+          this.prisma.trackingOutbox.count({ where: { status: 'PENDING' } }),
+          this.prisma.trackingOutbox.findFirst({
+            where: { status: 'PENDING' },
+            orderBy: { nextAttemptAt: 'asc' },
+            select: { nextAttemptAt: true },
+          }),
+          this.prisma.trackingOutbox.count({ where: { status: 'CLAIMED' } }),
+        ]);
     const oldestPendingAgeSec =
       oldestPending?.nextAttemptAt &&
       oldestPending.nextAttemptAt.getTime() < Date.now()
@@ -480,6 +688,17 @@ export class MonitoringService {
    * coverage (Meta's ≥75% target is measured in Events Manager, the authoritative view).
    */
   async getMirrorCapture(range: MonitoringDateRange): Promise<MirrorCaptureStats> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { browserOrigin, total } =
+        await drizzle.repository.mirrorCaptureCounts(drizzle.tenantId, range);
+      return {
+        totalSnapshots: total,
+        browserOrigin,
+        serverOrigin: total - browserOrigin,
+        browserMirrorRatio: total > 0 ? browserOrigin / total : 0,
+      };
+    }
     const dateFilter = { gte: range.from, lte: range.to };
     const [browserOrigin, total] = await Promise.all([
       this.prisma.trackingOutbox.count({
@@ -505,10 +724,13 @@ export class MonitoringService {
    * single layer failure degrades just that field.
    */
   async getRuntimeHealth(): Promise<RuntimeHealth> {
+    const drizzle = this.drizzleRead();
     const [relay, queue, dispatcher] = await Promise.all([
       this.getRelayHealth(),
       this.getQueueHealth(),
-      this.prisma.trackingDispatch.count({ where: { status: 'SENDING' } }),
+      drizzle
+        ? drizzle.repository.sendingCount(drizzle.tenantId)
+        : this.prisma.trackingDispatch.count({ where: { status: 'SENDING' } }),
     ]);
     return {
       relay,
@@ -554,6 +776,17 @@ export class MonitoringService {
    * authoritative EMQ score is Meta's Dataset Quality API (out-of-band reader).
    */
   async getEmqProxy(range: MonitoringDateRange): Promise<EmqProxy> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { qualityFlagged, windowedDispatches } =
+        await drizzle.repository.emqCounts(drizzle.tenantId, range);
+      return {
+        windowedDispatches,
+        qualityFlagged,
+        noEmPhShare:
+          windowedDispatches > 0 ? qualityFlagged / windowedDispatches : 0,
+      };
+    }
     const dateFilter = { gte: range.from, lte: range.to };
     const [qualityFlagged, windowedDispatches] = await Promise.all([
       this.prisma.trackingDispatchEvent.count({
@@ -582,6 +815,42 @@ export class MonitoringService {
    * window with no dispatches returns zero-filled rates with the proxies.
    */
   async getQualityRates(range: MonitoringDateRange): Promise<QualityRates> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const [counts, emq, mirror] = await Promise.all([
+        drizzle.repository.qualityCounts(drizzle.tenantId, range),
+        this.getEmqProxy(range),
+        this.getMirrorCapture(range),
+      ]);
+      const statusCounts: Partial<Record<DispatchStatus, number>> = {};
+      for (const row of counts.statusRows) {
+        statusCounts[row.key as DispatchStatus] = row.count;
+      }
+      const sent = statusCounts.SENT ?? 0;
+      const deduped = statusCounts.DEDUPED ?? 0;
+      const failed = statusCounts.FAILED ?? 0;
+      const dead = statusCounts.DEAD ?? 0;
+      const retried = statusCounts.RETRY ?? 0;
+      const dedupTotal = counts.capturedSnapshots + counts.dedupedCaptures;
+      return {
+        windowedDispatches: counts.windowedDispatches,
+        sent,
+        deduped,
+        failed,
+        dead,
+        retried,
+        dedupedCaptures: counts.dedupedCaptures,
+        capturedSnapshots: counts.capturedSnapshots,
+        replayed: counts.replayed,
+        dedupRate: dedupTotal > 0 ? counts.dedupedCaptures / dedupTotal : 0,
+        retryRate:
+          counts.windowedDispatches > 0
+            ? counts.retriedRows / counts.windowedDispatches
+            : 0,
+        emq,
+        mirror,
+      };
+    }
     const dateFilter = { gte: range.from, lte: range.to };
     const [rows, retriedRows, windowedDispatches, replayed, emq, mirror] =
       await Promise.all([
@@ -639,6 +908,39 @@ export class MonitoringService {
    * carrying it.
    */
   async getIdentityCoverage(range: MonitoringDateRange): Promise<IdentityCoverageRow[]> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const c = await drizzle.repository.identityCoverageCounts(
+        drizzle.tenantId,
+        range,
+      );
+      const rows: IdentityCoverageRow[] = [];
+      const push = (
+        field: string,
+        baseOf: 'snapshot' | 'context',
+        count: number,
+        total: number,
+      ) => {
+        rows.push({
+          field,
+          base: baseOf,
+          count,
+          total,
+          coverage: total > 0 ? count / total : 0,
+        });
+      };
+      push('email', 'snapshot', c.email, c.snapshotBase);
+      push('phone', 'snapshot', c.phone, c.snapshotBase);
+      push('firstName', 'snapshot', c.firstName, c.snapshotBase);
+      push('lastName', 'snapshot', c.lastName, c.snapshotBase);
+      push('city', 'snapshot', c.city, c.snapshotBase);
+      push('state', 'snapshot', c.state, c.snapshotBase);
+      push('zip', 'snapshot', c.zip, c.snapshotBase);
+      push('country', 'snapshot', c.country, c.snapshotBase);
+      push('ip', 'context', c.ip, c.contextBase);
+      push('userAgent', 'context', c.userAgent, c.contextBase);
+      return rows;
+    }
     const dateFilter = { gte: range.from, lte: range.to };
     const snapshotBase = { createdAt: dateFilter } as const;
     const [em, ph, fn, ln, ct, st, zp, cn, ip, ua, base] = await Promise.all([
@@ -911,33 +1213,50 @@ export class MonitoringService {
     const dateFilter = { gte: range.from, lte: range.to };
 
     // === STEP 1: Resolve configuration ===
-    const [settings, sourceSettings] = await Promise.all([
-      this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_meta_purchase_mode',
-              'tracking_meta_validated_status',
-              'tracking_tiktok_purchase_mode',
-              'tracking_tiktok_validated_status',
-            ],
-          },
-        },
-      }),
-      this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_send_website_orders',
-              'tracking_send_pos_orders',
-              'tracking_send_incomplete_conversion_orders',
-              'tracking_send_manual_orders',
-              'tracking_send_external_store_orders',
-            ],
-          },
-        },
-      }),
-    ]);
+    const drizzle = this.drizzleRead();
+    const [settings, sourceSettings] = drizzle
+      ? await Promise.all([
+          drizzle.repository.settingsByKeys(drizzle.tenantId, [
+            'tracking_meta_purchase_mode',
+            'tracking_meta_validated_status',
+            'tracking_tiktok_purchase_mode',
+            'tracking_tiktok_validated_status',
+          ]),
+          drizzle.repository.settingsByKeys(drizzle.tenantId, [
+            'tracking_send_website_orders',
+            'tracking_send_pos_orders',
+            'tracking_send_incomplete_conversion_orders',
+            'tracking_send_manual_orders',
+            'tracking_send_external_store_orders',
+          ]),
+        ])
+      : await Promise.all([
+          this.prisma.systemSetting.findMany({
+            where: {
+              key: {
+                in: [
+                  'tracking_meta_purchase_mode',
+                  'tracking_meta_validated_status',
+                  'tracking_tiktok_purchase_mode',
+                  'tracking_tiktok_validated_status',
+                ],
+              },
+            },
+          }),
+          this.prisma.systemSetting.findMany({
+            where: {
+              key: {
+                in: [
+                  'tracking_send_website_orders',
+                  'tracking_send_pos_orders',
+                  'tracking_send_incomplete_conversion_orders',
+                  'tracking_send_manual_orders',
+                  'tracking_send_external_store_orders',
+                ],
+              },
+            },
+          }),
+        ]);
 
     const settingMap = Object.fromEntries(settings.map((s: any) => [s.key, s.value]));
     const sourceSettingMap = Object.fromEntries(sourceSettings.map((s: any) => [s.key, s.value]));
@@ -954,31 +1273,37 @@ export class MonitoringService {
     };
 
     // === STEP 2: Business lifecycle metrics ===
-    const newOrders = await this.prisma.order.count({
-      where: { trashedAt: null, createdAt: dateFilter },
-    });
-
     // Get all non-trashed orders and scan timeline for status transitions in range
     // (P8: canonical columns ride along for the dual-read classifier).
-    const allOrders = await this.prisma.order.findMany({
-      where: { trashedAt: null },
-      select: {
-        id: true,
-        displayId: true,
-        timeline: true,
-        source: true,
-        salesChannel: true,
-        sourcePlatform: true,
-        sourceType: true,
-        posSessionId: true,
-        idempotencyKey: true,
-        salesChannelType: true,
-        marketingChannel: true,
-        storeId: true,
-        showroomId: true,
-        status: { select: { name: true } },
-      },
-    });
+    const purchaseOrderReads = drizzle
+      ? await drizzle.repository.purchaseOrders(drizzle.tenantId, range)
+      : null;
+    const newOrders =
+      purchaseOrderReads?.newOrders ??
+      (await this.prisma.order.count({
+        where: { trashedAt: null, createdAt: dateFilter },
+      }));
+    const allOrders =
+      purchaseOrderReads?.orders ??
+      (await this.prisma.order.findMany({
+        where: { trashedAt: null },
+        select: {
+          id: true,
+          displayId: true,
+          timeline: true,
+          source: true,
+          salesChannel: true,
+          sourcePlatform: true,
+          sourceType: true,
+          posSessionId: true,
+          idempotencyKey: true,
+          salesChannelType: true,
+          marketingChannel: true,
+          storeId: true,
+          showroomId: true,
+          status: { select: { name: true } },
+        },
+      }));
 
     // Classify each order's source with the ONE shared policy. This used to be a
     // private copy of the same rules, which is exactly how two classifiers drift
@@ -1076,10 +1401,15 @@ export class MonitoringService {
     }
 
     // === STEP 4: Canonical Purchase snapshots ===
-    const purchaseSnapshots = await this.prisma.trackingSnapshot.findMany({
-      where: { eventType: 'Purchase', createdAt: dateFilter },
-      select: { id: true, eventId: true, orderId: true, payload: true, createdAt: true },
-    });
+    const purchaseTrackingReads = drizzle
+      ? await drizzle.repository.purchaseTracking(drizzle.tenantId, range)
+      : null;
+    const purchaseSnapshots =
+      purchaseTrackingReads?.snapshots ??
+      (await this.prisma.trackingSnapshot.findMany({
+        where: { eventType: 'Purchase', createdAt: dateFilter },
+        select: { id: true, eventId: true, orderId: true, payload: true, createdAt: true },
+      }));
 
     const canonicalPurchases = purchaseSnapshots.length;
     // Snapshot orderId is the human-readable displayId (ORD-…), while business
@@ -1128,9 +1458,11 @@ export class MonitoringService {
     const missingEligiblePurchases = missingOrderIds.length;
 
     // Deduped = capture-level duplicates in range
-    const dedupedCaptures = await this.prisma.trackingDispatchEvent.count({
-      where: { createdAt: dateFilter, message: 'capture dedup' },
-    });
+    const dedupedCaptures =
+      purchaseTrackingReads?.dedupedCaptures ??
+      (await this.prisma.trackingDispatchEvent.count({
+        where: { createdAt: dateFilter, message: 'capture dedup' },
+      }));
 
     // Trigger mode breakdown
     let instantPurchases = 0;
@@ -1146,18 +1478,22 @@ export class MonitoringService {
       else if (triggerMode === 'browser') browserPurchases++;
     }
 
-    const replayedEvents = await this.prisma.trackingDispatchEvent.count({
-      where: { createdAt: dateFilter, message: 'replay' },
-    });
+    const replayedEvents =
+      purchaseTrackingReads?.replayedEvents ??
+      (await this.prisma.trackingDispatchEvent.count({
+        where: { createdAt: dateFilter, message: 'replay' },
+      }));
 
     // === STEP 5: Provider delivery reconciliation ===
-    const dispatchRows = await this.prisma.trackingDispatch.findMany({
-      where: {
-        eventId: { startsWith: 'purchase_' },
-        createdAt: dateFilter,
-      },
-      select: { provider: true, destinationId: true, status: true, orderId: true },
-    });
+    const dispatchRows =
+      purchaseTrackingReads?.dispatchRows ??
+      (await this.prisma.trackingDispatch.findMany({
+        where: {
+          eventId: { startsWith: 'purchase_' },
+          createdAt: dateFilter,
+        },
+        select: { provider: true, destinationId: true, status: true, orderId: true },
+      }));
 
     const providerMap: Record<string, { expected: number; sent: number; pending: number; failed: number; skipped: number }> = {};
     for (const row of dispatchRows) {

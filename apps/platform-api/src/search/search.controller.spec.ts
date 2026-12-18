@@ -19,19 +19,29 @@ describe('SearchController', () => {
       '10',
       { id: 'u-1', email: 'a@x', name: 'A', role: 'SUPPORT' },
     );
-    expect(searchService.search).toHaveBeenCalledWith('fixround2', 'SUPPORT', {
-      types: ['tenant', 'invoice'],
-      status: 'TRIAL',
-      limit: 10,
-    });
+    expect(searchService.search).toHaveBeenCalledWith(
+      'fixround2',
+      'SUPPORT',
+      {
+        types: ['tenant', 'invoice'],
+        status: 'TRIAL',
+        limit: 10,
+      },
+      { id: 'u-1', role: 'SUPPORT' },
+    );
   });
 
   it('defaults missing query params and tolerates a missing user', async () => {
     await controller.search(undefined, undefined, undefined, undefined, undefined);
-    expect(searchService.search).toHaveBeenCalledWith('', '', {
-      types: undefined,
-      status: undefined,
-      limit: undefined,
-    });
+    expect(searchService.search).toHaveBeenCalledWith(
+      '',
+      '',
+      {
+        types: undefined,
+        status: undefined,
+        limit: undefined,
+      },
+      undefined,
+    );
   });
 });

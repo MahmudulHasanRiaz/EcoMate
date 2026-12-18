@@ -34,10 +34,7 @@ export class AttendanceDevicesController {
   }
 
   @Post('attendance/devices')
-  create(
-    @Body() dto: CreateAttendanceDeviceDto,
-    @CurrentUser() user?: any,
-  ) {
+  create(@Body() dto: CreateAttendanceDeviceDto, @CurrentUser() user?: any) {
     return this.attendanceDevicesService.createDevice(
       dto,
       user?.userId ?? user?.id,
@@ -71,24 +68,21 @@ export class AttendanceDevicesController {
   }
 
   @Post('attendance/devices/:id/mappings')
-  createMapping(
-    @Param('id') id: string,
-    @Body() dto: CreateDeviceMappingDto,
-  ) {
+  createMapping(@Param('id') id: string, @Body() dto: CreateDeviceMappingDto) {
     return this.attendanceDevicesService.createMapping(id, dto);
   }
 
   @Delete('attendance/devices/:id/mappings/:mappingId')
-  deleteMapping(@Param('id') id: string, @Param('mappingId') mappingId: string) {
+  deleteMapping(
+    @Param('id') id: string,
+    @Param('mappingId') mappingId: string,
+  ) {
     return this.attendanceDevicesService.deleteMapping(id, mappingId);
   }
 
   @Post('attendance/devices/:id/events')
   @HttpCode(200)
-  ingest(
-    @Param('id') id: string,
-    @Body() body: { events?: any[] } | string,
-  ) {
+  ingest(@Param('id') id: string, @Body() body: { events?: any[] } | string) {
     return this.attendanceDevicesService.ingestEvents(id, body);
   }
 

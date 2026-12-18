@@ -16,11 +16,14 @@ import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import {
   assertCouponUsable,
+  assertCouponUsableSql,
   buildPurchaseInvoice,
   couponDiscountFor,
   parseModuleSelections,
   resolvePurchaseSelection,
+  resolvePurchaseSelectionSql,
   resolveTrialPlanVersion,
+  resolveTrialPlanVersionSql,
   round2,
 } from '../provisioning/direct-purchase';
 import { ProvisioningService } from '../provisioning/provisioning.service';
@@ -35,6 +38,36 @@ import { SignupRateLimitService } from './signup-rate-limit.service';
 import { isDisposableEmail } from './signup-disposable';
 import { normalizePhone, phoneVariants } from './signup-phone';
 import { normaliseSlug, validateSlug } from './signup-slug';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PlatformDatabaseService,
+  mintPublicCaptureContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+} from '../database';
+import {
+  expireStaleSignups,
+  hasStaleSignup,
+} from '../tenants/tenants.provisioning.drizzle';
+import {
+  claimSignupVerification,
+  deleteSignupRow,
+  insertSignupRow,
+  restoreSignupVerification,
+  rotateSignupVerification,
+  type SignupVerifyClaim,
+} from './signup.secret.drizzle';
+import {
+  signupAvailabilityConflicts,
+  signupLatestInvoice,
+  signupRetryRow,
+  signupSlugTaken,
+  signupStatusRow,
+} from './signup.reads.drizzle';
 
 const IP_WINDOW_MS = 10 * 60_000;
 const EMAIL_WINDOW_MS = 60 * 60_000;
@@ -78,6 +111,45 @@ export interface SignupRequestMeta {
   userAgent?: string;
 }
 
+/**
+ * Platform P5-B census: NO signup.writes closure — every write here
+ * stays PINNED on Prisma. create writes passwordHash +
+ * verificationTokenHash (secrets) then central-auth + verification
+ * mail + provisioning trigger (external/exactly-once), with a
+ * compensating delete on mail failure; verify flips
+ * PENDING_EMAIL -> VERIFIED/EXPIRED and triggers provisioning;
+ * resend rotates the verification token hash (secret) around the
+ * mail send with a compensating restore.
+ * Platform P6-B: expireStale converted under the
+ * tenants.provisioning closure with the gated-audit policy (read
+ * EXISTS gate; write tx + one audit row only when >=1 row is
+ * stale — see tenants/tenants.provisioning.drizzle.ts header).
+ * Platform P10-B: the public READ legs converted under a new
+ * signup.reads closure (checkSubdomainAvailability,
+ * assertAvailable, status, retryProvisioning decision read; see
+ * signup.reads.drizzle.ts census). Identity is public-capture
+ * (D2, no fake operator) with its own purpose
+ * 'signup.public-capture' / source 'public-signup' (registered
+ * at P10 integration: closure + purpose roles [], operationClass
+ * ['read','write'] default 'write', env OFF). Flag OFF = Prisma
+ * byte-identical. create/verify/resend stay pinned (secret +
+ * exactly-once + external).
+ * Platform P11: validateBasket + validateCouponQuote catalogue/
+ * coupon reads converted under the same signup.reads closure /
+ * public-capture read identity (one read tx per call; the quote's
+ * double coupon read becomes one snapshot). Secret legs untouched.
+ * Platform P12-C (Boss-approved secret design): create insert +
+ * compensating delete, verify exactly-once claim, resend
+ * rotation/restore convert under a new signup.secret closure
+ * with strict purpose signup.secret.write (registered P12-D;
+ * system jobs signup-create/-verify/-resend differentiate the
+ * class, minted only after rate-limit + captcha; closure
+ * unregistered — registry guard keeps Prisma until the
+ * coordinator registers closure+env OFF). D1 audit
+ * in-tx (presence only); hashes are write/WHERE binds, never
+ * selected back except the resend previous hash held for
+ * restore. Central-auth/mail/provisioning stay outside txs.
+ */
 @Injectable()
 export class SignupService {
   private readonly logger = new Logger(SignupService.name);
@@ -91,7 +163,92 @@ export class SignupService {
     private readonly domainConfig: DomainConfigService,
     private readonly settings: SettingsService,
     @Optional() private readonly centralAuth?: CentralAuthClient,
+    // P6-B dual-path (tenants.provisioning). Optional for
+    // direct-construction specs; SignupModule imports the database
+    // + flags modules (lazy pool, fail-to-Prisma).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private signupReadsEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      this.closureFlags.isEnabled('signup.reads')
+    );
+  }
+
+  /** Public-capture read context (D2): no operatorId, own purpose. */
+  private publicReadCtx(ip?: string) {
+    return mintPublicCaptureContext({
+      source: 'public-signup',
+      purpose: 'signup.public-capture',
+      operationClass: 'read',
+      ip,
+    });
+  }
+
+  private provisioningEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'tenants.provisioning' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        'tenants.provisioning' as PlatformClosureKey,
+      )
+    );
+  }
+
+  private signupSecretEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      'signup.secret' in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled('signup.secret' as PlatformClosureKey)
+    );
+  }
+
+  private signupSecretCtx(job: string, purpose: string) {
+    return mintSystemContext({
+      job,
+      purpose: purpose as PlatformPurpose,
+      operationClass: 'write',
+    });
+  }
+
+  /** Sentinel: SQL leg wrote nothing, so no D1 audit may land. */
+  private noWrite<T>(value: T): Error & { value: T } {
+    return Object.assign(new Error('no write'), { value });
+  }
+
+  /** P12-C compensating delete, gated audit (0 rows = no audit). */
+  private async deleteSignupSql(id: string): Promise<void> {
+    try {
+      await this.platformDb!.withPlatform(
+        this.signupSecretCtx('signup-create', 'signup.secret.write'),
+        async (tx) => {
+          const deleted = await deleteSignupRow(tx, id);
+          if (!deleted) throw this.noWrite(deleted);
+          return deleted;
+        },
+        {
+          audit: {
+            action: 'signup.create.compensate_delete',
+            entity: 'SignupRequest',
+            entityId: id,
+            after: { deleted: true },
+          },
+        },
+      );
+    } catch (err) {
+      if ((err as { value?: unknown })?.value === false) return;
+      throw err;
+    }
+  }
 
   async create(dto: CreateSignupDto, meta: SignupRequestMeta = {}) {
     const ipKey = meta.ip || 'unknown';
@@ -144,30 +301,70 @@ export class SignupService {
 
     let signup;
     try {
-      signup = await this.prisma.signupRequest.create({
-        data: {
-          tenantName: dto.tenantName.trim(),
-          slug,
-          ownerEmail,
-          ownerPhone,
-          intent: basket.intent,
-          planSlug: basket.planSlug,
-          billingMonths: basket.billingMonths,
-          modules: basket.modules as any,
-          couponCode: basket.couponCode,
-          passwordHash,
-          status: trial.requireEmailVerification ? 'PENDING_EMAIL' : 'VERIFIED',
-          verificationTokenHash: trial.requireEmailVerification
-            ? sha256(token)
-            : null,
-          verificationExpiresAt: trial.requireEmailVerification
-            ? new Date(now.getTime() + TOKEN_TTL_MS)
-            : null,
-          verifiedAt: trial.requireEmailVerification ? null : now,
-          ipAddress: meta.ip || null,
-          userAgent: meta.userAgent || null,
-        },
-      });
+      signup = this.signupSecretEnabled()
+        ? await this.platformDb!.withPlatform(
+            this.signupSecretCtx('signup-create', 'signup.secret.write'),
+            (tx) =>
+              insertSignupRow(tx, {
+                tenantName: dto.tenantName.trim(),
+                slug,
+                ownerEmail,
+                ownerPhone,
+                intent: basket.intent,
+                planSlug: basket.planSlug,
+                billingMonths: basket.billingMonths,
+                modules: basket.modules,
+                couponCode: basket.couponCode,
+                passwordHash,
+                status: trial.requireEmailVerification
+                  ? 'PENDING_EMAIL'
+                  : 'VERIFIED',
+                verificationTokenHash: trial.requireEmailVerification
+                  ? sha256(token)
+                  : null,
+                verificationExpiresAt: trial.requireEmailVerification
+                  ? new Date(now.getTime() + TOKEN_TTL_MS)
+                  : null,
+                verifiedAt: trial.requireEmailVerification ? null : now,
+                ipAddress: meta.ip || null,
+                userAgent: meta.userAgent || null,
+                now,
+              }),
+            {
+              audit: (row) => ({
+                action: 'signup.create',
+                entity: 'SignupRequest',
+                entityId: row.id,
+                after: { status: row.status, intent: basket.intent },
+              }),
+            },
+          )
+        : await this.prisma.signupRequest.create({
+            data: {
+              tenantName: dto.tenantName.trim(),
+              slug,
+              ownerEmail,
+              ownerPhone,
+              intent: basket.intent,
+              planSlug: basket.planSlug,
+              billingMonths: basket.billingMonths,
+              modules: basket.modules as any,
+              couponCode: basket.couponCode,
+              passwordHash,
+              status: trial.requireEmailVerification
+                ? 'PENDING_EMAIL'
+                : 'VERIFIED',
+              verificationTokenHash: trial.requireEmailVerification
+                ? sha256(token)
+                : null,
+              verificationExpiresAt: trial.requireEmailVerification
+                ? new Date(now.getTime() + TOKEN_TTL_MS)
+                : null,
+              verifiedAt: trial.requireEmailVerification ? null : now,
+              ipAddress: meta.ip || null,
+              userAgent: meta.userAgent || null,
+            },
+          });
     } catch (err: any) {
       // Concurrent-submit race: two signups for the same slug both passed
       // assertAvailable, and the partial unique index
@@ -238,9 +435,10 @@ export class SignupService {
     } catch (err) {
       // The request must be retryable from the landing page: remove the row if
       // delivery failed so the same email/slug is not blocked by a dead link.
-      await this.prisma.signupRequest
-        .delete({ where: { id: signup.id } })
-        .catch(() => undefined);
+      await (this.signupSecretEnabled()
+        ? this.deleteSignupSql(signup.id)
+        : this.prisma.signupRequest.delete({ where: { id: signup.id } })
+      ).catch(() => undefined);
       throw err;
     }
 
@@ -302,22 +500,26 @@ export class SignupService {
     }
 
     const now = new Date();
-    const [tenant, pending] = await Promise.all([
-      this.prisma.tenant.findUnique({ where: { slug } }),
-      this.prisma.signupRequest.findFirst({
-        where: {
-          slug,
-          OR: [
-            { status: 'VERIFIED' },
-            {
-              status: 'PENDING_EMAIL',
-              verificationExpiresAt: { gt: now },
+    const taken = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(ip), (tx) =>
+          signupSlugTaken(tx, slug, now),
+        )
+      : await Promise.all([
+          this.prisma.tenant.findUnique({ where: { slug } }),
+          this.prisma.signupRequest.findFirst({
+            where: {
+              slug,
+              OR: [
+                { status: 'VERIFIED' },
+                {
+                  status: 'PENDING_EMAIL',
+                  verificationExpiresAt: { gt: now },
+                },
+              ],
             },
-          ],
-        },
-      }),
-    ]);
-    if (tenant || pending) {
+          }),
+        ]).then(([tenant, pending]) => !!(tenant || pending));
+    if (taken) {
       return { slug, available: false, reason: 'taken' };
     }
     return { slug, available: true, reason: 'available' };
@@ -328,9 +530,88 @@ export class SignupService {
     if (!/^[0-9a-f]{64}$/i.test(token)) {
       throw new BadRequestException('Invalid verification token');
     }
+    const tokenHash = sha256(token.toLowerCase());
+
+    if (this.signupSecretEnabled()) {
+      // P12-C exactly-once claim in one tx (row lock + conditional
+      // flip); D1 audit only when a flip landed (sentinel rollback
+      // for not-found/already-verified/cancelled/already-expired).
+      // Provisioning trigger stays outside the tx, as Prisma.
+      let claim: SignupVerifyClaim;
+      try {
+        claim = await this.platformDb!.withPlatform(
+          this.signupSecretCtx('signup-verify', 'signup.secret.write'),
+          async (tx) => {
+            const result = await claimSignupVerification(tx, {
+              tokenHash,
+              now: new Date(),
+            });
+            const wrote =
+              result.kind === 'verified' ||
+              (result.kind === 'expired' && result.flipped);
+            if (!wrote) throw this.noWrite(result);
+            return result;
+          },
+          {
+            audit: (result) => ({
+              action:
+                result.kind === 'verified'
+                  ? 'signup.verify'
+                  : 'signup.expire',
+              entity: 'SignupRequest',
+              entityId: result.signup.id,
+              after: {
+                status:
+                  result.kind === 'verified' ? 'VERIFIED' : 'EXPIRED',
+              },
+            }),
+          },
+        );
+      } catch (err) {
+        const value = (err as { value?: unknown })?.value;
+        if (!value || typeof value !== 'object') throw err;
+        claim = value as SignupVerifyClaim;
+      }
+      if (claim.kind === 'not-found') {
+        throw new NotFoundException('Verification link is not valid');
+      }
+      const signup = claim.signup;
+      if (claim.kind === 'already-verified') {
+        void this.provisioning
+          .startForSignup(signup.id)
+          .catch(() => undefined);
+        return {
+          verified: true,
+          alreadyVerified: true,
+          slug: signup.slug,
+          tenantName: signup.tenantName,
+          intent: signup.intent ?? 'trial',
+          planSlug: signup.planSlug ?? null,
+        };
+      }
+      if (claim.kind === 'cancelled') {
+        throw new GoneException('This signup was cancelled');
+      }
+      if (claim.kind === 'expired') {
+        throw new GoneException(
+          'This verification link has expired. Request a new one from the signup page.',
+        );
+      }
+      void this.provisioning
+        .startForSignup(signup.id)
+        .catch(() => undefined);
+      return {
+        verified: true,
+        alreadyVerified: false,
+        slug: signup.slug,
+        tenantName: signup.tenantName,
+        intent: signup.intent ?? 'trial',
+        planSlug: signup.planSlug ?? null,
+      };
+    }
 
     const signup = await this.prisma.signupRequest.findUnique({
-      where: { verificationTokenHash: sha256(token.toLowerCase()) },
+      where: { verificationTokenHash: tokenHash },
     });
     if (!signup) throw new NotFoundException('Verification link is not valid');
 
@@ -397,36 +678,57 @@ export class SignupService {
     if (!/^[0-9a-f]{64}$/i.test(token)) {
       throw new BadRequestException('Invalid verification token');
     }
-    const signup = await this.prisma.signupRequest.findUnique({
-      where: { verificationTokenHash: sha256(token.toLowerCase()) },
-    });
-    if (!signup) throw new NotFoundException('Signup not found');
-
-    const job = await this.prisma.provisioningJob.findUnique({
-      where: { signupId: signup.id },
-    });
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { slug: signup.slug },
-      select: { id: true, status: true },
-    });
+    const tokenHash = sha256(token.toLowerCase());
+    // Dual-path read (P10-B): token hash is a bound lookup parameter
+    // only — passwordHash/verificationTokenHash never selected.
+    const row = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(), (tx) =>
+          signupStatusRow(tx, tokenHash),
+        )
+      : await this.prisma.signupRequest
+          .findUnique({ where: { verificationTokenHash: tokenHash } })
+          .then(async (found) =>
+            found
+              ? {
+                  signup: found,
+                  job: await this.prisma.provisioningJob.findUnique({
+                    where: { signupId: found.id },
+                  }),
+                  tenant: await this.prisma.tenant.findUnique({
+                    where: { slug: found.slug },
+                    select: { id: true, status: true },
+                  }),
+                }
+              : null,
+          );
+    if (!row) throw new NotFoundException('Signup not found');
+    const { signup, job, tenant } = row;
     // Direct purchase: surface the invoice the owner must pay (the
     // landing success page links straight to the admin billing area).
+    // Own read tx on the SQL path so the invoice-error -> null
+    // swallow below is preserved exactly.
     const invoice =
       tenant && signup.intent === 'purchase'
-        ? await this.prisma.invoice
-            .findFirst({
-              where: { tenantId: tenant.id },
-              orderBy: { createdAt: 'desc' },
-              select: {
-                id: true,
-                number: true,
-                status: true,
-                total: true,
-                currency: true,
-                dueAt: true,
-              },
-            })
-            .catch(() => null)
+        ? this.signupReadsEnabled()
+          ? await this.platformDb!
+              .withPlatform(this.publicReadCtx(), (tx) =>
+                signupLatestInvoice(tx, tenant.id),
+              )
+              .catch(() => null)
+          : await this.prisma.invoice
+              .findFirst({
+                where: { tenantId: tenant.id },
+                orderBy: { createdAt: 'desc' },
+                select: {
+                  id: true,
+                  number: true,
+                  status: true,
+                  total: true,
+                  currency: true,
+                  dueAt: true,
+                },
+              })
+              .catch(() => null)
         : null;
 
     return {
@@ -467,17 +769,34 @@ export class SignupService {
     const tokenHash = sha256(token.toLowerCase());
     await this.rateLimit.assert(`provision-retry:${tokenHash}`, 5, 60 * 60_000);
 
-    const signup = await this.prisma.signupRequest.findUnique({
-      where: { verificationTokenHash: tokenHash },
-    });
-    if (!signup) throw new NotFoundException('Signup not found');
+    // Dual-path decision read (P10-B); the provisioning trigger
+    // below stays outside the tx on both paths.
+    const row = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(), (tx) =>
+          signupRetryRow(tx, tokenHash),
+        )
+      : await this.prisma.signupRequest
+          .findUnique({ where: { verificationTokenHash: tokenHash } })
+          .then(async (found) =>
+            found
+              ? {
+                  signup: found,
+                  // Prisma path fetched the job only after the
+                  // VERIFIED check below; keep that order exact.
+                  job:
+                    found.status === 'VERIFIED'
+                      ? await this.prisma.provisioningJob.findUnique({
+                          where: { signupId: found.id },
+                        })
+                      : null,
+                }
+              : null,
+          );
+    if (!row) throw new NotFoundException('Signup not found');
+    const { signup, job } = row;
     if (signup.status !== 'VERIFIED') {
       throw new BadRequestException('Verify your email before retrying setup');
     }
-
-    const job = await this.prisma.provisioningJob.findUnique({
-      where: { signupId: signup.id },
-    });
     if (!job) {
       void this.provisioning.startForSignup(signup.id).catch(() => undefined);
       return {
@@ -513,15 +832,65 @@ export class SignupService {
     await this.rateLimit.assert(`resend:email:${ownerEmail}`, RESEND_LIMIT, RESEND_WINDOW_MS);
     await this.expireStale();
 
-    const signup = await this.prisma.signupRequest.findFirst({
-      where: { ownerEmail, status: 'PENDING_EMAIL' },
-      orderBy: { createdAt: 'desc' },
-    });
-
     // Always the same response: never reveal whether an address has a pending
     // signup.
     const message =
       'If a pending signup exists for this email, a new verification link has been sent.';
+
+    if (this.signupSecretEnabled()) {
+      // P12-C rotation whole-op (lookup + hash-conditional rotate,
+      // D1 audit gated on a rotation landing); mail outside the
+      // tx; compensating restore conditional on the rotated hash.
+      const token = randomBytes(32).toString('hex');
+      const rotatedHash = sha256(token);
+      let rotation;
+      try {
+        rotation = await this.platformDb!.withPlatform(
+          this.signupSecretCtx('signup-resend', 'signup.secret.write'),
+          async (tx) => {
+            const result = await rotateSignupVerification(tx, {
+              ownerEmail,
+              newTokenHash: rotatedHash,
+              expiresAt: new Date(Date.now() + TOKEN_TTL_MS),
+              now: new Date(),
+            });
+            if (!result) throw this.noWrite(result);
+            return result;
+          },
+          {
+            audit: (result) => ({
+              action: 'signup.resend.rotate',
+              entity: 'SignupRequest',
+              entityId: result.id,
+              after: { status: 'PENDING_EMAIL' },
+            }),
+          },
+        );
+      } catch (err) {
+        if ((err as { value?: unknown })?.value === null) {
+          return { message };
+        }
+        throw err;
+      }
+      try {
+        await this.mail.sendVerification({
+          to: ownerEmail,
+          tenantName: rotation.tenantName,
+          verificationUrl: this.verificationUrl(token),
+        });
+      } catch (err) {
+        await this.restoreSignupSql(rotation.id, rotatedHash, rotation.previous).catch(
+          () => undefined,
+        );
+        throw err;
+      }
+      return { message };
+    }
+
+    const signup = await this.prisma.signupRequest.findFirst({
+      where: { ownerEmail, status: 'PENDING_EMAIL' },
+      orderBy: { createdAt: 'desc' },
+    });
 
     if (!signup) return { message };
 
@@ -556,6 +925,43 @@ export class SignupService {
     return { message };
   }
 
+  /** P12-C compensating restore, gated audit (0 rows = no audit). */
+  private async restoreSignupSql(
+    id: string,
+    rotatedTokenHash: string,
+    previous: {
+      verificationTokenHash: string | null;
+      verificationExpiresAt: Date | null;
+    },
+  ): Promise<void> {
+    try {
+      await this.platformDb!.withPlatform(
+        this.signupSecretCtx('signup-resend', 'signup.secret.write'),
+        async (tx) => {
+          const restored = await restoreSignupVerification(tx, {
+            id,
+            rotatedTokenHash,
+            previous,
+            now: new Date(),
+          });
+          if (!restored) throw this.noWrite(restored);
+          return restored;
+        },
+        {
+          audit: {
+            action: 'signup.resend.restore',
+            entity: 'SignupRequest',
+            entityId: id,
+            after: { restored: true },
+          },
+        },
+      );
+    } catch (err) {
+      if ((err as { value?: unknown })?.value === false) return;
+      throw err;
+    }
+  }
+
   /**
    * Coupon quote for the signup wizard. Resolves the same basket
    * signup/provisioning will invoice (console catalogue only) and
@@ -570,17 +976,38 @@ export class SignupService {
       COUPON_QUOTE_LIMIT,
       COUPON_QUOTE_WINDOW_MS,
     );
-    const resolved = await resolvePurchaseSelection(this.prisma, {
-      planSlug: dto.planSlug,
-      billingMonths: dto.billingMonths ?? 1,
-      modules: dto.modules ?? [],
-      couponCode: dto.code,
-    });
-    const coupon = await assertCouponUsable(
-      this.prisma,
-      dto.code,
-      resolved.planVersion.plan.id,
-    );
+    // Dual-path catalogue reads (P11): SQL path resolves basket +
+    // coupon in ONE public-capture read tx (Prisma: two autocommit
+    // rounds); pricing maths below is shared verbatim.
+    const { resolved, coupon } = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(ip), async (tx) => {
+          const resolved = await resolvePurchaseSelectionSql(tx, {
+            planSlug: dto.planSlug,
+            billingMonths: dto.billingMonths ?? 1,
+            modules: dto.modules ?? [],
+            couponCode: dto.code,
+          });
+          const coupon = await assertCouponUsableSql(
+            tx,
+            dto.code,
+            resolved.planVersion.plan.id,
+          );
+          return { resolved, coupon };
+        })
+      : await (async () => {
+          const resolved = await resolvePurchaseSelection(this.prisma, {
+            planSlug: dto.planSlug,
+            billingMonths: dto.billingMonths ?? 1,
+            modules: dto.modules ?? [],
+            couponCode: dto.code,
+          });
+          const coupon = await assertCouponUsable(
+            this.prisma,
+            dto.code,
+            resolved.planVersion.plan.id,
+          );
+          return { resolved, coupon };
+        })();
     const invoicePlan = buildPurchaseInvoice(resolved);
     const afterAdvance = round2(
       invoicePlan.subtotal - invoicePlan.advanceDiscount,
@@ -621,10 +1048,11 @@ export class SignupService {
           'A trial package has no billing period',
         );
       }
-      const version = await resolveTrialPlanVersion(
-        this.prisma,
-        dto.planSlug,
-      );
+      const version = this.signupReadsEnabled()
+        ? await this.platformDb!.withPlatform(this.publicReadCtx(), (tx) =>
+            resolveTrialPlanVersionSql(tx, dto.planSlug),
+          )
+        : await resolveTrialPlanVersion(this.prisma, dto.planSlug);
       return {
         intent,
         planSlug: version.plan.slug as string,
@@ -633,12 +1061,21 @@ export class SignupService {
         couponCode: null as string | null,
       };
     }
-    const resolved = await resolvePurchaseSelection(this.prisma, {
-      planSlug: dto.planSlug,
-      billingMonths: dto.billingMonths ?? 1,
-      modules,
-      couponCode,
-    });
+    const resolved = this.signupReadsEnabled()
+      ? await this.platformDb!.withPlatform(this.publicReadCtx(), (tx) =>
+          resolvePurchaseSelectionSql(tx, {
+            planSlug: dto.planSlug,
+            billingMonths: dto.billingMonths ?? 1,
+            modules,
+            couponCode,
+          }),
+        )
+      : await resolvePurchaseSelection(this.prisma, {
+          planSlug: dto.planSlug,
+          billingMonths: dto.billingMonths ?? 1,
+          modules,
+          couponCode,
+        });
     return {
       intent,
       planSlug: resolved.planVersion.plan.slug as string,
@@ -686,6 +1123,36 @@ export class SignupService {
   }
 
   private async expireStale() {
+    if (this.provisioningEnabled()) {
+      const now = new Date();
+      const ctx = (operationClass: 'read' | 'write') =>
+        mintSystemContext({
+          job: 'signup-expire-stale',
+          purpose: 'signup.write' as PlatformPurpose,
+          operationClass,
+        });
+      // Gated-audit sweep policy: 0 stale = read gate only, no
+      // write tx, no audit row. >=1 stale = one conditional bulk
+      // flip + one D1 audit row in the same tx (SYSTEM actor, count
+      // only — no slug/email/token material in the audit payload).
+      const stale = await this.platformDb!.withPlatform(ctx('read'), (tx) =>
+        hasStaleSignup(tx, now),
+      );
+      if (!stale) return;
+      await this.platformDb!.withPlatform(
+        ctx('write'),
+        (tx) => expireStaleSignups(tx, now),
+        {
+          audit: (r) => ({
+            action: 'signup.expire_stale',
+            entity: 'SignupRequest',
+            entityId: null,
+            after: { expired: r.expired },
+          }),
+        },
+      );
+      return;
+    }
     await this.prisma.signupRequest.updateMany({
       where: {
         status: 'PENDING_EMAIL',
@@ -701,6 +1168,18 @@ export class SignupService {
     ownerPhone: string | null,
   ) {
     const phones = phoneVariants(ownerPhone);
+    // Dual-path existence read (P10-B): one EXISTS snapshot on the
+    // SQL path vs six parallel autocommits on Prisma; conflict
+    // order/messages below are identical on both.
+    if (this.signupReadsEnabled()) {
+      const conflicts = await this.platformDb!.withPlatform(
+        this.publicReadCtx(),
+        (tx) =>
+          signupAvailabilityConflicts(tx, { slug, ownerEmail, phones }),
+      );
+      this.throwAvailabilityConflict(conflicts);
+      return;
+    }
     const [
       tenantSlug,
       tenantEmail,
@@ -735,18 +1214,36 @@ export class SignupService {
         : Promise.resolve(null),
     ]);
 
-    if (tenantSlug || pendingSlug) {
+    this.throwAvailabilityConflict({
+      tenantSlug: !!tenantSlug,
+      pendingSlug: !!pendingSlug,
+      tenantEmail: !!tenantEmail,
+      pendingEmail: !!pendingEmail,
+      tenantPhone: !!tenantPhone,
+      pendingPhone: !!pendingPhone,
+    });
+  }
+
+  private throwAvailabilityConflict(conflicts: {
+    tenantSlug: boolean;
+    pendingSlug: boolean;
+    tenantEmail: boolean;
+    pendingEmail: boolean;
+    tenantPhone: boolean;
+    pendingPhone: boolean;
+  }) {
+    if (conflicts.tenantSlug || conflicts.pendingSlug) {
       throw new ConflictException('This store address is already taken');
     }
-    if (tenantEmail) {
+    if (conflicts.tenantEmail) {
       throw new ConflictException('This email is already registered');
     }
-    if (pendingEmail) {
+    if (conflicts.pendingEmail) {
       throw new ConflictException(
         'A signup is already pending for this email. Resend the verification email.',
       );
     }
-    if (tenantPhone || pendingPhone) {
+    if (conflicts.tenantPhone || conflicts.pendingPhone) {
       throw new ConflictException(
         'A trial is already registered for this phone number. Contact support if you need another store.',
       );

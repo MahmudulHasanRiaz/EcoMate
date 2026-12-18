@@ -8,6 +8,24 @@ import {
 import { Prisma } from '@prisma/client';
 import { CommissionAmountType, LedgerStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CommissionsDrizzleRepository,
+  commissionsDrizzleDeleteRule,
+  commissionsDrizzleRead,
+  commissionsDrizzleWrite,
+} from './commissions-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import { commissionsEngineDrizzle } from './commission-engine-drizzle.repository';
+
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
 import { CreateCommissionRuleDto } from './dto/create-commission-rule.dto';
 import { UpdateCommissionRuleDto } from './dto/update-commission-rule.dto';
@@ -21,7 +39,19 @@ export class CommissionsService {
   constructor(
     private prisma: PrismaService,
     private readonly compensation: CompensationExpenseService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet66-G shadow (OFF): delete-rule id-gate dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleRepo = database
+      ? new CommissionsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: CommissionsDrizzleRepository;
 
   // Resolve the default 'Confirmed' OrderStatus id at runtime. The Commission
   // model has no statusKey field, so match by name (case-insensitive) per the
@@ -37,6 +67,16 @@ export class CommissionsService {
   }
 
   async createRule(dto: CreateCommissionRuleDto, actorId?: string) {
+    // packet20f 'commissions.writes' (flag OFF): legacy rule
+    // config only; deleteRule/reversals/earnings stay Prisma.
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.createLegacyRule(
+        drizzle.tenantId,
+        dto,
+        actorId,
+      );
+    }
     const employee = await this.prisma.employee.findFirst({
       where: { id: dto.employeeId },
     });
@@ -63,6 +103,10 @@ export class CommissionsService {
   }
 
   async updateRule(id: string, dto: UpdateCommissionRuleDto) {
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.updateLegacyRule(drizzle.tenantId, id, dto);
+    }
     const existing = await this.prisma.commissionRule.findFirst({
       where: { id },
     });
@@ -101,6 +145,14 @@ export class CommissionsService {
   }
 
   async setActive(id: string, isActive: boolean) {
+    const drizzle = commissionsDrizzleWrite(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.setLegacyRuleActive(
+        drizzle.tenantId,
+        id,
+        isActive,
+      );
+    }
     const existing = await this.prisma.commissionRule.findFirst({
       where: { id },
     });
@@ -112,15 +164,40 @@ export class CommissionsService {
   }
 
   async deleteRule(id: string) {
-    const existing = await this.prisma.commissionRule.findFirst({
-      where: { id },
-    });
+    // Packet28 'commissions.delete-rule' (flag OFF).
+    const drizzle = commissionsDrizzleDeleteRule(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.deleteLegacyRule(drizzle.tenantId, id);
+    }
+    // Packet66-G shadow (OFF): id-gate dual-read
+    // compare only (Prisma probe narrowed to the
+    // consumed id); delete + FK cascade of earning
+    // money rows never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    const prismaLeg = () =>
+      this.prisma.commissionRule.findFirst({
+        where: { id },
+        select: { id: true },
+      });
+    const existing =
+      (await shadowReadOrNull(
+        this.shadow,
+        'commissions.delete-rule',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.findLegacyRuleId(tenantId, id) : null,
+      )) ?? (await prismaLeg());
     if (!existing) throw new NotFoundException('Commission rule not found');
     await this.prisma.commissionRule.delete({ where: { id } });
     return { success: true, id };
   }
 
   async listRules(filter: { employeeId?: string; isActive?: boolean } = {}) {
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    if (drizzle) {
+      return drizzle.repository.listLegacyRules(drizzle.tenantId, filter);
+    }
     const where: Prisma.CommissionRuleWhereInput = {};
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.isActive !== undefined) where.isActive = filter.isActive;
@@ -145,45 +222,65 @@ export class CommissionsService {
   ) {
     page = Math.max(1, page);
     perPage = Math.max(1, Math.min(100, perPage));
-    const where: Prisma.CommissionEarningWhereInput = {};
-    if (filter.employeeId) where.employeeId = filter.employeeId;
-    if (filter.inPayroll === 'true') where.payslipId = { not: null };
-    if (filter.inPayroll === 'false') where.payslipId = null;
-    if (filter.reversed === 'true') where.reversals = { some: {} };
-    if (filter.reversed === 'false') where.reversals = { none: {} };
-    const [data, total, totals, reversalTotals] = await Promise.all([
-      this.prisma.commissionEarning.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          employee: { select: { id: true, employeeId: true } },
-          rule: true,
-          order: { select: { id: true, displayId: true, total: true } },
-          reversals: {
-            select: {
-              id: true,
-              amount: true,
-              reason: true,
-              reversedAt: true,
-              reversedById: true,
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let data: any[];
+    let total: number;
+    let totals: { _sum: { amount: unknown } };
+    let reversalTotals: { _sum: { amount: unknown } };
+    if (drizzle) {
+      const raw = await drizzle.repository.listEarningsRaw(
+        drizzle.tenantId,
+        filter,
+        page,
+        perPage,
+      );
+      data = raw.data;
+      total = raw.total;
+      totals = { _sum: { amount: raw.totalAmount } };
+      reversalTotals = { _sum: { amount: raw.reversalAmount } };
+    } else {
+      const where: Prisma.CommissionEarningWhereInput = {};
+      if (filter.employeeId) where.employeeId = filter.employeeId;
+      if (filter.inPayroll === 'true') where.payslipId = { not: null };
+      if (filter.inPayroll === 'false') where.payslipId = null;
+      if (filter.reversed === 'true') where.reversals = { some: {} };
+      if (filter.reversed === 'false') where.reversals = { none: {} };
+      [data, total, totals, reversalTotals] = await Promise.all([
+        this.prisma.commissionEarning.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            employee: { select: { id: true, employeeId: true } },
+            rule: true,
+            order: { select: { id: true, displayId: true, total: true } },
+            reversals: {
+              select: {
+                id: true,
+                amount: true,
+                reason: true,
+                reversedAt: true,
+                reversedById: true,
+              },
             },
           },
-        },
-      }),
-      this.prisma.commissionEarning.count({ where }),
-      this.prisma.commissionEarning.aggregate({
-        where,
-        _sum: { amount: true },
-      }),
-      this.prisma.commissionReversal.aggregate({
-        where: { commissionEarning: where },
-        _sum: { amount: true },
-      }),
-    ]);
-    const totalCommission = Math.round(Number(totals._sum.amount ?? 0) * 100) / 100;
-    const totalReversed = Math.round(Number(reversalTotals._sum.amount ?? 0) * 100) / 100;
+        }),
+        this.prisma.commissionEarning.count({ where }),
+        this.prisma.commissionEarning.aggregate({
+          where,
+          _sum: { amount: true },
+        }),
+        this.prisma.commissionReversal.aggregate({
+          where: { commissionEarning: where },
+          _sum: { amount: true },
+        }),
+      ]);
+    }
+    const totalCommission =
+      Math.round(Number(totals._sum.amount ?? 0) * 100) / 100;
+    const totalReversed =
+      Math.round(Number(reversalTotals._sum.amount ?? 0) * 100) / 100;
     return {
       data,
       meta: {
@@ -213,6 +310,18 @@ export class CommissionsService {
   ) {
     if (!dto.reason?.trim()) {
       throw new BadRequestException('reason is required');
+    }
+    // packet22-D 'commissions.engine' (flag OFF).
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
+    if (drizzle) {
+      const { reversal, warnings } = await drizzle.repository.reverseEarning(
+        drizzle.tenantId,
+        earningId,
+        dto,
+        actorId,
+      );
+      for (const warning of warnings) this.logger.error(warning);
+      return reversal;
     }
     const earning = await this.prisma.commissionEarning.findFirst({
       where: { id: earningId },
@@ -308,11 +417,19 @@ export class CommissionsService {
     reason = 'Order reversed',
   ): Promise<{ reversed: number; already: number }> {
     let earnings: { id: string }[] = [];
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
     try {
-      earnings = await this.prisma.commissionEarning.findMany({
-        where: { orderId, status: LedgerStatus.approved },
-        select: { id: true },
-      });
+      earnings = drizzle
+        ? (
+            await drizzle.repository.approvedEarningIds(
+              drizzle.tenantId,
+              orderId,
+            )
+          ).map((id) => ({ id }))
+        : await this.prisma.commissionEarning.findMany({
+            where: { orderId, status: LedgerStatus.approved },
+            select: { id: true },
+          });
     } catch (err) {
       this.logger.warn(
         `Commission reversal lookup failed for order ${orderId}:`,
@@ -352,8 +469,22 @@ export class CommissionsService {
   // rule because of the unique (orderId, ruleId) constraint + skipDuplicates.
   // Errors are swallowed (logged) so order hooks never break the order flow.
   async processOrderCommissions(orderId: string): Promise<number> {
+    // packet22-D 'commissions.engine' (flag OFF). Selector outside
+    // the swallow-all try: enabled-but-unwired must throw, not 0.
+    const drizzle = commissionsEngineDrizzle(this.database, this.flags);
     try {
-      const order = await this.prisma.order.findFirst({ where: { id: orderId } });
+      if (drizzle) {
+        const { count, warnings } =
+          await drizzle.repository.processOrderCommissions(
+            drizzle.tenantId,
+            orderId,
+          );
+        for (const warning of warnings) this.logger.error(warning);
+        return count;
+      }
+      const order = await this.prisma.order.findFirst({
+        where: { id: orderId },
+      });
       if (!order || order.trashedAt) return 0;
 
       const confirmedId = await this.resolveConfirmedStatusId();
@@ -362,10 +493,7 @@ export class CommissionsService {
       const rules = await this.prisma.commissionRule.findMany({
         where: {
           isActive: true,
-          OR: [
-            { triggerStatusId: null },
-            { triggerStatusId: order.statusId },
-          ],
+          OR: [{ triggerStatusId: null }, { triggerStatusId: order.statusId }],
         },
       });
 
@@ -393,9 +521,7 @@ export class CommissionsService {
         let amt =
           r.amountType === 'fixed'
             ? new Prisma.Decimal(r.amount)
-            : orderTotal
-                .mul(new Prisma.Decimal(r.amount))
-                .div(100);
+            : orderTotal.mul(new Prisma.Decimal(r.amount)).div(100);
 
         if (r.capPerOrder !== null) {
           const cap = new Prisma.Decimal(r.capPerOrder);

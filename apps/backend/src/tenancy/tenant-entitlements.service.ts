@@ -1,6 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  FeatureFlagsDrizzleRepository,
+  selectFeatureFlagsReads,
+} from '../feature-flags/feature-flags-drizzle.repository';
 import { getTenantContext } from './tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import {
   TenantRegistryRecord,
   TenantRegistryService,
@@ -94,7 +106,22 @@ export class TenantEntitlementsService {
   constructor(
     private readonly registry: TenantRegistryService,
     private readonly prisma: PrismaService,
-  ) {}
+    // Dual-path Drizzle quota count ('feature-flags.reads',
+    // packet15-H). Optional: unwired boot/tests stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly closureFlags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new FeatureFlagsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: FeatureFlagsDrizzleRepository;
 
   /**
    * Single system-tenant test for every entitlement decision: the
@@ -218,19 +245,41 @@ export class TenantEntitlementsService {
     }
     const from = platform.periodStart ? new Date(platform.periodStart) : null;
     const to = platform.periodEnd ? new Date(platform.periodEnd) : null;
-    const used = await this.prisma.order.count({
-      where: {
-        trashedAt: null,
-        ...(from || to
-          ? {
-              createdAt: {
-                ...(from ? { gte: from } : {}),
-                ...(to ? { lt: to } : {}),
-              },
-            }
-          : {}),
-      },
-    });
+    const drizzle = selectFeatureFlagsReads(
+      this.closureFlags,
+      this.drizzleReads,
+      record.id,
+    );
+    // Packet52-G shadow (OFF): quota count on cache miss only;
+    // quota cache write below stays live-only, never dual-run.
+    const repo = this.drizzleReads;
+    const prismaRead = () =>
+      this.prisma.order.count({
+        where: {
+          trashedAt: null,
+          ...(from || to
+            ? {
+                createdAt: {
+                  ...(from ? { gte: from } : {}),
+                  ...(to ? { lt: to } : {}),
+                },
+              }
+            : {}),
+        },
+      });
+    const used = drizzle
+      ? await drizzle.repository.countQuotaOrders(
+          drizzle.tenantId,
+          from,
+          to,
+        )
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'feature-flags.reads',
+          record.id,
+          prismaRead,
+          repo ? () => repo.countQuotaOrders(record.id, from, to) : null,
+        )) ?? (await prismaRead()));
     const over = Math.max(0, used - platform.included);
     const state: QuotaState = {
       included: platform.included,

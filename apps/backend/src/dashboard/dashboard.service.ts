@@ -35,23 +35,43 @@
  *    proven otherwise by reconciliation.
  */
 import {
+  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
   Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  DashboardDrizzleRepository,
+  selectDashboardReads,
+} from './dashboard-drizzle.repository';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { analyticsCacheTtlMs } from '../business-analytics/analytics-envelope.util';
 import { revenueWhere } from '../business-analytics/analytics-filter.service';
-import { SALE_ORDER_SQL_FILTER, saleOrderOnlyWhere } from '../orders/order-scope';
-import { dhakaDayRange, endOfDhakaDay, startOfDhakaDay } from '../common/utils/dhaka-time';
+import {
+  SALE_ORDER_SQL_FILTER,
+  saleOrderOnlyWhere,
+} from '../orders/order-scope';
+import {
+  dhakaDayRange,
+  endOfDhakaDay,
+  startOfDhakaDay,
+} from '../common/utils/dhaka-time';
 import {
   fetchResponseTimeStats,
   type ResponseTimeStats,
 } from '../inbox/response-time-stats';
-import { requireTenantId } from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 export type { ResponseTimeStats } from '../inbox/response-time-stats';
 
@@ -106,13 +126,27 @@ const PENDING_DISPATCH_STATUS_NAMES = ['Confirmed'] as const;
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
 
+  private readonly drizzleReads?: DashboardDrizzleRepository;
   constructor(
     private readonly prisma: PrismaService,
     // @Optional so unit tests that build the service with only Prisma keep
     // working; production always wires it (CacheModule is @Global).
     // Undefined cache = no caching, never a failure.
     @Optional() private readonly cache?: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'dashboard.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new DashboardDrizzleRepository(database)
+      : undefined;
+  }
+  private drizzleRead() {
+    return selectDashboardReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Dashboard cache key. Deliberately under the `analytics:` prefix so the
@@ -169,13 +203,14 @@ export class DashboardService {
    * (tenantId, statusId, createdAt) index serves the query instead of a
    * per-row join on OrderStatus.name.
    */
-  private async resolveStatusIds(
-    names: readonly string[],
-  ): Promise<string[]> {
-    const rows = await this.prisma.orderStatus.findMany({
-      where: { name: { in: [...names] } },
-      select: { id: true },
-    });
+  private async resolveStatusIds(names: readonly string[]): Promise<string[]> {
+    const d = this.drizzleRead();
+    const rows = d
+      ? await d.repository.statusIdsByNames(d.tenantId, names)
+      : await this.prisma.orderStatus.findMany({
+          where: { name: { in: [...names] } },
+          select: { id: true },
+        });
     return rows.map((r) => r.id);
   }
 
@@ -198,43 +233,66 @@ export class DashboardService {
 
   async getStats(startDate?: string, endDate?: string) {
     const key = this.dashboardCacheKey('stats', { startDate, endDate });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeStats(startDate, endDate),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeStats(startDate, endDate),
     );
   }
 
   private async computeStats(startDate?: string, endDate?: string) {
     try {
       const dateFilter = this.dateFilter(startDate, endDate);
+      const d = this.drizzleRead();
       const [
         totalOrders,
         revenueAgg,
         totalCustomers,
         totalProducts,
         recentOrders,
-      ] = await Promise.all([
-        this.prisma.order.count({ where: { ...dateFilter, trashedAt: null, ...saleOrderOnlyWhere() } }),
-        this.prisma.payment.aggregate({
-          _sum: { amount: true },
-          // PAID only: this previously summed every payment status, so
-          // uncollected/pending money was reported as revenue. revenueWhere
-          // additionally excludes trashed / non-SALE orders (Round 1 Piece C).
-          where: revenueWhere({
-            start: dateFilter.createdAt?.gte,
-            end: dateFilter.createdAt?.lte,
-          }),
-        }),
-        this.prisma.customerProfile.count(),
-        this.prisma.product.count({ where: { isActive: true } }),
-        this.prisma.order.findMany({
-          where: { ...dateFilter, trashedAt: null, ...saleOrderOnlyWhere() },
-          take: 20,
-          orderBy: { createdAt: 'desc' },
-          include: { status: true, _count: { select: { items: true } } },
-        }),
-      ]);
+      ]: any[] = d
+        ? await d.repository
+            .stats(
+              d.tenantId,
+              dateFilter.createdAt?.gte ?? null,
+              dateFilter.createdAt?.lte ?? null,
+            )
+            .then((r) => [
+              r.totalOrders,
+              r.revenueAgg,
+              r.totalCustomers,
+              r.totalProducts,
+              r.recentOrders,
+            ])
+        : await Promise.all([
+            this.prisma.order.count({
+              where: {
+                ...dateFilter,
+                trashedAt: null,
+                ...saleOrderOnlyWhere(),
+              },
+            }),
+            this.prisma.payment.aggregate({
+              _sum: { amount: true },
+              // PAID only: this previously summed every payment status, so
+              // uncollected/pending money was reported as revenue. revenueWhere
+              // additionally excludes trashed / non-SALE orders (Round 1 Piece C).
+              where: revenueWhere({
+                start: dateFilter.createdAt?.gte,
+                end: dateFilter.createdAt?.lte,
+              }),
+            }),
+            this.prisma.customerProfile.count(),
+            this.prisma.product.count({ where: { isActive: true } }),
+            this.prisma.order.findMany({
+              where: {
+                ...dateFilter,
+                trashedAt: null,
+                ...saleOrderOnlyWhere(),
+              },
+              take: 20,
+              orderBy: { createdAt: 'desc' },
+              include: { status: true, _count: { select: { items: true } } },
+            }),
+          ]);
 
       return {
         totalRevenue: Number(revenueAgg._sum.amount || 0),
@@ -261,10 +319,8 @@ export class DashboardService {
 
   async getAnalytics(startDate?: string, endDate?: string) {
     const key = this.dashboardCacheKey('analytics', { startDate, endDate });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeAnalytics(startDate, endDate),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeAnalytics(startDate, endDate),
     );
   }
 
@@ -279,29 +335,39 @@ export class DashboardService {
               },
             };
 
-      const [ordersLast30Days, revenueLast30Days, pageViewCount] =
-        await Promise.all([
-          this.prisma.order.count({ where: { ...effectiveDateFilter, trashedAt: null, kind: 'SALE' } }),
-          this.prisma.payment.aggregate({
-            _sum: { amount: true },
-            // Was unfiltered on the order side: PAID payments of trashed /
-            // non-SALE orders counted as revenue. Now the shared revenueWhere.
-            where: revenueWhere({
-              start: effectiveDateFilter.createdAt?.gte,
-              end: effectiveDateFilter.createdAt?.lte,
+      const d = this.drizzleRead();
+      const [ordersLast30Days, revenueLast30Days, pageViewCount]: any[] = d
+        ? await d.repository
+            .analytics(
+              d.tenantId,
+              effectiveDateFilter.createdAt?.gte ?? null,
+              effectiveDateFilter.createdAt?.lte ?? null,
+            )
+            .then((r) => [r.ordersLast30Days, r.revenueAgg, r.pageViewCount])
+        : await Promise.all([
+            this.prisma.order.count({
+              where: { ...effectiveDateFilter, trashedAt: null, kind: 'SALE' },
             }),
-          }),
-          this.prisma.pageView.count({
-            where: {
-              timestamp: effectiveDateFilter.createdAt
-                ? {
-                    gte: effectiveDateFilter.createdAt.gte,
-                    lte: effectiveDateFilter.createdAt.lte,
-                  }
-                : { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
-            },
-          }),
-        ]);
+            this.prisma.payment.aggregate({
+              _sum: { amount: true },
+              // Was unfiltered on the order side: PAID payments of trashed /
+              // non-SALE orders counted as revenue. Now the shared revenueWhere.
+              where: revenueWhere({
+                start: effectiveDateFilter.createdAt?.gte,
+                end: effectiveDateFilter.createdAt?.lte,
+              }),
+            }),
+            this.prisma.pageView.count({
+              where: {
+                timestamp: effectiveDateFilter.createdAt
+                  ? {
+                      gte: effectiveDateFilter.createdAt.gte,
+                      lte: effectiveDateFilter.createdAt.lte,
+                    }
+                  : { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+              },
+            }),
+          ]);
 
       return {
         ordersLast30Days,
@@ -327,30 +393,40 @@ export class DashboardService {
       // to statusIds ONCE so the (tenantId, statusId, createdAt) index
       // serves the query instead of a per-row join on OrderStatus.name
       // (Round 1 Piece C). No configured matching status = no pending orders.
-      const statusIds = await this.resolveStatusIds(
-        PENDING_ORDER_STATUS_NAMES,
-      );
+      const statusIds = await this.resolveStatusIds(PENDING_ORDER_STATUS_NAMES);
       if (statusIds.length === 0) return [];
-      const orders = await this.prisma.order.findMany({
-        where: {
-          ...this.dateFilter(startDate, endDate),
-          trashedAt: null,
-          statusId: { in: statusIds },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 20,
-        include: {
-          status: true,
-          _count: { select: { items: true } },
-        },
-      });
+      const d = this.drizzleRead();
+      const df = this.dateFilter(startDate, endDate);
+      const orders: any[] = d
+        ? await d.repository.pendingOrders(
+            d.tenantId,
+            statusIds,
+            df.createdAt?.gte ?? null,
+            df.createdAt?.lte ?? null,
+          )
+        : await this.prisma.order.findMany({
+            where: {
+              ...df,
+              trashedAt: null,
+              statusId: { in: statusIds },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 20,
+            include: {
+              status: true,
+              _count: { select: { items: true } },
+            },
+          });
       return orders.map((o) => ({
         id: o.id,
         displayId: o.displayId,
         total: Number(o.total),
         status: o.status.name,
         // Use order-time snapshot for historical customer data
-        customerName: [o.customerFirstName, o.customerLastName].filter(Boolean).join(' ') || o.guestName || 'Unknown',
+        customerName:
+          [o.customerFirstName, o.customerLastName].filter(Boolean).join(' ') ||
+          o.guestName ||
+          'Unknown',
         customerPhone: o.customerPhone || o.guestPhone || '',
         itemCount: o._count.items,
         createdAt: o.createdAt,
@@ -381,7 +457,25 @@ export class DashboardService {
         images: string | null;
       };
 
-      const countResult = await this.prisma.$queryRawUnsafe<{ count: number }[]>(
+      const d = this.drizzleRead();
+      if (d) {
+        const { countResult, rows } = await d.repository.lowStock(d.tenantId);
+        return {
+          count: countResult[0]?.count ?? 0,
+          products: rows.map((r) => ({
+            id: r.id,
+            name: r.name,
+            slug: r.slug,
+            sku: r.sku,
+            stock: r.stock,
+            lowStockQty: r.lowStockQty,
+            images: r.images ? JSON.parse(r.images) : [],
+          })),
+        };
+      }
+      const countResult = await this.prisma.$queryRawUnsafe<
+        { count: number }[]
+      >(
         `SELECT COUNT(*)::int AS count FROM "Product" WHERE "manageStock" = true AND "stock" <= COALESCE("lowStockQty", 0)`,
       );
       const rows = await this.prisma.$queryRawUnsafe<LowStockRow[]>(
@@ -421,10 +515,8 @@ export class DashboardService {
       endDate,
       limit,
     });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeTopProducts(startDate, endDate, limit),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeTopProducts(startDate, endDate, limit),
     );
   }
 
@@ -450,8 +542,11 @@ export class DashboardService {
       // the same product could appear twice with split quantities; the
       // subquery counts each product exactly once. Ordering is unchanged:
       // quantity DESC, no tiebreaker (ties were nondeterministic before too).
-      const rows = await this.prisma.$queryRawUnsafe<TopProductRow[]>(
-        `SELECT agg."productId" AS id,
+      const d = this.drizzleRead();
+      const rows = d
+        ? await d.repository.topProducts(d.tenantId, start, end, safeLimit)
+        : await this.prisma.$queryRawUnsafe<TopProductRow[]>(
+            `SELECT agg."productId" AS id,
                 p.name,
                 COALESCE(NULLIF(p.images::json->>0, ''), '') AS image,
                 agg.quantity
@@ -468,10 +563,10 @@ export class DashboardService {
          ) agg
          INNER JOIN "Product" p ON p.id = agg."productId"
          ORDER BY agg.quantity DESC`,
-        start,
-        end,
-        safeLimit,
-      );
+            start,
+            end,
+            safeLimit,
+          );
 
       return rows.map((r) => ({ ...r, image: r.image || '' }));
     } catch (error) {
@@ -488,10 +583,8 @@ export class DashboardService {
       startDate,
       endDate,
     });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeOrderStatusDistribution(startDate, endDate),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeOrderStatusDistribution(startDate, endDate),
     );
   }
 
@@ -500,13 +593,25 @@ export class DashboardService {
     endDate?: string,
   ) {
     try {
-      const orders = await this.prisma.order.groupBy({
-        by: ['statusId'],
-        _count: true,
-        _sum: { total: true },
-        where: { ...this.dateFilter(startDate, endDate), trashedAt: null, kind: 'SALE' },
-      });
-      const statuses = await this.prisma.orderStatus.findMany();
+      const d = this.drizzleRead();
+      const df = this.dateFilter(startDate, endDate);
+      const dist = d
+        ? await d.repository.statusDistribution(
+            d.tenantId,
+            df.createdAt?.gte ?? null,
+            df.createdAt?.lte ?? null,
+          )
+        : null;
+      const orders: any[] =
+        dist?.orders ??
+        ((await (this.prisma.order.groupBy as any)({
+          by: ['statusId'],
+          _count: true,
+          _sum: { total: true },
+          where: { ...df, trashedAt: null, kind: 'SALE' },
+        })) as any[]);
+      const statuses: any[] =
+        dist?.statuses ?? (await this.prisma.orderStatus.findMany());
       const statusMap = new Map(statuses.map((s) => [s.id, s.name]));
       return orders.map((o) => ({
         status: statusMap.get(o.statusId) || 'Unknown',
@@ -529,10 +634,8 @@ export class DashboardService {
       startDate,
       endDate,
     });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeRevenueByPaymentMethod(startDate, endDate),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeRevenueByPaymentMethod(startDate, endDate),
     );
   }
 
@@ -545,8 +648,11 @@ export class DashboardService {
 
       type RevenueRow = { method: string; revenue: string };
 
-      const rows = await this.prisma.$queryRawUnsafe<RevenueRow[]>(
-        `SELECT COALESCE(p."gatewayCode", 'unknown') AS method,
+      const d = this.drizzleRead();
+      const rows = d
+        ? await d.repository.revenueByMethod(d.tenantId, start, end)
+        : await this.prisma.$queryRawUnsafe<RevenueRow[]>(
+            `SELECT COALESCE(p."gatewayCode", 'unknown') AS method,
                 SUM(p.amount)::text AS revenue
          FROM "Payment" p
          JOIN "Order" o ON o.id = p."orderId"
@@ -556,9 +662,9 @@ export class DashboardService {
            AND ($1::timestamp IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') >= ($1::timestamp AT TIME ZONE 'UTC'))
            AND ($2::timestamp IS NULL OR (p."createdAt" AT TIME ZONE 'UTC') <= ($2::timestamp AT TIME ZONE 'UTC'))
          GROUP BY p."gatewayCode"`,
-        start,
-        end,
-      );
+            start,
+            end,
+          );
 
       return rows.map((r) => ({
         method: r.method,
@@ -580,17 +686,25 @@ export class DashboardService {
       // Identity collapse: customers are CustomerProfile rows (the
       // UserProfile stores no role any more). Name is a single field
       // there, split for the legacy firstName/lastName shape.
-      const rows = await this.prisma.customerProfile.findMany({
-        where: { ...this.dateFilter(startDate, endDate) },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          createdAt: true,
-        },
-      });
+      const d = this.drizzleRead();
+      const df = this.dateFilter(startDate, endDate);
+      const rows: any[] = d
+        ? await d.repository.newCustomers(
+            d.tenantId,
+            df.createdAt?.gte ?? null,
+            df.createdAt?.lte ?? null,
+          )
+        : await this.prisma.customerProfile.findMany({
+            where: { ...df },
+            orderBy: { createdAt: 'desc' },
+            take: 10,
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              createdAt: true,
+            },
+          });
       return rows.map((r) => {
         const [firstName, ...rest] = (r.name || '').trim().split(/\s+/);
         return {
@@ -612,12 +726,27 @@ export class DashboardService {
 
   async getPendingRefunds() {
     try {
-      return this.prisma.refund.findMany({
-        where: { status: 'pending' },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-        include: { order: { select: { displayId: true } } },
-      });
+      const d = this.drizzleRead();
+      if (d) return d.repository.pendingRefunds(d.tenantId);
+      // Packet50-G shadow (OFF): pure read compare, hashed diffs.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = () =>
+        this.prisma.refund.findMany({
+          where: { status: 'pending' },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          include: { order: { select: { displayId: true } } },
+        });
+      return (
+        shadowReadOrNull(
+          this.shadow,
+          'dashboard.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.pendingRefunds(tenantId) : null,
+        ) ?? prismaRead()
+      );
     } catch (error) {
       this.logger.error(
         `getPendingRefunds failed: ${(error as Error).message}`,
@@ -655,12 +784,26 @@ export class DashboardService {
 
   async getPendingPayments() {
     try {
-      return this.prisma.payment.findMany({
-        where: { status: 'PENDING' },
-        take: 10,
-        orderBy: { createdAt: 'desc' },
-        include: { order: { select: { displayId: true } } },
-      });
+      const d = this.drizzleRead();
+      if (d) return d.repository.pendingPayments(d.tenantId);
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = () =>
+        this.prisma.payment.findMany({
+          where: { status: 'PENDING' },
+          take: 10,
+          orderBy: { createdAt: 'desc' },
+          include: { order: { select: { displayId: true } } },
+        });
+      return (
+        shadowReadOrNull(
+          this.shadow,
+          'dashboard.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.pendingPayments(tenantId) : null,
+        ) ?? prismaRead()
+      );
     } catch (error) {
       this.logger.error(
         `getPendingPayments failed: ${(error as Error).message}`,
@@ -688,23 +831,42 @@ export class DashboardService {
       startDate,
       endDate,
     });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeOperationalKpis(startDate, endDate),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeOperationalKpis(startDate, endDate),
     );
   }
 
-  private async computeOperationalKpis(
-    startDate?: string,
-    endDate?: string,
-  ) {
+  private async computeOperationalKpis(startDate?: string, endDate?: string) {
     try {
       const { start, end } = this.getDateRange(startDate, endDate);
       // Resolve to non-null Date values (end falls back to now if no end).
       const periodStart = start ?? new Date(0);
       const periodEnd = end ?? new Date();
       const dateFilter = { gte: periodStart, lte: periodEnd };
+      const d = this.drizzleRead();
+      if (d) {
+        const r = await d.repository.operationalKpis(
+          d.tenantId,
+          periodStart,
+          periodEnd,
+        );
+        const statusCounts = this.activityStatusCounts(
+          r.statuses,
+          r.statusEventRows ?? [],
+          r.newOrders,
+        );
+        return {
+          newOrders: r.newOrders,
+          confirmed: this.countOf(statusCounts, 'Confirmed'),
+          packed: this.countOf(statusCounts, 'Packed'),
+          pickedUp: this.countOf(statusCounts, 'Shipping'),
+          delivered: this.countOf(statusCounts, 'Delivered'),
+          pendingPayments: r.pendingPayments,
+          pendingRefunds: r.pendingRefunds,
+          revenue: Number(r.revenueAgg?._sum?.amount || 0),
+          statusCounts,
+        };
+      }
 
       // ── Parallel reads (Round 1 Piece C) ───────────────────────────────
       // The 5 independent reads below used to await sequentially (5 round
@@ -899,7 +1061,9 @@ export class DashboardService {
         `getOperationalKpis failed: ${(error as Error).message}`,
         (error as Error).stack,
       );
-      throw new InternalServerErrorException('Failed to fetch operational KPIs');
+      throw new InternalServerErrorException(
+        'Failed to fetch operational KPIs',
+      );
     }
   }
 
@@ -908,10 +1072,8 @@ export class DashboardService {
       startDate,
       endDate,
     });
-    return this.cached(
-      key,
-      this.getDateRange(startDate, endDate).end,
-      () => this.computeOperationalPipelineKpis(startDate, endDate),
+    return this.cached(key, this.getDateRange(startDate, endDate).end, () =>
+      this.computeOperationalPipelineKpis(startDate, endDate),
     );
   }
 
@@ -926,6 +1088,29 @@ export class DashboardService {
       const periodStart = start ?? new Date(0);
       const periodEnd = end ?? new Date();
       const dateFilter = { gte: periodStart, lte: periodEnd };
+      const d = this.drizzleRead();
+      if (d) {
+        const r = await d.repository.pipelineKpis(
+          d.tenantId,
+          periodStart,
+          periodEnd,
+        );
+        const statusCounts = this.mapCohortStatusCounts(
+          r.cohortStatuses,
+          r.cohortGroups,
+        );
+        return {
+          newOrders: r.newOrders,
+          confirmed: this.countOf(statusCounts, 'Confirmed'),
+          packed: this.countOf(statusCounts, 'Packed'),
+          pickedUp: this.countOf(statusCounts, 'Shipping'),
+          delivered: this.countOf(statusCounts, 'Delivered'),
+          pendingPayments: r.pendingPayments,
+          pendingRefunds: r.pendingRefunds,
+          revenue: Number(r.revenueAgg?._sum?.amount || 0),
+          statusCounts,
+        };
+      }
 
       // ── Parallel reads (Round 1 Piece C) ─────────────────────────────
       // The cohort count, the cohort distribution, the two backlog
@@ -1008,9 +1193,10 @@ export class DashboardService {
    * Every configured status is returned — including the ones with zero orders
    * — so the client decides what to render; `count` is a plain count here.
    */
-  private async cohortStatusCounts(
-    dateFilter: { gte: Date; lte: Date },
-  ): Promise<StatusCount[]> {
+  private async cohortStatusCounts(dateFilter: {
+    gte: Date;
+    lte: Date;
+  }): Promise<StatusCount[]> {
     const [statuses, groups] = await Promise.all([
       this.prisma.orderStatus.findMany({
         orderBy: { sortOrder: 'asc' },
@@ -1022,6 +1208,18 @@ export class DashboardService {
         where: { createdAt: dateFilter, trashedAt: null, kind: 'SALE' },
       }),
     ]);
+    return this.mapCohortStatusCounts(statuses, groups);
+  }
+
+  private mapCohortStatusCounts(
+    statuses: Array<{
+      id: string;
+      name: string;
+      color: string;
+      sortOrder: number;
+    }>,
+    groups: Array<{ statusId: string; _count: number }>,
+  ): StatusCount[] {
     const countByStatus = new Map(groups.map((g) => [g.statusId, g._count]));
     return statuses.map((s) => ({
       name: s.name,
@@ -1058,7 +1256,8 @@ export class DashboardService {
     }
 
     return statuses.map((s) => {
-      const count = s.name === 'Pending' ? newOrders : (events.get(s.name) ?? 0);
+      const count =
+        s.name === 'Pending' ? newOrders : (events.get(s.name) ?? 0);
       return { name: s.name, count, color: s.color, sortOrder: s.sortOrder };
     });
   }
@@ -1106,18 +1305,31 @@ export class DashboardService {
 
   async getActivityLog() {
     try {
-      const activities = await this.prisma.order.findMany({
-        where: { trashedAt: null },
-        take: 20,
-        orderBy: { updatedAt: 'desc' },
-        select: {
-          id: true,
-          displayId: true,
-          status: { select: { name: true } },
-          updatedAt: true,
-          customer: { select: { name: true } },
-        },
-      });
+      const d = this.drizzleRead();
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaRead = () =>
+        this.prisma.order.findMany({
+          where: { trashedAt: null },
+          take: 20,
+          orderBy: { updatedAt: 'desc' },
+          select: {
+            id: true,
+            displayId: true,
+            status: { select: { name: true } },
+            updatedAt: true,
+            customer: { select: { name: true } },
+          },
+        });
+      const activities: any[] = d
+        ? await d.repository.activityLog(d.tenantId)
+        : await (shadowReadOrNull(
+            this.shadow,
+            'dashboard.reads',
+            tenantId,
+            prismaRead,
+            repo && tenantId ? () => repo.activityLog(tenantId) : null,
+          ) ?? prismaRead());
       return activities.map((a) => ({
         id: a.id,
         displayId: a.displayId,

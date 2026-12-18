@@ -1,4 +1,21 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
+import { effectiveCommercialConfig } from './commercial-config.drizzle';
+import { effectiveRateCard } from './rate-card.drizzle';
+import {
+  PRICING_MONEY_CLOSURE,
+  marginTenantRows,
+  maxHeldForBillingRow,
+  pricingMoneyEnabled,
+  runPricingMoneySystem,
+  usageDailyWindowRows,
+  usageTrendRows,
+} from './pricing.money.drizzle';
 import PDFDocument from 'pdfkit';
 import { csvCell } from '../common/csv-cell';
 import { PlatformPrismaService } from '../prisma/prisma.service';
@@ -196,7 +213,23 @@ export class MarginService {
     private readonly configs: CommercialConfigService,
     private readonly rateCards: RateCardService,
     private readonly maxHeld: MaxHeldService,
+    // pricing.money P8-C dual-path (flag OFF = Prisma
+    // byte-identical). Optional for direct-construction specs.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
+
+  private moneyDeps() {
+    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+  }
+
+  private moneyEnabled(): boolean {
+    return pricingMoneyEnabled(this.moneyDeps(), PRICING_MONEY_CLOSURE);
+  }
 
   // ── Dashboard (B3) ────────────────────────────────────────────
 
@@ -427,11 +460,113 @@ export class MarginService {
     belowFloorPlans: WhatIfResult['belowFloorPlans'];
   }> {
     const windowStart = new Date(Date.now() - days * 86_400_000);
-    const config = await this.configs.getEffectiveConfig().catch((err) => {
-      if (err instanceof NoEffectiveCommercialConfigError) return null;
-      throw err;
-    });
-    const card = await this.rateCards.getEffective();
+    // pricing.money P8-C: one read leg (sentinel rollback, no
+    // audit) gathers config + card (existing batch-B tx helpers)
+    // + tenants + usage + held limits; the compute loop below is
+    // shared verbatim. floorCheck stays on the config/card
+    // services (batch-B legs, pinned).
+    const sqlInputs = this.moneyEnabled()
+      ? await runPricingMoneySystem(
+          this.moneyDeps(),
+          'margin-fleet-read',
+          null,
+          async (tx) => {
+            const now = new Date();
+            const configRow = await effectiveCommercialConfig(tx, now);
+            const cardRow = await effectiveRateCard(tx, now);
+            const tenantRows = await marginTenantRows(tx, onlyTenantId);
+            const usage = await usageDailyWindowRows(
+              tx,
+              tenantRows.map((t) => t.id),
+              windowStart,
+            );
+            const held = new Map<string, number | null>();
+            for (const tenant of tenantRows) {
+              const pv =
+                tenant.subscriptionPlanVersion ?? tenant.planVersion;
+              const limits = pv?.pricing
+                ? (parsePricingDocument(pv.pricing).pricedLimits ?? [])
+                : [];
+              for (const limit of limits) {
+                held.set(
+                  `${tenant.id}:${limit.limitKey}`,
+                  await maxHeldForBillingRow(
+                    tx,
+                    tenant.id,
+                    limit.limitKey,
+                    MaxHeldService.dhakaDay(windowStart)
+                      .toISOString()
+                      .slice(0, 10),
+                    MaxHeldService.dhakaDay(now).toISOString().slice(0, 10),
+                  ),
+                );
+              }
+            }
+            const pvShape = (
+              pv: (typeof tenantRows)[number]['planVersion'],
+            ) =>
+              pv
+                ? {
+                    id: pv.id,
+                    price: pv.priceText,
+                    pricing: pv.pricing,
+                    plan: { name: pv.planName },
+                  }
+                : null;
+            return {
+              config: configRow
+                ? {
+                    version: configRow.version,
+                    minimumMarginPct: Number(configRow.minimumMarginPct),
+                    safetyBufferPct: Number(configRow.safetyBufferPct),
+                    vatMode: configRow.vatMode,
+                    vatRatePct:
+                      configRow.vatRatePct === null
+                        ? null
+                        : Number(configRow.vatRatePct),
+                  }
+                : null,
+              card: cardRow
+                ? {
+                    version: cardRow.version,
+                    entries: cardRow.entries.map((entry) => ({
+                      meterKey: entry.meterKey,
+                      unitCost: Number(entry.unitCost),
+                      mcSat:
+                        entry.mcSat === null ? null : Number(entry.mcSat),
+                      bindingPool: entry.bindingPool,
+                      utilisationBand: entry.utilisationBand,
+                    })),
+                  }
+                : null,
+              tenants: tenantRows.map((tenant) => ({
+                id: tenant.id,
+                slug: tenant.slug,
+                name: tenant.name,
+                status: tenant.status,
+                planVersion: pvShape(tenant.planVersion),
+                subscription: tenant.subscriptionPlanVersion
+                  ? { planVersion: pvShape(tenant.subscriptionPlanVersion) }
+                  : null,
+              })),
+              usageRows: usage.map((row) => ({
+                tenantId: row.tenantId,
+                date: new Date(`${row.date}T00:00:00.000Z`),
+                metric: row.metric,
+                value: row.valueText,
+              })),
+              held,
+            };
+          },
+        )
+      : null;
+    const config =
+      sqlInputs?.config ??
+      (await this.configs.getEffectiveConfig().catch((err) => {
+        if (err instanceof NoEffectiveCommercialConfigError) return null;
+        throw err;
+      }));
+    const card = sqlInputs?.card ?? (await this.rateCards.getEffective());
     const notes: string[] = [];
     if (!config) notes.push('No ACTIVE commercial config — margin-breach alerts are off.');
     if (!card) notes.push('No ACTIVE rate card — costs are unknown until a card is published.');
@@ -440,7 +575,9 @@ export class MarginService {
     );
     let pricedLimitMissing = 0;
 
-    const tenants = await this.prisma.tenant.findMany({
+    const tenants =
+      sqlInputs?.tenants ??
+      (await this.prisma.tenant.findMany({
       // System tenant (console inbox) carries no margin.
       where: onlyTenantId
         ? { id: onlyTenantId, status: { not: 'DELETED' }, isSystem: false }
@@ -462,16 +599,16 @@ export class MarginService {
             },
           },
         },
-      },
-    });
+      }}));
     const ids = tenants.map((t) => t.id);
     const usageRows =
-      ids.length === 0
+      sqlInputs?.usageRows ??
+      (ids.length === 0
         ? []
         : await this.prisma.usageDaily.findMany({
             where: { tenantId: { in: ids }, date: { gte: windowStart } },
             orderBy: { date: 'asc' },
-          });
+          }));
 
     // Latest snapshot per (tenant, meter) — month-to-date semantics.
     // `emails_sent_saas` is the legacy UsageDaily metric written by the
@@ -579,12 +716,14 @@ export class MarginService {
       if (revenue !== null && planVersion?.pricing) {
         const fullDoc = parsePricingDocument(planVersion.pricing);
         for (const limit of fullDoc?.pricedLimits ?? []) {
-          const held = await this.maxHeld.maxHeldForBilling(
-            tenant.id,
-            limit.limitKey,
-            windowStart,
-            new Date(),
-          );
+          const held = sqlInputs
+            ? (sqlInputs.held.get(`${tenant.id}:${limit.limitKey}`) ?? null)
+            : await this.maxHeld.maxHeldForBilling(
+                tenant.id,
+                limit.limitKey,
+                windowStart,
+                new Date(),
+              );
           if (held === null) {
             pricedLimitMissing += 1;
             continue;
@@ -733,10 +872,23 @@ export class MarginService {
     ordersUnitCost: number | null,
   ): Promise<TenantCostView['trend']> {
     const windowStart = new Date(Date.now() - days * 86_400_000);
-    const rows = await this.prisma.usageDaily.findMany({
-      where: { tenantId, metric: 'orders_per_month', date: { gte: windowStart } },
-      orderBy: { date: 'asc' },
-    });
+    // pricing.money P8-C read leg (sentinel rollback, no audit).
+    const rows = this.moneyEnabled()
+      ? (
+          await runPricingMoneySystem(
+            this.moneyDeps(),
+            'margin-trend-read',
+            null,
+            (tx) => usageTrendRows(tx, tenantId, windowStart),
+          )
+        ).map((row) => ({
+          date: new Date(`${row.date}T00:00:00.000Z`),
+          value: row.valueText,
+        }))
+      : await this.prisma.usageDaily.findMany({
+          where: { tenantId, metric: 'orders_per_month', date: { gte: windowStart } },
+          orderBy: { date: 'asc' },
+        });
     return (rows as any[]).map((row) => {
       const orders = toNumber(row.value);
       return {

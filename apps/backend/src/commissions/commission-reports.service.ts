@@ -1,4 +1,13 @@
 import { Injectable } from '@nestjs/common';
+import { Inject, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  commissionsDrizzleRead,
+  type LedgerFilter,
+} from './commissions-drizzle.repository';
+
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
@@ -13,7 +22,28 @@ import { loadProfileDisplays } from '../common/identity/profile-display';
  */
 @Injectable()
 export class CommissionReportsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {}
+
+  /** LedgerFilter twin of buildWhere/applyDateRange (same Dhaka bounds). */
+  private ledgerFilter(query: {
+    employeeId?: string;
+    departmentId?: string;
+    from?: string;
+    to?: string;
+  }): LedgerFilter {
+    return {
+      employeeId: query.employeeId,
+      departmentId: query.departmentId,
+      from: query.from ? dhakaStartOfDay(query.from) : undefined,
+      to: query.to
+        ? new Date(dhakaStartOfDay(query.to).getTime() + 86400000 - 1)
+        : undefined,
+    };
+  }
 
   /**
    * Per-employee totals with a breakdown by purpose, plus paid/unpaid split.
@@ -24,57 +54,73 @@ export class CommissionReportsService {
     from?: string;
     to?: string;
   }) {
-    const where = await this.buildWhere(query);
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let byEmployee: any[];
+    let byPurpose: any[];
+    let employees: any[];
+    let displays: Map<string, { name: string }>;
+    let paidAgg: any[];
+    let employeeIds: string[];
+    if (drizzle) {
+      const raw = await drizzle.repository.summaryRaw(
+        drizzle.tenantId,
+        this.ledgerFilter(query),
+      );
+      ({ byEmployee, byPurpose, employees, displays, paidAgg } = raw);
+      employeeIds = [...new Set(byEmployee.map((r) => r.employeeId))];
+    } else {
+      const where = await this.buildWhere(query);
 
-    const [byEmployee, byPurpose] = await Promise.all([
-      this.prisma.commissionLedgerV2.groupBy({
+      [byEmployee, byPurpose] = await Promise.all([
+        (this.prisma.commissionLedgerV2 as any).groupBy({
+          by: ['employeeId'],
+          where,
+          _sum: { amount: true },
+          _count: { _all: true },
+        }),
+        (this.prisma.commissionLedgerV2 as any).groupBy({
+          by: ['employeeId', 'purpose'],
+          where,
+          _sum: { amount: true },
+          _count: { _all: true },
+        }),
+        this.prisma.commissionLedgerV2.aggregate({
+          where,
+          _sum: { amount: true },
+        }),
+      ]);
+
+      employeeIds = [...new Set(byEmployee.map((r) => r.employeeId))];
+
+      employees = await this.prisma.employee.findMany({
+        where: { id: { in: employeeIds } },
+        select: {
+          id: true,
+          employeeId: true,
+          betterAuthUserId: true,
+          profilePictureUrl: true,
+          department: { select: { name: true } },
+        },
+      });
+    
+      // Names live on UserProfile now (tenant BA row deleted).
+      displays = await loadProfileDisplays(
+        this.prisma,
+        employees.map((e) => e.betterAuthUserId),
+      );
+
+      // Paid vs unpaid: a ledger row claimed by a payslip has been paid.
+      paidAgg = await (this.prisma.commissionLedgerV2 as any).groupBy({
         by: ['employeeId'],
-        where,
+        where: { ...where, payslipId: { not: null } },
         _sum: { amount: true },
-        _count: { _all: true },
-      }),
-      this.prisma.commissionLedgerV2.groupBy({
-        by: ['employeeId', 'purpose'],
-        where,
-        _sum: { amount: true },
-        _count: { _all: true },
-      }),
-      this.prisma.commissionLedgerV2.aggregate({
-        where,
-        _sum: { amount: true },
-      }),
-    ]);
-
-    const employeeIds = [...new Set(byEmployee.map((r) => r.employeeId))];
+      });
+    }
+    const paidMap = new Map(paidAgg.map((r) => [r.employeeId, Number(r._sum.amount ?? 0)]));
     if (employeeIds.length === 0) {
       return { data: [], totals: emptyTotals() };
     }
-
-    const employees = await this.prisma.employee.findMany({
-      where: { id: { in: employeeIds } },
-      select: {
-        id: true,
-        employeeId: true,
-        betterAuthUserId: true,
-        profilePictureUrl: true,
-        department: { select: { name: true } },
-      },
-    });
     const byId = new Map(employees.map((e) => [e.id, e]));
-    // Names live on UserProfile now (tenant BA row deleted).
-    const displays = await loadProfileDisplays(
-      this.prisma,
-      employees.map((e) => e.betterAuthUserId),
-    );
-
-    // Paid vs unpaid: a ledger row claimed by a payslip has been paid.
-    const paidAgg = await this.prisma.commissionLedgerV2.groupBy({
-      by: ['employeeId'],
-      where: { ...where, payslipId: { not: null } },
-      _sum: { amount: true },
-    });
-    const paidMap = new Map(paidAgg.map((r) => [r.employeeId, Number(r._sum.amount ?? 0)]));
-
     const rows = byEmployee.map((r) => {
       const emp = byId.get(r.employeeId);
       const purposes = byPurpose
@@ -121,35 +167,49 @@ export class CommissionReportsService {
    * Per-employee totals grouped by the rule that produced them.
    */
   async byRule(query: { employeeId?: string; from?: string; to?: string }) {
-    const where = await this.buildWhere(query);
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let grouped: any[];
+    let rules: any[];
+    let ruleDisplays: Map<string, { name: string }>;
+    let ruleIds: string[];
+    if (drizzle) {
+      const raw = await drizzle.repository.byRuleRaw(
+        drizzle.tenantId,
+        this.ledgerFilter(query),
+      );
+      grouped = raw.grouped;
+      rules = raw.rules;
+      ruleDisplays = raw.displays;
+      ruleIds = [...new Set(grouped.map((g) => g.ruleId))];
+    } else {
+      const where = await this.buildWhere(query);
 
-    const grouped = await this.prisma.commissionLedgerV2.groupBy({
-      by: ['ruleId', 'purpose'],
-      where,
-      _sum: { amount: true },
-      _count: { _all: true },
-    });
+      grouped = (await (this.prisma.commissionLedgerV2 as any).groupBy({
+        by: ['ruleId', 'purpose'],
+        where,
+        _sum: { amount: true },
+        _count: { _all: true },
+      })) as any[];
 
+      ruleIds = [...new Set(grouped.map((g) => g.ruleId))];
+      rules = await this.prisma.commissionRuleV2.findMany({
+        where: { id: { in: ruleIds } },
+        select: {
+          id: true,
+          name: true,
+          employeeId: true,
+          amountType: true,
+          amount: true,
+          employee: { select: { betterAuthUserId: true } },
+        },
+      });
+          ruleDisplays = await loadProfileDisplays(
+        this.prisma,
+        rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
+      );
+    }
     if (grouped.length === 0) return { data: [], totals: emptyTotals() };
-
-    const ruleIds = [...new Set(grouped.map((g) => g.ruleId))];
-    const rules = await this.prisma.commissionRuleV2.findMany({
-      where: { id: { in: ruleIds } },
-      select: {
-        id: true,
-        name: true,
-        employeeId: true,
-        amountType: true,
-        amount: true,
-        employee: { select: { betterAuthUserId: true } },
-      },
-    });
     const ruleMap = new Map(rules.map((r) => [r.id, r]));
-    const ruleDisplays = await loadProfileDisplays(
-      this.prisma,
-      rules.map((r) => r.employee?.betterAuthUserId).filter(Boolean) as string[],
-    );
-
     const data = grouped.map((g) => {
       const rule = ruleMap.get(g.ruleId);
       return {
@@ -183,55 +243,64 @@ export class CommissionReportsService {
    * the money was actually calculated from.
    */
   async earningDetail(ledgerId: string) {
-    const row = await this.prisma.commissionLedgerV2.findFirst({
-      where: { id: ledgerId },
-      include: {
-        employee: {
-          select: {
-            id: true,
-            employeeId: true,
-            betterAuthUserId: true,
-            department: { select: { name: true } },
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let row: any;
+    let rule: any;
+    let displays: Map<string, { name: string }>;
+    if (drizzle) {
+      const raw = await drizzle.repository.earningDetailRaw(drizzle.tenantId, ledgerId);
+      if (!raw) return null;
+      row = raw.row;
+      rule = raw.rule;
+      displays = raw.displays;
+    } else {
+      row = await this.prisma.commissionLedgerV2.findFirst({
+        where: { id: ledgerId },
+        include: {
+          employee: {
+            select: {
+              id: true,
+              employeeId: true,
+              betterAuthUserId: true,
+              department: { select: { name: true } },
+            },
+          },
+          order: {
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              subtotal: true,
+              status: { select: { name: true } },
+            },
+          },
+          transition: {
+            select: {
+              id: true,
+              fromStatus: true,
+              toStatus: true,
+              actorUserId: true,
+              occurredAt: true,
+              isFirstForStatus: true,
+            },
+          },
+          reversals: {
+            select: { id: true, amount: true, reason: true, refundedAmount: true, reversedAt: true },
           },
         },
-        order: {
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            subtotal: true,
-            status: { select: { name: true } },
-          },
-        },
-        transition: {
-          select: {
-            id: true,
-            fromStatus: true,
-            toStatus: true,
-            actorUserId: true,
-            occurredAt: true,
-            isFirstForStatus: true,
-          },
-        },
-        reversals: {
-          select: { id: true, amount: true, reason: true, refundedAmount: true, reversedAt: true },
-        },
-      },
-    });
+      });
+      if (!row) return null;
 
-    if (!row) return null;
-
-    const rule = await this.prisma.commissionRuleV2.findFirst({
-      where: { id: row.ruleId },
-      select: { id: true, name: true, amount: true, amountType: true, isActive: true },
-    });
-
+      rule = await this.prisma.commissionRuleV2.findFirst({
+        where: { id: row.ruleId },
+        select: { id: true, name: true, amount: true, amountType: true, isActive: true },
+      });
+      // Name lives on UserProfile now (tenant BA row deleted).
+      displays = await loadProfileDisplays(this.prisma, [
+        row.employee.betterAuthUserId,
+      ]);
+    }
     const reversed = round2(row.reversals.reduce((s, r) => s + Number(r.amount), 0));
-
-    // Name lives on UserProfile now (tenant BA row deleted).
-    const displays = await loadProfileDisplays(this.prisma, [
-      row.employee.betterAuthUserId,
-    ]);
 
     return {
       id: row.id,
@@ -306,13 +375,28 @@ export class CommissionReportsService {
     const page = query.page && query.page > 0 ? query.page : 1;
     const perPage = Math.min(query.perPage && query.perPage > 0 ? query.perPage : 20, 100);
 
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    let rows: any[];
+    let total: number;
+    let sum: { _sum: { amount: unknown } };
+    if (drizzle) {
+      const raw = await drizzle.repository.drilldownRaw(
+        drizzle.tenantId,
+        { ...this.ledgerFilter(query), purpose: query.purpose },
+        page,
+        perPage,
+      );
+      rows = raw.rows;
+      total = raw.total;
+      sum = { _sum: { amount: raw.sumAmount } };
+    } else {
     const where: Prisma.CommissionLedgerV2WhereInput = {
       employeeId: query.employeeId,
       ...(query.purpose ? { purpose: query.purpose } : {}),
     };
     await this.applyDateRange(where, query.from, query.to);
 
-    const [rows, total, sum] = await Promise.all([
+    [rows, total, sum] = await Promise.all([
       this.prisma.commissionLedgerV2.findMany({
         where,
         select: {
@@ -331,6 +415,7 @@ export class CommissionReportsService {
       this.prisma.commissionLedgerV2.count({ where }),
       this.prisma.commissionLedgerV2.aggregate({ where, _sum: { amount: true } }),
     ]);
+    }
 
     return {
       data: rows.map((r) => ({
@@ -360,19 +445,22 @@ export class CommissionReportsService {
     const to = query.to ? dhakaStartOfDay(query.to) : new Date();
     const from = new Date(to.getTime() - (days - 1) * 86400000);
 
-    const rows = await this.prisma.commissionLedgerV2.findMany({
-      where: {
-        ...(query.employeeId ? { employeeId: query.employeeId } : {}),
-        qualifiedAt: { gte: from, lte: to },
-      },
-      select: { amount: true, qualifiedAt: true, periodKey: true },
-    });
+    const drizzle = commissionsDrizzleRead(this.database, this.flags);
+    const rows: Array<{ amount: unknown; qualifiedAt: Date | null; periodKey: string | null }> = drizzle
+      ? await drizzle.repository.trendRows(drizzle.tenantId, query.employeeId, from, to)
+      : await this.prisma.commissionLedgerV2.findMany({
+          where: {
+            ...(query.employeeId ? { employeeId: query.employeeId } : {}),
+            qualifiedAt: { gte: from, lte: to },
+          },
+          select: { amount: true, qualifiedAt: true, periodKey: true },
+        });
 
     // Bucket by the stored periodKey so the chart matches the ledger exactly
     // rather than re-deriving dates in the view.
     const buckets = new Map<string, number>();
     for (const r of rows) {
-      const key = r.periodKey || r.qualifiedAt.toISOString().slice(0, 10);
+      const key = r.periodKey || (r.qualifiedAt ? r.qualifiedAt.toISOString().slice(0, 10) : '');
       buckets.set(key, round2((buckets.get(key) ?? 0) + Number(r.amount)));
     }
 

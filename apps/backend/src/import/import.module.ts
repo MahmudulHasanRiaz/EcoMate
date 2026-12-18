@@ -10,7 +10,25 @@ import { ProductsModule } from '../products/products.module';
 import { StoresModule } from '../stores/stores.module';
 import { ImportJobManager } from './import-job-manager';
 import { EntitlementsModule } from '../entitlements/entitlements.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
 
+/**
+ * DatabaseModule + ClosureFlagsModule are imported for the
+ * closure-flag-gated Drizzle preload read path ('import.reads' via
+ * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_IMPORT_READS, gated by the
+ * DRIZZLE_DATABASE_ENABLED master switch; packet13-A). Safe while
+ * flags are off: DatabaseService construction never connects — the
+ * pg pool is created lazily on the first withTenant call, which
+ * only happens when the closure is enabled. Job execution, stock,
+ * money and every write stay on Prisma regardless of the flag.
+ * The 'import.reads' registry entry + DRIZZLE_CLOSURE_IMPORT_READS
+ * (+_TENANTS) companions are present in docker-compose.yml,
+ * .env.example, apps/backend/.env.example and
+ * portainer/portainer-stack.json (change-completeness rule);
+ * defaults are off (fail-to-Prisma).
+ */
 @Module({
   controllers: [ImportController],
   providers: [
@@ -21,7 +39,15 @@ import { EntitlementsModule } from '../entitlements/entitlements.module';
     StorageService,
     ImportJobManager,
   ],
-  imports: [CustomersModule, ProductsModule, StoresModule, EntitlementsModule],
+  imports: [
+    CustomersModule,
+    ProductsModule,
+    StoresModule,
+    EntitlementsModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    ShadowModule,
+  ],
   exports: [ImportService, OrderImportService, ImportJobManager],
 })
 export class ImportModule {}

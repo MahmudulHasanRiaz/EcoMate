@@ -92,6 +92,21 @@ type Queue interface {
 	PromoteDue(ctx context.Context, visibility time.Duration) (int, error)
 }
 
+// ForceQueue is the sweep-only re-enqueue boundary
+// (Packet43-D, Node reenqueueGoSend parity). Separate from
+// Queue so the create path can never force: plain Enqueue
+// dedupes on the 24h marker, which cannot heal a lost job
+// (the marker outlives it, so a stuck QUEUED row would
+// no-op for a day). ForceEnqueue replaces the marker and
+// RPUSHes in one Lua step; if the original job is in fact
+// still queued, the duplicate is fenced by the DB claim +
+// QUEUED check — exactly one worker sends. Only the D4
+// stuck-QUEUED sweeper (row stuck >5m, no live claim) may
+// call it; never the create path.
+type ForceQueue interface {
+	ForceEnqueue(ctx context.Context, job Job) error
+}
+
 const (
 	queueKey      = "inbox:send:queue"
 	processingKey = "inbox:send:processing"
@@ -148,6 +163,35 @@ if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[2]) then
 end
 return 0
 `
+
+// reenqueueLua is Node's GO_SEND_REENQUEUE_LUA verbatim
+// (sweep-only force re-enqueue, see ForceQueue).
+const reenqueueLua = `
+redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+redis.call('RPUSH', KEYS[2], ARGV[1])
+return 1
+`
+
+func (q *RedisQueue) ForceEnqueue(ctx context.Context, job Job) error {
+	if job.TenantID == "" || job.MessageID == "" {
+		return errors.New("sendqueue: tenantId and messageId are required")
+	}
+	if job.EnqueuedAt.IsZero() {
+		job.EnqueuedAt = q.now().UTC()
+	}
+	raw, err := marshalJob(job)
+	if err != nil {
+		return err
+	}
+	if err := q.client.Eval(ctx, reenqueueLua,
+		[]string{dedupePrefix + job.MessageID, queueKey},
+		raw, int(dedupeTTL.Seconds())).Err(); err != nil {
+		return fmt.Errorf("sendqueue force enqueue: %w", err)
+	}
+	return nil
+}
+
+var _ ForceQueue = (*RedisQueue)(nil)
 
 func (q *RedisQueue) Dequeue(ctx context.Context, timeout time.Duration) (Job, string, bool, error) {
 	raw, err := q.client.BLMove(ctx, queueKey, processingKey, "LEFT", "RIGHT", timeout).Result()
@@ -363,6 +407,28 @@ func (q *MemoryQueue) PromoteDue(_ context.Context, visibility time.Duration) (i
 	q.processing = keepProcessing
 	return moved, nil
 }
+
+// ForceEnqueue is the MemoryQueue sweep re-enqueue: same
+// semantics as Redis (marker replaced, job always lands).
+func (q *MemoryQueue) ForceEnqueue(_ context.Context, job Job) error {
+	if job.TenantID == "" || job.MessageID == "" {
+		return errors.New("sendqueue: tenantId and messageId are required")
+	}
+	if job.EnqueuedAt.IsZero() {
+		job.EnqueuedAt = q.now().UTC()
+	}
+	raw, err := marshalJob(job)
+	if err != nil {
+		return err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.dedupe[job.MessageID] = true
+	q.ready = append(q.ready, raw)
+	return nil
+}
+
+var _ ForceQueue = (*MemoryQueue)(nil)
 
 // ReadyLen is a test/observability helper.
 func (q *MemoryQueue) ReadyLen() int {

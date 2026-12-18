@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -12,11 +13,29 @@ import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
 import { CustomerCreditService } from '../customer-credit/customer-credit.service';
 import {
+  PAYMENT_SETTING_KEYS,
   PaymentSettings,
   parsePaymentSettings,
   readPaymentSettings,
   resolveEffectivePaymentSettings,
 } from './payment-settings';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  PaymentsDrizzleRepository,
+  type PaymentMoneyHooks,
+} from './payments-drizzle.repository';
 import {
   findConfiguredGateway,
   requireConfiguredGateway,
@@ -30,6 +49,8 @@ import { notifyBridgePaymentVerdict } from '../stores/bridge-notify';
 
 @Injectable()
 export class PaymentsService {
+  private readonly drizzleReads?: PaymentsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
@@ -46,7 +67,100 @@ export class PaymentsService {
     // Global in production; optional for unit constructions.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
     @Optional() private readonly moduleRef?: ModuleRef,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new PaymentsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-G, hr-schedule pattern):
+   * 'payments.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_PAYMENTS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only (findAll,
+   * getPaymentSettings, getEffectivePaymentSettings);
+   * create/verify are the packet22-A money closure
+   * 'payments.create-verify' below. Enabled but unwired
+   * throws rather than silently serving Prisma.
+   */
+  private drizzleRead(): {
+    repository: PaymentsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('payments.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "payments.reads" is enabled but ' +
+          'DatabaseService is not wired into PaymentsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet22-A money closure selection:
+   * 'payments.create-verify' (granular; coordinator registers
+   * it + env companions at integration, with
+   * requires: ['customer-credit.grant-spend'] because the
+   * marginal-overpay grant joins this tx — unknown keys never
+   * enable, fail-to-Prisma until then). Enabled but unwired
+   * throws, never silent Prisma.
+   */
+  private drizzleCreateVerify(): {
+    repository: PaymentsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    const key = 'payments.create-verify' as ClosureKey;
+    if (!this.flags?.isClosureEnabled(key, tenantId)) return null;
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "payments.create-verify" is enabled but ' +
+          'DatabaseService is not wired into PaymentsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /** Cross-service legs for the Drizzle money tx. */
+  private moneyHooks(tenantId: string): PaymentMoneyHooks {
+    return {
+      assertGatewayFeature: (gateway) => {
+        if (!this.featureFlags) return;
+        const feature = gatewayFeatureFor({
+          code: gateway.code,
+          type: gateway.type,
+        });
+        if (!this.featureFlags.canUse(feature)) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            code: 'FEATURE_NOT_INCLUDED',
+            feature,
+            message: `Feature "${feature}" is not included in your plan`,
+          });
+        }
+      },
+      grant: this.credit
+        ? (tx, args) =>
+            this.credit!.grantFromOverpaymentDrizzle(tx, tenantId, args)
+        : undefined,
+    };
+  }
 
   /**
    * Post-dispatch COD alert refresh. Resilient — mirrors invalidateAnalytics:
@@ -88,6 +202,40 @@ export class PaymentsService {
   }) {
     const page = query.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 10) || 10));
+    const drizzle = this.drizzleRead();
+    const drizzleRead = async (
+      repository: PaymentsDrizzleRepository,
+      tenantId: string,
+    ) => {
+      const read = await repository.listPayments(tenantId, {
+        page,
+        perPage,
+        gatewayCode: query.gatewayCode,
+        status: query.status,
+        orderId: query.orderId,
+        orderNumber: query.orderNumber,
+      });
+      if (!read)
+        throw new NotFoundException(
+          `Order ${query.orderNumber} not found`,
+        );
+      return {
+        data: read.data,
+        meta: {
+          total: read.total,
+          page,
+          perPage,
+          totalPages: Math.ceil(read.total / perPage),
+        },
+      };
+    };
+    if (drizzle) {
+      return drizzleRead(drizzle.repository, drizzle.tenantId);
+    }
+    // Packet40-B shadow dual-read (payments.reads, read-only list;
+    // create/verify money closure is never dual-executed): Prisma
+    // live truth, Drizzle detached compare. OFF = direct Prisma.
+    const prismaRead = async () => {
     const where: any = {};
     if (query.gatewayCode) where.gatewayCode = query.gatewayCode;
     // D-C actuals-only ledger: legacy cash/UNPAID placeholders are
@@ -153,12 +301,40 @@ export class PaymentsService {
       })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'payments.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async getPaymentSettings(): Promise<PaymentSettings> {
-    const rows = await this.prisma.systemSetting.findMany({
-      where: { key: { in: ['payments.staffAutoVerified', 'payments.editAllowed'] } },
-    });
+    const keys = ['payments.staffAutoVerified', 'payments.editAllowed'];
+    const drizzle = this.drizzleRead();
+    const prismaRead = () =>
+      this.prisma.systemSetting.findMany({
+        where: { key: { in: keys } },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const rows = drizzle
+      ? await drizzle.repository.paymentSettingRows(drizzle.tenantId, keys)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'payments.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId
+            ? () => repo.paymentSettingRows(tenantId, keys)
+            : null,
+        ) ?? prismaRead());
     return parsePaymentSettings(rows ?? []);
   }
 
@@ -169,17 +345,35 @@ export class PaymentsService {
    * forms) computes the same answer without duplicating the resolution.
    */
   async getEffectivePaymentSettings() {
-    const global = await readPaymentSettings(this.prisma);
-    const gateways = await this.prisma.paymentGateway.findMany({
-      select: {
-        code: true,
-        name: true,
-        type: true,
-        staffAutoVerifiedOverride: true,
-        editAllowedOverride: true,
-      },
-      orderBy: { sortOrder: 'asc' },
-    });
+    const drizzle = this.drizzleRead();
+    let global: PaymentSettings;
+    let gateways: Array<{
+      code: string;
+      name: string;
+      type: string;
+      staffAutoVerifiedOverride: boolean | null;
+      editAllowedOverride: boolean | null;
+    }>;
+    if (drizzle) {
+      const inputs = await drizzle.repository.effectiveSettingsInputs(
+        drizzle.tenantId,
+        PAYMENT_SETTING_KEYS,
+      );
+      global = parsePaymentSettings(inputs.settingRows);
+      gateways = inputs.gateways;
+    } else {
+      global = await readPaymentSettings(this.prisma);
+      gateways = await this.prisma.paymentGateway.findMany({
+        select: {
+          code: true,
+          name: true,
+          type: true,
+          staffAutoVerifiedOverride: true,
+          editAllowedOverride: true,
+        },
+        orderBy: { sortOrder: 'asc' },
+      });
+    }
     return {
       global,
       gateways: gateways.map((g) => ({
@@ -198,6 +392,18 @@ export class PaymentsService {
     dto: CreatePaymentDto,
     opts?: { userId?: string; token?: string; isStaff?: boolean },
   ) {
+    const drizzle = this.drizzleCreateVerify();
+    if (drizzle) {
+      const created = await drizzle.repository.createPayment(
+        drizzle.tenantId,
+        { orderId, ...dto, ...opts },
+        this.moneyHooks(drizzle.tenantId),
+      );
+      await this.invalidateAnalytics();
+      await this.refreshCodAlert(orderId);
+      await this.paymentJournal?.tryPostOrderPayment(created.id);
+      return created;
+    }
     const created = await this.prisma.$transaction(async (tx) => {
       // Lock the order row first — prevents concurrent payment insert races
       await tx.$queryRawUnsafe(
@@ -390,6 +596,36 @@ export class PaymentsService {
   }
 
   async verify(id: string, dto: VerifyPaymentDto, userId: string) {
+    const drizzle = this.drizzleCreateVerify();
+    if (drizzle) {
+      const updated = await drizzle.repository.verifyPayment(
+        drizzle.tenantId,
+        {
+          id,
+          status: dto.status,
+          notes: dto.notes,
+          feeAmount: dto.feeAmount,
+          userId,
+        },
+        this.moneyHooks(drizzle.tenantId),
+      );
+      await this.invalidateAnalytics();
+      await this.refreshCodAlert(updated.orderId);
+      notifyBridgePaymentVerdict(
+        this.moduleRef,
+        updated.orderId,
+        dto.status === PaymentStatus.PAID ? 'paid' : 'rejected',
+      );
+      if (updated.status === PaymentStatus.PAID) {
+        await this.paymentJournal?.tryPostOrderPayment(updated.id);
+      } else {
+        await this.paymentJournal?.tryReverseOrderPayment(
+          updated.id,
+          `payment status set to ${updated.status}`,
+        );
+      }
+      return updated;
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const payment = await tx.payment.findFirst({ where: { id } });
       if (!payment) throw new NotFoundException('Payment not found');

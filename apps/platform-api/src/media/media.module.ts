@@ -1,5 +1,9 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../common/audit.module';
+import {
+  ClosureFlagsModule,
+  PlatformDatabaseModule,
+} from '../database';
 import { PrismaModule } from '../prisma/prisma.module';
 import { MediaController } from './media.controller';
 import { MediaStorageService } from './media-storage.service';
@@ -10,7 +14,13 @@ import { TenantMediaController } from './tenant-media.controller';
 import { TenantMediaService } from './tenant-media.service';
 
 @Module({
-  imports: [PrismaModule, AuditModule],
+  imports: [
+    PrismaModule,
+    AuditModule,
+    // media.reads dual-path (flag OFF = Prisma; pool is lazy).
+    PlatformDatabaseModule,
+    ClosureFlagsModule,
+  ],
   controllers: [
     MediaController,
     TenantMediaController,

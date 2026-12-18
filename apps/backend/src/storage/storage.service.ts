@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   InternalServerErrorException,
@@ -10,6 +11,23 @@ import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
 import { signLocalMediaBatch } from '../media/media-compute-rs.adapter';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  StorageDrizzleRepository,
+  storageExternalConfig,
+} from './storage-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  StorageConfigPresenceDrizzleRepository,
+  selectStorageConfigPresence,
+  type StorageConfigPresenceRow,
+} from './storage-config-presence-drizzle.repository';
 import {
   S3Client,
   PutObjectCommand,
@@ -142,6 +160,16 @@ export interface StorageConfig {
 }
 
 /**
+ * HTTP-safe config view (packet47-C): secret replaced by
+ * presence. Exactly the shape GET /system-settings/storage
+ * returns today.
+ */
+export type StorageConfigPresence = Omit<StorageConfig, 'r2SecretKey'> & {
+  r2SecretKey: undefined;
+  r2SecretKeySet: boolean;
+};
+
+/**
  * Options for placing a new upload / caller-supplied key in the
  * categorized hierarchy (`tenants/<tenantId>/<category>/…`,
  * `platform/<category>/…`). `category` defaults to the key's first
@@ -201,12 +229,79 @@ export class StorageService {
     // Global FeatureFlagsModule in the app; optional so unit
     // constructions keep working (absent = no entitlement gate).
     @Optional() private readonly featureFlags?: FeatureFlagsService,
-  ) {}
+    // Packet32-E dual-path ('storage.external-config', flag OFF):
+    // trailing @Optional — modules providing StorageService wire
+    // Database/ClosureFlags; manual constructions stay Prisma.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): config-presence dual-read.
+    // Optional: modules providing StorageService without
+    // ShadowModule keep the exact Prisma leg.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
+  ) {
+    this.drizzle = database
+      ? new StorageDrizzleRepository(database)
+      : undefined;
+    this.drizzlePresence = database
+      ? new StorageConfigPresenceDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzle?: StorageDrizzleRepository;
+  private readonly drizzlePresence?: StorageConfigPresenceDrizzleRepository;
+
+  private drizzleExternal(explicitTenantId?: string) {
+    return storageExternalConfig(this.flags, this.drizzle, explicitTenantId);
+  }
 
   async getConfig(): Promise<StorageConfig> {
-    const rows = await this.prisma.systemSetting.findMany({
-      where: { key: { in: [...CONFIG_KEYS] } },
-    });
+    const drizzleCfg = this.drizzleExternal();
+    if (!drizzleCfg) {
+      // Packet66-G shadow (OFF): masked config-row
+      // dual-read compare only (access/secret values
+      // presence-only, discarded before compare on
+      // the Prisma leg and never selected on the SQL
+      // leg); the live config read below runs exactly
+      // once, deletes/writes/file ops never
+      // dual-executed. OFF = no probe query.
+      const prismaLeg = async () => {
+        const rows = await this.prisma.systemSetting.findMany({
+          where: { key: { in: [...CONFIG_KEYS] } },
+          select: { key: true, value: true },
+        });
+        return rows
+          .map((r) => ({
+            key: r.key,
+            value:
+              r.key === 'storage_r2_access_key' ||
+              r.key === 'storage_r2_secret_key'
+                ? null
+                : r.value,
+            hasValue: Boolean(r.value),
+          }))
+          .sort((a, b) => a.key.localeCompare(b.key));
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzle;
+      await shadowReadOrNull(
+        this.shadow,
+        'storage.external-config',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.configRowsPresence(tenantId, CONFIG_KEYS)
+          : null,
+      );
+    }
+    const rows = drizzleCfg
+      ? await drizzleCfg.repository.configRows(drizzleCfg.tenantId, CONFIG_KEYS)
+      : await this.prisma.systemSetting.findMany({
+          where: { key: { in: [...CONFIG_KEYS] } },
+        });
     const map = new Map(rows.map((r) => [r.key, r.value]));
 
     const rawProvider = map.get('storage_provider');
@@ -244,6 +339,80 @@ export class StorageService {
     // but it is never required and never used to mint a URL again.
 
     return cfg;
+  }
+
+  /**
+   * Packet47-C 'storage.config-presence' (flag OFF): the
+   * HTTP-safe config view. Flag OFF / context-less is
+   * exactly today's leg — getConfig() masked in JS. Flag
+   * ON reads presence-only SQL (secret never selected);
+   * entitlement + incomplete-S3 throw mirror getConfig().
+   */
+  async getConfigPresence(): Promise<StorageConfigPresence> {
+    const selected = selectStorageConfigPresence(
+      this.flags,
+      this.drizzlePresence,
+    );
+    if (selected) {
+      const row = await selected.repository.configPresence(selected.tenantId);
+      return this.presenceView(row);
+    }
+    // Packet60-G shadow (OFF): masked presence dual-read
+    // compare (secret value never compared, only
+    // r2SecretKeySet); config writes never dual-executed.
+    const prismaLeg = async (): Promise<StorageConfigPresence> => {
+      const cfg = await this.getConfig();
+      return {
+        ...cfg,
+        r2SecretKey: undefined,
+        r2SecretKeySet: Boolean(cfg.r2SecretKey),
+      };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzlePresence;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'storage.config-presence',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? async () => this.presenceView(await repo.configPresence(tenantId))
+          : null,
+      )) ?? (await prismaLeg())
+    );
+  }
+
+  /** Presence row -> HTTP-safe view; entitlement + incomplete-S3
+   *  throw mirror getConfig() exactly. */
+  private presenceView(row: StorageConfigPresenceRow): StorageConfigPresence {
+    const ownStorageEntitled =
+      !this.featureFlags || this.featureFlags.canUse('s3_storage');
+    const provider =
+      ownStorageEntitled &&
+      (row.providerRaw === 'r2' || row.providerRaw === 's3')
+        ? row.providerRaw
+        : 'local';
+    if (
+      provider !== 'local' &&
+      (!row.r2Endpoint ||
+        !row.r2AccessKey ||
+        !row.r2SecretKeySet ||
+        !row.r2Bucket)
+    ) {
+      throw new InternalServerErrorException(
+        'S3-compatible storage provider selected but endpoint, credentials, or bucket is missing',
+      );
+    }
+    return {
+      provider,
+      r2Endpoint: row.r2Endpoint,
+      r2AccessKey: row.r2AccessKey,
+      r2SecretKey: undefined,
+      r2Bucket: row.r2Bucket,
+      r2PublicUrl: row.r2PublicUrl,
+      r2SecretKeySet: row.r2SecretKeySet,
+    };
   }
 
   private getS3Client(config: StorageConfig): S3Client {
@@ -577,9 +746,12 @@ export class StorageService {
   }
 
   private async legacyR2Config(): Promise<StorageConfig | null> {
-    const rows = await this.prisma.systemSetting.findMany({
-      where: { key: { in: [...CONFIG_KEYS] } },
-    });
+    const drizzleCfg = this.drizzleExternal();
+    const rows = drizzleCfg
+      ? await drizzleCfg.repository.configRows(drizzleCfg.tenantId, CONFIG_KEYS)
+      : await this.prisma.systemSetting.findMany({
+          where: { key: { in: [...CONFIG_KEYS] } },
+        });
     const map = new Map(rows.map((row) => [row.key, row.value]));
     const endpoint = map.get('storage_r2_endpoint');
     const accessKey = map.get('storage_r2_access_key');
@@ -597,13 +769,31 @@ export class StorageService {
   }
 
   async legacyBackupProviders(): Promise<LegacyBackupProvider[]> {
-    const currentProvider = (
-      await this.prisma.systemSetting.findFirst({
-        where: { key: 'storage_provider' },
-        select: { value: true },
-      })
-    )?.value;
-    const hasR2 = Boolean(await this.legacyR2Config());
+    const drizzle = this.drizzleExternal();
+    let currentProvider: string | undefined;
+    let hasR2: boolean;
+    if (drizzle) {
+      const inputs = await drizzle.repository.legacyBackupInputs(
+        drizzle.tenantId,
+        CONFIG_KEYS,
+      );
+      currentProvider = inputs.providerValue ?? undefined;
+      const map = new Map(inputs.rows.map((r) => [r.key, r.value]));
+      hasR2 = Boolean(
+        map.get('storage_r2_endpoint') &&
+          map.get('storage_r2_access_key') &&
+          map.get('storage_r2_secret_key') &&
+          map.get('storage_r2_bucket'),
+      );
+    } else {
+      currentProvider = (
+        await this.prisma.systemSetting.findFirst({
+          where: { key: 'storage_provider' },
+          select: { value: true },
+        })
+      )?.value;
+      hasR2 = Boolean(await this.legacyR2Config());
+    }
     return currentProvider === 'r2' && hasR2
       ? ['r2', 'local']
       : hasR2
@@ -746,14 +936,19 @@ export class StorageService {
     const tenantId = getTenantContext()?.tenantId;
     let candidate = `${dir}${base}${ext}`;
     let counter = 1;
-    while (
-      await this.prisma.media.findFirst({
-        where: {
-          filename: candidate,
-          ...(tenantId ? { tenantId } : {}),
-        },
-      })
-    ) {
+    const drizzleName = this.drizzleExternal();
+    const filenameTaken = async (name: string): Promise<boolean> =>
+      drizzleName
+        ? drizzleName.repository.mediaFilenameExists(drizzleName.tenantId, name)
+        : Boolean(
+            await this.prisma.media.findFirst({
+              where: {
+                filename: name,
+                ...(tenantId ? { tenantId } : {}),
+              },
+            }),
+          );
+    while (await filenameTaken(candidate)) {
       candidate = `${dir}${base}-${counter}${ext}`;
       counter++;
     }
@@ -1467,17 +1662,14 @@ export class StorageService {
       (found.provider === 'r2' ? r2Keys : localKeys).add(found.key);
     };
 
-    // Media rows, paginated — a tenant can own thousands of files.
-    let cursor: string | undefined;
-    for (;;) {
-      const page = await this.prisma.media.findMany({
-        where: { tenantId },
-        select: { id: true, url: true, blurUrl: true, derivativeManifest: true },
-        orderBy: { id: 'asc' },
-        take: MEDIA_PURGE_PAGE_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
-      for (const row of page) {
+    const drizzlePurge = this.drizzleExternal(tenantId);
+    if (drizzlePurge) {
+      // One read snapshot; file deletes below stay outside any tx.
+      const enumeration = await drizzlePurge.repository.purgeEnumeration(
+        drizzlePurge.tenantId,
+        MEDIA_PURGE_PAGE_SIZE,
+      );
+      for (const row of enumeration.media) {
         classify(row.url);
         classify(row.blurUrl);
         const manifest = row.derivativeManifest as
@@ -1490,16 +1682,44 @@ export class StorageService {
           }
         }
       }
-      if (page.length < MEDIA_PURGE_PAGE_SIZE) break;
-      cursor = page[page.length - 1].id;
-    }
+      for (const fileStorageId of enumeration.invoiceFileIds) {
+        classify(fileStorageId);
+      }
+    } else {
+      // Media rows, paginated — a tenant can own thousands of files.
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await this.prisma.media.findMany({
+          where: { tenantId },
+          select: { id: true, url: true, blurUrl: true, derivativeManifest: true },
+          orderBy: { id: 'asc' },
+          take: MEDIA_PURGE_PAGE_SIZE,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        });
+        for (const row of page) {
+          classify(row.url);
+          classify(row.blurUrl);
+          const manifest = row.derivativeManifest as
+            | Record<string, unknown>
+            | null
+            | undefined;
+          if (manifest && typeof manifest === 'object') {
+            for (const value of Object.values(manifest)) {
+              if (typeof value === 'string') classify(value);
+            }
+          }
+        }
+        if (page.length < MEDIA_PURGE_PAGE_SIZE) break;
+        cursor = page[page.length - 1].id;
+      }
 
-    // Courier-settlement source files (stored via StorageService.store).
-    const invoices = await this.prisma.courierSettlementInvoice.findMany({
-      where: { tenantId, fileStorageId: { not: null } },
-      select: { fileStorageId: true },
-    });
-    for (const invoice of invoices) classify(invoice.fileStorageId);
+      // Courier-settlement source files (stored via StorageService.store).
+      const invoices = await this.prisma.courierSettlementInvoice.findMany({
+        where: { tenantId, fileStorageId: { not: null } },
+        select: { fileStorageId: true },
+      });
+      for (const invoice of invoices) classify(invoice.fileStorageId);
+    }
 
     // Local legacy files: unlink each (missing files are already gone).
     for (const key of localKeys) {

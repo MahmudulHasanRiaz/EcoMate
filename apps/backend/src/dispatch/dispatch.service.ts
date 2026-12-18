@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -38,6 +39,29 @@ import {
   isPanelCancelPending,
 } from '../dispatch-cancel/dispatch-cancel-eligibility';
 import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  DispatchDrizzleRepository,
+  selectDispatchReads,
+  selectDispatchWrites,
+} from './dispatch-drizzle.repository';
+import {
+  CancelReturnStockDrizzleRepository,
+  selectCancelReturnStock,
+} from '../stock/cancel-return-stock-drizzle.repository';
+import {
+  DispatchOwningDrizzleRepository,
+  selectDispatchCreate,
+  selectDispatchUpdateStatus,
+} from './dispatch-owning-drizzle.repository';
 
 // Actors that represent automated processes rather than a logged-in staff
 // member. They must never move an order that is already 'Partial'.
@@ -164,6 +188,9 @@ export interface DispatchSyncSummary {
 @Injectable()
 export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
+  private readonly drizzleReads?: DispatchDrizzleRepository;
+  private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
+  private readonly drizzleOwning?: DispatchOwningDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -185,7 +212,36 @@ export class DispatchService {
     // existing unit tests that build DispatchService without it keep
     // working; production always wires it via DispatchCancelModule.
     @Optional() private readonly dispatchCancel?: DispatchCancelService,
-  ) {}
+    // Packet14-E dual-path reads ('dispatch.reads', coordinator
+    // registers the closure; unknown key fails to Prisma until
+    // then). Optional + last so existing positional test
+    // construction keeps working; construction never connects.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new DispatchDrizzleRepository(database)
+      : undefined;
+    this.drizzleCancelReturn = database
+      ? new CancelReturnStockDrizzleRepository(database)
+      : undefined;
+    this.drizzleOwning = database
+      ? new DispatchOwningDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleRead() {
+    return selectDispatchReads(this.flags, this.drizzleReads);
+  }
+  /** Packet18-E 'dispatch.writes' (flag OFF; courier/stock paths pinned). */
+  private drizzleWrite() {
+    return selectDispatchWrites(this.flags, this.drizzleReads);
+  }
 
   /**
    * Dispatch-time collectable for a manual dispatch row. Uses the single
@@ -267,66 +323,143 @@ export class DispatchService {
       Math.max(1, Math.floor(Number((query as any).perPage)) || 10),
     );
 
-    const total = await this.prisma.dispatch.count({ where });
-    const rows = await this.prisma.dispatch.findMany({
-      where,
-      include: {
-        order: {
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            guestName: true,
-            guestPhone: true,
-            courierStatus: true,
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const result = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        query,
+        page,
+        perPage,
+      );
+      return {
+        data: result.rows.map((row) => ({
+          ...row,
+          panelCancelPending: isPanelCancelPending(row),
+        })),
+        total: result.total,
+        facets: result.facets,
+      };
+    }
+
+    // Packet49-G shadow dual-read (dispatch.reads), OFF default;
+    // create/status/stock writes never shadowed/dual-executed.
+    const prismaRead = async () => {
+      const total = await this.prisma.dispatch.count({ where });
+      const rows = await this.prisma.dispatch.findMany({
+        where,
+        include: {
+          order: {
+            select: {
+              id: true,
+              displayId: true,
+              total: true,
+              guestName: true,
+              guestPhone: true,
+              courierStatus: true,
+            },
           },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-      skip: (page - 1) * perPage,
-      take: perPage,
-    });
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * perPage,
+        take: perPage,
+      });
 
-    // Facet counts for the dispatch filter dropdowns — computed over the FULL
-    // filtered list (search + date range), never the current page. Each facet
-    // count excludes its own filter so switching a filter never collapses
-    // sibling counts.
-    const facetWhere: Prisma.DispatchWhereInput = { ...where };
-    delete (facetWhere as any).status;
-    delete (facetWhere as any).courier;
+      // Facet counts for the dispatch filter dropdowns — computed over the FULL
+      // filtered list (search + date range), never the current page. Each facet
+      // count excludes its own filter so switching a filter never collapses
+      // sibling counts.
+      const facetWhere: Prisma.DispatchWhereInput = { ...where };
+      delete (facetWhere as any).status;
+      delete (facetWhere as any).courier;
 
-    const [statusGroups, courierGroups] = await Promise.all([
-      this.prisma.dispatch.groupBy({
-        by: ['status'],
-        where: facetWhere,
-        _count: { _all: true },
-      }),
-      this.prisma.dispatch.groupBy({
-        by: ['courier'],
-        where: facetWhere,
-        _count: { _all: true },
-      }),
-    ]);
+      const [statusGroups, courierGroups] = await Promise.all([
+        this.prisma.dispatch.groupBy({
+          by: ['status'],
+          where: facetWhere,
+          _count: { _all: true },
+        }),
+        this.prisma.dispatch.groupBy({
+          by: ['courier'],
+          where: facetWhere,
+          _count: { _all: true },
+        }),
+      ]);
 
-    return {
-      data: rows.map((row) => ({
-        ...row,
-        panelCancelPending: isPanelCancelPending(row),
-      })),
-      total,
-      facets: {
-        status: Object.fromEntries(
-          statusGroups.map((g) => [g.status, g._count._all]),
-        ),
-        courier: Object.fromEntries(
-          courierGroups.map((g) => [g.courier, g._count._all]),
-        ),
-      },
+      return {
+        data: rows.map((row) => ({
+          ...row,
+          panelCancelPending: isPanelCancelPending(row),
+        })),
+        total,
+        facets: {
+          status: Object.fromEntries(
+            statusGroups.map((g) => [g.status, g._count._all]),
+          ),
+          courier: Object.fromEntries(
+            courierGroups.map((g) => [g.courier, g._count._all]),
+          ),
+        },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'dispatch.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const result = await repo.findAll(tenantId, query, page, perPage);
+              return {
+                data: result.rows.map((row: any) => ({
+                  ...row,
+                  panelCancelPending: isPanelCancelPending(row),
+                })),
+                total: result.total,
+                facets: result.facets,
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const dispatch = await this.prisma.dispatch.findFirst({
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const dispatch = await drizzle.repository.findOne(drizzle.tenantId, id);
+      if (!dispatch) throw new NotFoundException('Dispatch not found');
+      return {
+        ...dispatch,
+        panelCancelPending: isPanelCancelPending(dispatch),
+      };
+    }
+    // Packet49-G: compare assembled row/null; NotFound after.
+    // Write loaders use prismaFindOne below (never shadowed).
+    const assemble = (dispatch: any) =>
+      dispatch
+        ? { ...dispatch, panelCancelPending: isPanelCancelPending(dispatch) }
+        : null;
+    const prismaRead = async () => assemble(await this.prismaFindOneRaw(id));
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const dispatch = await (shadowReadOrNull(
+      this.shadow,
+      'dispatch.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId
+        ? async () => assemble(await repo.findOne(tenantId, id))
+        : null,
+    ) ?? prismaRead());
+    if (!dispatch) throw new NotFoundException('Dispatch not found');
+    return dispatch;
+  }
+
+  private prismaFindOneRaw(id: string) {
+    return this.prisma.dispatch.findFirst({
       where: { id },
       include: {
         order: {
@@ -341,6 +474,11 @@ export class DispatchService {
         },
       },
     });
+  }
+
+  /** Prisma-only findOne for write paths (never shadowed). */
+  private async prismaFindOne(id: string) {
+    const dispatch = await this.prismaFindOneRaw(id);
     if (!dispatch) throw new NotFoundException('Dispatch not found');
     return {
       ...dispatch,
@@ -369,7 +507,11 @@ export class DispatchService {
       where: { id: orderId },
       select: { shippingCost: true, shippingCostSource: true },
     });
-    if (!order || order.shippingCost === null || order.shippingCost === undefined) {
+    if (
+      !order ||
+      order.shippingCost === null ||
+      order.shippingCost === undefined
+    ) {
       await this.prisma.order.updateMany({
         where: { id: orderId, shippingCost: null },
         data: { shippingCost: dto.shippingCost, shippingCostSource: 'manual' },
@@ -394,16 +536,34 @@ export class DispatchService {
       consignmentId: dto.consignmentId?.trim() || undefined,
       trackingCode: dto.trackingCode?.trim() || undefined,
     };
+    // Packet30-B 'dispatch.create' whole-tx twin (flag OFF =
+    // Prisma sequence below, byte-identical). Analytics
+    // invalidation stays post-commit on both paths.
+    const dwCreate = selectDispatchCreate(this.flags, this.drizzleOwning);
+    if (dwCreate) {
+      const created = await dwCreate.repository.createDispatch(
+        dwCreate.tenantId,
+        dto,
+        Boolean(this.courierManager),
+      );
+      await this.invalidateAnalytics();
+      return created;
+    }
     // Identifier-less manual rows (order + courier only) skip the duplicate
     // check: there is no consignment to dedupe on, and the unique lookup
     // would throw on undefined. The courier webhook backfills identifiers.
     if (dto.consignmentId) {
       const existing = await this.prisma.dispatch.findFirst({
-        where: { courier: dto.courier as any, consignmentId: dto.consignmentId },
+        where: {
+          courier: dto.courier as any,
+          consignmentId: dto.consignmentId,
+        },
       });
 
       if (existing && existing.status !== 'CANCELLED') {
-        const courierAmount = await this.resolveDispatchCourierAmount(dto.orderId);
+        const courierAmount = await this.resolveDispatchCourierAmount(
+          dto.orderId,
+        );
         const flagged = await this.prisma.dispatch.create({
           data: {
             orderId: dto.orderId,
@@ -535,6 +695,76 @@ export class DispatchService {
   }
 
   async updateStatus(id: string, status: string, performedBy?: string) {
+    // Packet30-B 'dispatch.update-status' whole-tx twin (flag
+    // OFF = Prisma sequence below, byte-identical). Lifecycle
+    // event + referral + analytics/cache invalidation are
+    // post-commit intents on both paths.
+    const dwUpdate = selectDispatchUpdateStatus(this.flags, this.drizzleOwning);
+    if (dwUpdate) {
+      const result = await dwUpdate.repository.updateDispatchStatus(
+        dwUpdate.tenantId,
+        id,
+        status,
+        performedBy,
+        DISPATCH_TRANSITIONS,
+      );
+      if (!result.claimed) {
+        return result.dispatch
+          ? {
+              ...result.dispatch,
+              panelCancelPending: isPanelCancelPending(result.dispatch),
+            }
+          : result.dispatch;
+      }
+      if (result.sync) {
+        const { orderId, fromStatus, targetName } = result.sync;
+        try {
+          const withItems = await this.prisma.order.findFirst({
+            where: { id: orderId },
+            include: {
+              items: {
+                include: {
+                  product: {
+                    select: {
+                      id: true,
+                      name: true,
+                      sku: true,
+                      category: { select: { name: true } },
+                    },
+                  },
+                  combo: { select: { id: true, name: true } },
+                  variant: { select: { id: true, sku: true } },
+                },
+              },
+              customer: true,
+            },
+          });
+          if (withItems) {
+            await this.ordersService.fireOrderStatusLifecycleEvent(
+              withItems as any,
+              fromStatus,
+              targetName,
+            );
+          }
+        } catch (err) {
+          this.logger.error(
+            `Failed to capture order lifecycle event for order ${orderId}:`,
+            err,
+          );
+        }
+        if (targetName === 'Delivered') {
+          await this.ordersService.maybeConvertReferralForOrder(
+            orderId,
+            'delivered',
+          );
+        }
+        if (targetName === 'Cancelled') {
+          await this.cache?.invalidateByPrefix('product:');
+        }
+      }
+      await this.invalidateAnalytics();
+      return result.dispatch;
+    }
     // Validate transition BEFORE transaction
     const current = await this.prisma.dispatch.findFirst({
       where: { id },
@@ -592,7 +822,7 @@ export class DispatchService {
       });
 
       if (updateResult.count === 0) {
-        return { claimed: false, dispatch: await this.findOne(id) };
+        return { claimed: false, dispatch: await this.prismaFindOne(id) };
       }
 
       // Read the row INSIDE the transaction: a client outside it would not see
@@ -767,7 +997,29 @@ export class DispatchService {
       },
     ];
 
-    if (targetName === 'Cancelled') {
+    const dwCancelReturn =
+      targetName === 'Cancelled'
+        ? selectCancelReturnStock(this.flags, this.drizzleCancelReturn)
+        : null;
+    if (dwCancelReturn) {
+      // Packet28-A 'orders.cancel-return-stock' whole tx
+      // (flag OFF): actor GUCs + status claim + timeline/
+      // recognition + restoreForOrder leaf, one pool.
+      await dwCancelReturn.repository.dispatchCancelOrder(
+        dwCancelReturn.tenantId,
+        {
+          orderId,
+          statusId: targetStatus.id,
+          timeline,
+          recognition: recognitionPatchFromTimeline(timeline),
+          performedBy,
+          actorType: transitionActorTypeFor(performedBy),
+          note: `Sync from dispatch (${dispatchStatus})`,
+        },
+      );
+      // Post-commit (Prisma invalidated inside the tx).
+      await this.cache?.invalidateByPrefix('product:');
+    } else if (targetName === 'Cancelled') {
       // A dispatch-driven cancel is an order-cancel entry point: the status
       // write and the shared managed+physical release commit atomically.
       await this.prisma.$transaction(async (tx) => {
@@ -861,7 +1113,10 @@ export class DispatchService {
     // OrdersService.updateStatus, so it must fire the same post-commit
     // hook (flag/settings/trigger-conditional + idempotent inside).
     if (targetName === 'Delivered') {
-      await this.ordersService.maybeConvertReferralForOrder(orderId, 'delivered');
+      await this.ordersService.maybeConvertReferralForOrder(
+        orderId,
+        'delivered',
+      );
     }
 
     // Business rule: 'Return Pending' holds the reservation/deduction. The
@@ -1011,7 +1266,9 @@ export class DispatchService {
         if (
           this.courierWebhooks &&
           courier === 'steadfast' &&
-          ['RETURN_PENDING', 'RETURNED', 'PARTIAL'].includes(dispatch.status as string)
+          ['RETURN_PENDING', 'RETURNED', 'PARTIAL'].includes(
+            dispatch.status as string,
+          )
         ) {
           try {
             const rec = await this.courierWebhooks.reconcileSteadfastReturn({
@@ -1019,15 +1276,21 @@ export class DispatchService {
             });
             if (rec && (rec as any).reconciled) {
               mutated = true;
-              await this.logSync(dispatch, 'SYNCED', (rec as any).deliveryStatus ?? null, {
-                performedBy,
-                result: rec,
-                nextDispatchStatus: (rec as any).dispatchStatus,
-              }).catch(() => undefined);
+              await this.logSync(
+                dispatch,
+                'SYNCED',
+                (rec as any).deliveryStatus ?? null,
+                {
+                  performedBy,
+                  result: rec,
+                  nextDispatchStatus: (rec as any).dispatchStatus,
+                },
+              ).catch(() => undefined);
               summary.synced.push({
                 id,
                 dispatchId: dispatch.id,
-                status: (rec as any).deliveryStatus ?? (rec as any).dispatchStatus,
+                status:
+                  (rec as any).deliveryStatus ?? (rec as any).dispatchStatus,
                 message:
                   (rec as any).dispatchStatus != null
                     ? `Return status reconciled to ${(rec as any).dispatchStatus}`
@@ -1038,7 +1301,10 @@ export class DispatchService {
             // reconciled=false ("not a return status") → fall through to the
             // normal tracking path below.
           } catch (recErr: unknown) {
-            const msg = recErr instanceof Error ? recErr.message : 'Return reconcile failed';
+            const msg =
+              recErr instanceof Error
+                ? recErr.message
+                : 'Return reconcile failed';
             this.logger.warn(
               `Return-status reconcile failed for dispatch ${dispatch.id}: ${msg}`,
             );
@@ -1153,7 +1419,10 @@ export class DispatchService {
           continue;
         }
 
-        const mappedStatus = mapCourierStatusToDispatchStatus(courier, rawStatus);
+        const mappedStatus = mapCourierStatusToDispatchStatus(
+          courier,
+          rawStatus,
+        );
         let nextDispatchStatus: string | null = mappedStatus;
         if (mappedStatus === 'CANCELLED' && dispatch.orderId) {
           // Same business rule as the courier webhooks: a cancelled consignment
@@ -1175,9 +1444,7 @@ export class DispatchService {
             status: nextDispatchStatus
               ? (nextDispatchStatus as any)
               : undefined,
-            ...(result.trackingUrl
-              ? { trackingUrl: result.trackingUrl }
-              : {}),
+            ...(result.trackingUrl ? { trackingUrl: result.trackingUrl } : {}),
             // Stamp the pickup/delivery event time (authoritative for KPI and
             // reporting queries). First write wins: a later sync must not move
             // the original event timestamp. Any post-pickup status counts —
@@ -1474,7 +1741,9 @@ export class DispatchService {
         rawStatus,
       );
       if (mapped !== 'CANCELLED') return;
-      const resolved = await this.resolveCancelledWithProgress(dispatch.orderId);
+      const resolved = await this.resolveCancelledWithProgress(
+        dispatch.orderId,
+      );
       if (resolved !== 'RETURN_PENDING') return;
       effective = { stage: 'IN_PROGRESS', type: 'FULL', createIfMissing: true };
     }
@@ -1532,7 +1801,10 @@ export class DispatchService {
         // Task A (extra a): courier PICKED_UP implies the parcel left our
         // hands — mark the HANDOVER stage complete on the timeline.
         ...(status === 'PICKED_UP'
-          ? { remarks: 'HANDOVER stage complete (courier pickup implies handover done)' }
+          ? {
+              remarks:
+                'HANDOVER stage complete (courier pickup implies handover done)',
+            }
           : {}),
       },
     ];
@@ -1559,16 +1831,11 @@ export class DispatchService {
     if (!dispatch.orderId) return;
     let mappedStatus: string | null =
       preMapped ??
-      mapCourierStatusToDispatchStatus(
-        dispatch.courier as string,
-        rawStatus,
-      );
+      mapCourierStatusToDispatchStatus(dispatch.courier as string, rawStatus);
     if (mappedStatus === 'CANCELLED') {
       // Same business rule as the courier webhooks: a cancelled consignment
       // becomes RETURN_PENDING when the parcel had already progressed.
-      mappedStatus = await this.resolveCancelledWithProgress(
-        dispatch.orderId,
-      );
+      mappedStatus = await this.resolveCancelledWithProgress(dispatch.orderId);
     }
     // Task A (extra g): an unlisted transfer_status (mapper null) is kept —
     // the raw courier state is already persisted by the caller; never force a
@@ -1772,27 +2039,43 @@ export class DispatchService {
   }
 
   async findFlagged() {
-    return this.prisma.dispatch.findMany({
-      where: { flaggedAt: { not: null } },
-      orderBy: { flaggedAt: 'desc' },
-      include: {
-        order: {
-          select: {
-            displayId: true,
-            total: true,
-            guestName: true,
-            guestPhone: true,
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.findFlagged(drizzle.tenantId);
+    const prismaRead = () =>
+      this.prisma.dispatch.findMany({
+        where: { flaggedAt: { not: null } },
+        orderBy: { flaggedAt: 'desc' },
+        include: {
+          order: {
+            select: {
+              displayId: true,
+              total: true,
+              guestName: true,
+              guestPhone: true,
+            },
           },
         },
-      },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'dispatch.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.findFlagged(tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   async resolveFlagged(
     id: string,
     action: 'accept' | 'accessories' | 'cancel',
   ) {
-    const dispatch = await this.findOne(id);
+    const dw = this.drizzleWrite();
+    if (dw) return dw.repository.resolveFlagged(dw.tenantId, id, action);
+    const dispatch = await this.prismaFindOne(id);
     if (!dispatch.flaggedAt)
       throw new BadRequestException('Dispatch is not flagged');
 
@@ -1900,28 +2183,43 @@ export class DispatchService {
     // Filter-aware (owner requirement, 2026-11-02): the overview follows
     // the SAME filters as the list — selecting a courier/status/search
     // re-scopes every figure, never a global all-time summary.
-    const where = this.buildWhere(query);
-    const [byCourier, byStatus, total] = await Promise.all([
-      this.prisma.dispatch.groupBy({
-        by: ['courier'],
-        where,
-        _count: true,
-      }),
-      this.prisma.dispatch.groupBy({
-        by: ['status'],
-        where,
-        _count: true,
-      }),
-      this.prisma.dispatch.count({ where }),
-    ]);
+    const drizzle = this.drizzleRead();
+    if (drizzle) return drizzle.repository.getMetrics(drizzle.tenantId, query);
+    const prismaRead = async () => {
+      const where = this.buildWhere(query);
+      const [byCourier, byStatus, total] = await Promise.all([
+        this.prisma.dispatch.groupBy({
+          by: ['courier'],
+          where,
+          _count: true,
+        }),
+        this.prisma.dispatch.groupBy({
+          by: ['status'],
+          where,
+          _count: true,
+        }),
+        this.prisma.dispatch.count({ where }),
+      ]);
 
-    return {
-      total,
-      byCourier: byCourier.map((g) => ({
-        courier: g.courier,
-        count: g._count,
-      })),
-      byStatus: byStatus.map((g) => ({ status: g.status, count: g._count })),
+      return {
+        total,
+        byCourier: byCourier.map((g) => ({
+          courier: g.courier,
+          count: g._count,
+        })),
+        byStatus: byStatus.map((g) => ({ status: g.status, count: g._count })),
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'dispatch.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => repo.getMetrics(tenantId, query) : null,
+      ) ?? prismaRead()
+    );
   }
 }

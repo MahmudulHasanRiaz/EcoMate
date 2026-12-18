@@ -8,19 +8,53 @@ import {
   OnModuleDestroy,
   OnModuleInit,
   Optional,
-} from '@nestjs/common';
-import { appendFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'fs/promises';
-import { join } from 'path';
-import { AuditService } from '../common/audit.service';
-import { EncryptionService } from '../common/encryption.service';
-import { AlertsService } from '../observability/alerts.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+} from "@nestjs/common";
+import {
+  appendFile,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "fs/promises";
+import { join } from "path";
+import { AuditService } from "../common/audit.service";
+import { EncryptionService } from "../common/encryption.service";
+import { AlertsService } from "../observability/alerts.service";
+import { PlatformPrismaService } from "../prisma/prisma.service";
 import {
   ExportProgress,
   ExportProgressRegistry,
   ExportResult,
-} from './export-progress.registry';
-import { correlationHeaders } from '../observability/request-context';
+} from "./export-progress.registry";
+import { correlationHeaders } from "../observability/request-context";
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PLATFORM_CLOSURE_REGISTRY,
+  PLATFORM_PURPOSE_SYSTEM_JOBS,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  mintSystemContext,
+  type PlatformClosureKey,
+  type PlatformPurpose,
+  type PlatformRole,
+} from "../database";
+import { purgeDueTenantsRow, tenantById } from "./tenants.drizzle";
+import {
+  purgeTenantRows,
+  runTenantsLifecycle,
+  tenantsLifecycleEnabled,
+} from "./tenants.lifecycle.drizzle";
+import {
+  restoreTenant,
+  softDeleteTenant,
+  tenantLifecycleState,
+} from "./tenants.provisioning.drizzle";
+import type { TenantActor } from "./tenants.service";
 
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_PURGE_INTERVAL_MS = 6 * 60 * 60_000;
@@ -39,26 +73,30 @@ function exportRetentionDays(): number {
 
 function retentionDays(): number {
   const raw = Number(process.env.TENANT_RETENTION_DAYS);
-  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_RETENTION_DAYS;
+  return Number.isFinite(raw) && raw >= 0
+    ? Math.floor(raw)
+    : DEFAULT_RETENTION_DAYS;
 }
 
 function purgeIntervalMs(): number {
   const raw = Number(process.env.TENANT_PURGE_INTERVAL_MS);
-  return Number.isFinite(raw) && raw >= 60_000 ? raw : DEFAULT_PURGE_INTERVAL_MS;
+  return Number.isFinite(raw) && raw >= 60_000
+    ? raw
+    : DEFAULT_PURGE_INTERVAL_MS;
 }
 
 function exportDir(): string {
   return (
     process.env.TENANT_EXPORT_DIR ||
-    join(process.env.APP_DATA_DIR || process.cwd(), 'tenant-exports')
+    join(process.env.APP_DATA_DIR || process.cwd(), "tenant-exports")
   );
 }
 
 function apiBase(): string {
   const configured = (
-    process.env.TENANT_BACKEND_URL || 'http://tenant-api:4000/api'
-  ).replace(/\/+$/, '');
-  return configured.endsWith('/api') ? configured : `${configured}/api`;
+    process.env.TENANT_BACKEND_URL || "http://tenant-api:4000/api"
+  ).replace(/\/+$/, "");
+  return configured.endsWith("/api") ? configured : `${configured}/api`;
 }
 
 function purgeAfter(deletedAt: Date): Date {
@@ -81,10 +119,91 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // and writes plaintext.
     @Optional() private readonly exports?: ExportProgressRegistry,
     @Optional() private readonly encryption?: EncryptionService,
+    // Platform P2-A dual-path (tenants.reads; flag OFF = Prisma
+    // byte-identical). Optional deps — see TenantsService note.
+    // Only the softDelete/restore guard reads convert; export,
+    // purge, purge sweep and owner-password reset stay Prisma
+    // (PII export / destructive / secret-adjacent).
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
+  private useSql(actor?: TenantActor): boolean {
+    return !!(
+      actor?.id &&
+      actor?.role &&
+      this.platformDb &&
+      this.closureFlags?.isEnabled("tenants.reads")
+    );
+  }
+
+  /**
+   * Platform P6-B dual-path (tenants.provisioning; flag OFF or
+   * unregistered = Prisma byte-identical below). SAFE subset only:
+   * softDelete + restore — see tenants.provisioning.drizzle.ts
+   * header for the full census/pinned list (export/purge/sweep/
+   * owner-reset stay Prisma).
+   * COORDINATOR INTEGRATION (shared files, not edited here):
+   * register closure 'tenants.provisioning' + env pass-throughs OFF
+   * (PLATFORM_DRIZZLE_CLOSURE_TENANTS_PROVISIONING), purposes
+   * 'tenants.provisioning.write' (operator roles SUPERADMIN/SUPPORT
+   * — the converted endpoints' controller roles; default
+   * operationClass 'write'; context.ts allowlist ['read','write']
+   * for the softDelete idempotency gate), 'signup.write' and
+   * 'provisioning.write' (NO operator roles — system-only;
+   * allowlist ['read','write'] for the sweep gates). The registry
+   * guard keeps everything on Prisma until registration lands; the
+   * casts below compile pre-registration.
+   */
+  private provisioningEnabled(): boolean {
+    return !!(
+      this.platformDb &&
+      this.closureFlags &&
+      "tenants.provisioning" in PLATFORM_CLOSURE_REGISTRY &&
+      this.closureFlags.isEnabled(
+        "tenants.provisioning" as PlatformClosureKey,
+      )
+    );
+  }
+
+  private provisioningCtx(
+    actor: TenantActor | undefined,
+    operationClass: "read" | "write",
+  ) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        "Operator identity is required for this write",
+      );
+    }
+    return mintOperatorContext({
+      operatorId: actor.id,
+      role: actor.role as PlatformRole,
+      purpose: "tenants.provisioning.write" as PlatformPurpose,
+      operationClass,
+    });
+  }
+
+  private async readTenant(id: string, actor?: TenantActor): Promise<any> {
+    if (!this.useSql(actor)) {
+      return this.prisma.tenant.findUnique({ where: { id } });
+    }
+    return this.platformDb!.withPlatform(
+      mintOperatorContext({
+        operatorId: actor!.id,
+        role: actor!.role as PlatformRole,
+        purpose: "tenants.read",
+        operationClass: "read",
+      }),
+      (tx) => tenantById(tx, id),
+    );
+  }
+
   onModuleInit() {
-    if (process.env.TENANT_PURGE_ENABLED === 'false') return;
+    if (process.env.TENANT_PURGE_ENABLED === "false") return;
     void this.runPurgeSweep().catch(() => undefined);
     this.purgeTimer = setInterval(() => {
       void this.runPurgeSweep().catch(() => undefined);
@@ -96,44 +215,100 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     if (this.purgeTimer) clearInterval(this.purgeTimer);
   }
 
-  async softDelete(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+  async softDelete(id: string, actorId?: string, actor?: TenantActor) {
+    if (this.provisioningEnabled()) {
+      // Idempotency gate (read tx): an already-deleted tenant is a
+      // no-write success with NO audit row, exactly as Prisma. Only
+      // a real transition opens the write tx (D1 audit in-tx; no
+      // audit.record here — no double audit).
+      const state = await this.platformDb!.withPlatform(
+        this.provisioningCtx(actor, "read"),
+        (tx) => tenantLifecycleState(tx, id),
+      );
+      if (!state) throw new NotFoundException("Tenant not found");
+      if (state.status === "DELETED" && state.deletedAt) {
+        return this.deleteSummary(state.id, state.slug, state.deletedAt);
+      }
+      const result = await this.platformDb!.withPlatform(
+        this.provisioningCtx(actor, "write"),
+        (tx) => softDeleteTenant(tx, id, new Date()),
+        {
+          audit: (r) => ({
+            action: "tenant.soft_delete",
+            entity: "Tenant",
+            entityId: id,
+            tenantId: id,
+            before: { status: r.beforeStatus },
+            after: {
+              status: "DELETED",
+              deletedAt: r.deletedAt.toISOString(),
+            },
+          }),
+        },
+      );
+      return this.deleteSummary(result.id, result.slug, result.deletedAt);
+    }
+    const tenant = await this.readTenant(id, actor);
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
-    if (tenant.status === 'DELETED' && tenant.deletedAt) {
+    if (tenant.status === "DELETED" && tenant.deletedAt) {
       return this.deleteSummary(tenant.id, tenant.slug, tenant.deletedAt);
     }
 
     const deletedAt = new Date();
     await this.prisma.tenant.update({
       where: { id },
-      data: { status: 'DELETED', deletedAt, suspendedAt: null },
+      data: { status: "DELETED", deletedAt, suspendedAt: null },
     });
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.soft_delete',
-      entity: 'Tenant',
+      action: "tenant.soft_delete",
+      entity: "Tenant",
       entityId: id,
       before: { status: tenant.status },
-      after: { status: 'DELETED', deletedAt: deletedAt.toISOString() },
+      after: { status: "DELETED", deletedAt: deletedAt.toISOString() },
     });
     return this.deleteSummary(tenant.id, tenant.slug, deletedAt);
   }
 
-  async restore(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    if (tenant.status !== 'DELETED' || !tenant.deletedAt) {
-      throw new BadRequestException('Tenant is not deleted');
+  async restore(id: string, actorId?: string, actor?: TenantActor) {
+    if (this.provisioningEnabled()) {
+      const now = new Date();
+      const purgeCutoff = new Date(
+        now.getTime() - retentionDays() * 86_400_000,
+      );
+      const { tenant } = await this.platformDb!.withPlatform(
+        this.provisioningCtx(actor, "write"),
+        (tx) => restoreTenant(tx, id, now, purgeCutoff),
+        {
+          audit: (r) => ({
+            action: "tenant.restore",
+            entity: "Tenant",
+            entityId: id,
+            tenantId: id,
+            before: {
+              status: "DELETED",
+              deletedAt: r.beforeDeletedAt.toISOString(),
+            },
+            after: { status: r.tenant.status },
+          }),
+        },
+      );
+      return tenant;
+    }
+    const tenant = await this.readTenant(id, actor);
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    if (tenant.status !== "DELETED" || !tenant.deletedAt) {
+      throw new BadRequestException("Tenant is not deleted");
     }
     if (Date.now() > purgeAfter(tenant.deletedAt).getTime()) {
-      throw new GoneException('The restore window for this tenant has passed');
+      throw new GoneException("The restore window for this tenant has passed");
     }
 
     const now = new Date();
     const status =
-      tenant.trialEndsAt && tenant.trialEndsAt > now ? 'TRIAL' : 'ACTIVE';
+      tenant.trialEndsAt && tenant.trialEndsAt > now ? "TRIAL" : "ACTIVE";
     const updated = await this.prisma.tenant.update({
       where: { id },
       data: { status, deletedAt: null, suspendedAt: null },
@@ -141,10 +316,10 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.restore',
-      entity: 'Tenant',
+      action: "tenant.restore",
+      entity: "Tenant",
       entityId: id,
-      before: { status: 'DELETED', deletedAt: tenant.deletedAt.toISOString() },
+      before: { status: "DELETED", deletedAt: tenant.deletedAt.toISOString() },
       after: { status },
     });
     return updated;
@@ -154,14 +329,21 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
    * Triggers the tenant's existing OTP reset for the owner. The platform never
    * sets or receives a password.
    */
-  async resetOwnerPassword(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+  async resetOwnerPassword(
+    id: string,
+    actorId?: string,
+    actor?: TenantActor,
+  ) {
+    // Packet27-B guard read dual-path (tenants.reads, operator
+    // threaded from controller); external reset fetch + secret
+    // stay outside any tx, unchanged.
+    const tenant = await this.readTenant(id, actor);
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
       throw new BadGatewayException(
-        'INTERNAL_SERVICE_SECRET is not configured; owner reset is unavailable',
+        "INTERNAL_SERVICE_SECRET is not configured; owner reset is unavailable",
       );
     }
 
@@ -169,10 +351,10 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       const response = await fetch(
         `${apiBase()}/internal/provisioning/owner-password-reset`,
         {
-          method: 'POST',
+          method: "POST",
           headers: {
-            'content-type': 'application/json',
-            'x-platform-service-token': secret,
+            "content-type": "application/json",
+            "x-platform-service-token": secret,
             ...correlationHeaders(),
           },
           body: JSON.stringify({
@@ -197,8 +379,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({
       actorId,
       tenantId: id,
-      action: 'tenant.owner_password_reset',
-      entity: 'Tenant',
+      action: "tenant.owner_password_reset",
+      entity: "Tenant",
       entityId: id,
       after: { email: tenant.ownerEmail },
     });
@@ -225,12 +407,15 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
    * finished file into memory once; the streaming win is in the fetch, not
    * the encrypt step.
    */
-  async exportToFile(tenantId: string, actorId?: string): Promise<ExportResult> {
+  async exportToFile(
+    tenantId: string,
+    actorId?: string,
+  ): Promise<ExportResult> {
     const running = this.exports?.runningFor(tenantId);
     if (running) {
       const result = await this.exports!.waitFor(running.jobId);
       if (!result) {
-        throw new BadGatewayException('In-flight export disappeared');
+        throw new BadGatewayException("In-flight export disappeared");
       }
       return result;
     }
@@ -260,7 +445,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     if (running) return { jobId: running.jobId };
     const { jobId } = this.exports?.start(tenantId) ?? { jobId: null };
     if (!jobId) {
-      throw new BadGatewayException('Export progress registry unavailable');
+      throw new BadGatewayException("Export progress registry unavailable");
     }
     void this.runExport(jobId, tenantId, actorId)
       .then((result) => this.exports!.complete(jobId, result))
@@ -278,7 +463,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // 404 on tenant mismatch too: a job id must not leak another tenant's
     // export existence, let alone its file.
     if (!progress || progress.tenantId !== tenantId) {
-      throw new NotFoundException('Export job not found');
+      throw new NotFoundException("Export job not found");
     }
     return progress;
   }
@@ -289,14 +474,14 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     jobId: string,
   ): { path: string; filename: string } {
     const progress = this.getExportProgress(tenantId, jobId);
-    if (progress.status !== 'done') {
+    if (progress.status !== "done") {
       throw new BadRequestException(
         `Export is ${progress.status}; download is available when it is done`,
       );
     }
     const path = this.exports!.pathFor(jobId);
     if (!path || !progress.filename) {
-      throw new NotFoundException('Export file is no longer available');
+      throw new NotFoundException("Export file is no longer available");
     }
     return { path, filename: progress.filename };
   }
@@ -331,17 +516,17 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         auditLogs: true,
       },
     });
-    if (!tenant) throw new NotFoundException('Tenant not found');
+    if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
       throw new BadGatewayException(
-        'INTERNAL_SERVICE_SECRET is not configured; tenant export is unavailable',
+        "INTERNAL_SERVICE_SECRET is not configured; tenant export is unavailable",
       );
     }
     const headers = {
-      'content-type': 'application/json',
-      'x-platform-service-token': secret,
+      "content-type": "application/json",
+      "x-platform-service-token": secret,
       ...correlationHeaders(),
     };
     const body = { tenantId: tenant.id, slug: tenant.slug };
@@ -363,8 +548,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     await mkdir(dir, { recursive: true });
     const filename = `${tenant.slug}-${exportedAt
       .toISOString()
-      .replace(/[:.]/g, '-')}.json`;
-    const tmpPath = join(dir, `.${filename}.tmp-${jobId ?? 'sync'}`);
+      .replace(/[:.]/g, "-")}.json`;
+    const tmpPath = join(dir, `.${filename}.tmp-${jobId ?? "sync"}`);
     const finalPath = join(dir, filename);
 
     // Stream the JSON document: header + one array per table, rows appended
@@ -374,7 +559,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       await writeFile(
         tmpPath,
         `{"version":1,"exportedAt":${JSON.stringify(exportedAt.toISOString())},"platform":${JSON.stringify(tenant)},"tenant":{"version":1,"tenantId":${JSON.stringify(tenant.id)},"tableOrder":${JSON.stringify(manifest.tableOrder)},"tables":{`,
-        'utf8',
+        "utf8",
       );
       let rowsWritten = 0;
       for (const [index, table] of manifest.tableOrder.entries()) {
@@ -387,8 +572,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         }
         await appendFile(
           tmpPath,
-          `${index === 0 ? '' : ','}${JSON.stringify(table)}:[`,
-          'utf8',
+          `${index === 0 ? "" : ","}${JSON.stringify(table)}:[`,
+          "utf8",
         );
         let cursor: string | null = null;
         let firstRow = true;
@@ -398,16 +583,17 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
             rows: unknown[];
             nextCursor: string | null;
             done: boolean;
-          }>(
-            `${apiBase()}/internal/provisioning/export/chunk`,
-            headers,
-            { ...body, table, cursor, limit: EXPORT_CHUNK_SIZE },
-          );
+          }>(`${apiBase()}/internal/provisioning/export/chunk`, headers, {
+            ...body,
+            table,
+            cursor,
+            limit: EXPORT_CHUNK_SIZE,
+          });
           for (const row of chunk.rows) {
             await appendFile(
               tmpPath,
-              `${firstRow ? '' : ','}${JSON.stringify(row)}`,
-              'utf8',
+              `${firstRow ? "" : ","}${JSON.stringify(row)}`,
+              "utf8",
             );
             firstRow = false;
             rowsWritten += 1;
@@ -415,7 +601,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
           if (chunk.done) break;
           cursor = chunk.nextCursor;
         }
-        await appendFile(tmpPath, ']', 'utf8');
+        await appendFile(tmpPath, "]", "utf8");
         if (jobId) {
           this.exports!.update(jobId, {
             tablesDone: index + 1,
@@ -423,7 +609,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
           });
         }
       }
-      await appendFile(tmpPath, '}}}', 'utf8');
+      await appendFile(tmpPath, "}}}", "utf8");
     } catch (err) {
       await unlink(tmpPath).catch(() => undefined);
       throw err instanceof BadGatewayException
@@ -442,11 +628,11 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     let outFilename = filename;
     let encrypted = false;
     if (this.encryption?.isConfigured()) {
-      const plaintext = await readFile(tmpPath, 'utf8');
+      const plaintext = await readFile(tmpPath, "utf8");
       const ciphertext = this.encryption.encrypt(plaintext);
       outFilename = `${filename}.enc`;
       path = join(dir, outFilename);
-      await writeFile(path, ciphertext, 'utf8');
+      await writeFile(path, ciphertext, "utf8");
       await unlink(tmpPath);
       encrypted = true;
     } else {
@@ -460,8 +646,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({
       actorId,
       tenantId,
-      action: 'tenant.export',
-      entity: 'Tenant',
+      action: "tenant.export",
+      entity: "Tenant",
       entityId: tenantId,
       after: { filename: outFilename, sizeBytes, encrypted },
     });
@@ -489,8 +675,11 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       const response = await fetch(
         `${apiBase()}/internal/tenants/registry/refresh`,
         {
-          method: 'POST',
-          headers: { 'x-platform-service-token': secret, ...correlationHeaders() },
+          method: "POST",
+          headers: {
+            "x-platform-service-token": secret,
+            ...correlationHeaders(),
+          },
           signal: AbortSignal.timeout(5_000),
         },
       );
@@ -514,7 +703,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     let response: Response;
     try {
       response = await fetch(url, {
-        method: 'POST',
+        method: "POST",
         headers,
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -527,9 +716,9 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
+      const text = await response.text().catch(() => "");
       throw new BadGatewayException(
-        `Tenant data export failed: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ''}`,
+        `Tenant data export failed: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ""}`,
       );
     }
     return (await response.json()) as T;
@@ -550,7 +739,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     try {
       files = await readdir(dir);
     } catch (err: any) {
-      if (err?.code === 'ENOENT') return { deleted: 0, bytesFreed: 0 };
+      if (err?.code === "ENOENT") return { deleted: 0, bytesFreed: 0 };
       throw err;
     }
     const cutoff = now - exportRetentionDays() * 86_400_000;
@@ -573,22 +762,24 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     return { deleted, bytesFreed };
   }
 
-  async purgeNow(id: string, actorId?: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id } });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    if (tenant.status !== 'DELETED' || !tenant.deletedAt) {
-      throw new BadRequestException('Tenant must be soft-deleted before purge');
+  async purgeNow(id: string, actorId?: string, actor?: TenantActor) {
+    // Packet27-B guard read dual-path (tenants.reads); purge
+    // deletes/export/external fetch stay pinned (destructive).
+    const tenant = await this.readTenant(id, actor);
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    if (tenant.status !== "DELETED" || !tenant.deletedAt) {
+      throw new BadRequestException("Tenant must be soft-deleted before purge");
     }
     if (Date.now() < purgeAfter(tenant.deletedAt).getTime()) {
       throw new BadRequestException(
         `Retention window is still open until ${purgeAfter(tenant.deletedAt).toISOString()}`,
       );
     }
-    return this.purgeTenant(tenant, actorId);
+    return this.purgeTenant(tenant, actorId, actor);
   }
 
   async runPurgeSweep(now = Date.now()) {
-    if (process.env.TENANT_PURGE_ENABLED === 'false') {
+    if (process.env.TENANT_PURGE_ENABLED === "false") {
       return { purged: 0, failed: 0, exportsPruned: 0 };
     }
     const retention = await this.runExportRetentionSweep(now).catch((err) => {
@@ -598,12 +789,34 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       return { deleted: 0, bytesFreed: 0 };
     });
     const cutoff = new Date(now - retentionDays() * 86_400_000);
-    const due = await this.prisma.tenant.findMany({
-      // isSystem: the console-inbox system tenant is never purged.
-      where: { status: 'DELETED', deletedAt: { lte: cutoff }, isSystem: false },
-      orderBy: { deletedAt: 'asc' },
-      take: 25,
-    });
+    // Packet27-B due-scan dual-path (tenants.reads SYSTEM job
+    // 'tenant-purge-sweep'; COORDINATOR adds the job to
+    // PLATFORM_PURPOSE_SYSTEM_JOBS['tenants.read'] — guard keeps
+    // Prisma until then). Purge execution stays pinned.
+    const due =
+      this.platformDb &&
+      this.closureFlags?.isEnabled("tenants.reads") &&
+      (
+        PLATFORM_PURPOSE_SYSTEM_JOBS["tenants.read"] as readonly string[]
+      ).includes("tenant-purge-sweep")
+        ? await this.platformDb.withPlatform(
+            mintSystemContext({
+              job: "tenant-purge-sweep",
+              purpose: "tenants.read",
+              operationClass: "read",
+            }),
+            (tx) => purgeDueTenantsRow(tx, cutoff),
+          )
+        : await this.prisma.tenant.findMany({
+            // isSystem: the console-inbox system tenant is never purged.
+            where: {
+              status: "DELETED",
+              deletedAt: { lte: cutoff },
+              isSystem: false,
+            },
+            orderBy: { deletedAt: "asc" },
+            take: 25,
+          });
 
     let purged = 0;
     let failed = 0;
@@ -616,9 +829,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         failed++;
         const message = err instanceof Error ? err.message : String(err);
         failures.push({ slug: tenant.slug, error: message });
-        this.logger.warn(
-          `Purge ${tenant.slug} failed; will retry: ${message}`,
-        );
+        this.logger.warn(`Purge ${tenant.slug} failed; will retry: ${message}`);
       }
     }
     // Phase 8 Stage 2 item 20: a failing purge sweep used to be a lone
@@ -626,14 +837,12 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // when anything failed (AlertsService throttles repeat sweeps).
     if (failed > 0) {
       await this.alerts?.sendAlert({
-        kind: 'purge-sweep-failure',
+        kind: "purge-sweep-failure",
         subject: `Tenant purge sweep failed for ${failed} tenant(s)`,
         text:
           `The 6-hour purge sweep purged ${purged} tenant(s) and failed on ` +
           `${failed}:\n` +
-          failures
-            .map((f) => `- ${f.slug}: ${f.error}`)
-            .join('\n') +
+          failures.map((f) => `- ${f.slug}: ${f.error}`).join("\n") +
           `\n\nFailures retry on the next sweep, but a repeated failure ` +
           `usually means the export step is broken (timeout / row cap) — ` +
           `check the tenant export path before the retention backlog grows.`,
@@ -650,12 +859,13 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
       deletedAt: Date | null;
     },
     actorId?: string,
+    actor?: TenantActor,
   ) {
-    if (tenant.status !== 'DELETED' || !tenant.deletedAt) {
-      throw new BadRequestException('Tenant must be soft-deleted before purge');
+    if (tenant.status !== "DELETED" || !tenant.deletedAt) {
+      throw new BadRequestException("Tenant must be soft-deleted before purge");
     }
     if (Date.now() < purgeAfter(tenant.deletedAt).getTime()) {
-      throw new BadRequestException('Retention window is still open');
+      throw new BadRequestException("Retention window is still open");
     }
 
     // Export first: if this fails the tenant row and all data stay intact.
@@ -664,7 +874,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
       throw new BadGatewayException(
-        'INTERNAL_SERVICE_SECRET is not configured; tenant purge is unavailable',
+        "INTERNAL_SERVICE_SECRET is not configured; tenant purge is unavailable",
       );
     }
     let deletedRows = 0;
@@ -673,10 +883,10 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     let jobsRemoved = 0;
     try {
       const response = await fetch(`${apiBase()}/internal/provisioning/purge`, {
-        method: 'POST',
+        method: "POST",
         headers: {
-          'content-type': 'application/json',
-          'x-platform-service-token': secret,
+          "content-type": "application/json",
+          "x-platform-service-token": secret,
           ...correlationHeaders(),
         },
         body: JSON.stringify({ tenantId: tenant.id, slug: tenant.slug }),
@@ -713,6 +923,70 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // (the request's link to the tenant); the export already ran, and the
     // request's credential material (password/token hashes) must not
     // outlive the tenant. The provisioning job cascades with the tenant row.
+    // Packet32-D dual-path (tenants.lifecycle; flag OFF = Prisma
+    // byte-identical below): final platform deletes in one tx
+    // with D1 tenant.purge audit in-tx. Operator purgeNow only;
+    // sweep stays Prisma until coordinator registers system job
+    // 'tenant-purge' for tenants.lifecycle.write (guard below).
+    // Export + backend purge above already ran outside the tx.
+    const lifecycleDeps = {
+      platformDb: this.platformDb,
+      closureFlags: this.closureFlags,
+    };
+    const purgeJobRegistered = (
+      PLATFORM_PURPOSE_SYSTEM_JOBS["tenants.lifecycle.write"] as readonly string[]
+    ).includes("tenant-purge");
+    if (
+      tenantsLifecycleEnabled(lifecycleDeps) &&
+      ((actor?.id && actor?.role) || purgeJobRegistered)
+    ) {
+      const cutoff = new Date(Date.now() - retentionDays() * 86_400_000);
+      const result = await runTenantsLifecycle(
+        lifecycleDeps,
+        { actor, job: "tenant-purge", tenantId: tenant.id },
+        (r: {
+          signupRequestsDeleted: number;
+          externalStoreBindingsDeleted: number;
+        }) => ({
+          action: "tenant.purge",
+          entity: "Tenant",
+          entityId: tenant.id,
+          // Surviving Prisma audit row ends tenantId NULL
+          // (ON DELETE SET NULL); match that end state.
+          tenantId: null,
+          after: {
+            slug: tenant.slug,
+            exportPath: exported.path,
+            deletedRows,
+            mediaDeletedFiles,
+            mediaFailedFiles,
+            jobsRemoved,
+            signupRequestsDeleted: r.signupRequestsDeleted,
+            externalStoreBindingsDeleted: r.externalStoreBindingsDeleted,
+          },
+        }),
+        (tx) =>
+          purgeTenantRows(tx, {
+            tenantId: tenant.id,
+            slug: tenant.slug,
+            cutoff,
+          }),
+      );
+      await this.notifyBackendRegistryRefresh(secret, tenant.slug);
+      return {
+        tenantId: tenant.id,
+        slug: tenant.slug,
+        exportPath: exported.path,
+        exportFilename: exported.filename,
+        deletedRows,
+        mediaDeletedFiles,
+        mediaFailedFiles,
+        jobsRemoved,
+        signupRequestsDeleted: result.signupRequestsDeleted,
+        externalStoreBindingsDeleted: result.externalStoreBindingsDeleted,
+        purgedAt: new Date().toISOString(),
+      };
+    }
     const signupRequestsDeleted = await this.prisma.signupRequest.deleteMany({
       where: { slug: tenant.slug },
     });
@@ -730,8 +1004,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     await this.audit.record({
       actorId,
       tenantId: tenant.id,
-      action: 'tenant.purge',
-      entity: 'Tenant',
+      action: "tenant.purge",
+      entity: "Tenant",
       entityId: tenant.id,
       after: {
         slug: tenant.slug,
@@ -771,7 +1045,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     return {
       id,
       slug,
-      status: 'DELETED',
+      status: "DELETED",
       deletedAt,
       purgeAfter: purgeAfter(deletedAt),
       retentionDays: retentionDays(),

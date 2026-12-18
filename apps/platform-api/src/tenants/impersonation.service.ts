@@ -1,13 +1,24 @@
 import {
   BadRequestException,
   Injectable,
+  Optional,
   Logger,
   NotFoundException,
   UnauthorizedException,
-} from '@nestjs/common';
-import { AuditService } from '../common/audit.service';
-import { CentralAuthClient } from '../auth/central-auth.client';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+} from "@nestjs/common";
+import { AuditService } from "../common/audit.service";
+import { CentralAuthClient } from "../auth/central-auth.client";
+import { PlatformPrismaService } from "../prisma/prisma.service";
+import {
+  ClosureFlagsService,
+  InjectClosureFlags,
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+  mintOperatorContext,
+  type PlatformRole,
+} from "../database";
+import { tenantSummaryById } from "./tenants.drizzle";
+import type { TenantActor } from "./tenants.service";
 
 function ttlSeconds(): number {
   const raw = Number(process.env.IMPERSONATION_TTL_SECONDS);
@@ -59,20 +70,49 @@ export class ImpersonationService {
     private readonly prisma: PlatformPrismaService,
     private readonly centralAuth: CentralAuthClient,
     private readonly audit: AuditService,
+    // Platform P2-A dual-path (tenants.reads; flag OFF = Prisma
+    // byte-identical). Optional deps — see TenantsService note.
+    // Only the {id,slug,status} guard read converts; the handoff
+    // issue itself is untouched.
+    @Optional()
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
+    @Optional()
+    @InjectClosureFlags()
+    private readonly closureFlags?: ClosureFlagsService,
   ) {}
 
-  async create(tenantId: string, platformUserId?: string, req?: any) {
+  async create(
+    tenantId: string,
+    platformUserId?: string,
+    req?: any,
+    actor?: TenantActor,
+  ) {
     if (!platformUserId) {
-      throw new UnauthorizedException('Platform actor is required');
+      throw new UnauthorizedException("Platform actor is required");
     }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, slug: true, status: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    if (tenant.status === 'DELETED') {
+    const tenant =
+      actor?.id &&
+      actor?.role &&
+      this.platformDb &&
+      this.closureFlags?.isEnabled("tenants.reads")
+        ? await this.platformDb.withPlatform(
+            mintOperatorContext({
+              operatorId: actor.id,
+              role: actor.role as PlatformRole,
+              purpose: "tenants.read",
+              operationClass: "read",
+            }),
+            (tx) => tenantSummaryById(tx, tenantId),
+          )
+        : await this.prisma.tenant.findUnique({
+            where: { id: tenantId },
+            select: { id: true, slug: true, status: true },
+          });
+    if (!tenant) throw new NotFoundException("Tenant not found");
+    if (tenant.status === "DELETED") {
       throw new BadRequestException(
-        'Cannot impersonate a deleted tenant; restore it first',
+        "Cannot impersonate a deleted tenant; restore it first",
       );
     }
 
@@ -86,8 +126,8 @@ export class ImpersonationService {
     await this.audit.record({
       actorId: platformUserId,
       tenantId,
-      action: 'tenant.impersonate.create',
-      entity: 'Tenant',
+      action: "tenant.impersonate.create",
+      entity: "Tenant",
       entityId: tenantId,
       after: { expiresAt: expiresAt.toISOString() },
     });

@@ -1,8 +1,16 @@
 import { tenantJobPayload } from '../tenancy/tenant-job';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
+import { selectTrackingReads } from './tracking-drizzle-selection';
 
 /** DLQ stats for the Phase 6 dashboard: DB is the source of truth for DEAD, queue depth is live. */
 export interface DlqStats {
@@ -28,10 +36,26 @@ export interface DlqStats {
 export class DlqService {
   private readonly logger = new Logger(DlqService.name);
 
+  private readonly drizzleReads?: TrackingDrizzleRepository;
+
+  /**
+   * DatabaseService/ClosureFlagsService optional (appended last,
+   * fail-to-Prisma) — only getStats' DEAD count rides the
+   * 'tracking.reads' closure; mirror() queue writes are
+   * untouched. See tracking-drizzle-selection.ts.
+   */
   constructor(
     private readonly prisma: PrismaService,
     @InjectQueue('tracking-dlq') private readonly dlqQueue: Queue,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new TrackingDrizzleRepository(database)
+      : undefined;
+  }
 
   /**
    * Mirror one DEAD outbox onto the `tracking-dlq` queue. Never throws — a
@@ -74,8 +98,11 @@ export class DlqService {
    * swallowed so the dashboard surfaces queue/DB health.
    */
   async getStats(): Promise<DlqStats> {
+    const drizzle = selectTrackingReads(this.flags, this.drizzleReads);
     const [deadCount, dlqDepth] = await Promise.all([
-      this.prisma.trackingOutbox.count({ where: { status: 'DEAD' } }),
+      drizzle
+        ? drizzle.repository.deadCount(drizzle.tenantId)
+        : this.prisma.trackingOutbox.count({ where: { status: 'DEAD' } }),
       this.dlqQueue.count(),
     ]);
     return { deadCount, dlqDepth };

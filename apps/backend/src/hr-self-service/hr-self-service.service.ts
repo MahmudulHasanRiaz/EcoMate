@@ -1,7 +1,9 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PayrollService } from '../payroll/payroll.service';
@@ -10,12 +12,25 @@ import { CommissionsService } from '../commissions/commissions.service';
 import { HrLeaveService } from '../hr-leave/hr-leave.service';
 import { HrScheduleService } from '../hr-schedule/hr-schedule.service';
 import { HrAttendanceService } from '../hr-attendance/hr-attendance.service';
-import {
-  parseLocalDate,
-  dhakaToday,
-} from '../hr-attendance/attendance-date';
+import { parseLocalDate, dhakaToday } from '../hr-attendance/attendance-date';
 import { CreateSelfLeaveRequestDto } from './dto/create-self-leave-request.dto';
-import { loadProfileDisplays } from '../common/identity/profile-display';
+import {
+  loadProfileDisplays,
+  type ProfileDisplay,
+} from '../common/identity/profile-display';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  HrSelfServiceDrizzleRepository,
+  type PerformanceInputs,
+} from './hr-self-service-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 interface SelfUser {
   betterAuthUserId?: string | null;
@@ -25,6 +40,8 @@ interface SelfUser {
 
 @Injectable()
 export class HrSelfServiceService {
+  private readonly drizzleReads?: HrSelfServiceDrizzleRepository;
+
   constructor(
     private prisma: PrismaService,
     private payroll: PayrollService,
@@ -33,7 +50,61 @@ export class HrSelfServiceService {
     private leave: HrLeaveService,
     private schedule: HrScheduleService,
     private attendance: HrAttendanceService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new HrSelfServiceDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet13-D, tags pattern):
+   * 'hr-self-service.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_HR_SELF_SERVICE_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Scope: this module's direct reads
+   * (resolveEmployee/getProfile/getPerformance inputs).
+   * Delegated reads stay under their own modules' closures;
+   * writes stay Prisma pinned incl. resolveEmployeePrisma.
+   * Packet20a census: this module has NO direct Prisma write
+   * sites — createLeaveRequest/cancelLeaveRequest delegate to
+   * HrLeaveService ('hr-leave.writes'), check-in/break/check-out
+   * delegate to HrAttendanceService ('hr-attendance.writes'),
+   * and every write closure loads via resolveEmployeePrisma
+   * (salaryStructures + bankAccounts include = salary/bank
+   * pinned). There is therefore no 'hr-self-service.writes'
+   * closure to register; flipping one would flip nothing.
+   * registry entry + env companions land in the integration
+   * packet; until then the key is unknown to the shipped
+   * registry and this fails to Prisma. Enabled but unwired
+   * throws rather than silently serving Prisma.
+   */
+  private drizzleRead(): {
+    repository: HrSelfServiceDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('hr-self-service.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "hr-self-service.reads" is enabled but ' +
+          'DatabaseService is not wired into HrSelfServiceModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * Resolve the Employee linked to the authenticated session user.
@@ -41,9 +112,33 @@ export class HrSelfServiceService {
    * from a client-supplied value. Returns 404 when no Employee is linked.
    */
   async resolveEmployee(user: SelfUser) {
+    const drizzle = this.drizzleRead();
+    if (!drizzle) return this.resolveEmployeePrisma(user);
     const linkId = user?.betterAuthUserId;
     if (!linkId) {
-      throw new NotFoundException('No employee record is linked to this account');
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
+    }
+    const read = await drizzle.repository.resolveEmployee(
+      drizzle.tenantId,
+      linkId,
+    );
+    if (!read) {
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
+    }
+    return this.attachDisplays(read.employee, read.displays);
+  }
+
+  /** Write-closure load, Prisma pinned on both flag states. */
+  private async resolveEmployeePrisma(user: SelfUser) {
+    const linkId = user?.betterAuthUserId;
+    if (!linkId) {
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
     }
     const employee = await this.prisma.employee.findFirst({
       where: { betterAuthUserId: linkId },
@@ -71,17 +166,26 @@ export class HrSelfServiceService {
       },
     });
     if (!employee) {
-      throw new NotFoundException('No employee record is linked to this account');
+      throw new NotFoundException(
+        'No employee record is linked to this account',
+      );
     }
     // Names/emails live on UserProfile now — re-attach the
     // `betterAuthUser` shapes the self-service profile reads (tenant
     // BA row deleted). `image` is null: the employee's own photo is
     // `profilePictureUrl`.
-    const displays = await loadProfileDisplays(this.prisma, [
-      employee.betterAuthUserId,
-      employee.reportingTo?.betterAuthUserId,
-      ...((employee.reports ?? []).map((r) => r.betterAuthUserId)),
-    ].filter((v): v is string => !!v));
+    const displays = await loadProfileDisplays(
+      this.prisma,
+      [
+        employee.betterAuthUserId,
+        employee.reportingTo?.betterAuthUserId,
+        ...(employee.reports ?? []).map((r) => r.betterAuthUserId),
+      ].filter((v): v is string => !!v),
+    );
+    return this.attachDisplays(employee, displays);
+  }
+
+  private attachDisplays(employee: any, displays: Map<string, ProfileDisplay>) {
     const me = displays.get(employee.betterAuthUserId);
     return {
       ...employee,
@@ -112,12 +216,32 @@ export class HrSelfServiceService {
   async getProfile(user: SelfUser) {
     const employee = await this.resolveEmployee(user);
     const linkId = employee.betterAuthUserId;
-    const userProfile = linkId
-      ? await this.prisma.userProfile.findFirst({
-          where: { betterAuthUserId: linkId },
-          select: { id: true, username: true, phoneNumber: true },
-        })
-      : null;
+    const drizzle = this.drizzleRead();
+    // Packet53-G shadow (OFF): userProfile leg only; the
+    // salary/bank resolveEmployee load is never dual-run.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaProfile = () =>
+      this.prisma.userProfile.findFirst({
+        where: { betterAuthUserId: linkId },
+        select: { id: true, username: true, phoneNumber: true },
+      });
+    const userProfile = !linkId
+      ? null
+      : drizzle
+        ? await drizzle.repository.userProfileForProfile(
+            drizzle.tenantId,
+            linkId,
+          )
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'hr-self-service.reads',
+            tenantId,
+            prismaProfile,
+            repo && tenantId
+              ? () => repo.userProfileForProfile(tenantId, linkId)
+              : null,
+          )) ?? (await prismaProfile()));
     return {
       ...employee,
       userProfile,
@@ -127,16 +251,53 @@ export class HrSelfServiceService {
   async getPerformance(user: SelfUser) {
     const employee = await this.resolveEmployee(user);
     const linkId = employee.betterAuthUserId;
-    const userProfile = linkId
-      ? await this.prisma.userProfile.findFirst({
-          where: { betterAuthUserId: linkId },
-          select: { id: true, username: true },
-        })
-      : null;
+    const drizzle = this.drizzleRead();
+    // Packet53-G shadow (OFF): userProfile leg only; performance
+    // inputs (money) and salary/bank resolve are not dual-run.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaProfile = () =>
+      this.prisma.userProfile.findFirst({
+        where: { betterAuthUserId: linkId },
+        select: { id: true, username: true },
+      });
+    const userProfile = !linkId
+      ? null
+      : drizzle
+        ? await drizzle.repository.userProfileForPerformance(
+            drizzle.tenantId,
+            linkId,
+          )
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'hr-self-service.reads',
+            tenantId,
+            prismaProfile,
+            repo && tenantId
+              ? () => repo.userProfileForPerformance(tenantId, linkId)
+              : null,
+          )) ?? (await prismaProfile()));
 
-    const userId = userProfile?.id;
+    const now = new Date();
+    const startOfMonth = new Date(
+      Date.UTC(now.getFullYear(), now.getMonth(), 1),
+    );
+    const inputs = drizzle
+      ? await drizzle.repository.performanceInputs(
+          drizzle.tenantId,
+          employee.id,
+          userProfile,
+          startOfMonth,
+        )
+      : await this.performanceInputsPrisma(
+          employee.id,
+          userProfile,
+          startOfMonth,
+        );
 
-    // 1. Orders handled
+    // Aggregation below is byte-identical on both paths; only the
+    // input loading differs (money inputs arrive as Decimal on
+    // Prisma, ::text strings on Drizzle — Number() is identical).
     let totalAssignedOrders = 0;
     let deliveredOrders = 0;
     let processingOrders = 0;
@@ -144,112 +305,71 @@ export class HrSelfServiceService {
     let totalDeliveredAmount = 0;
     let recentOrders: any[] = [];
 
-    if (userId) {
-      const orders = await this.prisma.order.findMany({
-        where: { assignedToId: userId, trashedAt: null },
-        include: {
-          status: { select: { id: true, name: true, color: true } },
-          customer: { select: { name: true, phone: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      totalAssignedOrders = orders.length;
-      for (const ord of orders) {
-        const statusName = (ord.status?.name || '').toLowerCase();
-        const amt = Number(ord.total || 0);
-        if (statusName.includes('deliver')) {
-          deliveredOrders++;
-          totalDeliveredAmount += amt;
-        } else if (
-          statusName.includes('cancel') ||
-          statusName.includes('fail') ||
-          statusName.includes('return')
-        ) {
-          cancelledOrders++;
-        } else {
-          processingOrders++;
-        }
+    const orders = inputs.orders;
+    totalAssignedOrders = orders.length;
+    for (const ord of orders) {
+      const statusName = (ord.status?.name || '').toLowerCase();
+      const amt = Number(ord.total || 0);
+      if (statusName.includes('deliver')) {
+        deliveredOrders++;
+        totalDeliveredAmount += amt;
+      } else if (
+        statusName.includes('cancel') ||
+        statusName.includes('fail') ||
+        statusName.includes('return')
+      ) {
+        cancelledOrders++;
+      } else {
+        processingOrders++;
       }
-
-      recentOrders = orders.slice(0, 10).map((o) => ({
-        id: o.id,
-        displayId: o.displayId,
-        customerName: o.customer?.name || o.guestName || 'Customer',
-        customerPhone: o.customer?.phone || o.guestPhone || '',
-        total: Number(o.total || 0),
-        status: o.status?.name || 'Pending',
-        statusColor: o.status?.color || '#6B7280',
-        createdAt: o.createdAt,
-      }));
     }
+    recentOrders = orders.slice(0, 10).map((o) => ({
+      id: o.id,
+      displayId: o.displayId,
+      customerName: o.customer?.name || o.guestName || 'Customer',
+      customerPhone: o.customer?.phone || o.guestPhone || '',
+      total: Number(o.total || 0),
+      status: o.status?.name || 'Pending',
+      statusColor: o.status?.color || '#6B7280',
+      createdAt: o.createdAt,
+    }));
 
-    // 2. Leads
-    let assignedLeads = 0;
-    let convertedLeads = 0;
-    if (userId) {
-      assignedLeads = await this.prisma.checkoutLead.count({
-        where: { assignedToId: userId },
-      });
-      convertedLeads = await this.prisma.checkoutLead.count({
-        where: { convertedById: userId },
-      });
-    }
+    const assignedLeads = inputs.assignedLeads;
+    const convertedLeads = inputs.convertedLeads;
     const conversionRate =
-      assignedLeads > 0 ? Math.round((convertedLeads / assignedLeads) * 100) : 0;
+      assignedLeads > 0
+        ? Math.round((convertedLeads / assignedLeads) * 100)
+        : 0;
 
-    // 3. Tasks
     let totalTasks = 0;
     let completedTasks = 0;
     let pendingTasks = 0;
     let recentTasks: any[] = [];
-    if (userProfile) {
-      const tasks = await this.prisma.task.findMany({
-        where: {
-          OR: [
-            { assignee: userProfile.username },
-            { assignee: userProfile.id },
-            { createdById: userProfile.id },
-          ],
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-      });
-      totalTasks = tasks.length;
-      for (const t of tasks) {
-        if (t.status === 'done') {
-          completedTasks++;
-        } else {
-          pendingTasks++;
-        }
+    const tasks = inputs.tasks;
+    totalTasks = tasks.length;
+    for (const t of tasks) {
+      if (t.status === 'done') {
+        completedTasks++;
+      } else {
+        pendingTasks++;
       }
-      recentTasks = tasks.map((t) => ({
-        id: t.id,
-        displayId: t.displayId,
-        title: t.title,
-        status: t.status,
-        priority: t.priority,
-        dueDate: t.dueDate,
-        createdAt: t.createdAt,
-      }));
     }
+    recentTasks = tasks.map((t) => ({
+      id: t.id,
+      displayId: t.displayId,
+      title: t.title,
+      status: t.status,
+      priority: t.priority,
+      dueDate: t.dueDate,
+      createdAt: t.createdAt,
+    }));
 
-    // 4. Attendance (Current Month)
-    const now = new Date();
-    const startOfMonth = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1));
-    const attendanceDays = await this.prisma.attendanceDay.findMany({
-      where: {
-        employeeId: employee.id,
-        date: { gte: startOfMonth },
-      },
-    });
-
+    const attendanceDays = inputs.attendanceDays;
     let presentDays = 0;
     let lateDays = 0;
     let halfDays = 0;
     let absentDays = 0;
     let totalWorkedMinutes = 0;
-
     for (const d of attendanceDays) {
       if (d.status === 'PRESENT') presentDays++;
       else if (d.status === 'LATE') lateDays++;
@@ -262,11 +382,7 @@ export class HrSelfServiceService {
         ? Math.round((presentDays / (presentDays + lateDays)) * 100)
         : 100;
 
-    // 5. Financial / Commissions / Bonuses
-    const commissions = await this.prisma.commissionEarning.findMany({
-      where: { employeeId: employee.id, status: { in: ['approved', 'paid'] } },
-      select: { amount: true, createdAt: true },
-    });
+    const commissions = inputs.commissions;
     let totalCommission = 0;
     let monthCommission = 0;
     for (const c of commissions) {
@@ -277,26 +393,16 @@ export class HrSelfServiceService {
       }
     }
 
-    const earnings = await this.prisma.employeeEarning.findMany({
-      where: { employeeId: employee.id, status: { in: ['approved', 'paid'] } },
-      select: { amount: true },
-    });
+    const earnings = inputs.earnings;
     const totalBonuses = earnings.reduce(
       (sum, e) => sum + Number(e.amount || 0),
       0,
     );
 
-    const latestPayslip = await this.prisma.payslip.findFirst({
-      where: { employeeId: employee.id },
-      orderBy: { periodStart: 'desc' },
-      select: { periodKey: true, netPay: true, status: true, paidAt: true },
-    });
+    const latestPayslip = inputs.latestPayslip;
 
-    // 6. Leaves summary
     const leaveBalances = await this.leave.leaveBalances(employee.id);
-    const pendingLeaveCount = await this.prisma.leaveRequest.count({
-      where: { employeeId: employee.id, status: 'pending' },
-    });
+    const pendingLeaveCount = inputs.pendingLeaveCount;
     const totalRemainingLeave = leaveBalances.reduce(
       (sum, b) => sum + (b.remaining || 0),
       0,
@@ -359,6 +465,78 @@ export class HrSelfServiceService {
     };
   }
 
+  /** Prisma input loading for getPerformance, verbatim queries. */
+  private async performanceInputsPrisma(
+    employeeId: string,
+    userProfile: { id: string; username: string } | null,
+    startOfMonth: Date,
+  ): Promise<PerformanceInputs> {
+    const userId = userProfile?.id;
+    let orders: any[] = [];
+    let assignedLeads = 0;
+    let convertedLeads = 0;
+    let tasks: any[] = [];
+    if (userId) {
+      orders = await this.prisma.order.findMany({
+        where: { assignedToId: userId, trashedAt: null },
+        include: {
+          status: { select: { id: true, name: true, color: true } },
+          customer: { select: { name: true, phone: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      assignedLeads = await this.prisma.checkoutLead.count({
+        where: { assignedToId: userId },
+      });
+      convertedLeads = await this.prisma.checkoutLead.count({
+        where: { convertedById: userId },
+      });
+    }
+    if (userProfile) {
+      tasks = await this.prisma.task.findMany({
+        where: {
+          OR: [
+            { assignee: userProfile.username },
+            { assignee: userProfile.id },
+            { createdById: userProfile.id },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      });
+    }
+    const attendanceDays = await this.prisma.attendanceDay.findMany({
+      where: { employeeId, date: { gte: startOfMonth } },
+    });
+    const commissions = await this.prisma.commissionEarning.findMany({
+      where: { employeeId, status: { in: ['approved', 'paid'] } },
+      select: { amount: true, createdAt: true },
+    });
+    const earnings = await this.prisma.employeeEarning.findMany({
+      where: { employeeId, status: { in: ['approved', 'paid'] } },
+      select: { amount: true },
+    });
+    const latestPayslip = await this.prisma.payslip.findFirst({
+      where: { employeeId },
+      orderBy: { periodStart: 'desc' },
+      select: { periodKey: true, netPay: true, status: true, paidAt: true },
+    });
+    const pendingLeaveCount = await this.prisma.leaveRequest.count({
+      where: { employeeId, status: 'pending' },
+    });
+    return {
+      orders,
+      assignedLeads,
+      convertedLeads,
+      tasks,
+      attendanceDays,
+      commissions,
+      earnings,
+      latestPayslip,
+      pendingLeaveCount,
+    } as unknown as PerformanceInputs;
+  }
+
   async getSalary(user: SelfUser) {
     const employee = await this.resolveEmployee(user);
     return this.payroll.getSalaryStructure(employee.id);
@@ -404,17 +582,29 @@ export class HrSelfServiceService {
 
   async getCommissions(user: SelfUser, page = 1, perPage = 20) {
     const employee = await this.resolveEmployee(user);
-    return this.commissions.listEarnings({ employeeId: employee.id }, page, perPage);
+    return this.commissions.listEarnings(
+      { employeeId: employee.id },
+      page,
+      perPage,
+    );
   }
 
   async getEarnings(user: SelfUser, page = 1, perPage = 20) {
     const employee = await this.resolveEmployee(user);
-    return this.ledgers.findEarnings({ employeeId: employee.id }, page, perPage);
+    return this.ledgers.findEarnings(
+      { employeeId: employee.id },
+      page,
+      perPage,
+    );
   }
 
   async getDeductions(user: SelfUser, page = 1, perPage = 20) {
     const employee = await this.resolveEmployee(user);
-    return this.ledgers.findDeductions({ employeeId: employee.id }, page, perPage);
+    return this.ledgers.findDeductions(
+      { employeeId: employee.id },
+      page,
+      perPage,
+    );
   }
 
   async getSchedule(user: SelfUser) {
@@ -438,7 +628,7 @@ export class HrSelfServiceService {
   }
 
   async createLeaveRequest(user: SelfUser, dto: CreateSelfLeaveRequestDto) {
-    const employee = await this.resolveEmployee(user);
+    const employee = await this.resolveEmployeePrisma(user);
     const actorId = user?.userId ?? user?.id;
     return this.leave.createRequest(
       {
@@ -454,7 +644,7 @@ export class HrSelfServiceService {
   }
 
   async cancelLeaveRequest(user: SelfUser, id: string) {
-    const employee = await this.resolveEmployee(user);
+    const employee = await this.resolveEmployeePrisma(user);
     const request = await this.prisma.leaveRequest.findFirst({ where: { id } });
     if (!request || request.employeeId !== employee.id) {
       throw new NotFoundException('Leave request not found');
@@ -487,25 +677,25 @@ export class HrSelfServiceService {
   }
 
   async checkInSelf(user: SelfUser, note?: string, date?: string) {
-    const employee = await this.resolveEmployee(user);
+    const employee = await this.resolveEmployeePrisma(user);
     this.assertTodayOnly(date);
     return this.attendance.checkIn(employee.id, { note, date });
   }
 
   async breakStartSelf(user: SelfUser, date?: string) {
-    const employee = await this.resolveEmployee(user);
+    const employee = await this.resolveEmployeePrisma(user);
     this.assertTodayOnly(date);
     return this.attendance.breakStart(employee.id, { date });
   }
 
   async breakEndSelf(user: SelfUser, date?: string) {
-    const employee = await this.resolveEmployee(user);
+    const employee = await this.resolveEmployeePrisma(user);
     this.assertTodayOnly(date);
     return this.attendance.breakEnd(employee.id, { date });
   }
 
   async checkOutSelf(user: SelfUser, note?: string, date?: string) {
-    const employee = await this.resolveEmployee(user);
+    const employee = await this.resolveEmployeePrisma(user);
     this.assertTodayOnly(date);
     return this.attendance.checkOut(employee.id, { note, date });
   }

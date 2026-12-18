@@ -56,6 +56,7 @@
  * combos are never pushed as products (BR-22).
  */
 import {
+  Inject,
   Injectable,
   Logger,
   OnModuleInit,
@@ -65,6 +66,13 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresStockSyncDrizzleRepository,
+  storesStockSync,
+} from '../stores-stock-sync-drizzle.repository';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
 import { SyncRunService } from './sync-run.service';
 import { SyncQueuesService } from './sync-queues.service';
@@ -200,7 +208,8 @@ export function planFor(
   firstEvaluation = false,
   availabilityFlip = false,
 ): StockPushPlan {
-  if (path === 'always') return { kind: 'status', state: 'IN_STOCK', wireQty: 0 };
+  if (path === 'always')
+    return { kind: 'status', state: 'IN_STOCK', wireQty: 0 };
   const finite = Number.isFinite(qty);
   const q = finite ? Math.max(0, Math.floor(qty)) : 0;
   const state: StockState = q > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK';
@@ -214,7 +223,11 @@ export function planFor(
     fidelity === 'quantized-capped' &&
     quantityCapable
   ) {
-    return { kind: 'quantity', state: 'IN_STOCK', wireQty: Math.max(1, Math.floor(threshold)) };
+    return {
+      kind: 'quantity',
+      state: 'IN_STOCK',
+      wireQty: Math.max(1, Math.floor(threshold)),
+    };
   }
   return { kind: 'status', state, wireQty: 0 };
 }
@@ -272,7 +285,10 @@ export class StockStatusSyncService implements OnModuleInit {
    * only, truth lives in the DB. The qty arm matters: a 4→3 unit step must
    * never be suppressed as "same state" (P13).
    */
-  private readonly lastPush = new Map<string, { state: StockState; qty: number | null; at: number }>();
+  private readonly lastPush = new Map<
+    string,
+    { state: StockState; qty: number | null; at: number }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -285,7 +301,26 @@ export class StockStatusSyncService implements OnModuleInit {
     // @Optional so specs constructing the service manually keep working;
     // production always wires it via StoresModule → TenancyModule.
     @Optional() private readonly entitlements?: TenantEntitlementsService,
-  ) {}
+    // Packet31-B ('stores.stock-sync', flag OFF): every direct
+    // Prisma leg of this service dual-path; provider/queue calls
+    // stay outside tx, SyncRun legs keep their own closures,
+    // storeWithSecrets credential leg stays Prisma (pinned).
+    // Trailing @Optional so manual spec constructions keep working.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleRepo = database
+      ? new StoresStockSyncDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: StoresStockSyncDrizzleRepository;
+
+  private drizzle() {
+    return storesStockSync(this.flags, this.drizzleRepo);
+  }
 
   /** Daily audit Job Scheduler `0 3 * * *` `Asia/Dhaka`, fail-closed on the flag. */
   async onModuleInit(): Promise<void> {
@@ -344,22 +379,31 @@ export class StockStatusSyncService implements OnModuleInit {
       // SaaS §5.1: effective gate = kill switch AND tenant entitlement.
       // (SyncQueuesService.enqueue re-checks at enqueue time — this early
       // return skips the assignment/store reads for unentitled tenants.)
-      if (this.entitlements && !this.entitlements.canUse('admin_stores')) return;
+      if (this.entitlements && !this.entitlements.canUse('admin_stores'))
+        return;
       if (!productId) return;
-      const assignments = await this.prisma.productStoreAssignment.findMany({
-        where: { productId },
-        select: { storeId: true },
-      });
-      if (assignments.length === 0) return;
-      const stores = await this.prisma.store.findMany({
-        where: {
-          id: { in: assignments.map((a) => a.storeId) },
-          kind: { not: 'NATIVE' },
-          status: 'CONNECTED',
-        },
-        select: { id: true },
-      });
-      for (const s of stores) {
+      const dzNotify = this.drizzle();
+      const storeIds = dzNotify
+        ? await dzNotify.repository.notifyStoreIds(dzNotify.tenantId, productId)
+        : await (async () => {
+            const assignments =
+              await this.prisma.productStoreAssignment.findMany({
+                where: { productId },
+                select: { storeId: true },
+              });
+            if (assignments.length === 0) return [] as string[];
+            const stores = await this.prisma.store.findMany({
+              where: {
+                id: { in: assignments.map((a) => a.storeId) },
+                kind: { not: 'NATIVE' },
+                status: 'CONNECTED',
+              },
+              select: { id: true },
+            });
+            return stores.map((s) => s.id);
+          })();
+      for (const storeId of storeIds) {
+        const s = { id: storeId };
         const jobId = `stock:${s.id}:${productId}:${variantId ?? '-'}`;
         // A finished record with the same id would swallow this change
         // (BullMQ id dedupe) — clear it first; pending jobs coalesce safely
@@ -421,7 +465,9 @@ export class StockStatusSyncService implements OnModuleInit {
       const nextDelay =
         !decision.retryable || attemptNo >= MAX_SYNC_ATTEMPTS
           ? null
-          : RETRY_BACKOFF_MS[Math.min(attemptNo - 1, RETRY_BACKOFF_MS.length - 1)];
+          : RETRY_BACKOFF_MS[
+              Math.min(attemptNo - 1, RETRY_BACKOFF_MS.length - 1)
+            ];
       await this.runs.recordAttempt({
         runId,
         storeId: job.storeId,
@@ -465,7 +511,10 @@ export class StockStatusSyncService implements OnModuleInit {
     runId: string,
     opts: { audit: boolean; explicit?: boolean },
   ): Promise<StockTargetResult[]> {
-    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
+    const dzStore = this.drizzle();
+    const store: any = dzStore
+      ? await dzStore.repository.stockStore(dzStore.tenantId, storeId)
+      : await this.prisma.store.findUnique({ where: { id: storeId } });
     if (!store || store.kind === 'NATIVE') {
       await this.runs.recordItem(runId, {
         storeId,
@@ -488,10 +537,16 @@ export class StockStatusSyncService implements OnModuleInit {
       });
       return [{ status: 'SKIPPED', pushed: false, reason: 'FLAG_OFF' }];
     }
-    const product = await this.prisma.product.findUnique({
-      where: { id: productId },
-      include: { variants: true },
-    });
+    const dzProduct = this.drizzle();
+    const product: any = dzProduct
+      ? await dzProduct.repository.productWithVariants(
+          dzProduct.tenantId,
+          productId,
+        )
+      : await this.prisma.product.findUnique({
+          where: { id: productId },
+          include: { variants: true },
+        });
     if (!product) {
       await this.runs.recordItem(runId, {
         storeId,
@@ -509,9 +564,17 @@ export class StockStatusSyncService implements OnModuleInit {
     }
     const variants = ((product as any).variants ?? []) as any[];
     if (variantId) {
+      const dzVariant = this.drizzle();
       const variant =
         variants.find((v) => v.id === variantId) ??
-        (await this.prisma.productVariant.findUnique({ where: { id: variantId } }));
+        (dzVariant
+          ? await dzVariant.repository.variantById(
+              dzVariant.tenantId,
+              variantId,
+            )
+          : await this.prisma.productVariant.findUnique({
+              where: { id: variantId },
+            }));
       if (!variant || (variant as any).productId !== productId) {
         await this.runs.recordItem(runId, {
           storeId,
@@ -566,13 +629,30 @@ export class StockStatusSyncService implements OnModuleInit {
       });
 
     const version = await this.computeVersion(product, variant);
-    const mapping = variant
-      ? await this.prisma.storeVariantMapping.findUnique({
-          where: { storeId_variantId: { storeId: store.id, variantId: variant.id } },
-        })
-      : await this.prisma.storeProductMapping.findUnique({
-          where: { storeId_productId: { storeId: store.id, productId: product.id } },
-        });
+    const dzMapping = this.drizzle();
+    const mapping: any = dzMapping
+      ? variant
+        ? await dzMapping.repository.variantMapping(
+            dzMapping.tenantId,
+            store.id,
+            variant.id,
+          )
+        : await dzMapping.repository.productMapping(
+            dzMapping.tenantId,
+            store.id,
+            product.id,
+          )
+      : variant
+        ? await this.prisma.storeVariantMapping.findUnique({
+            where: {
+              storeId_variantId: { storeId: store.id, variantId: variant.id },
+            },
+          })
+        : await this.prisma.storeProductMapping.findUnique({
+            where: {
+              storeId_productId: { storeId: store.id, productId: product.id },
+            },
+          });
 
     // Race safety: a stale event can never resurrect state. The audit owns
     // remote truth and always re-verifies, so it is exempt from this guard.
@@ -580,8 +660,15 @@ export class StockStatusSyncService implements OnModuleInit {
     // evaluation time, so it can never resurrect an older state — the
     // "stale" comparison is about an event's age, and an explicit request
     // is by definition current (stock-refill fix, 2026-11-26).
-    if (!opts.audit && !opts.explicit && isStale(version, mapping?.lastEvaluatedVersion)) {
-      await item('SKIPPED', 'STALE_EVENT: a newer evaluation already landed — never resurrect state');
+    if (
+      !opts.audit &&
+      !opts.explicit &&
+      isStale(version, mapping?.lastEvaluatedVersion)
+    ) {
+      await item(
+        'SKIPPED',
+        'STALE_EVENT: a newer evaluation already landed — never resurrect state',
+      );
       return { status: 'SKIPPED', pushed: false, reason: 'STALE_EVENT' };
     }
 
@@ -596,20 +683,44 @@ export class StockStatusSyncService implements OnModuleInit {
     const caps = await provider.resolveCapabilities(storeWithSecrets);
 
     // BR-08 remainder: unsupported fidelity → ZERO writes, always.
-    if (caps.stockStatusFidelity !== 'faithful' && caps.stockStatusFidelity !== 'quantized-capped') {
+    if (
+      caps.stockStatusFidelity !== 'faithful' &&
+      caps.stockStatusFidelity !== 'quantized-capped'
+    ) {
       if (!opts.audit) {
         await this.bumpVersion(store.id, product.id, variant, version);
-        await item('SKIPPED', 'UNSUPPORTED_FIDELITY: monitor-only, zero writes (BR-08)');
-        return { status: 'SKIPPED', pushed: false, reason: 'UNSUPPORTED_FIDELITY' };
+        await item(
+          'SKIPPED',
+          'UNSUPPORTED_FIDELITY: monitor-only, zero writes (BR-08)',
+        );
+        return {
+          status: 'SKIPPED',
+          pushed: false,
+          reason: 'UNSUPPORTED_FIDELITY',
+        };
       }
       if (!mapping) {
         await item('SKIPPED', 'NOT_MAPPED: product sync owns mapping creation');
         return { status: 'SKIPPED', pushed: false, reason: 'NOT_MAPPED' };
       }
-      const remote = await this.readRemote(provider, storeWithSecrets, store.id, product, variant, mapping);
+      const remote = await this.readRemote(
+        provider,
+        storeWithSecrets,
+        store.id,
+        product,
+        variant,
+        mapping,
+      );
       if (remote === null) {
-        await item('SKIPPED', 'VARIANT_STOCK_UNSUPPORTED: no per-variation read on this provider');
-        return { status: 'SKIPPED', pushed: false, reason: 'VARIANT_STOCK_UNSUPPORTED' };
+        await item(
+          'SKIPPED',
+          'VARIANT_STOCK_UNSUPPORTED: no per-variation read on this provider',
+        );
+        return {
+          status: 'SKIPPED',
+          pushed: false,
+          reason: 'VARIANT_STOCK_UNSUPPORTED',
+        };
       }
       await this.bumpVersion(store.id, product.id, variant, version);
       if (remote !== desired.state) {
@@ -622,10 +733,20 @@ export class StockStatusSyncService implements OnModuleInit {
           field: variant?.id,
           message: `Stock drift (monitor-only, BR-08): EcoMate ${desired.state} (qty ${desired.qty}) vs remote ${remote}. No writes were made — reconcile manually in the store admin.`,
         });
-        await item('FAILED', `STOCK_DRIFT_MONITOR_ONLY: EcoMate ${desired.state} vs remote ${remote} (zero writes, BR-08)`);
-        return { status: 'FAILED', pushed: false, reason: 'STOCK_DRIFT_MONITOR_ONLY' };
+        await item(
+          'FAILED',
+          `STOCK_DRIFT_MONITOR_ONLY: EcoMate ${desired.state} vs remote ${remote} (zero writes, BR-08)`,
+        );
+        return {
+          status: 'FAILED',
+          pushed: false,
+          reason: 'STOCK_DRIFT_MONITOR_ONLY',
+        };
       }
-      await item('SUCCESS', `IN_SYNC_MONITORED: remote matches ${desired.state} (read-only, BR-08)`);
+      await item(
+        'SUCCESS',
+        `IN_SYNC_MONITORED: remote matches ${desired.state} (read-only, BR-08)`,
+      );
       return { status: 'SUCCESS', pushed: false, reason: 'IN_SYNC_MONITORED' };
     }
 
@@ -651,7 +772,11 @@ export class StockStatusSyncService implements OnModuleInit {
     // availability flips (stock-refill fix, 2026-11-26). The flip probe
     // reads the remote first: no flip, no push.
     let availabilityFlip = false;
-    if (desired.path === 'above' && !opts.audit && mapping?.lastEvaluatedVersion) {
+    if (
+      desired.path === 'above' &&
+      !opts.audit &&
+      mapping?.lastEvaluatedVersion
+    ) {
       availabilityFlip = await this.remoteIsOut(
         provider,
         storeWithSecrets,
@@ -664,7 +789,10 @@ export class StockStatusSyncService implements OnModuleInit {
       );
       if (!availabilityFlip) {
         await this.bumpVersion(store.id, product.id, variant, version);
-        await item('SKIPPED', `ABOVE_THRESHOLD: qty ${desired.qty} ≥ threshold ${threshold} — daily audit owns it (BR-07)`);
+        await item(
+          'SKIPPED',
+          `ABOVE_THRESHOLD: qty ${desired.qty} ≥ threshold ${threshold} — daily audit owns it (BR-07)`,
+        );
         return { status: 'SKIPPED', pushed: false, reason: 'ABOVE_THRESHOLD' };
       }
     }
@@ -692,13 +820,28 @@ export class StockStatusSyncService implements OnModuleInit {
     try {
       if (plan.kind === 'quantity') {
         return await this.pushQuantityPlan(
-          provider, storeWithSecrets, store, product, variant, mapping,
-          desired, plan, version, record,
+          provider,
+          storeWithSecrets,
+          store,
+          product,
+          variant,
+          mapping,
+          desired,
+          plan,
+          version,
+          record,
         );
       }
       return await this.pushStatusPlan(
-        provider, storeWithSecrets, store, product, variant, mapping,
-        desired, version, record,
+        provider,
+        storeWithSecrets,
+        store,
+        product,
+        variant,
+        mapping,
+        desired,
+        version,
+        record,
       );
     } catch (err) {
       if (isVariantStockUnsupported(err)) {
@@ -709,10 +852,18 @@ export class StockStatusSyncService implements OnModuleInit {
           objectKey,
           productId: product.id,
           field: variant?.id,
-          message: 'Per-variation stock is not supported by this provider: variant stock is monitor-only here.',
+          message:
+            'Per-variation stock is not supported by this provider: variant stock is monitor-only here.',
         });
-        await item('SKIPPED', 'VARIANT_STOCK_UNSUPPORTED: no per-variation stock on this provider');
-        return { status: 'SKIPPED', pushed: false, reason: 'VARIANT_STOCK_UNSUPPORTED' };
+        await item(
+          'SKIPPED',
+          'VARIANT_STOCK_UNSUPPORTED: no per-variation stock on this provider',
+        );
+        return {
+          status: 'SKIPPED',
+          pushed: false,
+          reason: 'VARIANT_STOCK_UNSUPPORTED',
+        };
       }
       throw err;
     }
@@ -740,41 +891,117 @@ export class StockStatusSyncService implements OnModuleInit {
     // Below threshold (and audit re-verification): recheck first, push
     // only on difference. Zero is a forced push + read-back verify.
     if (desired.path !== 'zero') {
-      const remote = await this.readRemote(provider, sws, store.id, product, variant, mapping);
+      const remote = await this.readRemote(
+        provider,
+        sws,
+        store.id,
+        product,
+        variant,
+        mapping,
+      );
       if (remote === null) {
-        await record('SKIPPED', 'VARIANT_STOCK_UNSUPPORTED: no per-variation read on this provider');
-        return { status: 'SKIPPED', pushed: false, reason: 'VARIANT_STOCK_UNSUPPORTED' };
+        await record(
+          'SKIPPED',
+          'VARIANT_STOCK_UNSUPPORTED: no per-variation read on this provider',
+        );
+        return {
+          status: 'SKIPPED',
+          pushed: false,
+          reason: 'VARIANT_STOCK_UNSUPPORTED',
+        };
       }
       if (remote === desired.state) {
         await this.bumpVersion(store.id, product.id, variant, version);
-        await record('SUCCESS', `IN_SYNC: remote already ${desired.state} (no write)`);
+        await record(
+          'SUCCESS',
+          `IN_SYNC: remote already ${desired.state} (no write)`,
+        );
         return { status: 'SUCCESS', pushed: false, reason: 'IN_SYNC' };
       }
     }
     const cooldownKey = `${store.id}:${product.id}:${variant?.id ?? '-'}`;
     if (this.cooldownHit(cooldownKey, desired.state, null)) {
       await this.bumpVersion(store.id, product.id, variant, version);
-      await record('SUCCESS', `COOLDOWN_SUPPRESSED: ${desired.state} verified <${STOCK_SAME_STATE_COOLDOWN_MS}ms ago (no flapping)`);
-      return { status: 'SUCCESS', pushed: false, reason: 'COOLDOWN_SUPPRESSED' };
+      await record(
+        'SUCCESS',
+        `COOLDOWN_SUPPRESSED: ${desired.state} verified <${STOCK_SAME_STATE_COOLDOWN_MS}ms ago (no flapping)`,
+      );
+      return {
+        status: 'SUCCESS',
+        pushed: false,
+        reason: 'COOLDOWN_SUPPRESSED',
+      };
     }
     // P13 above-band status push carries ONLY the status (Woo: `stock_status`
     // with remote management quantities NEVER enabled; bridge: `{status}`).
-    const pushed = await this.pushRemote(provider, sws, store.id, product, variant, mapping, desired.state);
+    const pushed = await this.pushRemote(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+      desired.state,
+    );
     if (pushed === null) {
-      await record('SKIPPED', 'VARIANT_STOCK_UNSUPPORTED: no per-variation write on this provider');
-      return { status: 'SKIPPED', pushed: false, reason: 'VARIANT_STOCK_UNSUPPORTED' };
+      await record(
+        'SKIPPED',
+        'VARIANT_STOCK_UNSUPPORTED: no per-variation write on this provider',
+      );
+      return {
+        status: 'SKIPPED',
+        pushed: false,
+        reason: 'VARIANT_STOCK_UNSUPPORTED',
+      };
     }
     const settledState = await this.settledRead(() =>
       this.readRemote(provider, sws, store.id, product, variant, mapping),
     );
     if (settledState.values.includes(desired.state)) {
-      return await this.verified(store.id, product, variant, version, cooldownKey, desired, record, objectType, 'PUSH_VERIFIED', null);
+      return await this.verified(
+        store.id,
+        product,
+        variant,
+        version,
+        cooldownKey,
+        desired,
+        record,
+        objectType,
+        'PUSH_VERIFIED',
+        null,
+      );
     }
     // One repair attempt, then a STOCK_VERIFY_FAILED issue.
-    await this.pushRemote(provider, sws, store.id, product, variant, mapping, desired.state);
-    const second = await this.readRemote(provider, sws, store.id, product, variant, mapping);
+    await this.pushRemote(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+      desired.state,
+    );
+    const second = await this.readRemote(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+    );
     if (second === desired.state) {
-      return await this.verified(store.id, product, variant, version, cooldownKey, desired, record, objectType, 'REPAIRED_AFTER_RETRY', null);
+      return await this.verified(
+        store.id,
+        product,
+        variant,
+        version,
+        cooldownKey,
+        desired,
+        record,
+        objectType,
+        'REPAIRED_AFTER_RETRY',
+        null,
+      );
     }
     await this.runs.upsertIssue({
       storeId: store.id,
@@ -785,7 +1012,10 @@ export class StockStatusSyncService implements OnModuleInit {
       field: variant?.id,
       message: `Stock push unverified after repair: pushed ${desired.state} (qty ${desired.qty}) but remote reads ${second}.`,
     });
-    await record('FAILED', `STOCK_VERIFY_FAILED: pushed ${desired.state} but remote reads ${second} after repair`);
+    await record(
+      'FAILED',
+      `STOCK_VERIFY_FAILED: pushed ${desired.state} but remote reads ${second} after repair`,
+    );
     // No version bump: a later change retries the push.
     return { status: 'FAILED', pushed: true, reason: 'STOCK_VERIFY_FAILED' };
   }
@@ -816,48 +1046,150 @@ export class StockStatusSyncService implements OnModuleInit {
     const objectKey = `stock:${store.id}:${product.id}:${variant?.id ?? '-'}`;
     const objectType = variant ? 'VARIANT' : 'PRODUCT';
     const cooldownKey = `${store.id}:${product.id}:${variant?.id ?? '-'}`;
-    const qtyDesired: StockDesired = { ...desired, state: plan.state, qty: plan.wireQty };
+    const qtyDesired: StockDesired = {
+      ...desired,
+      state: plan.state,
+      qty: plan.wireQty,
+    };
 
     if (desired.path !== 'zero') {
-      const remoteQty = await this.readQuantity(provider, sws, store.id, product, variant, mapping);
-      if (remoteQty === null && variant && !this.hasVariantQuantityRead(provider)) {
-        await record('SKIPPED', 'VARIANT_STOCK_UNSUPPORTED: no per-variation quantity read on this provider');
-        return { status: 'SKIPPED', pushed: false, reason: 'VARIANT_STOCK_UNSUPPORTED' };
+      const remoteQty = await this.readQuantity(
+        provider,
+        sws,
+        store.id,
+        product,
+        variant,
+        mapping,
+      );
+      if (
+        remoteQty === null &&
+        variant &&
+        !this.hasVariantQuantityRead(provider)
+      ) {
+        await record(
+          'SKIPPED',
+          'VARIANT_STOCK_UNSUPPORTED: no per-variation quantity read on this provider',
+        );
+        return {
+          status: 'SKIPPED',
+          pushed: false,
+          reason: 'VARIANT_STOCK_UNSUPPORTED',
+        };
       }
       if (remoteQty !== null && remoteQty === plan.wireQty) {
         await this.bumpVersion(store.id, product.id, variant, version);
-        await record('SUCCESS', `IN_SYNC_QTY: remote already ${plan.wireQty} (no write)`);
+        await record(
+          'SUCCESS',
+          `IN_SYNC_QTY: remote already ${plan.wireQty} (no write)`,
+        );
         return { status: 'SUCCESS', pushed: false, reason: 'IN_SYNC_QTY' };
       }
     }
     if (this.cooldownHit(cooldownKey, plan.state, plan.wireQty)) {
       await this.bumpVersion(store.id, product.id, variant, version);
-      await record('SUCCESS', `COOLDOWN_SUPPRESSED: ${plan.state}×${plan.wireQty} verified <${STOCK_SAME_STATE_COOLDOWN_MS}ms ago (no flapping)`);
-      return { status: 'SUCCESS', pushed: false, reason: 'COOLDOWN_SUPPRESSED' };
+      await record(
+        'SUCCESS',
+        `COOLDOWN_SUPPRESSED: ${plan.state}×${plan.wireQty} verified <${STOCK_SAME_STATE_COOLDOWN_MS}ms ago (no flapping)`,
+      );
+      return {
+        status: 'SUCCESS',
+        pushed: false,
+        reason: 'COOLDOWN_SUPPRESSED',
+      };
     }
-    const pushed = await this.pushQuantity(provider, sws, store.id, product, variant, mapping, plan.wireQty);
+    const pushed = await this.pushQuantity(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+      plan.wireQty,
+    );
     if (pushed === null) {
-      await record('SKIPPED', 'VARIANT_STOCK_UNSUPPORTED: no per-variation quantity write on this provider');
-      return { status: 'SKIPPED', pushed: false, reason: 'VARIANT_STOCK_UNSUPPORTED' };
+      await record(
+        'SKIPPED',
+        'VARIANT_STOCK_UNSUPPORTED: no per-variation quantity write on this provider',
+      );
+      return {
+        status: 'SKIPPED',
+        pushed: false,
+        reason: 'VARIANT_STOCK_UNSUPPORTED',
+      };
     }
     const settled = await this.settledRead(() =>
       this.readQuantity(provider, sws, store.id, product, variant, mapping),
     );
     if (settled.values.includes(plan.wireQty)) {
-      return await this.verified(store.id, product, variant, version, cooldownKey, qtyDesired, record, objectType, 'PUSH_VERIFIED_QTY', plan.wireQty);
+      return await this.verified(
+        store.id,
+        product,
+        variant,
+        version,
+        cooldownKey,
+        qtyDesired,
+        record,
+        objectType,
+        'PUSH_VERIFIED_QTY',
+        plan.wireQty,
+      );
     }
     // One repair attempt.
-    await this.pushQuantity(provider, sws, store.id, product, variant, mapping, plan.wireQty);
-    const second = await this.readQuantity(provider, sws, store.id, product, variant, mapping);
+    await this.pushQuantity(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+      plan.wireQty,
+    );
+    const second = await this.readQuantity(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+    );
     if (second === plan.wireQty) {
-      return await this.verified(store.id, product, variant, version, cooldownKey, qtyDesired, record, objectType, 'REPAIRED_AFTER_RETRY_QTY', plan.wireQty);
+      return await this.verified(
+        store.id,
+        product,
+        variant,
+        version,
+        cooldownKey,
+        qtyDesired,
+        record,
+        objectType,
+        'REPAIRED_AFTER_RETRY_QTY',
+        plan.wireQty,
+      );
     }
     if (settled.values.every((v) => v === null) && second === null) {
       // Quantity unobservable on this remote: a matching status still
       // verifies the projection (loud reason, never silent).
-      const statusBack = await this.readRemote(provider, sws, store.id, product, variant, mapping);
+      const statusBack = await this.readRemote(
+        provider,
+        sws,
+        store.id,
+        product,
+        variant,
+        mapping,
+      );
       if (statusBack === plan.state) {
-        return await this.verified(store.id, product, variant, version, cooldownKey, qtyDesired, record, objectType, 'PUSH_VERIFIED_STATUS_FALLBACK', plan.wireQty);
+        return await this.verified(
+          store.id,
+          product,
+          variant,
+          version,
+          cooldownKey,
+          qtyDesired,
+          record,
+          objectType,
+          'PUSH_VERIFIED_STATUS_FALLBACK',
+          plan.wireQty,
+        );
       }
     }
     await this.runs.upsertIssue({
@@ -869,7 +1201,10 @@ export class StockStatusSyncService implements OnModuleInit {
       field: variant?.id,
       message: `Stock quantity push unverified after repair: pushed ${plan.wireQty} (state ${plan.state}, ERP qty ${desired.qty}) but remote reads ${second}.`,
     });
-    await record('FAILED', `STOCK_VERIFY_FAILED: pushed qty ${plan.wireQty} but remote reads ${second} after repair`);
+    await record(
+      'FAILED',
+      `STOCK_VERIFY_FAILED: pushed qty ${plan.wireQty} but remote reads ${second} after repair`,
+    );
     // No version bump: a later change retries the push.
     return { status: 'FAILED', pushed: true, reason: 'STOCK_VERIFY_FAILED' };
   }
@@ -889,14 +1224,27 @@ export class StockStatusSyncService implements OnModuleInit {
     runId: string,
   ): Promise<{ pushed: number; skipped: number; failed: number }> {
     const counts = { pushed: 0, skipped: 0, failed: 0 };
-    const assignments = await this.prisma.productStoreAssignment.findMany({
-      where: { storeId, available: true },
-      select: { productId: true },
-      take: 500,
-    });
+    const dzSweep = this.drizzle();
+    const assignments = (
+      dzSweep
+        ? await dzSweep.repository.sweepProductIds(dzSweep.tenantId, storeId)
+        : (
+            await this.prisma.productStoreAssignment.findMany({
+              where: { storeId, available: true },
+              select: { productId: true },
+              take: 500,
+            })
+          ).map((a) => a.productId)
+    ).map((productId) => ({ productId }));
     for (const a of assignments as { productId: string }[]) {
       try {
-        const results = await this.evaluateProduct(storeId, a.productId, null, runId, { audit: false, explicit: true });
+        const results = await this.evaluateProduct(
+          storeId,
+          a.productId,
+          null,
+          runId,
+          { audit: false, explicit: true },
+        );
         for (const r of results) {
           if (r.status === 'FAILED') counts.failed += 1;
           else if (r.pushed) counts.pushed += 1;
@@ -925,10 +1273,17 @@ export class StockStatusSyncService implements OnModuleInit {
 
   async runAudit(
     jobData: { cursor?: { storeId?: string; productId?: string } } = {},
-  ): Promise<{ stores: number; evaluated: number; pushed: number; failed: number }> {
+  ): Promise<{
+    stores: number;
+    evaluated: number;
+    pushed: number;
+    failed: number;
+  }> {
     const summary = { stores: 0, evaluated: 0, pushed: 0, failed: 0 };
     if (!stockAuditEnabled()) {
-      this.logger.warn('stock audit skipped: store_stock_audit_enabled is off (fail-closed)');
+      this.logger.warn(
+        'stock audit skipped: store_stock_audit_enabled is off (fail-closed)',
+      );
       return summary;
     }
     // SaaS §5.1: a tenant whose plan no longer includes stock sync gets
@@ -936,19 +1291,27 @@ export class StockStatusSyncService implements OnModuleInit {
     // bypassing the enqueue entitlement check, so this gate is the only
     // layer here). Same pattern as the reconcile tick gate.
     if (this.entitlements && !this.entitlements.canUse('admin_stores')) {
-      this.logger.log(
-        'stock audit skipped: tenant plan lacks external stores',
-      );
+      this.logger.log('stock audit skipped: tenant plan lacks external stores');
       return summary;
     }
-    const run = await this.runs.begin({ scope: 'STOCK', triggerType: 'SCHEDULED' });
+    const run = await this.runs.begin({
+      scope: 'STOCK',
+      triggerType: 'SCHEDULED',
+    });
     const runId = (run as any).id as string;
     let cursor = jobData.cursor;
     try {
-      const stores = await this.prisma.store.findMany({
-        where: { kind: { not: 'NATIVE' }, status: 'CONNECTED', autoSyncEnabled: true },
-        orderBy: { id: 'asc' },
-      });
+      const dzAudit = this.drizzle();
+      const stores: any[] = dzAudit
+        ? await dzAudit.repository.auditStores(dzAudit.tenantId)
+        : await this.prisma.store.findMany({
+            where: {
+              kind: { not: 'NATIVE' },
+              status: 'CONNECTED',
+              autoSyncEnabled: true,
+            },
+            orderBy: { id: 'asc' },
+          });
       let storeStarted = !cursor?.storeId;
       for (const store of stores) {
         if (!storeStarted) {
@@ -958,24 +1321,42 @@ export class StockStatusSyncService implements OnModuleInit {
         summary.stores += 1;
         // Cursor-resumable: the resumed store continues after its last page.
         let pageCursor: string | undefined =
-          cursor?.storeId === store.id ? cursor.productId : undefined;
+          cursor?.storeId === store.id ? cursor?.productId : undefined;
         for (;;) {
-          const batch = await this.prisma.productStoreAssignment.findMany({
-            where: {
-              storeId: store.id,
-              ...(pageCursor ? { productId: { gt: pageCursor } } : {}),
-            },
-            orderBy: { productId: 'asc' },
-            take: STOCK_AUDIT_PAGE_SIZE,
-            select: { productId: true },
-          });
+          const dzPage = this.drizzle();
+          const batch = (
+            dzPage
+              ? await dzPage.repository.auditAssignmentPage(
+                  dzPage.tenantId,
+                  store.id,
+                  pageCursor,
+                  STOCK_AUDIT_PAGE_SIZE,
+                )
+              : (
+                  await this.prisma.productStoreAssignment.findMany({
+                    where: {
+                      storeId: store.id,
+                      ...(pageCursor ? { productId: { gt: pageCursor } } : {}),
+                    },
+                    orderBy: { productId: 'asc' },
+                    take: STOCK_AUDIT_PAGE_SIZE,
+                    select: { productId: true },
+                  })
+                ).map((a) => a.productId)
+          ).map((productId) => ({ productId }));
           if (batch.length === 0) break;
           const evaluated = await boundedMap(
             batch,
             STOCK_AUDIT_CONCURRENCY,
             async (a: { productId: string }) => {
               try {
-                return await this.evaluateProduct(store.id, a.productId, null, runId, { audit: true });
+                return await this.evaluateProduct(
+                  store.id,
+                  a.productId,
+                  null,
+                  runId,
+                  { audit: true },
+                );
               } catch (err) {
                 await this.runs.recordAttempt({
                   runId,
@@ -985,9 +1366,16 @@ export class StockStatusSyncService implements OnModuleInit {
                   productId: a.productId,
                   status: 'FAILED',
                   errorCategory: 'AUDIT_ITEM',
-                  errorMessage: err instanceof Error ? err.message : String(err),
+                  errorMessage:
+                    err instanceof Error ? err.message : String(err),
                 });
-                return [{ status: 'FAILED', pushed: false, reason: 'AUDIT_ITEM_ERROR' } as StockTargetResult];
+                return [
+                  {
+                    status: 'FAILED',
+                    pushed: false,
+                    reason: 'AUDIT_ITEM_ERROR',
+                  } as StockTargetResult,
+                ];
               }
             },
           );
@@ -1005,7 +1393,10 @@ export class StockStatusSyncService implements OnModuleInit {
           }
         }
       }
-      const skipped = Math.max(0, summary.evaluated - summary.pushed - summary.failed);
+      const skipped = Math.max(
+        0,
+        summary.evaluated - summary.pushed - summary.failed,
+      );
       await this.runs.finish(runId, {
         created: 0,
         updated: summary.pushed,
@@ -1015,13 +1406,22 @@ export class StockStatusSyncService implements OnModuleInit {
       return summary;
     } catch (err) {
       await this.runs
-        .finish(runId, { created: 0, updated: summary.pushed, failed: summary.failed + 1 })
+        .finish(runId, {
+          created: 0,
+          updated: summary.pushed,
+          failed: summary.failed + 1,
+        })
         .catch(() => undefined);
       // Cursor-resumable: a fatal error re-enqueues the continuation instead
       // of restarting the whole audit from the first store.
       if (cursor) {
         await this.queues
-          .enqueue('store-stock-sync', 'stock-audit', { cursor }, `stock-audit-continue:${Date.now()}`)
+          .enqueue(
+            'store-stock-sync',
+            'stock-audit',
+            { cursor },
+            `stock-audit-continue:${Date.now()}`,
+          )
           .catch(() => undefined);
       }
       await this.runs
@@ -1053,8 +1453,14 @@ export class StockStatusSyncService implements OnModuleInit {
   ): Promise<StockTargetResult> {
     this.markPushed(cooldownKey, desired.state, wireQty);
     await this.bumpVersion(storeId, product.id, variant, version);
-    const qtyNote = wireQty === null ? `(qty ${desired.qty})` : `(wire ${wireQty}, ERP ${desired.qty})`;
-    await record('SUCCESS', `${reason}: remote ${desired.state} verified by read-back ${qtyNote}`);
+    const qtyNote =
+      wireQty === null
+        ? `(qty ${desired.qty})`
+        : `(wire ${wireQty}, ERP ${desired.qty})`;
+    await record(
+      'SUCCESS',
+      `${reason}: remote ${desired.state} verified by read-back ${qtyNote}`,
+    );
     // Drain: a commit that landed mid-push must not wait for the audit.
     const fresh = await this.computeVersion(product, variant).catch(() => null);
     if (fresh && fresh > version) {
@@ -1062,7 +1468,12 @@ export class StockStatusSyncService implements OnModuleInit {
         .enqueue(
           'store-stock-sync',
           'stock-change',
-          { storeId, productId: product.id, variantId: variant?.id ?? null, reason: 'drain' },
+          {
+            storeId,
+            productId: product.id,
+            variantId: variant?.id ?? null,
+            reason: 'drain',
+          },
           `stock:${storeId}:${product.id}:${variant?.id ?? '-'}:drain:${Date.now()}`,
           { delay: STOCK_DEBOUNCE_MS },
         )
@@ -1071,21 +1482,43 @@ export class StockStatusSyncService implements OnModuleInit {
     return { status: 'SUCCESS', pushed: true, reason };
   }
 
-  private async skipCombo(storeId: string, product: any, runId: string): Promise<StockTargetResult> {
+  private async skipCombo(
+    storeId: string,
+    product: any,
+    runId: string,
+  ): Promise<StockTargetResult> {
     // Combos = min(child availability) for the audit trail; never pushed.
     let min: number | null = null;
     try {
-      const items = await this.prisma.comboItem.findMany({
-        where: { productId: product.id },
-        include: {
-          product: { select: { id: true, availabilityMode: true, managedStockQuantity: true, reservedStock: true } },
-          variant: { select: { id: true, managedStockQuantity: true, reservedStock: true } },
-        },
-      });
+      const dzCombo = this.drizzle();
+      const items: any[] = dzCombo
+        ? await dzCombo.repository.comboChildren(dzCombo.tenantId, product.id)
+        : await this.prisma.comboItem.findMany({
+            where: { productId: product.id },
+            include: {
+              product: {
+                select: {
+                  id: true,
+                  availabilityMode: true,
+                  managedStockQuantity: true,
+                  reservedStock: true,
+                },
+              },
+              variant: {
+                select: {
+                  id: true,
+                  managedStockQuantity: true,
+                  reservedStock: true,
+                },
+              },
+            },
+          });
       for (const ci of items ?? []) {
         const childQty = ci.variant
-          ? (ci.variant.managedStockQuantity ?? 0) - (ci.variant.reservedStock ?? 0)
-          : ((ci.product?.managedStockQuantity ?? 0) - (ci.product?.reservedStock ?? 0));
+          ? (ci.variant.managedStockQuantity ?? 0) -
+            (ci.variant.reservedStock ?? 0)
+          : (ci.product?.managedStockQuantity ?? 0) -
+            (ci.product?.reservedStock ?? 0);
         min = min === null ? childQty : Math.min(min, childQty);
       }
     } catch {
@@ -1102,29 +1535,52 @@ export class StockStatusSyncService implements OnModuleInit {
     return { status: 'SKIPPED', pushed: false, reason: 'COMBO_SKIPPED' };
   }
 
-  async desiredState(product: any, variant: any | null, threshold: number): Promise<StockDesired> {
+  async desiredState(
+    product: any,
+    variant: any | null,
+    threshold: number,
+  ): Promise<StockDesired> {
     const globalActive =
       product.status === 'active' &&
       product.isActive === true &&
       (variant ? variant.isActive !== false : true);
-    if (!globalActive) return { state: 'OUT_OF_STOCK', qty: 0, path: 'zero', threshold };
+    if (!globalActive)
+      return { state: 'OUT_OF_STOCK', qty: 0, path: 'zero', threshold };
     const mode = (product.availabilityMode ?? null) as string | null;
     if (!mode || mode === 'ALWAYS_IN_STOCK') {
-      return { state: 'IN_STOCK', qty: Number.POSITIVE_INFINITY, path: 'always', threshold };
+      return {
+        state: 'IN_STOCK',
+        qty: Number.POSITIVE_INFINITY,
+        path: 'always',
+        threshold,
+      };
     }
     if (mode === 'ALWAYS_OUT_OF_STOCK') {
       return { state: 'OUT_OF_STOCK', qty: 0, path: 'zero', threshold };
     }
     if (mode === 'INVENTORY_CONTROLLED') {
-      const where: any =
-        variant || product.type !== 'variable'
-          ? { productId: product.id, variantId: variant?.id ?? null }
-          : { productId: product.id };
-      const rows = await this.prisma.physicalInventory.findMany({
-        where,
-        select: { quantity: true, reservedQuantity: true },
-      });
-      const qty = rows.reduce((s, r) => s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)), 0);
+      const dzPhysical = this.drizzle();
+      const qty = dzPhysical
+        ? await dzPhysical.repository.physicalQuantity(
+            dzPhysical.tenantId,
+            product.id,
+            variant?.id ?? null,
+            !variant && product.type === 'variable',
+          )
+        : await (async () => {
+            const where: any =
+              variant || product.type !== 'variable'
+                ? { productId: product.id, variantId: variant?.id ?? null }
+                : { productId: product.id };
+            const rows = await this.prisma.physicalInventory.findMany({
+              where,
+              select: { quantity: true, reservedQuantity: true },
+            });
+            return rows.reduce(
+              (s, r) => s + ((r.quantity ?? 0) - (r.reservedQuantity ?? 0)),
+              0,
+            );
+          })();
       return { ...desiredFromQty(qty, threshold), qty, threshold };
     }
     // MANAGED_STOCK and any unknown mode (fail-closed to managed fields).
@@ -1132,41 +1588,63 @@ export class StockStatusSyncService implements OnModuleInit {
       ? (variant.managedStockQuantity ?? 0) - (variant.reservedStock ?? 0)
       : product.type === 'variable'
         ? ((product.variants ?? []) as any[]).reduce(
-            (s, v) => s + ((v.managedStockQuantity ?? 0) - (v.reservedStock ?? 0)),
+            (s, v) =>
+              s + ((v.managedStockQuantity ?? 0) - (v.reservedStock ?? 0)),
             0,
           )
-        : ((product.managedStockQuantity ?? 0) - (product.reservedStock ?? 0));
+        : (product.managedStockQuantity ?? 0) - (product.reservedStock ?? 0);
     return { ...desiredFromQty(qty, threshold), qty, threshold };
   }
 
   async computeVersion(product: any, variant: any | null): Promise<string> {
     const rowUpdatedAt = variant?.updatedAt ?? product.updatedAt;
-    const ledger = await this.prisma.managedStockLedger
-      .findFirst({
-        where: variant
-          ? { productId: product.id, variantId: variant.id }
-          : { productId: product.id, variantId: null },
-        orderBy: { performedAt: 'desc' },
-        select: { performedAt: true },
-      })
-      .catch(() => null);
+    const inventoryControlled =
+      (product.availabilityMode ?? null) === 'INVENTORY_CONTROLLED';
+    const dz = this.drizzle();
+    let ledgerAt: Date | null = null;
     let physicalAt: Date | null = null;
-    if ((product.availabilityMode ?? null) === 'INVENTORY_CONTROLLED') {
-      const agg = await this.prisma.physicalInventory
-        .aggregate({
+    if (dz) {
+      // One read tx for both inputs; failure parity: Prisma
+      // caught each leg to null, so a failed combined read
+      // degrades both to null (version still row-based).
+      const inputs = await dz.repository
+        .versionInputs(
+          dz.tenantId,
+          product.id,
+          variant?.id ?? null,
+          inventoryControlled,
+        )
+        .catch(() => null);
+      ledgerAt = inputs?.ledgerAt ?? null;
+      physicalAt = inputs?.physicalAt ?? null;
+    } else {
+      const ledger = await this.prisma.managedStockLedger
+        .findFirst({
           where: variant
             ? { productId: product.id, variantId: variant.id }
-            : { productId: product.id },
-          _max: { updatedAt: true },
+            : { productId: product.id, variantId: null },
+          orderBy: { performedAt: 'desc' },
+          select: { performedAt: true },
         })
         .catch(() => null);
-      physicalAt = agg?._max?.updatedAt ?? null;
+      ledgerAt = ledger?.performedAt ?? null;
+      if (inventoryControlled) {
+        const agg = await this.prisma.physicalInventory
+          .aggregate({
+            where: variant
+              ? { productId: product.id, variantId: variant.id }
+              : { productId: product.id },
+            _max: { updatedAt: true },
+          })
+          .catch(() => null);
+        physicalAt = agg?._max?.updatedAt ?? null;
+      }
     }
     const rowMs = Math.max(
       new Date(rowUpdatedAt).getTime(),
       physicalAt ? new Date(physicalAt).getTime() : 0,
     );
-    return versionFor(new Date(rowMs), ledger?.performedAt ?? null);
+    return versionFor(new Date(rowMs), ledgerAt);
   }
 
   private async bumpVersion(
@@ -1175,6 +1653,27 @@ export class StockStatusSyncService implements OnModuleInit {
     variant: any | null,
     version: string,
   ): Promise<void> {
+    const dz = this.drizzle();
+    if (dz) {
+      // Monotonic-conditional bump (repo header): a slow older
+      // evaluation can never regress lastEvaluatedVersion.
+      if (variant) {
+        await dz.repository.bumpVariantVersion(
+          dz.tenantId,
+          storeId,
+          variant.id,
+          version,
+        );
+      } else {
+        await dz.repository.bumpProductVersion(
+          dz.tenantId,
+          storeId,
+          productId,
+          version,
+        );
+      }
+      return;
+    }
     if (variant) {
       await this.prisma.storeVariantMapping.updateMany({
         where: { storeId, variantId: variant.id },
@@ -1207,10 +1706,24 @@ export class StockStatusSyncService implements OnModuleInit {
     quantityCapable: boolean,
   ): Promise<boolean> {
     if (caps.stockStatusFidelity === 'quantized-capped' && quantityCapable) {
-      const q = await this.readQuantity(provider, sws, store.id, product, variant, mapping);
+      const q = await this.readQuantity(
+        provider,
+        sws,
+        store.id,
+        product,
+        variant,
+        mapping,
+      );
       if (q !== null) return q <= 0;
     }
-    const state = await this.readRemote(provider, sws, store.id, product, variant, mapping);
+    const state = await this.readRemote(
+      provider,
+      sws,
+      store.id,
+      product,
+      variant,
+      mapping,
+    );
     if (state === null) return false;
     return state === 'OUT_OF_STOCK';
   }
@@ -1225,9 +1738,16 @@ export class StockStatusSyncService implements OnModuleInit {
   ): Promise<StockState | null> {
     void storeId;
     if (variant) {
-      const productMapping = await this.prisma.storeProductMapping.findUnique({
-        where: { storeId_productId: { storeId, productId: product.id } },
-      });
+      const dzParent = this.drizzle();
+      const productMapping: any = dzParent
+        ? await dzParent.repository.productMapping(
+            dzParent.tenantId,
+            storeId,
+            product.id,
+          )
+        : await this.prisma.storeProductMapping.findUnique({
+            where: { storeId_productId: { storeId, productId: product.id } },
+          });
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
@@ -1253,27 +1773,48 @@ export class StockStatusSyncService implements OnModuleInit {
   ): Promise<boolean | null> {
     void storeId;
     if (variant) {
-      const productMapping = await this.prisma.storeProductMapping.findUnique({
-        where: { storeId_productId: { storeId, productId: product.id } },
-      });
+      const dzParent = this.drizzle();
+      const productMapping: any = dzParent
+        ? await dzParent.repository.productMapping(
+            dzParent.tenantId,
+            storeId,
+            product.id,
+          )
+        : await this.prisma.storeProductMapping.findUnique({
+            where: { storeId_productId: { storeId, productId: product.id } },
+          });
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
       try {
-        if (typeof provider.publishVariantStockState !== 'function') return null;
-        await provider.publishVariantStockState(sws, parentRef, variantRef, state);
+        if (typeof provider.publishVariantStockState !== 'function')
+          return null;
+        await provider.publishVariantStockState(
+          sws,
+          parentRef,
+          variantRef,
+          state,
+        );
         return true;
       } catch (err) {
         if (isVariantStockUnsupported(err)) return null;
         throw err;
       }
     }
-    await provider.publishStockState(sws, { providerId: mapping.externalId }, state);
+    await provider.publishStockState(
+      sws,
+      { providerId: mapping.externalId },
+      state,
+    );
     return true;
   }
 
   /** P13 flapping guard keyed on (state + wire qty): unit steps never suppress. */
-  private cooldownHit(key: string, state: StockState, qty: number | null): boolean {
+  private cooldownHit(
+    key: string,
+    state: StockState,
+    qty: number | null,
+  ): boolean {
     const last = this.lastPush.get(key);
     return (
       !!last &&
@@ -1308,15 +1849,27 @@ export class StockStatusSyncService implements OnModuleInit {
   ): Promise<number | null> {
     void storeId;
     if (variant) {
-      const productMapping = await this.prisma.storeProductMapping.findUnique({
-        where: { storeId_productId: { storeId, productId: product.id } },
-      });
+      const dzParent = this.drizzle();
+      const productMapping: any = dzParent
+        ? await dzParent.repository.productMapping(
+            dzParent.tenantId,
+            storeId,
+            product.id,
+          )
+        : await this.prisma.storeProductMapping.findUnique({
+            where: { storeId_productId: { storeId, productId: product.id } },
+          });
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
       try {
-        if (typeof provider.readVariantStockQuantity !== 'function') return null;
-        return await provider.readVariantStockQuantity(sws, parentRef, variantRef);
+        if (typeof provider.readVariantStockQuantity !== 'function')
+          return null;
+        return await provider.readVariantStockQuantity(
+          sws,
+          parentRef,
+          variantRef,
+        );
       } catch (err) {
         if (isVariantStockUnsupported(err)) return null;
         throw err;
@@ -1366,15 +1919,28 @@ export class StockStatusSyncService implements OnModuleInit {
   ): Promise<boolean | null> {
     void storeId;
     if (variant) {
-      const productMapping = await this.prisma.storeProductMapping.findUnique({
-        where: { storeId_productId: { storeId, productId: product.id } },
-      });
+      const dzParent = this.drizzle();
+      const productMapping: any = dzParent
+        ? await dzParent.repository.productMapping(
+            dzParent.tenantId,
+            storeId,
+            product.id,
+          )
+        : await this.prisma.storeProductMapping.findUnique({
+            where: { storeId_productId: { storeId, productId: product.id } },
+          });
       if (!productMapping) return null;
       const parentRef: RemoteRef = { providerId: productMapping.externalId };
       const variantRef: RemoteRef = { providerId: mapping.externalId };
       try {
-        if (typeof provider.publishVariantStockQuantity !== 'function') return null;
-        await provider.publishVariantStockQuantity(sws, parentRef, variantRef, qty);
+        if (typeof provider.publishVariantStockQuantity !== 'function')
+          return null;
+        await provider.publishVariantStockQuantity(
+          sws,
+          parentRef,
+          variantRef,
+          qty,
+        );
         return true;
       } catch (err) {
         if (isVariantStockUnsupported(err)) return null;
@@ -1382,7 +1948,11 @@ export class StockStatusSyncService implements OnModuleInit {
       }
     }
     if (typeof provider.publishStockQuantity !== 'function') return null;
-    await provider.publishStockQuantity(sws, { providerId: mapping.externalId }, qty);
+    await provider.publishStockQuantity(
+      sws,
+      { providerId: mapping.externalId },
+      qty,
+    );
     return true;
   }
 

@@ -1,10 +1,32 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { CheckoutLeadsDrizzleRepository } from './checkout-leads-drizzle.repository';
+import {
+  CheckoutLeadsConvertDrizzleRepository,
+  selectCheckoutLeadsConvert,
+} from './checkout-leads-convert-drizzle.repository';
 import {
   Injectable,
   NotFoundException,
   BadRequestException,
   Logger,
   Optional,
+  Inject,
 } from '@nestjs/common';
 import { PaymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -33,6 +55,8 @@ import { OrdersService } from '../orders/orders.service';
 @Injectable()
 export class CheckoutLeadsService {
   private readonly logger = new Logger(CheckoutLeadsService.name);
+  private readonly drizzleReads?: CheckoutLeadsDrizzleRepository;
+  private readonly drizzleConvert?: CheckoutLeadsConvertDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -48,7 +72,140 @@ export class CheckoutLeadsService {
     // Phase 2 — auto-journal for receipts recorded during a lead conversion.
     // Optional so existing unit tests keep working.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
-  ) {}
+    // DatabaseService/ClosureFlagsService optional (appended last)
+    // so existing tests and any boot without those modules keep
+    // working on the Prisma path (fail-to-Prisma). Construction
+    // never connects (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new CheckoutLeadsDrizzleRepository(database)
+      : undefined;
+    this.drizzleConvert = database
+      ? new CheckoutLeadsConvertDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet8 batch D, hr-leave pattern):
+   * the closure-flag system is the only enable path —
+   * 'checkout-leads.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CHECKOUT_LEADS_READS (+ optional tenant
+   * cohort), gated by the DRIZZLE_DATABASE_ENABLED master switch.
+   * Anything else — flags unwired, default off, master off,
+   * cohort mismatch — is the Prisma path. Rollback is flipping
+   * the closure flag off.
+   *
+   * Scope is the pure reads ONLY (findAll/findOne/getSummary).
+   * upsert/updateStatus/assign/bulkAssign/bulkStatus/
+   * convertToOrder stay on Prisma pinned, including their
+   * internal lead load (findOnePrisma below) — a write closure
+   * must never split across pools. See
+   * checkout-leads-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when
+   * one is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, so the Prisma path never gains a
+   * tenant-context requirement it did not have. Enabled but no
+   * DatabaseService wired is a misconfiguration and throws —
+   * silently serving Prisma would mask it, and a Drizzle error
+   * likewise surfaces instead of falling back.
+   *
+   * The 'checkout-leads.reads' registry entry + env companions
+   * land in the packet8 integration packet (not touched here);
+   * defaults off (fail-to-Prisma) until then.
+   */
+  private drizzleRead(): {
+    repository: CheckoutLeadsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('checkout-leads.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "checkout-leads.reads" is enabled but ' +
+          'DatabaseService is not wired into CheckoutLeadsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18c, categories pattern):
+   * 'checkout-leads.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CHECKOUT_LEADS_WRITES (+ optional _TENANTS
+   * cohort), gated by DRIZZLE_DATABASE_ENABLED. Default off =
+   * Prisma; rollback is flipping the flag off. Registry entry +
+   * env companions land in the packet18 integration packet (not
+   * touched here; the ClosureKey cast goes away then).
+   * Flags-unwired short-circuits first. Scope: fingerprint dedup
+   * update, updateStatus, assign, bulkAssign, bulkStatus.
+   * Lead create/counter: packet30-E proposed closure;
+   * convertToOrder: 'checkout-leads.convert' (packet28-B+30-E).
+   */
+  private drizzleWrite(): {
+    repository: CheckoutLeadsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'checkout-leads.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "checkout-leads.writes" is enabled but ' +
+          'DatabaseService is not wired into CheckoutLeadsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+
+  /**
+   * Packet30-E selection: 'checkout-leads.lead-create' PROPOSED
+   * key (registry/env companions are coordinator integration;
+   * until registered production warns + fails to Prisma,
+   * dev/test throw on unknown key; flags-unwired short-circuits).
+   */
+  private drizzleLeadCreate(): {
+    repository: CheckoutLeadsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'checkout-leads.lead-create' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "checkout-leads.lead-create" is enabled but ' +
+          'DatabaseService is not wired into CheckoutLeadsModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   async findAll(query: {
     page?: number;
@@ -61,6 +218,28 @@ export class CheckoutLeadsService {
   }) {
     const page = query.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 20) || 20));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.findAll(drizzle.tenantId, {
+        page,
+        perPage,
+        search: query.search || undefined,
+        phoneSearch: query.search
+          ? normalizePhone(query.search) || query.search
+          : undefined,
+        status:
+          query.status && query.status !== 'all' ? query.status : undefined,
+        assignedToId:
+          query.assignedToId === 'unassigned'
+            ? null
+            : query.assignedToId || undefined,
+        sort: query.sort || 'lastSeenAt',
+        order: query.order || 'desc',
+      });
+    }
+    // Packet40-B shadow dual-read (checkout-leads.reads): Prisma
+    // live truth, Drizzle detached compare only. OFF = direct Prisma.
+    const prismaRead = async () => {
     const where: any = {};
 
     if (query.search) {
@@ -118,9 +297,77 @@ export class CheckoutLeadsService {
       })),
       meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'checkout-leads.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.findAll(tenantId, {
+                page,
+                perPage,
+                search: query.search || undefined,
+                phoneSearch: query.search
+                  ? normalizePhone(query.search) || query.search
+                  : undefined,
+                status:
+                  query.status && query.status !== 'all'
+                    ? query.status
+                    : undefined,
+                assignedToId:
+                  query.assignedToId === 'unassigned'
+                    ? null
+                    : query.assignedToId || undefined,
+                sort: query.sort || 'lastSeenAt',
+                order: query.order || 'desc',
+              })
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const lead = await drizzle.repository.findOne(drizzle.tenantId, id);
+      if (!lead) throw new NotFoundException('Checkout lead not found');
+      return lead;
+    }
+    // Packet40-B shadow: public read only — write closures keep
+    // calling findOnePrisma directly, never shadowed.
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'checkout-leads.reads',
+        tenantId,
+        () => this.findOnePrisma(id),
+        repo && tenantId
+          ? async () => {
+              const lead = await repo.findOne(tenantId, id);
+              if (!lead)
+                throw new NotFoundException('Checkout lead not found');
+              return lead;
+            }
+          : null,
+      ) ?? this.findOnePrisma(id)
+    );
+  }
+
+  /**
+   * Prisma lead load, pinned for every write closure
+   * (updateStatus/convertToOrder/assign) on BOTH flag states —
+   * writes never read through the Drizzle pool. Also the
+   * flag-off findOne path. Exact 404/shape shared with the
+   * Drizzle detail read.
+   */
+  private async findOnePrisma(id: string) {
     const lead = await this.prisma.checkoutLead.findFirst({
       where: { id },
       include: {
@@ -166,7 +413,58 @@ export class CheckoutLeadsService {
       dto.phone = normalized;
     }
 
+    // Packet30-E: atomic dedup-or-create whole tx (proposed flag
+    // OFF). Supersedes the fingerprint-update + pinned-create
+    // split below when enabled; fire Lead only on a real create,
+    // exactly as the Prisma path.
+    const leadCreate = this.drizzleLeadCreate();
+    if (leadCreate) {
+      const { year, month, day } = dhakaDateParts();
+      const counterDateKey =
+        `LEAD-${String(year).slice(2)}` +
+        `${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+      const { lead, created } =
+        await leadCreate.repository.createLeadAtomic(leadCreate.tenantId, {
+          phone: dto.phone,
+          name: dto.name,
+          email: dto.email,
+          address: dto.address,
+          items: dto.items,
+          paymentMethod: dto.paymentMethod,
+          fingerprint: dto.fingerprint,
+          ctxId: dto.ctxId,
+          counterDateKey,
+          mergePayload: (existing) => this.mergeLeadPayload(dto, existing),
+        });
+      if (created) {
+        this.fireLeadEvent(lead, dto, leadCreate.tenantId).catch((err) => {
+          this.logger.error('Failed to fire lead event:', err);
+        });
+      }
+      return lead;
+    }
+
     if (dto.fingerprint) {
+      const drizzle = this.drizzleWrite();
+      if (drizzle) {
+        const updated = await drizzle.repository.updateByFingerprint(
+          drizzle.tenantId,
+          dto.fingerprint,
+          {
+            name: dto.name,
+            email: dto.email,
+            address: dto.address,
+            items: dto.items,
+            paymentMethod: dto.paymentMethod,
+            ctxId: dto.ctxId,
+            mergePayload: (existing) =>
+              this.mergeLeadPayload(dto, existing),
+          },
+        );
+        if (updated) return updated;
+        // Miss: fall through to the Prisma create below
+        // (packet30-E atomic path above when its flag is on).
+      } else {
       const existing = await this.prisma.checkoutLead.findFirst({
         where: { fingerprint: dto.fingerprint, status: 'PENDING' },
       });
@@ -185,6 +483,7 @@ export class CheckoutLeadsService {
             occurrences: { increment: 1 },
           },
         });
+      }
       }
     }
 
@@ -242,6 +541,7 @@ export class CheckoutLeadsService {
       fbc?: string;
       ctxId?: string;
     },
+    leadCreateTenantId?: string,
   ) {
     const phone = lead.phone || dto.phone;
     if (!phone) return;
@@ -250,14 +550,36 @@ export class CheckoutLeadsService {
     // min. The lead capture stores the phone canonically in payload.customer.phone
     // (TrackingSnapshot.orderId is null for leads), so the dedup lookup uses the
     // JSON path — the snapshot row the capture itself writes is the cooldown marker.
-    const recent = await this.prisma.trackingSnapshot.findFirst({
-      where: {
-        eventType: 'Lead',
-        payload: { path: ['customer', 'phone'], equals: phone },
-        createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
-      },
-    });
-    if (recent) return;
+    // Packet30-E: cooldown + SKU reads in one read tx when the
+    // lead-create closure created this lead; Prisma otherwise.
+    // Item ids are needed before the SKU leg either way.
+    const leadItemsEarly: Array<{ id?: string; productId?: string }> =
+      Array.isArray((lead as any)?.items) ? (lead as any).items : [];
+    const earlyItemIds = [
+      ...new Set(
+        leadItemsEarly.map((i) => i?.id ?? i?.productId).filter(Boolean),
+      ),
+    ] as string[];
+    let drizzleProducts: { id: string; sku: string | null }[] | null = null;
+    if (leadCreateTenantId && this.drizzleReads) {
+      const reads = await this.drizzleReads.leadEventReads(
+        leadCreateTenantId,
+        phone,
+        new Date(Date.now() - 60 * 60 * 1000),
+        earlyItemIds,
+      );
+      if (reads.recent) return;
+      drizzleProducts = reads.products;
+    } else {
+      const recent = await this.prisma.trackingSnapshot.findFirst({
+        where: {
+          eventType: 'Lead',
+          payload: { path: ['customer', 'phone'], equals: phone },
+          createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) },
+        },
+      });
+      if (recent) return;
+    }
 
     const leadName = lead.name || dto.name || undefined;
     const configSnapshot = await this.trackingSettings.buildConfigSnapshot();
@@ -280,12 +602,14 @@ export class CheckoutLeadsService {
     // `productId` instead — accept both so content resolution never misses.
     const itemIdOf = (i: (typeof leadItems)[number]) => i?.id ?? i?.productId;
     const itemIds = [...new Set(leadItems.map((i) => itemIdOf(i)).filter(Boolean))] as string[];
-    const products = itemIds.length
-      ? await this.prisma.product.findMany({
-          where: { id: { in: itemIds } },
-          select: { id: true, sku: true },
-        })
-      : [];
+    const products =
+      drizzleProducts ??
+      (itemIds.length
+        ? await this.prisma.product.findMany({
+            where: { id: { in: itemIds } },
+            select: { id: true, sku: true },
+          })
+        : []);
     const skuById = new Map(products.map((p) => [p.id, p.sku]));
     const contentIds = leadItems
       .map((i) => {
@@ -364,7 +688,16 @@ export class CheckoutLeadsService {
   }
 
   async updateStatus(id: string, status: string, userId?: string) {
-    const lead = await this.findOne(id);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.updateStatus(
+        drizzle.tenantId,
+        id,
+        status,
+        userId,
+      );
+    }
+    const lead = await this.findOnePrisma(id);
     if (lead.status === 'CONVERTED') {
       throw new BadRequestException('Cannot change status of a converted lead');
     }
@@ -473,7 +806,25 @@ private async resolveCanonicalLead(
     overrides?: ConvertOrderDto,
     clientIp?: string,
   ) {
-    const lead = await this.findOne(id);
+    // Packet30-E: select convert FIRST so its pre/post DB legs
+    // run on the Drizzle pool under the existing
+    // 'checkout-leads.convert' closure; flag OFF = Prisma legs
+    // below, byte-identical order.
+    const drizzleConvert = selectCheckoutLeadsConvert(
+      this.flags,
+      this.drizzleConvert,
+    );
+    const preReads = drizzleConvert
+      ? await drizzleConvert.repository.convertPreReads(
+          drizzleConvert.tenantId,
+          id,
+          userId,
+        )
+      : null;
+    if (preReads && !preReads.lead) {
+      throw new NotFoundException('Checkout lead not found');
+    }
+    const lead: any = preReads ? preReads.lead : await this.findOnePrisma(id);
     if (lead.status !== 'PENDING') {
       throw new BadRequestException('Only PENDING leads can be converted');
     }
@@ -492,18 +843,34 @@ private async resolveCanonicalLead(
       guestPhone = normalized;
     }
 
-    const initialStatus = await this.prisma.orderStatus.findFirst({
-      where: { isInitial: true },
-    });
+    const initialStatus: any = preReads
+      ? preReads.initialStatus
+      : await this.prisma.orderStatus.findFirst({
+          where: { isInitial: true },
+        });
     if (!initialStatus)
       throw new BadRequestException('No initial order status');
 
-    const displayId = await this.generateOrderDisplayId();
+    // Drizzle path mints inside the convert tx (packet30-E).
+    const displayId = drizzleConvert
+      ? null
+      : await this.generateOrderDisplayId();
+    const counterDateKey = drizzleConvert
+      ? (() => {
+          const { year, month, day } = dhakaDateParts();
+          return (
+            `${String(year).slice(2)}${String(month).padStart(2, '0')}` +
+            `${String(day).padStart(2, '0')}`
+          );
+        })()
+      : undefined;
 
-    const userData = await this.prisma.userProfile.findFirst({
-      where: { id: userId },
-      select: { firstName: true, lastName: true },
-    });
+    const userData = preReads
+      ? preReads.userData
+      : await this.prisma.userProfile.findFirst({
+          where: { id: userId },
+          select: { firstName: true, lastName: true },
+        });
     const userName = userData
       ? `${userData.firstName} ${userData.lastName}`.trim()
       : userId;
@@ -565,8 +932,10 @@ private async resolveCanonicalLead(
     // the landing signals when the storefront managed to send them. Without
     // this, a converted lead lost every trace of which ad/search produced it.
     const leadPayload = (lead.payload as Record<string, any>) ?? {};
-    const sessionFallback = lead.ctxId
-      ? await this.prisma.marketingSession.findFirst({
+    const sessionFallback: any = preReads
+      ? preReads.sessionFallback
+      : lead.ctxId
+        ? await this.prisma.marketingSession.findFirst({
           where: { sessionToken: lead.ctxId },
           select: {
             utmSource: true,
@@ -580,10 +949,10 @@ private async resolveCanonicalLead(
             fbclid: true,
             ip: true,
             userAgent: true,
-            startedAt: true,
-          },
-        })
-      : null;
+              startedAt: true,
+            },
+          })
+        : null;
     const attributionSnapshot = buildOrderAttributionSnapshot({
       attribution: leadPayload.attribution ?? null,
       device: leadPayload.device ?? null,
@@ -594,6 +963,170 @@ private async resolveCanonicalLead(
 
     let fullOrder: any = null;
 
+    // Packet28-B ('checkout-leads.convert', flag-off): whole
+    // conversion tx in one withTenant money tx, lead claimed
+    // exactly-once. Canonical-channel + tracking config are
+    // precomputed read-only legs on this path only (packet26-B
+    // pattern); packet30-E pre/post legs above/below.
+    if (drizzleConvert) {
+      const canonical = await this.resolveCanonicalLead(overrides, userId);
+      const configSnapshot =
+        await this.trackingSettings.buildConfigSnapshot();
+      const resolved = resolveChannels({
+        salesChannel: overrides?.salesChannel || 'OFFLINE',
+        source: null,
+        sourcePlatform: overrides?.sourcePlatform || 'PHONE',
+        sourceType: overrides?.sourceType || 'CALL',
+        sourceEntity: overrides?.sourceEntity || null,
+      });
+      const recognition = recognitionPatchFromTimeline([
+        { status: initialStatus.name, timestamp: new Date().toISOString() },
+      ]);
+      const { orderId } = await drizzleConvert.repository.convertLead(
+        drizzleConvert.tenantId,
+        {
+          leadId: id,
+          leadDisplayId: lead.displayId ?? null,
+          leadEmail: lead.email ?? null,
+          leadCtxId: lead.ctxId ?? null,
+          userId,
+          userName,
+          displayId,
+          counterDateKey,
+          initialStatus: { id: initialStatus.id, name: initialStatus.name },
+          items,
+          resolvedCustomerId,
+          shippingCharge,
+          discountAmount,
+          discountType,
+          shippingAddress,
+          billingAddress:
+            typeof overrides?.billingAddress === 'object' &&
+            overrides.billingAddress
+              ? overrides.billingAddress
+              : {},
+          canonical: {
+            channel: (canonical.channel as string | null) ?? null,
+            channelEntity: (canonical.channelEntity as string | null) ?? null,
+            sourceSlug: (canonical.sourceSlug as string | null) ?? null,
+            acquisitionType:
+              (canonical.acquisitionType as string | null) ?? null,
+            channelMappedAt: canonical.channelMappedAt as Date,
+          },
+          customerNotes: overrides?.customerNotes ?? null,
+          officeNotes: overrides?.officeNotes ?? null,
+          guestName: guestName ?? null,
+          guestPhone: guestPhone ?? null,
+          salesChannel: (overrides?.salesChannel || 'OFFLINE') as string,
+          sourcePlatform: overrides?.sourcePlatform || 'PHONE',
+          sourceType: overrides?.sourceType || 'CALL',
+          sourceEntity: overrides?.sourceEntity || null,
+          salesChannelType: resolved.salesChannelType,
+          marketingChannel: resolved.marketingChannel,
+          attributionSnapshot,
+          paymentOptionType:
+            overrides?.paymentMode === 'cod'
+              ? 'CASH_ON_DELIVERY'
+              : overrides?.paymentMode === 'partial'
+                ? 'PARTIAL_PAYMENT'
+                : overrides?.paymentMode === 'full'
+                  ? 'FULL_PAYMENT'
+                  : null,
+          partialAmount:
+            overrides?.paymentMode === 'partial'
+              ? (overrides.partialAmount ?? null)
+              : null,
+          paymentMethod: pm ?? null,
+          paymentMode: overrides?.paymentMode ?? null,
+          accountId: overrides?.accountId ?? null,
+          recognition: {
+            firstDeliveredAt: recognition.firstDeliveredAt ?? null,
+            revenueDate: recognition.revenueDate ?? null,
+            revenueDateSource: recognition.revenueDateSource ?? null,
+          },
+          resolveStockDecision: (m, op, im, sync) =>
+            this.ordersService.resolveStockDecision(m, op, im, sync),
+          buildCapture: async (order) => {
+            // Mirrors fireOfflinePurchase field precedence exactly.
+            let email = '';
+            let phone = '';
+            let firstName = '';
+            let lastName = '';
+            if (order.customer) {
+              email = order.customer.email || '';
+              firstName = order.customer.name || '';
+              phone = order.customer.phone || '';
+            }
+            if (!phone) phone = order.guestPhone || '';
+            if (!firstName) firstName = order.guestName || '';
+            return {
+              eventId: `purchase_${order.id}`,
+              eventType: 'Purchase',
+              orderId: order.displayId || order.id,
+              ctxId: order.trackingSessionId || undefined,
+              eventTime: Math.floor(
+                new Date(order.createdAt).getTime() / 1000,
+              ),
+              actionSource: resolveActionSource({
+                sourcePlatform: overrides?.sourcePlatform || 'PHONE',
+                sourceType: overrides?.sourceType || 'CALL',
+                salesChannel: overrides?.salesChannel || 'OFFLINE',
+              } as never),
+              payload: {
+                triggerMode: 'offline',
+                value: order.total,
+                currency: (configSnapshot as any).currency || 'BDT',
+                content_ids: order.items.map(
+                  (i) => i.productId || i.comboId || '',
+                ),
+                content_type: 'product',
+                contents: order.items.map((i) => ({
+                  id: i.productId || i.comboId || '',
+                  quantity: i.quantity,
+                  item_price: Number(i.price),
+                })),
+                num_items: order.items.reduce(
+                  (sum, i) => sum + (i.quantity || 0),
+                  0,
+                ),
+                customerId: resolvedCustomerId ?? undefined,
+                orderId: order.id,
+                customer: {
+                  email: email || undefined,
+                  phone: phone || undefined,
+                  firstName: firstName || undefined,
+                  lastName: lastName || undefined,
+                  country: 'BD',
+                },
+              } as never,
+              configSnapshot,
+            };
+          },
+          onCaptureError: (err) => {
+            this.logger.error('Failed to fire offline purchase:', err);
+          },
+        },
+      );
+      fullOrder = await this.prisma.order.findFirst({
+        where: { id: orderId },
+        include: {
+          customer: true,
+          status: true,
+          items: {
+            include: {
+              product: {
+                select: {
+                  id: true,
+                  name: true,
+                  category: { select: { name: true } },
+                },
+              },
+              combo: { select: { id: true, name: true } },
+            },
+          },
+        },
+      });
+    } else {
     await this.prisma.$transaction(async (tx) => {
       // Chunk 1, Piece A: initial timeline built once so the recognition
       // columns stamp from the exact same entries. initialStatus is the
@@ -609,7 +1142,7 @@ private async resolveCanonicalLead(
       ];
       const order = await tx.order.create({
         data: {
-          displayId,
+          displayId: displayId as string,
           customerId: resolvedCustomerId,
           statusId: initialStatus.id,
           subtotal,
@@ -730,7 +1263,7 @@ private async resolveCanonicalLead(
           createdItem.productId,
           createdItem.variantId,
           createdItem.quantity,
-          displayId,
+          displayId as string,
           tx,
           { orderId: order.id, orderItemId: createdItem.id },
         );
@@ -880,16 +1413,22 @@ private async resolveCanonicalLead(
         await this.fireOfflinePurchase(fullOrder, tx);
       }
     });
+    }
 
     // Phase 2: a conversion can record a receipt (the PGW branch settles PAID
     // immediately). Post each paid row's journal — idempotent, and a
     // COD-classified order posts nothing here because the courier settlement
     // owns that leg.
     if (fullOrder && this.paymentJournal) {
-      const payments = await this.prisma.payment.findMany({
-        where: { orderId: fullOrder.id },
-        select: { id: true, status: true },
-      });
+      const payments = drizzleConvert
+        ? await drizzleConvert.repository.paymentsForJournal(
+            drizzleConvert.tenantId,
+            fullOrder.id,
+          )
+        : await this.prisma.payment.findMany({
+            where: { orderId: fullOrder.id },
+            select: { id: true, status: true },
+          });
       for (const payment of payments) {
         if (payment.status === PaymentStatus.PAID) {
           await this.paymentJournal.tryPostOrderPayment(payment.id);
@@ -980,7 +1519,16 @@ private async resolveCanonicalLead(
   }
 
   async assign(id: string, assignedToId: string | null, userId: string) {
-    const lead = await this.findOne(id);
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      return drizzle.repository.assign(
+        drizzle.tenantId,
+        id,
+        assignedToId,
+        userId,
+      );
+    }
+    const lead = await this.findOnePrisma(id);
     return this.prisma.checkoutLead.update({
       where: { id },
       data: {
@@ -992,6 +1540,16 @@ private async resolveCanonicalLead(
   }
 
   async bulkAssign(ids: string[], assignedToId: string | null, userId: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const count = await drizzle.repository.bulkAssign(
+        drizzle.tenantId,
+        ids,
+        assignedToId,
+        userId,
+      );
+      return { message: `${count} leads assigned` };
+    }
     const { count } = await this.prisma.checkoutLead.updateMany({
       where: { id: { in: ids } },
       data: {
@@ -1004,6 +1562,15 @@ private async resolveCanonicalLead(
   }
 
   async bulkStatus(ids: string[], status: string) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const count = await drizzle.repository.bulkStatus(
+        drizzle.tenantId,
+        ids,
+        status,
+      );
+      return { message: `${count} leads updated to ${status}` };
+    }
     const { count } = await this.prisma.checkoutLead.updateMany({
       where: { id: { in: ids }, status: { not: 'CONVERTED' } },
       data: { status },
@@ -1012,6 +1579,10 @@ private async resolveCanonicalLead(
   }
 
   async getSummary() {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.getSummary(drizzle.tenantId);
+    }
     const [pending, converted, superseded, dismissed, deleted] =
       await Promise.all([
         this.prisma.checkoutLead.count({

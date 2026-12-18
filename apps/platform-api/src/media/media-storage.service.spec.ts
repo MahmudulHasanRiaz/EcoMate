@@ -227,3 +227,20 @@ describe('R2StorageDriver — stub fails closed', () => {
     );
   });
 });
+
+describe('MediaStorageService — Packet34-D actorless merge guard', () => {
+  it('actorless updateSettings stays Prisma while media-storage job is unregistered for media.write', async () => {
+    const { prisma } = makeService({ driver: 'local', stray: 'keep-me' });
+    const withPlatform = jest.fn();
+    const service = new MediaStorageService(
+      prisma as any,
+      { withPlatform } as any,
+      { isEnabled: (k: string) => k === 'media.writes' } as any,
+    );
+    const result = await service.updateSettings({ driver: 'r2' });
+    expect(withPlatform).not.toHaveBeenCalled();
+    expect(prisma.platformSetting.upsert).toHaveBeenCalled();
+    expect(result.driver).toBe('r2');
+    expect(result.audited).toBeUndefined();
+  });
+});

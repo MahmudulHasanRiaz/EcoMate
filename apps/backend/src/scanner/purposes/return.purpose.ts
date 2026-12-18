@@ -1,4 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  ScannerDrizzleRepository,
+  selectScannerReads,
+} from '../scanner-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RtnService } from '../../rtn/rtn.service';
@@ -19,6 +26,14 @@ import {
   loadLinkedReturnCandidates,
   loadReturnCandidatesForScannedOrder,
 } from './linked-return-candidates';
+import {
+  LinkedReturnCandidatesDrizzleRepository,
+  scannerDrizzleLinkedReturnCandidates,
+} from './linked-return-candidates-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  type ShadowCompareService,
+} from '../../database/shadow';
 
 // Aligned with scanner-resolver's ORDER_NUMBER: exchange orders scan as
 // `Ex-…` too, and a return scan may name ANY of the three order kinds.
@@ -76,7 +91,30 @@ export class ReturnPurpose implements ScanPurposeHandler {
   constructor(
     private readonly prisma: PrismaService,
     private readonly rtnService: RtnService,
-  ) {}
+    // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet63-G shadow (OFF): linked-candidates dual-read
+    // compare only; ScannerModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = this.database
+      ? new ScannerDrizzleRepository(this.database)
+      : undefined;
+    this.linkedShadowRepo = this.database
+      ? new LinkedReturnCandidatesDrizzleRepository(this.database)
+      : undefined;
+  }
+  private readonly drizzleReads?: ScannerDrizzleRepository;
+  private readonly linkedShadowRepo?: LinkedReturnCandidatesDrizzleRepository;
+  private linkedShadow() {
+    return { shadow: this.shadow, repository: this.linkedShadowRepo };
+  }
+  private drizzleRead() {
+    return selectScannerReads(this.flags, this.drizzleReads);
+  }
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
     const normalized = normalizeScanIdentifier(identifier);
@@ -89,7 +127,11 @@ export class ReturnPurpose implements ScanPurposeHandler {
       if (direct) return direct;
     }
 
-    const outcome = await resolveScanIdentifier(this.prisma, identifier);
+    const outcome = await resolveScanIdentifier(
+      this.prisma,
+      identifier,
+      this.drizzleRead(),
+    );
     if (outcome.status === 'not_found') {
       return { ...outcome, linked: outcome.linked ?? [] };
     }
@@ -109,7 +151,12 @@ export class ReturnPurpose implements ScanPurposeHandler {
     // — the candidates are always the RETURN(s) those orders belong to,
     // resolved through the shared scoped loader.
     const scope = scannedOrderId
-      ? await loadReturnCandidatesForScannedOrder(this.prisma, scannedOrderId)
+      ? await loadReturnCandidatesForScannedOrder(
+          this.prisma,
+          scannedOrderId,
+          scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
+          this.linkedShadow(),
+        )
       : null;
     // Owner rule (2026-11-04, GENERAL — every order, not just exchanges):
     // Process-return candidates are RETURNS and returnable dispatches,
@@ -118,9 +165,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
     // drops an exchange face whose return leg exists; this filter drops
     // every remaining info-only exchange face (lone legacy exchanges) so no
     // code path can ever offer a non-return as a return again.
-    const linked = (scope?.candidates ?? []).filter(
-      (c) => c.kind === 'return',
-    );
+    const linked = (scope?.candidates ?? []).filter((c) => c.kind === 'return');
     // Picker hygiene (2026-10-28): a dispatch and a Return row for the same
     // order are two faces of ONE return, and offering both is not just
     // confusing — it can restore the same goods twice. Dispatch finalize
@@ -147,6 +192,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
       const parentOutcome = await resolveScanIdentifier(
         this.prisma,
         scope.parentDisplayId,
+        this.drizzleRead(),
       );
       if (parentOutcome.dispatches.length > 0) {
         dispatches = dedupeDispatches(parentOutcome.dispatches);
@@ -206,7 +252,12 @@ export class ReturnPurpose implements ScanPurposeHandler {
     })) as any;
     if (!ret) return null;
 
-    const linked = await loadLinkedReturnCandidates(this.prisma, ret.orderId);
+    const linked = await loadLinkedReturnCandidates(
+        this.prisma,
+        ret.orderId,
+        scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
+        this.linkedShadow(),
+      );
     const candidate = linked.find(
       (c: ScanLinkedCandidate) => c.kind === 'return' && c.id === ret.id,
     );
@@ -223,7 +274,11 @@ export class ReturnPurpose implements ScanPurposeHandler {
 
     const orderDisplayId = ret.order?.displayId as string | undefined;
     const orderOutcome = orderDisplayId
-      ? await resolveScanIdentifier(this.prisma, orderDisplayId)
+      ? await resolveScanIdentifier(
+          this.prisma,
+          orderDisplayId,
+          this.drizzleRead(),
+        )
       : null;
     return {
       status: 'resolved',
@@ -308,14 +363,15 @@ export class ReturnPurpose implements ScanPurposeHandler {
       const order = orderById.get(d.orderId);
       if (!order) continue;
       const rtn = rtnByOriginal.get(order.id) ?? null;
-      const eligibleDispatch = ['RETURN_PENDING', 'PARTIAL', 'RETURNED'].includes(
-        d.status,
-      );
+      const eligibleDispatch = [
+        'RETURN_PENDING',
+        'PARTIAL',
+        'RETURNED',
+      ].includes(d.status);
       const partialOrder = order.status?.name === 'Partial';
       const rtnPending = rtn?.status?.name === 'Return Pending';
       const fullReturnPending = order.status?.name === 'Return Pending';
-      const partialResolved =
-        order.status?.name === 'Delivered' && rtnPending;
+      const partialResolved = order.status?.name === 'Delivered' && rtnPending;
       const fullHeal =
         order.status?.name === 'Delivered' &&
         !rtn &&
@@ -368,12 +424,16 @@ export class ReturnPurpose implements ScanPurposeHandler {
       let succeeded = 0;
       let failed = 0;
       for (const dispatchId of params.dispatchIds) {
-        const res = await this.execute({ identifier: params.identifier, dispatchId }, actor);
+        const res = await this.execute(
+          { identifier: params.identifier, dispatchId },
+          actor,
+        );
         results.push({ dispatchId, ...res });
         if (res.status === 'success' || res.status === 'duplicate') succeeded++;
         else failed++;
       }
-      const status = failed === 0 ? 'success' : succeeded === 0 ? 'error' : 'warning';
+      const status =
+        failed === 0 ? 'success' : succeeded === 0 ? 'error' : 'warning';
       return {
         status,
         identifier: params.identifier,
@@ -413,7 +473,8 @@ export class ReturnPurpose implements ScanPurposeHandler {
           status: 'duplicate',
           identifier: params.identifier,
           title: `${dispatch?.consignmentId ?? ''} — Already Returned`,
-          message: 'This return was already completed. No stock was restored again.',
+          message:
+            'This return was already completed. No stock was restored again.',
           courier: result.dispatch.courier,
           oldState: result.dispatch.status,
           newState: result.dispatch.status,

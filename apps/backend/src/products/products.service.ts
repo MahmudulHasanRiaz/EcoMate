@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Inject,
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -30,6 +31,25 @@ import { CacheService } from '../cache/cache.service';
 import { StockRouterService } from '../stock/stock-router.service';
 import { StockService } from '../stock/stock.service';
 import { computeEffectivePrice } from './product-pricing';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  ProductsDrizzleRepository,
+  type PhysicalInventorySumRow,
+  type ProductCursorKey,
+  type ProductListPlan,
+} from './products-drizzle.repository';
 
 function slugify(text: string): string {
   return text
@@ -45,6 +65,8 @@ export { computeEffectivePrice } from './product-pricing';
 
 @Injectable()
 export class ProductsService {
+  private readonly drizzleReads?: ProductsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly media: MediaService,
@@ -61,15 +83,159 @@ export class ProductsService {
     // inline provider calls). @Optional for the same manual-construction
     // reason; absent queue simply means no propagation.
     @Optional() private readonly syncQueues?: SyncQueuesService,
-  ) {}
+    // Drizzle read path (packet9 batch C). @Optional, appended after
+    // the existing params, so existing tests and any boot without
+    // those modules keep working on the Prisma path (fail-to-Prisma).
+    // ProductsModule imports both; construction never connects
+    // (lazy pool), so flag-off boot is unchanged.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new ProductsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet9 batch C, customers pattern):
+   * the closure-flag system is the only enable path —
+   * 'products.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_PRODUCTS_READS (+ optional tenant cohort),
+   * gated by the DRIZZLE_DATABASE_ENABLED master switch. Anything
+   * else — flags unwired, default off, master off, cohort
+   * mismatch — is the Prisma path. Rollback is flipping the
+   * closure flag off.
+   *
+   * Scope is the pure read cluster ONLY: findAll, findAllCursor,
+   * findBySlug, findOne, resolveCategorySlug,
+   * getCategoryWithDescendants, checkSlug/SkuAvailability and
+   * the physical-inventory sums behind availableStock
+   * enrichment. Every write and every read inside a write
+   * closure stays on Prisma even with the closure enabled;
+   * findOne's post-write read-back in generateVariants/
+   * reorderVariants inherits the flipped read (never atomic
+   * with the write on either path). Media derivative
+   * enrichment rides 'media.reads' (packet11-D); the slug
+   * cache stays as it is on both paths.
+   * See products-drizzle.repository.ts header.
+   *
+   * The cohort check uses the tenant from request context when
+   * one is present (cohort configured + no tenant = off, per
+   * closure-flag semantics); requireTenantId() runs only once
+   * Drizzle is selected, for the query itself, so the Prisma
+   * path never gains a tenant-context requirement it did not
+   * have. Enabled but no DatabaseService wired is a
+   * misconfiguration and throws — silently serving Prisma would
+   * mask it, and a Drizzle error likewise surfaces instead of
+   * falling back.
+   *
+   * The 'products.reads' registry entry + env companions land
+   * in the packet9 integration packet (not touched here; the
+   * cast below goes away then); defaults off (fail-to-Prisma)
+   * until then.
+   */
+  private drizzleRead(): {
+    repository: ProductsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled('products.reads' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "products.reads" is enabled but DatabaseService ' +
+          'is not wired into ProductsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Dual-path write selection (packet18-D): 'products.writes' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_PRODUCTS_WRITES (+ optional
+   * _TENANTS cohort), gated by DRIZZLE_DATABASE_ENABLED. Default
+   * off = Prisma; rollback is flipping the flag off. Registry
+   * entry + env companions land in the packet18 integration
+   * packet (cast below goes away then). Scope: reorderVariants
+   * (packet18-D) + packet19-E syncTags, updateVariant
+   * non-price branch, remove DB writes. Every stock-quantity
+   * and price-arithmetic closure stays Prisma-pinned; media
+   * sync and the store-delete sync enqueue stay service-side
+   * (see repository header for the census).
+   */
+  private drizzleWrite(): {
+    repository: ProductsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled('products.writes' as ClosureKey, tenantId)
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "products.writes" is enabled but DatabaseService ' +
+          'is not wired into ProductsModule; refusing to silently ' +
+          'fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /** List filter plan shared by findAll/findAllCursor branches. */
+  private productListPlan(query: {
+    search?: string;
+    type?: string;
+    categoryId?: string;
+    tagSlug?: string;
+    brandSlug?: string;
+    minPrice?: number;
+    maxPrice?: number;
+    isActive?: boolean;
+    isFeatured?: boolean;
+    ids?: string[];
+    hasStock?: boolean;
+    status?: 'active' | 'draft';
+  }): ProductListPlan {
+    return {
+      search: query.search,
+      type: query.type,
+      categoryId: query.categoryId,
+      tagSlug: query.tagSlug,
+      brandSlug: query.brandSlug,
+      minPrice: query.minPrice,
+      maxPrice: query.maxPrice,
+      isActive: query.isActive,
+      isFeatured: query.isFeatured,
+      ids: query.ids,
+      hasStock: query.hasStock,
+      status: query.status,
+    };
+  }
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
-  private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+  private notifyStockChanged(
+    productId: string,
+    variantId?: string | null,
+    reason?: string,
+  ): void {
     try {
-      void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
+      void this.stockStatus
+        ?.notifyStockChanged(productId, variantId ?? null, reason)
+        .catch(() => undefined);
     } catch {
       // never propagate into the mutation path
     }
@@ -129,9 +295,7 @@ export class ProductsService {
     const clash = await this.prisma.productVariant.findFirst({
       where: {
         sku: { in: skus },
-        ...(excludeProductId
-          ? { productId: { not: excludeProductId } }
-          : {}),
+        ...(excludeProductId ? { productId: { not: excludeProductId } } : {}),
       },
       select: { sku: true },
     });
@@ -182,6 +346,15 @@ export class ProductsService {
   }
 
   private async syncTags(tagNames: string[], productId: string): Promise<void> {
+    const dw = this.drizzleWrite();
+    if (dw) {
+      await dw.repository.syncTags(
+        dw.tenantId,
+        (tagNames ?? []).map((name) => ({ name, slug: slugify(name) })),
+        productId,
+      );
+      return;
+    }
     const oldTags = await this.prisma.productTag.findMany({
       where: { productId },
       select: { tagId: true },
@@ -503,9 +676,7 @@ export class ProductsService {
     // Clear every flag FIRST (see docblock: a retry can then never
     // double-release a line whose counter move already landed).
     if (lines.length > 0) {
-      const itemIds = lines
-        .filter((l) => l.kind === 'item')
-        .map((l) => l.id);
+      const itemIds = lines.filter((l) => l.kind === 'item').map((l) => l.id);
       const compIds = lines
         .filter((l) => l.kind === 'component')
         .map((l) => l.id);
@@ -649,7 +820,9 @@ export class ProductsService {
     const where: any = {};
     const rawSearch = query.search?.trim();
     if (rawSearch) {
-      const cleanSearch = rawSearch.startsWith('#') ? rawSearch.slice(1).trim() : rawSearch;
+      const cleanSearch = rawSearch.startsWith('#')
+        ? rawSearch.slice(1).trim()
+        : rawSearch;
       // Variant display names are derived from attribute values (e.g.
       // "Black", "L") — there is no stored variant-name column — so a
       // search for a variant name must match the attribute value, not
@@ -726,6 +899,10 @@ export class ProductsService {
 
   async resolveCategorySlug(slug: string): Promise<string | undefined> {
     if (!slug) return undefined;
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.resolveCategorySlug(drizzle.tenantId, slug);
+    }
     const cat = await this.prisma.category.findFirst({
       where: { slug },
       select: { id: true },
@@ -734,6 +911,13 @@ export class ProductsService {
   }
 
   async getCategoryWithDescendants(categoryId: string): Promise<string[]> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.getCategoryWithDescendants(
+        drizzle.tenantId,
+        categoryId,
+      );
+    }
     const ids = new Set<string>();
     ids.add(categoryId);
     let currentIds = [categoryId];
@@ -877,8 +1061,12 @@ export class ProductsService {
   private static readonly LIST_MAX_PER_PAGE = 100;
 
   private clampListPerPage(perPage?: number, fallback = 24): number {
-    if (!Number.isFinite(perPage as number) || (perPage as number) <= 0) return fallback;
-    return Math.min(Math.floor(perPage as number), ProductsService.LIST_MAX_PER_PAGE);
+    if (!Number.isFinite(perPage as number) || (perPage as number) <= 0)
+      return fallback;
+    return Math.min(
+      Math.floor(perPage as number),
+      ProductsService.LIST_MAX_PER_PAGE,
+    );
   }
 
   // SECURITY (2026-10-25, F16): the public payload strips internal
@@ -947,7 +1135,9 @@ export class ProductsService {
       images: primary ? [primary] : [],
       categoryId: p.categoryId,
       category: p.category,
-      brand: p.brand ? { id: p.brand.id, name: p.brand.name, slug: p.brand.slug } : p.brand,
+      brand: p.brand
+        ? { id: p.brand.id, name: p.brand.name, slug: p.brand.slug }
+        : p.brand,
       isFeatured: p.isFeatured,
       isActive: p.isActive,
       sku: p.sku,
@@ -980,146 +1170,194 @@ export class ProductsService {
     };
   }
 
-  async findAll(query: {
-    page?: number;
-    perPage?: number;
-    search?: string;
-    type?: string;
-    categoryId?: string;
-    tagSlug?: string;
-    brandSlug?: string;
-    minPrice?: number;
-    maxPrice?: number;
-    isActive?: boolean;
-    isFeatured?: boolean;
-    ids?: string[];
-    sort?: string;
-    order?: string;
-    cursor?: string;
-    hasStock?: boolean;
-    status?: 'active' | 'draft';
-    fields?: string;
-  }, opts?: { isStaff?: boolean }) {
+  async findAll(
+    query: {
+      page?: number;
+      perPage?: number;
+      search?: string;
+      type?: string;
+      categoryId?: string;
+      tagSlug?: string;
+      brandSlug?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      isActive?: boolean;
+      isFeatured?: boolean;
+      ids?: string[];
+      sort?: string;
+      order?: string;
+      cursor?: string;
+      hasStock?: boolean;
+      status?: 'active' | 'draft';
+      fields?: string;
+    },
+    opts?: { isStaff?: boolean },
+  ) {
     const rawPage = query.page || 1;
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
+    const page =
+      Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
     const perPage = this.clampListPerPage(query.perPage);
-
-    let categoryIds: string[] | undefined = undefined;
-    if (query.categoryId) {
-      categoryIds = await this.getCategoryWithDescendants(query.categoryId);
-    }
-
-    const where: any = this.buildWhere({ ...query, categoryIds });
-    if (query.tagSlug) {
-      where.productTags = {
-        some: {
-          tag: {
-            slug: {
-              equals: query.tagSlug,
-              mode: 'insensitive',
-            },
-          },
-        },
-      };
-    }
-    if (query.brandSlug) {
-      where.brand = {
-        slug: {
-          equals: query.brandSlug,
-          mode: 'insensitive',
-        },
-      };
-    }
-    if (query.minPrice !== undefined || query.maxPrice !== undefined) {
-      const priceFilter: any = {};
-      if (query.minPrice !== undefined) priceFilter.gte = query.minPrice;
-      if (query.maxPrice !== undefined) priceFilter.lte = query.maxPrice;
-      where.AND = [
-        ...(where.AND || []),
-        {
-          OR: [
-            {
-              type: { not: 'variable' },
-              OR: [
-                { salePrice: priceFilter },
-                { salePrice: null, basePrice: priceFilter },
-              ],
-            },
-            {
-              type: 'variable',
-              variants: {
-                some: {
-                  OR: [
-                    { salePrice: priceFilter },
-                    { salePrice: null, price: priceFilter },
-                  ],
-                },
-              },
-            },
-          ],
-        },
-      ];
-    }
-    if (query.hasStock === true) {
-      // AVAILABLE stock (quantity − reserved), per product mode — the old
-      // OR clauses matched GROSS quantity, so a fully-reserved product
-      // still counted as "in stock" even though it could not be sold.
-      const inStockIds = await this.findInStockProductIds();
-      where.AND = [
-        ...(where.AND || []),
-        { id: { in: inStockIds } },
-      ];
-    }
     // SECURITY (2026-10-25, F16): sort/order are allowlisted — the old
-    // code used the raw query value as an orderBy key.
-    const ALLOWED_SORTS = ['createdAt', 'basePrice', 'price', 'popularity', 'name'];
+    // code used the raw query value as an orderBy key. Normalised
+    // once, ahead of path selection, so both paths see the same
+    // query (the ids cap likewise).
+    const ALLOWED_SORTS = [
+      'createdAt',
+      'basePrice',
+      'price',
+      'popularity',
+      'name',
+    ];
     if (query.sort && !ALLOWED_SORTS.includes(query.sort)) {
       query.sort = undefined;
     }
     if (query.order && query.order !== 'asc' && query.order !== 'desc') {
       query.order = undefined;
     }
-    if (query.ids && query.ids.length > 200) query.ids = query.ids.slice(0, 200);
+    if (query.ids && query.ids.length > 200)
+      query.ids = query.ids.slice(0, 200);
 
-    let orderBy: any;
-    if (query.sort === 'basePrice' || query.sort === 'price') {
-      const dir = query.order === 'asc' ? 'asc' : 'desc';
-      // PLP scale round: the price sort runs in Postgres on the
-      // persisted effectivePrice column — this offset path serves the
-      // admin lists (the storefront scroll rides the keyset cursor in
-      // findAllCursor instead). Tie-break is id ASC in BOTH directions,
-      // the exact order the retired in-memory sort produced (its
-      // tie-break compared ids ascending regardless of direction).
-      orderBy = [{ effectivePrice: dir }, { id: 'asc' }];
-    } else if (query.sort === 'popularity') {
-      orderBy = [
-        { orderItems: { _count: query.order || 'desc' } },
-        { id: 'desc' },
-      ];
+    const drizzle = this.drizzleRead();
+    let data: any[];
+    let total: number;
+    if (drizzle) {
+      ({ data, total } = await drizzle.repository.findAll(
+        drizzle.tenantId,
+        this.productListPlan(query),
+        page,
+        perPage,
+        query.sort,
+        query.order,
+      ));
     } else {
-      orderBy = [
-        { [query.sort || 'createdAt']: query.order || 'desc' },
-        { id: 'desc' },
-      ];
+      // Packet40-B shadow dual-read (products.reads): raw {data,total}
+      // compared; runRead snapshots the Prisma result before the
+      // enrichment/strip mutation below. OFF = direct Prisma.
+      const prismaRead = async (): Promise<{ data: any[]; total: number }> => {
+      let categoryIds: string[] | undefined = undefined;
+      if (query.categoryId) {
+        categoryIds = await this.getCategoryWithDescendants(query.categoryId);
+      }
+
+      const where: any = this.buildWhere({ ...query, categoryIds });
+      if (query.tagSlug) {
+        where.productTags = {
+          some: {
+            tag: {
+              slug: {
+                equals: query.tagSlug,
+                mode: 'insensitive',
+              },
+            },
+          },
+        };
+      }
+      if (query.brandSlug) {
+        where.brand = {
+          slug: {
+            equals: query.brandSlug,
+            mode: 'insensitive',
+          },
+        };
+      }
+      if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+        const priceFilter: any = {};
+        if (query.minPrice !== undefined) priceFilter.gte = query.minPrice;
+        if (query.maxPrice !== undefined) priceFilter.lte = query.maxPrice;
+        where.AND = [
+          ...(where.AND || []),
+          {
+            OR: [
+              {
+                type: { not: 'variable' },
+                OR: [
+                  { salePrice: priceFilter },
+                  { salePrice: null, basePrice: priceFilter },
+                ],
+              },
+              {
+                type: 'variable',
+                variants: {
+                  some: {
+                    OR: [
+                      { salePrice: priceFilter },
+                      { salePrice: null, price: priceFilter },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ];
+      }
+      if (query.hasStock === true) {
+        // AVAILABLE stock (quantity − reserved), per product mode — the old
+        // OR clauses matched GROSS quantity, so a fully-reserved product
+        // still counted as "in stock" even though it could not be sold.
+        const inStockIds = await this.findInStockProductIds();
+        where.AND = [...(where.AND || []), { id: { in: inStockIds } }];
+      }
+      let orderBy: any;
+      if (query.sort === 'basePrice' || query.sort === 'price') {
+        const dir = query.order === 'asc' ? 'asc' : 'desc';
+        // PLP scale round: the price sort runs in Postgres on the
+        // persisted effectivePrice column — this offset path serves the
+        // admin lists (the storefront scroll rides the keyset cursor in
+        // findAllCursor instead). Tie-break is id ASC in BOTH directions,
+        // the exact order the retired in-memory sort produced (its
+        // tie-break compared ids ascending regardless of direction).
+        orderBy = [{ effectivePrice: dir }, { id: 'asc' }];
+      } else if (query.sort === 'popularity') {
+        orderBy = [
+          { orderItems: { _count: query.order || 'desc' } },
+          { id: 'desc' },
+        ];
+      } else {
+        orderBy = [
+          { [query.sort || 'createdAt']: query.order || 'desc' },
+          { id: 'desc' },
+        ];
+      }
+
+      // One DB-paged read for every sort (PLP scale round): price sorts
+      // used to load ALL matching products + variants, sort in memory and
+      // slice a page of ids — a full-catalogue read per PLP price-sort
+      // request. The persisted effectivePrice column (orderBy above)
+      // makes them ordinary indexed sorts like every other sort here.
+      const [rows, count] = await Promise.all([
+        this.prisma.product.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy,
+          include: this.listInclude,
+        }),
+        this.prisma.product.count({ where }),
+      ]);
+      return { data: rows, total: count };
+      };
+      const repo = this.drizzleReads;
+      const tenantId = getTenantContext()?.tenantId;
+      ({ data, total } = await (shadowReadOrNull(
+        this.shadow,
+        'products.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? () =>
+              repo.findAll(
+                tenantId,
+                this.productListPlan(query),
+                page,
+                perPage,
+                query.sort,
+                query.order,
+              )
+          : null,
+      ) ?? prismaRead()));
     }
 
-    // One DB-paged read for every sort (PLP scale round): price sorts
-    // used to load ALL matching products + variants, sort in memory and
-    // slice a page of ids — a full-catalogue read per PLP price-sort
-    // request. The persisted effectivePrice column (orderBy above)
-    // makes them ordinary indexed sorts like every other sort here.
-    const [data, total] = await Promise.all([
-      this.prisma.product.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy,
-        include: this.listInclude,
-      }),
-      this.prisma.product.count({ where }),
-    ]);
-
-    await this.enrichProductsWithAvailableStock(data);
+    await this.enrichProductsWithAvailableStock(data, drizzle);
     await this.enrichWithDerivatives(data);
     if (!opts?.isStaff) data.forEach((p) => this.stripPublicProduct(p));
     const hasMore = page * perPage < total;
@@ -1132,7 +1370,8 @@ export class ProductsService {
         ? this.encodeCursor(last.createdAt, last.id)
         : null;
     return {
-      data: query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
+      data:
+        query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
       meta: {
         total,
         page,
@@ -1144,28 +1383,32 @@ export class ProductsService {
     };
   }
 
-  async findAllCursor(query: {
-    cursor?: string;
-    perPage?: number;
-    search?: string;
-    type?: string;
-    categoryId?: string;
-    category?: string;
-    tagSlug?: string;
-    brandSlug?: string;
-    minPrice?: number;
-    maxPrice?: number;
-    isActive?: boolean;
-    isFeatured?: boolean;
-    ids?: string[];
-    hasStock?: boolean;
-    status?: 'active' | 'draft';
-    fields?: string;
-    sort?: string;
-    order?: string;
-  }, opts?: { isStaff?: boolean }) {
+  async findAllCursor(
+    query: {
+      cursor?: string;
+      perPage?: number;
+      search?: string;
+      type?: string;
+      categoryId?: string;
+      category?: string;
+      tagSlug?: string;
+      brandSlug?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      isActive?: boolean;
+      isFeatured?: boolean;
+      ids?: string[];
+      hasStock?: boolean;
+      status?: 'active' | 'draft';
+      fields?: string;
+      sort?: string;
+      order?: string;
+    },
+    opts?: { isStaff?: boolean },
+  ) {
     const perPage = this.clampListPerPage(query.perPage);
-    if (query.ids && query.ids.length > 200) query.ids = query.ids.slice(0, 200);
+    if (query.ids && query.ids.length > 200)
+      query.ids = query.ids.slice(0, 200);
     // PLP scale round: price sorts join the keyset path on the
     // persisted (effectivePrice, id) key; every other call keeps the
     // (createdAt, id) newest-first keyset exactly as before. The id
@@ -1173,132 +1416,170 @@ export class ProductsService {
     // sort compared ids ascending regardless of direction.
     const isPriceSort = query.sort === 'price' || query.sort === 'basePrice';
     const priceDir: 'asc' | 'desc' = query.order === 'asc' ? 'asc' : 'desc';
-    const effectiveCategoryId =
-      query.categoryId ||
-      (query.category
-        ? await this.resolveCategorySlug(query.category)
-        : undefined);
-
-    let categoryIds: string[] | undefined = undefined;
-    if (effectiveCategoryId) {
-      categoryIds = await this.getCategoryWithDescendants(effectiveCategoryId);
-    }
-
-    const filters = this.buildWhere({
-      ...query,
-      categoryIds,
-    });
-    if (query.tagSlug) {
-      filters.productTags = {
-        some: {
-          tag: {
-            slug: {
-              equals: query.tagSlug,
-              mode: 'insensitive',
-            },
-          },
-        },
-      };
-    }
-    if (query.brandSlug) {
-      filters.brand = {
-        slug: {
-          equals: query.brandSlug,
-          mode: 'insensitive',
-        },
-      };
-    }
-    if (query.minPrice !== undefined || query.maxPrice !== undefined) {
-      const priceFilter: any = {};
-      if (query.minPrice !== undefined) priceFilter.gte = query.minPrice;
-      if (query.maxPrice !== undefined) priceFilter.lte = query.maxPrice;
-      filters.AND = [
-        ...(filters.AND || []),
-        {
-          OR: [
-            {
-              type: { not: 'variable' },
-              OR: [
-                { salePrice: priceFilter },
-                { salePrice: null, basePrice: priceFilter },
-              ],
-            },
-            {
-              type: 'variable',
-              variants: {
-                some: {
-                  OR: [
-                    { salePrice: priceFilter },
-                    { salePrice: null, price: priceFilter },
-                  ],
-                },
-              },
-            },
-          ],
-        },
-      ];
-    }
-    if (query.hasStock === true) {
-      // Same AVAILABLE-stock (quantity − reserved) rule as findAll.
-      const inStockIds = await this.findInStockProductIds();
-      filters.AND = [
-        ...(filters.AND || []),
-        { id: { in: inStockIds } },
-      ];
-    }
-    const cursorWhere: any = { ...filters };
-    const existingAnd = cursorWhere.AND?.length
-      ? [...cursorWhere.AND]
-      : undefined;
+    // Cursor envelope decoded once, ahead of path selection, so
+    // both paths apply the identical keyset filter (an
+    // undecodable cursor is no filter, as before).
+    let cursorKey: ProductCursorKey | null = null;
     if (query.cursor) {
-      let cursorFilter: any = null;
       if (isPriceSort) {
         const decoded = this.decodePriceCursor(query.cursor);
         if (decoded) {
-          cursorFilter = {
-            OR: [
-              priceDir === 'asc'
-                ? { effectivePrice: { gt: decoded.price } }
-                : { effectivePrice: { lt: decoded.price } },
-              { effectivePrice: decoded.price, id: { gt: decoded.id } },
-            ],
-          };
+          cursorKey = { kind: 'price', price: decoded.price, id: decoded.id };
         }
       } else {
         const decoded = this.decodeCursor(query.cursor);
         if (decoded) {
-          cursorFilter = {
-            OR: [
-              { createdAt: { lt: decoded.createdAt } },
-              { createdAt: decoded.createdAt, id: { lt: decoded.id } },
-            ],
+          cursorKey = {
+            kind: 'createdAt',
+            createdAt: decoded.createdAt,
+            id: decoded.id,
           };
         }
       }
-      if (cursorFilter) {
-        const conditions: any[] = [cursorFilter];
-        if (cursorWhere.OR) {
-          conditions.push({ OR: cursorWhere.OR });
-          delete cursorWhere.OR;
-        }
-        if (existingAnd?.length) {
-          conditions.push(...existingAnd);
-        }
-        cursorWhere.AND = conditions;
-      }
     }
-    const [data, total] = await Promise.all([
-      this.prisma.product.findMany({
-        where: cursorWhere,
-        take: perPage,
-        orderBy: isPriceSort
-          ? [{ effectivePrice: priceDir }, { id: 'asc' }]
-          : [{ createdAt: 'desc' }, { id: 'desc' }],
-        include: this.listInclude,
-      }),
-      this.prisma.product.count({ where: filters }),
-    ]);
-    await this.enrichProductsWithAvailableStock(data);
+
+    const drizzle = this.drizzleRead();
+    let data: any[];
+    let total: number;
+    if (drizzle) {
+      ({ data, total } = await drizzle.repository.findAllCursor(
+        drizzle.tenantId,
+        {
+          ...this.productListPlan(query),
+          categorySlug: query.categoryId ? undefined : query.category,
+        },
+        perPage,
+        cursorKey,
+        isPriceSort,
+        priceDir,
+      ));
+    } else {
+      const effectiveCategoryId =
+        query.categoryId ||
+        (query.category
+          ? await this.resolveCategorySlug(query.category)
+          : undefined);
+
+      let categoryIds: string[] | undefined = undefined;
+      if (effectiveCategoryId) {
+        categoryIds =
+          await this.getCategoryWithDescendants(effectiveCategoryId);
+      }
+
+      const filters = this.buildWhere({
+        ...query,
+        categoryIds,
+      });
+      if (query.tagSlug) {
+        filters.productTags = {
+          some: {
+            tag: {
+              slug: {
+                equals: query.tagSlug,
+                mode: 'insensitive',
+              },
+            },
+          },
+        };
+      }
+      if (query.brandSlug) {
+        filters.brand = {
+          slug: {
+            equals: query.brandSlug,
+            mode: 'insensitive',
+          },
+        };
+      }
+      if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+        const priceFilter: any = {};
+        if (query.minPrice !== undefined) priceFilter.gte = query.minPrice;
+        if (query.maxPrice !== undefined) priceFilter.lte = query.maxPrice;
+        filters.AND = [
+          ...(filters.AND || []),
+          {
+            OR: [
+              {
+                type: { not: 'variable' },
+                OR: [
+                  { salePrice: priceFilter },
+                  { salePrice: null, basePrice: priceFilter },
+                ],
+              },
+              {
+                type: 'variable',
+                variants: {
+                  some: {
+                    OR: [
+                      { salePrice: priceFilter },
+                      { salePrice: null, price: priceFilter },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ];
+      }
+      if (query.hasStock === true) {
+        // Same AVAILABLE-stock (quantity − reserved) rule as findAll.
+        const inStockIds = await this.findInStockProductIds();
+        filters.AND = [...(filters.AND || []), { id: { in: inStockIds } }];
+      }
+      const cursorWhere: any = { ...filters };
+      const existingAnd = cursorWhere.AND?.length
+        ? [...cursorWhere.AND]
+        : undefined;
+      if (query.cursor) {
+        let cursorFilter: any = null;
+        if (isPriceSort) {
+          const decoded = this.decodePriceCursor(query.cursor);
+          if (decoded) {
+            cursorFilter = {
+              OR: [
+                priceDir === 'asc'
+                  ? { effectivePrice: { gt: decoded.price } }
+                  : { effectivePrice: { lt: decoded.price } },
+                { effectivePrice: decoded.price, id: { gt: decoded.id } },
+              ],
+            };
+          }
+        } else {
+          const decoded = this.decodeCursor(query.cursor);
+          if (decoded) {
+            cursorFilter = {
+              OR: [
+                { createdAt: { lt: decoded.createdAt } },
+                { createdAt: decoded.createdAt, id: { lt: decoded.id } },
+              ],
+            };
+          }
+        }
+        if (cursorFilter) {
+          const conditions: any[] = [cursorFilter];
+          if (cursorWhere.OR) {
+            conditions.push({ OR: cursorWhere.OR });
+            delete cursorWhere.OR;
+          }
+          if (existingAnd?.length) {
+            conditions.push(...existingAnd);
+          }
+          cursorWhere.AND = conditions;
+        }
+      }
+      [data, total] = await Promise.all([
+        this.prisma.product.findMany({
+          where: cursorWhere,
+          take: perPage,
+          orderBy: isPriceSort
+            ? [{ effectivePrice: priceDir }, { id: 'asc' }]
+            : [{ createdAt: 'desc' }, { id: 'desc' }],
+          include: this.listInclude,
+        }),
+        this.prisma.product.count({ where: filters }),
+      ]);
+    }
+
+    await this.enrichProductsWithAvailableStock(data, drizzle);
     await this.enrichWithDerivatives(data);
     if (!opts?.isStaff) data.forEach((p) => this.stripPublicProduct(p));
     const hasMore = data.length === perPage;
@@ -1310,7 +1591,8 @@ export class ProductsService {
           : this.encodeCursor(last.createdAt, last.id)
         : null;
     return {
-      data: query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
+      data:
+        query.fields === 'card' ? data.map((p) => this.toCardProduct(p)) : data,
       meta: {
         total,
         perPage,
@@ -1328,28 +1610,33 @@ export class ProductsService {
     const cacheKey = `product:slug:${slug}:${opts?.isStaff ? 'staff' : 'public'}`;
     const cached = await this.cache.get<any>(cacheKey);
     if (cached) return cached;
-    const product = await this.prisma.product.findFirst({
-      where: { slug, isActive: true, status: { not: 'draft' } },
-      include: {
-        brand: true,
-        category: true,
-        variants: {
+    const drizzle = this.drizzleRead();
+    const product: any = drizzle
+      ? await drizzle.repository.findBySlug(drizzle.tenantId, slug)
+      : await this.prisma.product.findFirst({
+          where: { slug, isActive: true, status: { not: 'draft' } },
           include: {
-            attributeValues: {
+            brand: true,
+            category: true,
+            variants: {
               include: {
-                attributeValue: {
-                  include: { attribute: true },
+                attributeValues: {
+                  include: {
+                    attributeValue: {
+                      include: { attribute: true },
+                    },
+                  },
                 },
               },
             },
+            productCategories: { include: { category: true } },
+            _count: { select: { orderItems: true } },
           },
-        },
-        productCategories: { include: { category: true } },
-        _count: { select: { orderItems: true } },
-      },
-    });
+        });
     if (!product) throw new NotFoundException('Product not found');
-    const enriched = (await this.enrichProductsWithAvailableStock([product]))[0];
+    const enriched = (
+      await this.enrichProductsWithAvailableStock([product], drizzle)
+    )[0];
     await this.enrichWithDerivatives([enriched]);
     await this.rewriteDescriptionImages(enriched);
     if (!opts?.isStaff) this.stripPublicProduct(enriched);
@@ -1362,35 +1649,51 @@ export class ProductsService {
   }
 
   async findOne(id: string) {
-    const p = await this.prisma.product.findFirst({
-      where: { id },
-      include: {
-        brand: { select: { id: true, name: true, slug: true } },
-        category: true,
-        productCategories: {
+    const drizzle = this.drizzleRead();
+    const prismaRead = () => this.prisma.product.findFirst({
+          where: { id },
           include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
-        },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+            brand: { select: { id: true, name: true, slug: true } },
+            category: true,
+            productCategories: {
+              include: {
+                category: { select: { id: true, name: true, slug: true } },
+              },
+            },
+            variants: {
+              include: {
+                attributeValues: {
+                  include: { attributeValue: { include: { attribute: true } } },
+                },
+              },
+              orderBy: { sortOrder: 'asc' },
+            },
+            // Combos this product is a component of — the detail page's combo
+            // card (bundle membership for simple/variable/combo products alike).
+            comboItems: {
+              include: {
+                combo: {
+                  select: { id: true, name: true, slug: true, isActive: true },
+                },
+              },
             },
           },
-          orderBy: { sortOrder: 'asc' },
-        },
-        // Combos this product is a component of — the detail page's combo
-        // card (bundle membership for simple/variable/combo products alike).
-        comboItems: {
-          include: {
-            combo: { select: { id: true, name: true, slug: true, isActive: true } },
-          },
-        },
-      },
-    });
+        });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const p: any = drizzle
+      ? await drizzle.repository.findOne(drizzle.tenantId, id)
+      : await (shadowReadOrNull(
+          this.shadow,
+          'products.reads',
+          tenantId,
+          prismaRead,
+          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
+        ) ?? prismaRead());
     if (!p) throw new NotFoundException('Product not found');
-    const enriched = (await this.enrichProductsWithAvailableStock([p]))[0];
+    const enriched = (
+      await this.enrichProductsWithAvailableStock([p], drizzle)
+    )[0];
     await this.enrichWithDerivatives([enriched]);
     return enriched;
   }
@@ -1541,9 +1844,7 @@ export class ProductsService {
               categoryIds.length > 0
                 ? { create: categoryIds.map((cid) => ({ categoryId: cid })) }
                 : undefined,
-            variants: dto.variants
-              ? { create: variantsCreate }
-              : undefined,
+            variants: dto.variants ? { create: variantsCreate } : undefined,
           },
           include,
         });
@@ -1640,7 +1941,11 @@ export class ProductsService {
           variantImages.unshift(variant.image);
         }
         if (variantImages.length > 0) {
-          await this.media.syncEntityImages('variant', variant.id, variantImages);
+          await this.media.syncEntityImages(
+            'variant',
+            variant.id,
+            variantImages,
+          );
         }
       }
     }
@@ -1688,7 +1993,10 @@ export class ProductsService {
       delete data.managedStockQuantity;
       delete data.manageStock;
     } else {
-      if (dto.managedStockQuantity !== undefined && dto.managedStockQuantity !== p.managedStockQuantity) {
+      if (
+        dto.managedStockQuantity !== undefined &&
+        dto.managedStockQuantity !== p.managedStockQuantity
+      ) {
         throw new BadRequestException(
           'Product stock cannot be edited directly. Use Inventory > Adjust Stock to change stock levels.',
         );
@@ -1801,7 +2109,7 @@ export class ProductsService {
       (dto.manageStock !== undefined
         ? dto.manageStock
           ? 'MANAGED_STOCK'
-          : await this.stockRouter.isInventoryManagementEnabled()
+          : (await this.stockRouter.isInventoryManagementEnabled())
             ? 'INVENTORY_CONTROLLED'
             : 'MANAGED_STOCK'
         : undefined);
@@ -1840,19 +2148,37 @@ export class ProductsService {
   }
 
   async remove(id: string) {
-    await this.prisma.product.findFirstOrThrow({ where: { id } });
-    await this.prisma.comboItem.deleteMany({ where: { productId: id } });
-    const variants = await this.prisma.productVariant.findMany({
-      where: { productId: id },
-      select: { id: true },
-    });
+    // Packet19-E: DB writes dual-path at the same points;
+    // media detach / cache / sync enqueue stay service-side.
+    const dw = this.drizzleWrite();
+    if (dw) {
+      if (!(await dw.repository.productExists(dw.tenantId, id))) {
+        throw Object.assign(
+          new Error('No Product found'),
+          { code: 'P2025' },
+        );
+      }
+      await dw.repository.deleteComboItemsForProduct(dw.tenantId, id);
+    } else {
+      await this.prisma.product.findFirstOrThrow({ where: { id } });
+      await this.prisma.comboItem.deleteMany({ where: { productId: id } });
+    }
+    const variants = dw
+      ? (await dw.repository.variantIdsForProduct(dw.tenantId, id)).map(
+          (vid) => ({ id: vid }),
+        )
+      : await this.prisma.productVariant.findMany({
+          where: { productId: id },
+          select: { id: true },
+        });
     await Promise.all(
       variants.map((v) => this.media.detachAll('variant', v.id)),
     );
     await this.media.detachAll('product', id);
     await this.cache.invalidateByPrefix('product:');
     try {
-      await this.prisma.product.delete({ where: { id } });
+      if (dw) await dw.repository.deleteProductRow(dw.tenantId, id);
+      else await this.prisma.product.delete({ where: { id } });
     } catch (e: any) {
       if (e.code === 'P2003') {
         throw new BadRequestException(
@@ -1865,17 +2191,23 @@ export class ProductsService {
     // deletion), capability-gated in deleteRemote. Post-commit enqueue per
     // mapped store — never an inline provider call (R-2), never throwing.
     try {
-      const mappings = await this.prisma.storeProductMapping.findMany({
-        where: { productId: id },
-        select: { storeId: true },
-      });
+      const mappings = dw
+        ? (await dw.repository.storeIdsForProduct(dw.tenantId, id)).map(
+            (storeId) => ({ storeId }),
+          )
+        : await this.prisma.storeProductMapping.findMany({
+            where: { productId: id },
+            select: { storeId: true },
+          });
       for (const m of mappings) {
-        await this.syncQueues?.enqueue(
-          'store-product-sync',
-          'product-delete',
-          { storeId: m.storeId, productId: id },
-          `delete-${m.storeId}-${id}`,
-        ).catch(() => undefined);
+        await this.syncQueues
+          ?.enqueue(
+            'store-product-sync',
+            'product-delete',
+            { storeId: m.storeId, productId: id },
+            `delete-${m.storeId}-${id}`,
+          )
+          .catch(() => undefined);
       }
     } catch {
       // Propagation must never fail the already-committed local delete.
@@ -1998,9 +2330,9 @@ export class ProductsService {
     ).then((pre) =>
       pre
         ? pre
-        : this.stockRouter.isInventoryManagementEnabled().then((im) =>
-            im ? 'INVENTORY_CONTROLLED' : 'MANAGED_STOCK',
-          ),
+        : this.stockRouter
+            .isInventoryManagementEnabled()
+            .then((im) => (im ? 'INVENTORY_CONTROLLED' : 'MANAGED_STOCK')),
     );
   }
 
@@ -2024,93 +2356,94 @@ export class ProductsService {
 
     let product: any;
     try {
-    product = await this.prisma.product.create({
-      data: {
-        name: dto.name?.trim() || 'Untitled Draft',
-        slug,
-        type: dto.type || 'simple',
-        description: dto.description,
-        shortDesc: dto.shortDesc,
-        basePrice: dto.basePrice ?? 0,
-        salePrice: dto.salePrice,
-        // PLP scale round: folded into the create write, same rule as
-        // create() (drafts stay invisible to the PLP, but the column is
-        // never left stale for the publish that follows).
-        effectivePrice: computeEffectivePrice(
-          {
-            type: dto.type || 'simple',
-            basePrice: dto.basePrice ?? 0,
-            salePrice: dto.salePrice,
-          },
-          dto.variants,
-        ),
-        sku: dto.sku,
-        brandId: dto.brandId || undefined,
-        standardCost: dto.standardCost,
-        managedStockQuantity:
-          dto.type === 'variable' ? 0 : dto.managedStockQuantity || 0,
-        lowStockQty: dto.lowStockQty,
-        // The draft flow is how the admin form first persists a product —
-        // weight (Q12) and the customization definition (Q15) must survive
-        // it, not just the direct create path.
-        weightGram: dto.weightGram ?? null,
-        customizations:
-          dto.customizations === undefined
-            ? undefined
-            : this.normalizeCustomizations(dto.customizations),
-        categoryId: categoryId || undefined,
-        productCategories:
-          categoryIds.length > 0
-            ? { create: categoryIds.map((cid) => ({ categoryId: cid })) }
+      product = await this.prisma.product.create({
+        data: {
+          name: dto.name?.trim() || 'Untitled Draft',
+          slug,
+          type: dto.type || 'simple',
+          description: dto.description,
+          shortDesc: dto.shortDesc,
+          basePrice: dto.basePrice ?? 0,
+          salePrice: dto.salePrice,
+          // PLP scale round: folded into the create write, same rule as
+          // create() (drafts stay invisible to the PLP, but the column is
+          // never left stale for the publish that follows).
+          effectivePrice: computeEffectivePrice(
+            {
+              type: dto.type || 'simple',
+              basePrice: dto.basePrice ?? 0,
+              salePrice: dto.salePrice,
+            },
+            dto.variants,
+          ),
+          sku: dto.sku,
+          brandId: dto.brandId || undefined,
+          standardCost: dto.standardCost,
+          managedStockQuantity:
+            dto.type === 'variable' ? 0 : dto.managedStockQuantity || 0,
+          lowStockQty: dto.lowStockQty,
+          // The draft flow is how the admin form first persists a product —
+          // weight (Q12) and the customization definition (Q15) must survive
+          // it, not just the direct create path.
+          weightGram: dto.weightGram ?? null,
+          customizations:
+            dto.customizations === undefined
+              ? undefined
+              : this.normalizeCustomizations(dto.customizations),
+          categoryId: categoryId || undefined,
+          productCategories:
+            categoryIds.length > 0
+              ? { create: categoryIds.map((cid) => ({ categoryId: cid })) }
+              : undefined,
+          sizeChartId: dto.sizeChartId,
+          tags: dto.tags as any,
+          images: (dto.images || []) as any,
+          seoMeta: dto.seoMeta,
+          videoUrl: this.normalizeVideoUrl(dto.videoUrl),
+          detailRows: dto.detailRows as any,
+          descriptionSections: dto.descriptionSections as any,
+          isFeatured: dto.isFeatured || false,
+          isActive: false,
+          status: 'draft',
+          availabilityMode: avMode as any,
+          manageStock: avMode === 'MANAGED_STOCK',
+          syncManagedStock: dto.syncManagedStock,
+          warehouseId: dto.warehouseId,
+          variants: dto.variants
+            ? {
+                create: dto.variants.map((v, i) => ({
+                  sku: v.sku,
+                  sortOrder: v.sortOrder ?? i,
+                  price: v.price,
+                  salePrice: v.salePrice,
+                  standardCost: v.standardCost,
+                  managedStockQuantity: v.managedStockQuantity || 0,
+                  image: v.image,
+                  images: (v.images || []) as any,
+                  attributeValues: this.variantAttributeLinks(
+                    v.attributeValues,
+                  ),
+                })),
+              }
             : undefined,
-        sizeChartId: dto.sizeChartId,
-        tags: dto.tags as any,
-        images: (dto.images || []) as any,
-        seoMeta: dto.seoMeta,
-        videoUrl: this.normalizeVideoUrl(dto.videoUrl),
-        detailRows: dto.detailRows as any,
-        descriptionSections: dto.descriptionSections as any,
-        isFeatured: dto.isFeatured || false,
-        isActive: false,
-        status: 'draft',
-        availabilityMode: avMode as any,
-        manageStock: avMode === 'MANAGED_STOCK',
-        syncManagedStock: dto.syncManagedStock,
-        warehouseId: dto.warehouseId,
-        variants: dto.variants
-          ? {
-              create: dto.variants.map((v, i) => ({
-                sku: v.sku,
-                sortOrder: v.sortOrder ?? i,
-                price: v.price,
-                salePrice: v.salePrice,
-                standardCost: v.standardCost,
-                managedStockQuantity: v.managedStockQuantity || 0,
-                image: v.image,
-                images: (v.images || []) as any,
-                attributeValues:
-                  this.variantAttributeLinks(v.attributeValues),
-              })),
-            }
-          : undefined,
-      },
-      include: {
-        category: true,
-        productCategories: {
-          include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
         },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+        include: {
+          category: true,
+          productCategories: {
+            include: {
+              category: { select: { id: true, name: true, slug: true } },
             },
           },
-          orderBy: { sortOrder: 'asc' },
+          variants: {
+            include: {
+              attributeValues: {
+                include: { attributeValue: { include: { attribute: true } } },
+              },
+            },
+            orderBy: { sortOrder: 'asc' },
+          },
         },
-      },
-    });
+      });
     } catch (e) {
       this.mapProductWriteError(e);
     }
@@ -2219,7 +2552,7 @@ export class ProductsService {
       : dto.manageStock !== undefined
         ? dto.manageStock
           ? 'MANAGED_STOCK'
-          : await this.stockRouter.isInventoryManagementEnabled()
+          : (await this.stockRouter.isInventoryManagementEnabled())
             ? 'INVENTORY_CONTROLLED'
             : 'MANAGED_STOCK'
         : undefined;
@@ -2258,26 +2591,26 @@ export class ProductsService {
     let product: any;
     try {
       product = await this.prisma.product.update({
-      where: { id },
-      data,
-      include: {
-        brand: { select: { id: true, name: true, slug: true } },
-        category: true,
-        productCategories: {
-          include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
-        },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+        where: { id },
+        data,
+        include: {
+          brand: { select: { id: true, name: true, slug: true } },
+          category: true,
+          productCategories: {
+            include: {
+              category: { select: { id: true, name: true, slug: true } },
             },
           },
-          orderBy: { sortOrder: 'asc' },
+          variants: {
+            include: {
+              attributeValues: {
+                include: { attributeValue: { include: { attribute: true } } },
+              },
+            },
+            orderBy: { sortOrder: 'asc' },
+          },
         },
-      },
-    });
+      });
     } catch (e) {
       this.mapProductWriteError(e);
     }
@@ -2382,7 +2715,10 @@ export class ProductsService {
           ? dto.variants.length
           : await this.prisma.productVariant.count({ where: { productId: id } })
         : 0;
-    if (finalTypeForValidation === 'variable' && variantCountForValidation === 0) {
+    if (
+      finalTypeForValidation === 'variable' &&
+      variantCountForValidation === 0
+    ) {
       throw new BadRequestException(
         'A variable product needs at least one variant before publishing',
       );
@@ -2507,26 +2843,26 @@ export class ProductsService {
     let product: any;
     try {
       product = await this.prisma.product.update({
-      where: { id },
-      data,
-      include: {
-        brand: { select: { id: true, name: true, slug: true } },
-        category: true,
-        productCategories: {
-          include: {
-            category: { select: { id: true, name: true, slug: true } },
-          },
-        },
-        variants: {
-          include: {
-            attributeValues: {
-              include: { attributeValue: { include: { attribute: true } } },
+        where: { id },
+        data,
+        include: {
+          brand: { select: { id: true, name: true, slug: true } },
+          category: true,
+          productCategories: {
+            include: {
+              category: { select: { id: true, name: true, slug: true } },
             },
           },
-          orderBy: { sortOrder: 'asc' },
+          variants: {
+            include: {
+              attributeValues: {
+                include: { attributeValue: { include: { attribute: true } } },
+              },
+            },
+            orderBy: { sortOrder: 'asc' },
+          },
         },
-      },
-    });
+      });
     } catch (e) {
       this.mapProductWriteError(e);
     }
@@ -2570,7 +2906,10 @@ export class ProductsService {
       // Mode-switch cleanup on the publish path (2026-11-11): a draft
       // stored as MANAGED_STOCK that publishes into another mode gets
       // the same clear + ledger treatment as update()/updateDraft().
-      if (p.availabilityMode === 'MANAGED_STOCK' && newMode !== 'MANAGED_STOCK') {
+      if (
+        p.availabilityMode === 'MANAGED_STOCK' &&
+        newMode !== 'MANAGED_STOCK'
+      ) {
         await this.clearManagedStockForModeChange({
           productId: id,
           fromMode: p.availabilityMode,
@@ -2578,9 +2917,12 @@ export class ProductsService {
         });
       }
 
-
       // Creation-equivalent ledger entry (create() writes one; publish did not).
-      if (newMode === 'MANAGED_STOCK' && finalType !== 'variable' && initialStock > 0) {
+      if (
+        newMode === 'MANAGED_STOCK' &&
+        finalType !== 'variable' &&
+        initialStock > 0
+      ) {
         await this.prisma.managedStockLedger.create({
           data: {
             productId: id,
@@ -2754,11 +3096,27 @@ export class ProductsService {
     if (dto.images !== undefined && dto.image === undefined) {
       data.image = dto.images[0] ?? null;
     }
-    const updated = await this.prisma.productVariant.update({
-      where: { id: variantId },
-      data,
-    });
-    const syncImages = dto.images || (dto.image !== undefined ? (dto.image ? [dto.image] : []) : undefined);
+    // Packet19-E: dual-path only when no price field is in
+    // the write (price branch stays Prisma-pinned).
+    const dwVariant =
+      dto.price === undefined &&
+      dto.salePrice === undefined &&
+      dto.standardCost === undefined
+        ? this.drizzleWrite()
+        : null;
+    const updated = dwVariant
+      ? await dwVariant.repository.updateVariantNonPrice(
+          dwVariant.tenantId,
+          variantId,
+          data,
+        )
+      : await this.prisma.productVariant.update({
+          where: { id: variantId },
+          data,
+        });
+    const syncImages =
+      dto.images ||
+      (dto.image !== undefined ? (dto.image ? [dto.image] : []) : undefined);
     if (syncImages !== undefined) {
       await this.media.syncEntityImages('variant', variantId, syncImages);
     }
@@ -2770,6 +3128,11 @@ export class ProductsService {
   }
 
   async reorderVariants(productId: string, orderedIds: string[]) {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.reorderVariants(drizzle.tenantId, orderedIds);
+      return this.findOne(productId);
+    }
     await this.prisma.$transaction(
       orderedIds.map((id, index) =>
         this.prisma.productVariant.update({
@@ -2781,20 +3144,53 @@ export class ProductsService {
     return this.findOne(productId);
   }
 
-  private async enrichProductsWithAvailableStock(products: any[]) {
+  private async enrichProductsWithAvailableStock(
+    products: any[],
+    drizzle?: {
+      repository: ProductsDrizzleRepository;
+      tenantId: string;
+    } | null,
+  ) {
     if (products.length === 0) return products;
 
     const productIds = products.map((p) => p.id);
-    const physicalSums = await this.prisma.physicalInventory.groupBy({
-      by: ['productId', 'variantId'],
-      _sum: {
-        quantity: true,
-        reservedQuantity: true,
-      },
-      where: {
-        productId: { in: productIds },
-      },
-    });
+    // Same sums, two sources: the Drizzle closure reads them via
+    // the repository; the Prisma path keeps its groupBy. The
+    // availableStock arithmetic below is shared verbatim.
+    let physicalSums: Array<{
+      productId: string;
+      variantId: string | null;
+      _sum: { quantity: number | null; reservedQuantity: number | null };
+    }>;
+    if (drizzle) {
+      physicalSums = (
+        await drizzle.repository.physicalInventorySums(
+          drizzle.tenantId,
+          productIds,
+        )
+      ).map((sum: PhysicalInventorySumRow) => ({
+        productId: sum.productId,
+        variantId: sum.variantId,
+        _sum: {
+          quantity: sum.quantity,
+          reservedQuantity: sum.reservedQuantity,
+        },
+      }));
+    } else {
+      // Intermediate const: assigning straight into the annotated
+      // physicalSums breaks groupBy's generic overload resolution.
+      const grouped = await this.prisma.physicalInventory.groupBy({
+        by: ['productId', 'variantId'],
+        _sum: {
+          quantity: true,
+          reservedQuantity: true,
+        },
+        where: {
+          productId: { in: productIds },
+        },
+      });
+      physicalSums = grouped;
+    }
 
     // Physical sums split by row kind: variantId-null rows belong to
     // simple products; variant rows belong to that variant only. A variable
@@ -2819,7 +3215,10 @@ export class ProductsService {
         variantReservedMap.set(vId, reserved);
       } else {
         simpleSumMap.set(pId, (simpleSumMap.get(pId) ?? 0) + qty);
-        simpleReservedMap.set(pId, (simpleReservedMap.get(pId) ?? 0) + reserved);
+        simpleReservedMap.set(
+          pId,
+          (simpleReservedMap.get(pId) ?? 0) + reserved,
+        );
       }
     }
 
@@ -2900,11 +3299,12 @@ export class ProductsService {
     for (const p of products) {
       const urls = new Set<string>();
       if (p.image) urls.add(p.image);
-      if (Array.isArray(p.images)) p.images.forEach(u => u && urls.add(u));
+      if (Array.isArray(p.images)) p.images.forEach((u) => u && urls.add(u));
       if (Array.isArray(p.variants)) {
         for (const v of p.variants) {
           if (v.image) urls.add(v.image);
-          if (Array.isArray(v.images)) v.images.forEach(u => u && urls.add(u));
+          if (Array.isArray(v.images))
+            v.images.forEach((u) => u && urls.add(u));
         }
       }
       const meta: Record<string, any> = {};
@@ -2950,11 +3350,33 @@ export class ProductsService {
   }
 
   async checkSlugAvailability(slug: string) {
-    const existing = await this.prisma.product.findFirst({ where: { slug }, select: { id: true } });
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return {
+        available: await drizzle.repository.checkSlugAvailability(
+          drizzle.tenantId,
+          slug,
+        ),
+      };
+    }
+    const existing = await this.prisma.product.findFirst({
+      where: { slug },
+      select: { id: true },
+    });
     return { available: !existing };
   }
 
   async checkSkuAvailability(sku: string, excludeId?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return {
+        available: await drizzle.repository.checkSkuAvailability(
+          drizzle.tenantId,
+          sku,
+          excludeId,
+        ),
+      };
+    }
     const productWithSku = await this.prisma.product.findFirst({
       where: {
         sku,

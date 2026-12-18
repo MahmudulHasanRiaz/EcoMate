@@ -5,6 +5,7 @@ import {
   NotFoundException,
   Logger,
   Optional,
+  Inject,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, ReferenceEntity } from '@prisma/client';
@@ -13,6 +14,26 @@ import { CostingLotService } from './costing-lot.service';
 // Value import (not `import type`): Nest needs the runtime token for DI.
 // Acyclic: the stock-status module never imports the stock module.
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  StockDrizzleRepository,
+  selectStockReads,
+} from './stock-drizzle.repository';
+import {
+  StockWriteDrizzleRepository,
+  selectStockWrite,
+} from './stock-write-drizzle.repository';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 export interface StockOperationParams {
   productId?: string;
@@ -87,6 +108,8 @@ type StockOp = 'increment' | 'decrement';
 @Injectable()
 export class StockService {
   private readonly logger = new Logger(StockService.name);
+  private readonly drizzleReads?: StockDrizzleRepository;
+  private readonly drizzleWrites?: StockWriteDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -96,7 +119,49 @@ export class StockService {
     // specs constructing StockService manually keep working; every call is
     // guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
-  ) {}
+    // Drizzle read path (packet10, 'stock.reads', flag-off).
+    // @Optional appended params: manual constructions and any
+    // boot without those modules keep the Prisma path
+    // (fail-to-Prisma); construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional() @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new StockDrizzleRepository(database)
+      : undefined;
+    this.drizzleWrites = database
+      ? new StockWriteDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection ('stock.reads', products pattern;
+   * see stock-drizzle.repository.ts header for scope/exclusions).
+   * READ surfaces only — every write/reservation/deduction and
+   * every read inside a write closure stays on Prisma.
+   */
+  private drizzleRead() {
+    return selectStockReads(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Packet23 harder writes, granular keys, flag OFF = Prisma.
+   * STANDALONE closures only: any caller-tx form stays Prisma
+   * (owning closure converts it later; never split pools).
+   */
+  private drizzleWrite(key: string) {
+    return selectStockWrite(
+      this.flags,
+      this.drizzleWrites,
+      key,
+      getTenantContext()?.tenantId,
+      requireTenantId,
+    );
+  }
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
@@ -973,6 +1038,17 @@ export class StockService {
       for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
     }
+    const drizzlePhys = this.drizzleWrite('stock.physical-operate');
+    if (drizzlePhys) {
+      const res = await drizzlePhys.repository.operatePhysical(
+        drizzlePhys.tenantId,
+        operation,
+        params,
+      );
+      await this.cache.invalidateByPrefix('product:');
+      for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
+      return res;
+    }
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
@@ -1252,7 +1328,14 @@ export class StockService {
       for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
       return res;
     }
-    const res = await this.prisma.$transaction(exec);
+    const drizzleManaged = this.drizzleWrite('stock.managed-operate');
+    const res = drizzleManaged
+      ? await drizzleManaged.repository.operateManaged(
+          drizzleManaged.tenantId,
+          operation,
+          params,
+        )
+      : await this.prisma.$transaction(exec);
     await this.cache.invalidateByPrefix('product:');
     for (const t of res) this.notifyStockChanged(t.productId, t.variantId, `managed:${operation}`);
     return res;
@@ -1282,6 +1365,53 @@ export class StockService {
     // tx: callers inside an order transaction must read on the same
     // connection — a second pool connection per line both sees stale
     // state and can starve the tenant pool while the tx holds one.
+    // Packet40-B shadow likewise NEVER runs inside a caller tx.
+    if (!tx) {
+      const drizzle = this.drizzleRead();
+      const drizzleRead = async (
+        repository: StockDrizzleRepository,
+        tenantId: string,
+      ) => {
+        const row = await repository.availableStock(
+          tenantId,
+          productId,
+          variantId,
+        );
+        if (!row) {
+          throw new NotFoundException(
+            variantId
+              ? `Variant ${variantId} not found`
+              : `Product ${productId} not found`,
+          );
+        }
+        return {
+          stock: row.managedStockQuantity,
+          reserved: row.reservedStock,
+          available: row.managedStockQuantity - row.reservedStock,
+        };
+      };
+      if (drizzle) {
+        return drizzleRead(drizzle.repository, drizzle.tenantId);
+      }
+      const repo = this.drizzleReads;
+      const tenantId = getTenantContext()?.tenantId;
+      const shadowed = shadowReadOrNull(
+        this.shadow,
+        'stock.reads',
+        tenantId,
+        () => this.getAvailableStockPrisma(productId, variantId),
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      );
+      if (shadowed) return shadowed;
+    }
+    return this.getAvailableStockPrisma(productId, variantId, tx);
+  }
+
+  private async getAvailableStockPrisma(
+    productId: string,
+    variantId?: string,
+    tx?: Prisma.TransactionClient,
+  ) {
     const client = tx ?? this.prisma;
     if (variantId) {
       const v = await client.productVariant.findFirst({
@@ -1308,6 +1438,34 @@ export class StockService {
   }
 
   async checkPhysicalAvailability(productId: string, warehouseId: string, variantId?: string) {
+    const drizzle = this.drizzleRead();
+    const drizzleRead = async (
+      repository: StockDrizzleRepository,
+      tenantId: string,
+    ) => {
+      const agg = await repository.physicalAvailabilityAggregate(
+        tenantId,
+        productId,
+        warehouseId,
+        variantId,
+      );
+      if (agg.count === 0) {
+        return { available: false, currentStock: 0, reserved: 0, availableStock: 0 };
+      }
+      const availableStock = agg.quantity - agg.reservedQuantity;
+      return {
+        available: availableStock > 0,
+        currentStock: agg.quantity,
+        reserved: agg.reservedQuantity,
+        availableStock,
+      };
+    };
+    if (drizzle) {
+      return drizzleRead(drizzle.repository, drizzle.tenantId);
+    }
+    // Packet40-B shadow dual-read (stock.reads; stock writes are
+    // readback-only and never dual-executed). OFF = direct Prisma.
+    const prismaRead = async () => {
     const where: any = { productId, warehouseId };
     if (variantId) {
       where.variantId = variantId;
@@ -1338,6 +1496,18 @@ export class StockService {
       reserved: totalReserved,
       availableStock,
     };
+    };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'stock.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId ? () => drizzleRead(repo, tenantId) : null,
+      ) ?? prismaRead()
+    );
   }
 
   reservePhysical(params: StockOperationParams) {
@@ -1531,6 +1701,10 @@ export class StockService {
     if (params.tx) {
       return exec(params.tx);
     }
+    const drizzleRes = this.drizzleWrite('stock.physical-reservation');
+    if (drizzleRes) {
+      return drizzleRes.repository.reserveAllocated(drizzleRes.tenantId, params);
+    }
 
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
@@ -1561,6 +1735,12 @@ export class StockService {
     comboComponentId?: string;
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleRel = this.drizzleWrite('stock.physical-reservation');
+      if (drizzleRel) {
+        return drizzleRel.repository.releaseAllocated(drizzleRel.tenantId, params);
+      }
+    }
     const client = params.tx || this.prisma;
 
     let parent: any;
@@ -1622,6 +1802,14 @@ export class StockService {
     performedBy?: string;
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleFul = this.drizzleWrite('stock.physical-reservation');
+      if (drizzleFul) {
+        await drizzleFul.repository.fulfillAllocated(drizzleFul.tenantId, params);
+        await this.cache.invalidateByPrefix('product:');
+        return;
+      }
+    }
     const client = params.tx || this.prisma;
 
     let parent: any;
@@ -1751,6 +1939,9 @@ export class StockService {
     await this.cache.invalidateByPrefix('product:');
   }
 
+  // Packet26-C: SQL InTx twin hasExistingPhysicalReservationInTx
+  // (stock-read-drizzle.ts, orders.create leg 23 leaf, no key,
+  // no live caller, flag OFF = this Prisma form).
   async hasExistingPhysicalReservation(
     orderId: string,
     orderItemId?: string,
@@ -1797,6 +1988,12 @@ export class StockService {
     /** Caller's transaction — costing writes must join it (see below). */
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleLot = this.drizzleWrite('stock.costing-fifo');
+      if (drizzleLot) {
+        return drizzleLot.repository.createAdjustmentLot(drizzleLot.tenantId, params);
+      }
+    }
     const lotNumber = `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     await (params.tx ?? this.prisma).costingLot.create({
       data: {
@@ -1821,6 +2018,12 @@ export class StockService {
     /** Caller's transaction — costing writes must join it (see below). */
     tx?: Prisma.TransactionClient;
   }) {
+    if (!params.tx) {
+      const drizzleDed = this.drizzleWrite('stock.costing-fifo');
+      if (drizzleDed) {
+        return drizzleDed.repository.deductAdjustmentLots(drizzleDed.tenantId, params);
+      }
+    }
     await this.costingLotService.consumeFIFO({
       productId: params.productId,
       variantId: params.variantId ?? null,
@@ -1966,6 +2169,15 @@ export class StockService {
       }
     };
 
+    const drizzleBulk = this.drizzleWrite('stock.physical-bulk-adjust');
+    if (drizzleBulk) {
+      await drizzleBulk.repository.bulkAdjustPhysical(drizzleBulk.tenantId, params);
+      await this.cache.invalidateByPrefix('product:');
+      for (const item of params.items) {
+        this.notifyStockChanged(item.productId, item.variantId ?? null, 'physical:bulk-adjust');
+      }
+      return;
+    }
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
@@ -1994,6 +2206,15 @@ export class StockService {
   }
 
   async listPhysical(productId?: string, warehouseId?: string, binLocationId?: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.listPhysical(
+        drizzle.tenantId,
+        productId,
+        warehouseId,
+        binLocationId,
+      );
+    }
     const where: any = {};
     if (productId) where.productId = productId;
     if (warehouseId) where.warehouseId = warehouseId;
@@ -2029,16 +2250,28 @@ export class StockService {
     const showManaged = !warehouseId || warehouseId === 'managed';
 
     const results: any[] = [];
+    // Drizzle bundle (flag-on): all 8 reads in one read-only tx;
+    // shaping below is shared verbatim with the Prisma path.
+    const drizzle = this.drizzleRead();
+    const bundle: any = drizzle
+      ? await drizzle.repository.listReservationsData(
+          drizzle.tenantId,
+          warehouseId,
+          productId,
+        )
+      : null;
 
     if (showPhysical) {
       const where: any = { reservedQuantity: { gt: 0 } };
       if (warehouseId && warehouseId !== 'all') where.warehouseId = warehouseId;
       if (productId) where.productId = productId;
-      const phys = await this.prisma.physicalInventory.findMany({
-        where,
-        include: { product: { select: { id: true, name: true, sku: true, images: true } }, warehouse: true },
-        orderBy: { updatedAt: 'desc' },
-      });
+      const phys = bundle
+        ? bundle.phys
+        : await this.prisma.physicalInventory.findMany({
+            where,
+            include: { product: { select: { id: true, name: true, sku: true, images: true } }, warehouse: true },
+            orderBy: { updatedAt: 'desc' },
+          });
 
       // Attach the order reference + "reserved since" date from the
       // reservation RECORDS. A PhysicalInventory row is an aggregate — it
@@ -2049,24 +2282,28 @@ export class StockService {
       const reservationWhere: any = { status: 'ACTIVE' };
       if (warehouseId && warehouseId !== 'all') reservationWhere.warehouseId = warehouseId;
       if (productId) reservationWhere.productId = productId;
-      const [itemReservations, comboReservations] = await Promise.all([
-        this.prisma.physicalReservation.findMany({
-          where: reservationWhere,
-          orderBy: { createdAt: 'asc' },
-        }),
-        this.prisma.comboComponentPhysicalReservation.findMany({
-          where: reservationWhere,
-          orderBy: { createdAt: 'asc' },
-        }),
-      ]);
+      const [itemReservations, comboReservations] = bundle
+        ? [bundle.itemReservations, bundle.comboReservations]
+        : await Promise.all([
+            this.prisma.physicalReservation.findMany({
+              where: reservationWhere,
+              orderBy: { createdAt: 'asc' },
+            }),
+            this.prisma.comboComponentPhysicalReservation.findMany({
+              where: reservationWhere,
+              orderBy: { createdAt: 'asc' },
+            }),
+          ]);
       const allReservations = [...itemReservations, ...comboReservations];
       const reservationOrderIds = [...new Set(allReservations.map((r) => r.orderId))];
-      const reservationOrders = reservationOrderIds.length
-        ? await this.prisma.order.findMany({
-            where: { id: { in: reservationOrderIds } },
-            select: { id: true, displayId: true },
-          })
-        : [];
+      const reservationOrders = bundle
+        ? bundle.reservationOrders
+        : reservationOrderIds.length
+          ? await this.prisma.order.findMany({
+              where: { id: { in: reservationOrderIds } },
+              select: { id: true, displayId: true },
+            })
+          : [];
       const displayIdByOrderId = new Map(
         reservationOrders.map((o) => [o.id, o.displayId]),
       );
@@ -2127,46 +2364,54 @@ export class StockService {
         managedStockDeducted: false,
       };
       if (productId) orderItemWhere.productId = productId;
-      const managedItems = await this.prisma.orderItem.findMany({
+      const managedItems = bundle
+        ? bundle.managedItems
+        : await this.prisma.orderItem.findMany({
         where: orderItemWhere,
         include: {
           product: { select: { id: true, name: true, sku: true, images: true } },
           variant: { select: { id: true, sku: true, managedStockQuantity: true, reservedStock: true } },
           order: { select: { id: true, displayId: true, updatedAt: true } },
-        },
-      });
+          },
+        });
 
       const comboCompWhere: any = {
         managedStockReserved: true,
         managedStockDeducted: false,
       };
       if (productId) comboCompWhere.productId = productId;
-      const managedComboComps = await this.prisma.orderItemComboComponent.findMany({
+      const managedComboComps = bundle
+        ? bundle.managedComboComps
+        : await this.prisma.orderItemComboComponent.findMany({
         where: comboCompWhere,
         include: {
           orderItem: { include: { order: { select: { id: true, displayId: true, updatedAt: true } } } },
-        },
-      });
+          },
+        });
 
       // Load products for combo components manually
-      const compProductIds = [...new Set(managedComboComps.map(c => c.productId))];
-      const compProducts = compProductIds.length
-        ? await this.prisma.product.findMany({
+      const compProductIds = [...new Set(managedComboComps.map(c => c.productId))] as string[];
+      const compProducts = bundle
+        ? bundle.compProducts
+        : compProductIds.length
+          ? await this.prisma.product.findMany({
             where: { id: { in: compProductIds } },
-            select: { id: true, name: true, sku: true, images: true, managedStockQuantity: true },
-          })
-        : [];
-      const productMap = new Map(compProducts.map(p => [p.id, p]));
+              select: { id: true, name: true, sku: true, images: true, managedStockQuantity: true },
+            })
+          : [];
+      const productMap = new Map((compProducts as Array<{id:string;name:string;sku:string;images:unknown;managedStockQuantity:number}>).map(p => [p.id, p]));
 
       // Load variants for combo components manually
       const compVariantIds = [...new Set(managedComboComps.map(c => c.variantId).filter(Boolean))] as string[];
-      const compVariants = compVariantIds.length
-        ? await this.prisma.productVariant.findMany({
+      const compVariants = bundle
+        ? bundle.compVariants
+        : compVariantIds.length
+          ? await this.prisma.productVariant.findMany({
             where: { id: { in: compVariantIds } },
-            select: { id: true, sku: true, managedStockQuantity: true, reservedStock: true },
-          })
-        : [];
-      const variantMap = new Map(compVariants.map(v => [v.id, v]));
+              select: { id: true, sku: true, managedStockQuantity: true, reservedStock: true },
+            })
+          : [];
+      const variantMap = new Map((compVariants as Array<{id:string;sku:string;managedStockQuantity:number;reservedStock:number}>).map(v => [v.id, v]));
 
       const formattedManaged = managedItems.map((item) => {
         const variantLabel = item.variant
@@ -2191,7 +2436,7 @@ export class StockService {
             id: item.product?.id,
             name: item.product?.name + variantLabel,
             sku: item.variant?.sku || item.product?.sku || '',
-            images: item.product?.images || [],
+            images: (item.product?.images as unknown[] | undefined) || [],
           },
           warehouse: {
             id: 'managed',
@@ -2239,6 +2484,10 @@ export class StockService {
   }
 
   async getPhysicalRecord(id: string) {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      return drizzle.repository.getPhysicalRecord(drizzle.tenantId, id);
+    }
     return this.prisma.physicalInventory.findFirst({
       where: { id },
       include: { product: { select: { id: true, name: true, sku: true, images: true } }, warehouse: true },
@@ -2246,26 +2495,34 @@ export class StockService {
   }
 
   async getTotalValuation() {
-    const products = await this.prisma.product.findMany({
+    const drizzle = this.drizzleRead();
+    const valuationData = drizzle
+      ? await drizzle.repository.totalValuationData(drizzle.tenantId)
+      : null;
+    const products = valuationData
+      ? valuationData.products
+      : await this.prisma.product.findMany({
       where: { availabilityMode: 'MANAGED_STOCK' },
       select: {
         id: true,
         name: true,
         managedStockQuantity: true,
         basePrice: true,
-        salePrice: true,
-      },
-    });
-    const variants = await this.prisma.productVariant.findMany({
+          salePrice: true,
+        },
+      });
+    const variants = valuationData
+      ? valuationData.variants
+      : await this.prisma.productVariant.findMany({
       where: { product: { availabilityMode: 'MANAGED_STOCK' } },
       select: {
         id: true,
         productId: true,
         managedStockQuantity: true,
         price: true,
-        sku: true,
-      },
-    });
+          sku: true,
+        },
+      });
 
     let totalValue = 0;
     let totalStock = 0;

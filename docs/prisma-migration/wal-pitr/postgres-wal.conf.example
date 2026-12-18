@@ -1,0 +1,22 @@
+# WAL/PITR prep (Packet34 Batch C) — UNWIRED example. Design:
+# ../WAL-PITR-DESIGN-DEC27.md section 2. Nothing reads this file.
+#
+# Implementation packet appends these as extra `-c` entries to the
+# existing compose postgres `command:` list (existing settings
+# max_connections=300, pg_stat_statements preload,
+# log_min_duration_statement=500, statement_timeout=30000 unchanged),
+# staging first, in a Boss-approved restart window.
+# wal_level + archive_mode changes REQUIRE a postgres restart.
+#
+# wal_level = replica            # explicit pin; PG16 default already
+# archive_mode = on              # restart-required
+# archive_command = '/usr/local/bin/wal-g wal-push %p'
+# archive_timeout = 60           # seconds; RPO knob (DEC-27 <=300s)
+# max_wal_senders = 3            # connection budget: design section 5
+# wal_keep_size = 1024           # MB local buffer for R2 outages
+# wal_compression = off          # verify build support + CPU first;
+#                                # WAL-G compresses on upload anyway
+#
+# Rollback order (design section 10): archive_mode=off + restart
+# FIRST, then clean archive_status/*.ready. Never remove
+# archive_command while archive_mode=on. Never delete pg_wal by hand.

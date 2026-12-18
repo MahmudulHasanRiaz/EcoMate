@@ -19,7 +19,7 @@
 // peer with no proxy-forwarded headers (launch-gap audit 2026-12-10).
 // Caddy 404s /internal/* on the auth host; only platform-api and the
 // tenant backend call these on the internal URL (auth:4200).
-import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { hashPassword } from 'better-auth/crypto';
 import type { PrismaClient } from './generated/prisma/index.js';
 import type { AuthServiceConfig } from './config.js';
@@ -29,6 +29,28 @@ import {
   ORG_LIMIT_ERROR_CODE,
   provisionOrganization,
 } from './org-limits.js';
+import type { ServiceTableDeps } from './database/service-tables.js';
+import {
+  directReadDeps,
+  findUserByEmail,
+  findUserById,
+} from './database/direct-reads.js';
+import {
+  createInternalUser,
+  deleteInternalUser,
+  findAccountId,
+  findMembershipRole,
+  findUserIdById,
+  internalOpsDeps,
+  listMemberships,
+  listUserSessions,
+  resetUserMfa,
+  revokeAllUserSessions,
+  revokeUserSession,
+  searchInternalUsers,
+  syncUserRole,
+  updateInternalUser,
+} from './database/internal-ops.js';
 
 /** Console platform roles (D5=A) — the only values role-sync accepts. */
 export const CONSOLE_PLATFORM_ROLES = [
@@ -100,7 +122,7 @@ function checkInternalSecret(
  * to BA client writes, not to this service-owned route).
  */
 export async function handleRoleSync(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -116,15 +138,19 @@ export async function handleRoleSync(
   ) {
     return { status: 400, json: { error: 'invalid_platformRole' } };
   }
-  const existing = await deps.prisma.user.findUnique({ where: { id: userId } });
-  if (!existing) {
+  const role = platformRoleToBaRole(platformRole);
+  // Packet35-D dual-path: reads/writes via internal-ops (flag OFF =
+  // exact Prisma delegates; write leg guarded until the proposed
+  // auth.internal-writes closure is registered).
+  const synced = await syncUserRole(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    userId,
+    platformRole,
+    role,
+  );
+  if (!synced) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
-  const role = platformRoleToBaRole(platformRole);
-  await deps.prisma.user.update({
-    where: { id: userId },
-    data: { platformRole, role },
-  });
   logger.audit('auth.role_synced', {
     requestId: req.requestId,
     userId,
@@ -141,7 +167,7 @@ export async function handleRoleSync(
  * never runs on this path, so the check lives here.
  */
 export async function handleProvisionOrganization(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -172,6 +198,7 @@ export async function handleProvisionOrganization(
         internalSecret: deps.config.internalServiceSecret,
         fallback: deps.config.organizationLimit,
       },
+      deps.serviceTables,
     );
     logger.audit('auth.organization.provisioned', {
       requestId: req.requestId,
@@ -235,7 +262,11 @@ export const TENANT_ORG_ROLES = [
   'employee',
 ] as const;
 
-type InternalUserDeps = { prisma: PrismaClient; config: AuthServiceConfig };
+type InternalUserDeps = {
+  prisma: PrismaClient;
+  config: AuthServiceConfig;
+  serviceTables?: ServiceTableDeps;
+};
 
 function publicUserShape(u: {
   id: string;
@@ -261,15 +292,6 @@ function normalizeEmail(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const email = raw.trim().toLowerCase();
   return email.includes('@') ? email : null;
-}
-
-function isPrismaUniqueViolation(err: unknown): boolean {
-  return (
-    !!err &&
-    typeof err === 'object' &&
-    'code' in err &&
-    (err as { code: unknown }).code === 'P2002'
-  );
 }
 
 /**
@@ -307,64 +329,33 @@ export async function handleCreateInternalUser(
   ) {
     return { status: 400, json: { error: 'invalid_user_body' } };
   }
-  if (organizationId !== undefined) {
-    const org = await deps.prisma.organization.findUnique({
-      where: { id: organizationId as string },
-      select: { id: true },
-    });
-    if (!org) {
+  try {
+    // Packet 36 D whole-op dual-path (auth.internal-writes, OFF =
+    // exact Prisma). emailVerified default TRUE (D7): trusted
+    // admin/backend-created account; explicit false honoured.
+    const result = await createInternalUser(
+      internalOpsDeps(deps.prisma, deps.serviceTables),
+      {
+        name: (name as string).trim(),
+        email,
+        emailVerified: (emailVerified as boolean | undefined) ?? true,
+        password: password as string | undefined,
+        organizationId: organizationId as string | undefined,
+        orgRole: orgRole as string | undefined,
+        membershipLimit: deps.config.membershipLimit,
+        hashPassword,
+      },
+    );
+    if (result.kind === 'organization_not_found') {
       return { status: 404, json: { error: 'organization_not_found' } };
     }
-    const memberCount = await deps.prisma.member.count({
-      where: { organizationId: organizationId as string },
-    });
-    if (memberCount >= deps.config.membershipLimit) {
+    if (result.kind === 'organization_member_limit') {
       return { status: 403, json: { error: 'organization_member_limit' } };
     }
-  }
-  try {
-    const created = await deps.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          id: randomUUID(),
-          name: (name as string).trim(),
-          email,
-          // D7 flip: default TRUE, not false. Users created here are
-          // created by the tenant backend / an admin — a trusted,
-          // out-of-band-verified account — and an `emailVerified: false`
-          // row loses its password account on first OTP login (BA
-          // 1.7.28 revokeUnprovenAccountAccess). An explicit caller
-          // value of `false` is still honoured (the caller then owns
-          // the consequence), but the default must never create an
-          // unverified password user. Same rule as script 01.
-          emailVerified: (emailVerified as boolean | undefined) ?? true,
-          role: 'user',
-        },
-      });
-      if (password !== undefined) {
-        await tx.account.create({
-          data: {
-            id: `acc_${randomUUID()}`,
-            accountId: user.id,
-            providerId: 'credential',
-            userId: user.id,
-            password: await hashPassword(password as string),
-          },
-        });
-      }
-      if (organizationId !== undefined) {
-        await tx.member.create({
-          data: {
-            id: `mem_${randomUUID()}`,
-            organizationId: organizationId as string,
-            userId: user.id,
-            role: orgRole as string,
-            createdAt: new Date(),
-          },
-        });
-      }
-      return user;
-    });
+    if (result.kind === 'email_exists') {
+      return { status: 409, json: { error: 'email_exists' } };
+    }
+    const created = result.user;
     logger.audit('auth.user.created', {
       requestId: req.requestId,
       userId: created.id,
@@ -387,9 +378,6 @@ export async function handleCreateInternalUser(
       },
     };
   } catch (err) {
-    if (isPrismaUniqueViolation(err)) {
-      return { status: 409, json: { error: 'email_exists' } };
-    }
     logger.error('auth.user.create_failed', {
       requestId: req.requestId,
       error: err instanceof Error ? err.message : String(err),
@@ -412,7 +400,10 @@ export async function handleGetInternalUserById(
   if (!userId) {
     return { status: 400, json: { error: 'userId_required' } };
   }
-  const user = await deps.prisma.user.findUnique({ where: { id: userId } });
+  const user = await findUserById(
+    directReadDeps(deps.prisma, deps.serviceTables),
+    userId,
+  );
   if (!user) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
@@ -434,7 +425,10 @@ export async function handleGetInternalUserByEmail(
   if (!email) {
     return { status: 400, json: { error: 'email_required' } };
   }
-  const user = await deps.prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(
+    directReadDeps(deps.prisma, deps.serviceTables),
+    email,
+  );
   if (!user) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
@@ -463,17 +457,11 @@ export async function handleSearchInternalUsers(
   const limit = Number.isFinite(rawLimit)
     ? Math.min(20, Math.max(1, Math.floor(rawLimit)))
     : 20;
-  const users = await deps.prisma.user.findMany({
-    where: {
-      OR: [
-        { email: { contains: q, mode: 'insensitive' } },
-        { name: { contains: q, mode: 'insensitive' } },
-      ],
-    },
-    select: { id: true, name: true, email: true },
-    orderBy: { email: 'asc' },
-    take: limit,
-  });
+  const users = await searchInternalUsers(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    q,
+    limit,
+  );
   return { status: 200, json: { users } };
 }
 
@@ -522,100 +510,36 @@ export async function handleUpdateInternalUser(
   ) {
     return { status: 400, json: { error: 'invalid_user_body' } };
   }
-  const existing = await deps.prisma.user.findUnique({
-    where: { id: userId },
-  });
-  if (!existing) {
-    return { status: 404, json: { error: 'user_not_found' } };
-  }
-  if (email && email !== existing.email) {
-    const clash = await deps.prisma.user.findUnique({ where: { email } });
-    if (clash) {
+  try {
+    // Packet 36 D whole-op dual-path (auth.internal-writes, OFF =
+    // exact Prisma pre-checks + tx sequence).
+    const result = await updateInternalUser(
+      internalOpsDeps(deps.prisma, deps.serviceTables),
+      {
+        userId,
+        name: name === undefined ? undefined : (name as string).trim(),
+        email: email ?? undefined,
+        password: password as string | undefined,
+        emailVerified: emailVerified as boolean | undefined,
+        organizationId: organizationId as string | undefined,
+        orgRole: orgRole as string | null | undefined,
+        membershipLimit: deps.config.membershipLimit,
+        hashPassword,
+      },
+    );
+    if (result.kind === 'user_not_found') {
+      return { status: 404, json: { error: 'user_not_found' } };
+    }
+    if (result.kind === 'email_exists') {
       return { status: 409, json: { error: 'email_exists' } };
     }
-  }
-  if (organizationId !== undefined) {
-    const org = await deps.prisma.organization.findUnique({
-      where: { id: organizationId as string },
-      select: { id: true },
-    });
-    if (!org) {
+    if (result.kind === 'organization_not_found') {
       return { status: 404, json: { error: 'organization_not_found' } };
     }
-  }
-  try {
-    const updated = await deps.prisma.$transaction(async (tx) => {
-      const userData: Record<string, unknown> = {};
-      if (name !== undefined) userData['name'] = (name as string).trim();
-      if (email !== undefined) userData['email'] = email;
-      if (emailVerified !== undefined) {
-        userData['emailVerified'] = emailVerified as boolean;
-      }
-      const user =
-        Object.keys(userData).length > 0
-          ? await tx.user.update({ where: { id: userId }, data: userData })
-          : existing;
-      if (password !== undefined) {
-        const hashed = await hashPassword(password as string);
-        const account = await tx.account.findFirst({
-          where: { userId, providerId: 'credential' },
-        });
-        if (account) {
-          await tx.account.update({
-            where: { id: account.id },
-            data: { password: hashed },
-          });
-        } else {
-          await tx.account.create({
-            data: {
-              id: `acc_${randomUUID()}`,
-              accountId: userId,
-              providerId: 'credential',
-              userId,
-              password: hashed,
-            },
-          });
-        }
-      }
-      if (organizationId !== undefined) {
-        const orgId = organizationId as string;
-        if (orgRole === null) {
-          await tx.member.deleteMany({
-            where: { organizationId: orgId, userId },
-          });
-        } else {
-          const member = await tx.member.findFirst({
-            where: { organizationId: orgId, userId },
-          });
-          if (member) {
-            await tx.member.update({
-              where: { id: member.id },
-              data: { role: orgRole as string },
-            });
-          } else {
-            const memberCount = await tx.member.count({
-              where: { organizationId: orgId },
-            });
-            if (memberCount >= deps.config.membershipLimit) {
-              throw Object.assign(
-                new Error('organization_member_limit'),
-                { code: 'ORG_MEMBER_LIMIT' },
-              );
-            }
-            await tx.member.create({
-              data: {
-                id: `mem_${randomUUID()}`,
-                organizationId: orgId,
-                userId,
-                role: orgRole as string,
-                createdAt: new Date(),
-              },
-            });
-          }
-        }
-      }
-      return user;
-    });
+    if (result.kind === 'organization_member_limit') {
+      return { status: 403, json: { error: 'organization_member_limit' } };
+    }
+    const updated = result.user;
     logger.audit('auth.user.updated', {
       requestId: req.requestId,
       userId,
@@ -635,17 +559,6 @@ export async function handleUpdateInternalUser(
       },
     };
   } catch (err) {
-    if (
-      err &&
-      typeof err === 'object' &&
-      'code' in err &&
-      (err as { code: unknown }).code === 'ORG_MEMBER_LIMIT'
-    ) {
-      return { status: 403, json: { error: 'organization_member_limit' } };
-    }
-    if (isPrismaUniqueViolation(err)) {
-      return { status: 409, json: { error: 'email_exists' } };
-    }
     logger.error('auth.user.update_failed', {
       requestId: req.requestId,
       error: err instanceof Error ? err.message : String(err),
@@ -670,14 +583,13 @@ export async function handleDeleteInternalUser(
   if (!userId) {
     return { status: 400, json: { error: 'userId_required' } };
   }
-  const existing = await deps.prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true },
-  });
-  if (!existing) {
+  const deleted = await deleteInternalUser(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    userId,
+  );
+  if (!deleted) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
-  await deps.prisma.user.delete({ where: { id: userId } });
   logger.audit('auth.user.deleted', {
     requestId: req.requestId,
     userId,
@@ -714,18 +626,13 @@ export async function handleResetUserMfa(
   if (!userId) {
     return { status: 400, json: { error: 'userId_required' } };
   }
-  const existing = await deps.prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true },
-  });
-  if (!existing) {
+  const reset = await resetUserMfa(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    userId,
+  );
+  if (!reset) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
-  await deps.prisma.twoFactor.deleteMany({ where: { userId } });
-  await deps.prisma.user.update({
-    where: { id: userId },
-    data: { twoFactorEnabled: false },
-  });
   logger.audit('auth.user.mfa_reset', {
     requestId: req.requestId,
     userId,
@@ -751,16 +658,13 @@ export async function handleRevokeAllUserSessions(
   if (!userId) {
     return { status: 400, json: { error: 'userId_required' } };
   }
-  const existing = await deps.prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true },
-  });
-  if (!existing) {
+  const count = await revokeAllUserSessions(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    userId,
+  );
+  if (count === null) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
-  const { count } = await deps.prisma.session.deleteMany({
-    where: { userId },
-  });
   logger.audit('auth.user.sessions_revoked', {
     requestId: req.requestId,
     userId,
@@ -791,26 +695,13 @@ export async function handleListUserSessions(
   if (!userId) {
     return { status: 400, json: { error: 'userId_required' } };
   }
-  const existing = await deps.prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true },
-  });
+  const ops = internalOpsDeps(deps.prisma, deps.serviceTables);
+  const existing = await findUserIdById(ops, userId);
   if (!existing) {
     return { status: 404, json: { error: 'user_not_found' } };
   }
   const now = new Date();
-  const rows = await deps.prisma.session.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    select: {
-      id: true,
-      userAgent: true,
-      ipAddress: true,
-      createdAt: true,
-      updatedAt: true,
-      expiresAt: true,
-    },
-  });
+  const rows = await listUserSessions(ops, userId);
   return {
     status: 200,
     json: {
@@ -848,21 +739,17 @@ export async function handleRevokeUserSession(
   if (!sessionId) {
     return { status: 400, json: { error: 'sessionId_required' } };
   }
-  const existing = await deps.prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true },
-  });
-  if (!existing) {
+  const revoked = await revokeUserSession(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    userId,
+    sessionId,
+  );
+  if (revoked === 'user_not_found') {
     return { status: 404, json: { error: 'user_not_found' } };
   }
-  const session = await deps.prisma.session.findFirst({
-    where: { id: sessionId, userId },
-    select: { id: true },
-  });
-  if (!session) {
+  if (revoked === 'session_not_found') {
     return { status: 404, json: { error: 'session_not_found' } };
   }
-  await deps.prisma.session.delete({ where: { id: sessionId } });
   logger.audit('auth.user.session_revoked', {
     requestId: req.requestId,
     userId,
@@ -880,7 +767,7 @@ export async function handleRevokeUserSession(
  * returns every member of the tenant on each cold-cache check.
  */
 export async function handleGetMembership(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -890,10 +777,11 @@ export async function handleGetMembership(
   if (!organizationId || !userId) {
     return { status: 400, json: { error: 'organizationId_and_userId_required' } };
   }
-  const member = await deps.prisma.member.findFirst({
-    where: { organizationId, userId },
-    select: { role: true },
-  });
+  const member = await findMembershipRole(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    organizationId,
+    userId,
+  );
   return { status: 200, json: { role: member?.role ?? null } };
 }
 
@@ -906,7 +794,7 @@ export async function handleGetMembership(
  * (an org id that never existed has no members — not an error).
  */
 export async function handleListMemberships(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -915,11 +803,10 @@ export async function handleListMemberships(
   if (!organizationId) {
     return { status: 400, json: { error: 'organizationId_required' } };
   }
-  const members = await deps.prisma.member.findMany({
-    where: { organizationId },
-    select: { userId: true, role: true },
-    orderBy: { createdAt: 'asc' },
-  });
+  const members = await listMemberships(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    organizationId,
+  );
   return { status: 200, json: { members } };
 }
 
@@ -932,7 +819,7 @@ export async function handleListMemberships(
  * for that provider (not an error — most users have none).
  */
 export async function handleGetUserAccount(
-  deps: { prisma: PrismaClient; config: AuthServiceConfig },
+  deps: { prisma: PrismaClient; config: AuthServiceConfig; serviceTables?: ServiceTableDeps },
   req: InternalRouteRequest,
 ): Promise<InternalRouteResult> {
   const denied = checkInternalSecret(deps.config, req);
@@ -942,10 +829,11 @@ export async function handleGetUserAccount(
   if (!userId || !providerId) {
     return { status: 400, json: { error: 'userId_and_providerId_required' } };
   }
-  const account = await deps.prisma.account.findFirst({
-    where: { userId, providerId },
-    select: { accountId: true },
-  });
+  const account = await findAccountId(
+    internalOpsDeps(deps.prisma, deps.serviceTables),
+    userId,
+    providerId,
+  );
   if (!account) {
     return { status: 404, json: { error: 'account_not_found' } };
   }

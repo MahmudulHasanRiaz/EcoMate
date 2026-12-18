@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -20,6 +21,24 @@ import {
   resolvePaymentAccountId,
 } from '../payments/payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  RefundsDrizzleRepository,
+  RefundsTargetCancelledPinnedError,
+  selectRefundsCancelToo,
+  selectRefundsCreateApprove,
+  selectRefundsCreateTargetStatus,
+  selectRefundsReads,
+  selectRefundsWrites,
+} from './refunds-drizzle.repository';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   pending: ['approved', 'rejected'],
@@ -30,6 +49,8 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
 
 @Injectable()
 export class RefundsService {
+  private readonly drizzleReads?: RefundsDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     // The shared order-cancel release routine (StockModule is @Global). The
@@ -48,7 +69,35 @@ export class RefundsService {
     // Phase 2 — auto-journal for recorded refunds (the mirror of the original
     // receipt). Optional so existing unit tests keep working.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new RefundsDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-F, hr-schedule pattern):
+   * 'refunds.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_REFUNDS_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only (findAll/findOne);
+   * create/updateStatus stay Prisma pinned incl. every money
+   * pre-read. Enabled but unwired throws rather than silently
+   * serving Prisma.
+   */
+  private drizzleRead() {
+    return selectRefundsReads(this.flags, this.drizzleReads);
+  }
 
   /**
    * Business analytics freshness (P2 §6): refunds feed the reversal line,
@@ -86,38 +135,190 @@ export class RefundsService {
     if (query.status) where.status = query.status;
     if (query.orderId) where.orderId = query.orderId;
 
-    const [data, total] = await Promise.all([
-      this.prisma.refund.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          order: { select: { displayId: true } },
-          processor: { select: { id: true, firstName: true, lastName: true } },
-        },
-      }),
-      this.prisma.refund.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const { data, total } = await drizzle.repository.listRefunds(
+        drizzle.tenantId,
+        { status: query.status, orderId: query.orderId },
+        page,
+        perPage,
+      );
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
+    }
+
+    // Packet48-G shadow dual-read (assembled page compared);
+    // refund create/approve/cancel money legs never dual-execute.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.refund.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            order: { select: { displayId: true } },
+            processor: {
+              select: { id: true, firstName: true, lastName: true },
+            },
+          },
+        }),
+        this.prisma.refund.count({ where }),
+      ]);
+      return {
+        data,
+        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+      };
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'refunds.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const { data, total } = await repo.listRefunds(
+                tenantId,
+                { status: query.status, orderId: query.orderId },
+                page,
+                perPage,
+              );
+              return {
+                data,
+                meta: {
+                  total,
+                  page,
+                  perPage,
+                  totalPages: Math.ceil(total / perPage),
+                },
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findOne(id: string) {
-    const refund = await this.prisma.refund.findFirst({
-      where: { id },
-      include: {
-        order: { select: { displayId: true } },
-        processor: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const refund = await drizzle.repository.refundById(drizzle.tenantId, id);
+      if (!refund) throw new NotFoundException('Refund not found');
+      return refund;
+    }
+    const prismaRead = () =>
+      this.prisma.refund.findFirst({
+        where: { id },
+        include: {
+          order: { select: { displayId: true } },
+          processor: {
+            select: { id: true, firstName: true, lastName: true },
+          },
+        },
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const refund = await (shadowReadOrNull(
+      this.shadow,
+      'refunds.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.refundById(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!refund) throw new NotFoundException('Refund not found');
     return refund;
   }
 
   async create(dto: CreateRefundDto, recordedBy?: string, actorEmail?: string) {
+    // Packet22-B money closure ('refunds.create-approve', flag-off):
+    // plain create only. Packet24-E ('refunds.create-target-
+    // status', flag-off): targetStatusId naming a NON-Cancelled
+    // status converts whole-tx. Packet29-A ('refunds.cancel-too',
+    // flag-off): cancelToo converts whole-tx now that
+    // restoreForOrderInTx is integrated + golden-proven
+    // (packet28-A) and dispatch-cancel apply has an InTx twin:
+    // refund+ledger+Cancelled/REFUNDED+timeline+stock release+
+    // dispatch flip in ONE withTenant tx, Prisma leg order.
+    // prepare() (external courier push) stays pre-tx, preceded
+    // by the read-only guard precheck twin so a rejected refund
+    // never pushes a courier cancel; the write tx re-checks
+    // every guard under the order lock (full-coverage cap,
+    // stray-dispatch refusal). No dispatchCancel wired -> no
+    // plan, in-tx active-dispatch guard applies (Prisma parity).
+    // REFUSED, pinned to Prisma even with flags on:
+    // targetStatusId=Cancelled without cancelToo (separate
+    // two-tx closure: refund tx, then status+release tx, no
+    // full-coverage rule, PARTIAL_REFUNDED possible) — its own
+    // packet; converting it here would widen this key.
+    if (dto.cancelToo) {
+      const drizzle = selectRefundsCancelToo(this.flags, this.drizzleReads);
+      if (drizzle) {
+        await drizzle.repository.assertCancelTooPrechecks(
+          drizzle.tenantId,
+          dto,
+        );
+        const dispatchPlan = this.dispatchCancel
+          ? await this.dispatchCancel.prepare(dto.orderId, recordedBy)
+          : undefined;
+        const { refund, mirrors } = await drizzle.repository.createRefund(
+          drizzle.tenantId,
+          dto,
+          recordedBy,
+          actorEmail,
+          dispatchPlan,
+        );
+        // Post-commit product-cache invalidation (Prisma's
+        // release invalidated inside the tx; packet28-A
+        // precedent moves it after commit, resilient).
+        try {
+          await this.cache?.invalidateByPrefix('product:');
+        } catch {
+          /* cache failure must not fail refunds */
+        }
+        await this.afterRefundCreate(dto.orderId, mirrors);
+        return refund;
+      }
+    }
+    if (!dto.cancelToo && dto.targetStatusId) {
+      const drizzle = selectRefundsCreateTargetStatus(
+        this.flags,
+        this.drizzleReads,
+      );
+      if (drizzle) {
+        try {
+          const { refund, mirrors } = await drizzle.repository.createRefund(
+            drizzle.tenantId,
+            dto,
+            recordedBy,
+            actorEmail,
+          );
+          await this.afterRefundCreate(dto.orderId, mirrors);
+          return refund;
+        } catch (err) {
+          // Cancelled target: repo threw before any write (tx
+          // rolled back clean) — fall through to Prisma pinned
+          // path below, byte-identical.
+          if (!(err instanceof RefundsTargetCancelledPinnedError)) throw err;
+        }
+      }
+    }
+    if (!dto.cancelToo && !dto.targetStatusId) {
+      const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
+      if (drizzle) {
+        const { refund, mirrors } = await drizzle.repository.createRefund(
+          drizzle.tenantId,
+          dto,
+          recordedBy,
+          actorEmail,
+        );
+        await this.afterRefundCreate(dto.orderId, mirrors);
+        return refund;
+      }
+    }
     const order = await this.prisma.order.findFirst({
       where: { id: dto.orderId },
       select: { id: true, total: true, kind: true, timeline: true },
@@ -254,16 +455,23 @@ export class RefundsService {
     let sourcePaymentId = dto.sourcePaymentId;
     if (!sourcePaymentId && !allocations) {
       const alreadyRefundedPayments = await this.prisma.refund.findMany({
-        where: { orderId: dto.orderId, status: 'completed', sourcePaymentId: { not: null } },
+        where: {
+          orderId: dto.orderId,
+          status: 'completed',
+          sourcePaymentId: { not: null },
+        },
         select: { sourcePaymentId: true },
       });
-      const consumed = new Set(alreadyRefundedPayments.map((r) => r.sourcePaymentId));
+      const consumed = new Set(
+        alreadyRefundedPayments.map((r) => r.sourcePaymentId),
+      );
       const candidate = await this.prisma.payment.findFirst({
         where: { orderId: dto.orderId, status: 'PAID' },
         orderBy: { createdAt: 'asc' },
         select: { id: true },
       });
-      sourcePaymentId = candidate && !consumed.has(candidate.id) ? candidate.id : undefined;
+      sourcePaymentId =
+        candidate && !consumed.has(candidate.id) ? candidate.id : undefined;
     }
 
     // Owner spec 2026-10-30: a refund slice pinned to a source payment goes
@@ -323,8 +531,7 @@ export class RefundsService {
           }),
         ]);
         const outstandingNow =
-          Number(paidNow._sum.amount || 0) -
-          Number(legacyNow._sum.amount || 0);
+          Number(paidNow._sum.amount || 0) - Number(legacyNow._sum.amount || 0);
         if (dto.amount > outstandingNow) {
           throw new BadRequestException(
             `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${outstandingNow})`,
@@ -370,12 +577,16 @@ export class RefundsService {
             notes: dto.notes,
             // Exchange-sourced refunds carry their lineage so the money is
             // traceable back to the exchange that produced it.
-            ...(dto.exchangeOrderId ? { exchangeOrderId: dto.exchangeOrderId } : {}),
+            ...(dto.exchangeOrderId
+              ? { exchangeOrderId: dto.exchangeOrderId }
+              : {}),
             ...(pinId ? { sourcePaymentId: pinId } : {}),
           },
           include: {
             order: { select: { displayId: true } },
-            processor: { select: { id: true, firstName: true, lastName: true } },
+            processor: {
+              select: { id: true, firstName: true, lastName: true },
+            },
           },
         });
 
@@ -527,9 +738,18 @@ export class RefundsService {
       }
     }
 
+    await this.afterRefundCreate(dto.orderId, refundMirrors);
+    return refund;
+  }
+
+  /** Post-commit legs, identical on both paths (never in the tx). */
+  private async afterRefundCreate(
+    orderId: string,
+    refundMirrors: { paymentId: string; sourcePaymentId: string | null }[],
+  ): Promise<void> {
     await this.invalidateAnalytics();
     // Refund changes the outstanding collectable (Feature A, resilient).
-    await this.refreshCodAlert(dto.orderId);
+    await this.refreshCodAlert(orderId);
     // Phase 2: post each refund's journal — the mirror image of the original
     // receipt, on the original's contra account (see PaymentJournalService).
     for (const mirror of refundMirrors) {
@@ -538,7 +758,6 @@ export class RefundsService {
         mirror.sourcePaymentId,
       );
     }
-    return refund;
   }
 
   /**
@@ -655,6 +874,26 @@ export class RefundsService {
     processedBy: string,
     performedBy?: string,
   ) {
+    // Packet22-B: approved/completed transitions are the money
+    // closure; the repository re-checks not-found, the dispatch
+    // guard and transition validity under the row lock, so no
+    // Prisma pre-read may precede it. Rejected transitions keep
+    // the existing flow below (pending->rejected is the separate
+    // 'refunds.writes' safe leg; approved->rejected stays pinned).
+    if (dto.status === 'approved' || dto.status === 'completed') {
+      const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
+      if (drizzle) {
+        const updated = await drizzle.repository.transitionRefund(
+          drizzle.tenantId,
+          id,
+          dto.status,
+          processedBy,
+          dto.notes,
+        );
+        await this.invalidateAnalytics();
+        return updated;
+      }
+    }
     const refund = await this.prisma.refund.findFirst({ where: { id } });
     if (!refund) throw new NotFoundException('Refund not found');
 
@@ -667,6 +906,23 @@ export class RefundsService {
       throw new BadRequestException(
         `Cannot transition from "${refund.status}" to "${dto.status}". Allowed: ${allowed?.join(', ') || 'none'}`,
       );
+    }
+
+    // Packet20g SAFE leg ('refunds.writes', flag-off): pending ->
+    // rejected moves no money aggregate and runs no order leg.
+    // Every other transition stays Prisma pinned (money apply).
+    if (refund.status === 'pending' && dto.status === 'rejected') {
+      const drizzle = selectRefundsWrites(this.flags, this.drizzleReads);
+      if (drizzle) {
+        const rejected = await drizzle.repository.rejectPendingRefund(
+          drizzle.tenantId,
+          id,
+          processedBy,
+          dto.notes ?? refund.notes,
+        );
+        await this.invalidateAnalytics();
+        return rejected;
+      }
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {

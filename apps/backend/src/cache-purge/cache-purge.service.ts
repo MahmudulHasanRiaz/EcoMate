@@ -1,7 +1,20 @@
 import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { CacheService } from '../cache/cache.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  CachePurgeDrizzleRepository,
+  selectCachePurgeReads,
+  selectCachePurgeWrites,
+} from './cache-purge-drizzle.repository';
 
 /**
  * "Purge all cache" — the manual escape hatch for stale devices
@@ -129,17 +142,72 @@ function safeMessage(error: unknown): string {
 export class CachePurgeService {
   private readonly logger = new Logger(CachePurgeService.name);
 
+  private readonly drizzleWrites?: CachePurgeDrizzleRepository;
+
+  /**
+   * DatabaseService and ClosureFlagsService are optional so
+   * existing tests and any boot without those modules keep
+   * working on the Prisma path (fail-to-Prisma).
+   * CachePurgeModule imports both; construction never connects
+   * (lazy pool), so flag-off boot is unchanged.
+   */
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleWrites = database
+      ? new CachePurgeDrizzleRepository(database)
+      : undefined;
+  }
 
   /** Current cache version, or null when no purge has ever run. */
   async getCacheVersion(): Promise<{ version: string | null }> {
-    const row = await this.prisma.systemSetting.findFirst({
-      where: { key: CACHE_VERSION_KEY },
-    });
-    return { version: row?.value ?? null };
+    const tenantId = this.currentTenantId();
+    const drizzle = selectCachePurgeReads(
+      this.flags,
+      this.drizzleWrites,
+      tenantId,
+    );
+    if (drizzle) {
+      return {
+        version: await drizzle.repository.getSettingValue(
+          drizzle.tenantId,
+          CACHE_VERSION_KEY,
+        ),
+      };
+    }
+    // Packet52-G shadow (OFF): cache-version read only; purge/
+    // version-bump/revalidate never dual-execute.
+    const repo = this.drizzleWrites;
+    const prismaRead = async () => {
+      const row = await this.prisma.systemSetting.findFirst({
+        where: { key: CACHE_VERSION_KEY },
+      });
+      return { version: row?.value ?? null };
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'cache-purge.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => ({
+              version: await repo.getSettingValue(
+                tenantId,
+                CACHE_VERSION_KEY,
+              ),
+            })
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   /**
@@ -377,19 +445,37 @@ export class CachePurgeService {
     // rememberCacheVersion stores what the server actually has.
     let previous: string | null = null;
     try {
-      const current = await this.prisma.systemSetting.findFirst({
-        where: { key: CACHE_VERSION_KEY },
-      });
-      previous = current?.value ?? null;
-      const prev = Number.parseInt(current?.value ?? '', 10);
-      const next = String(
-        Math.max(Date.now(), Number.isFinite(prev) ? prev + 1 : 0),
+      // Packet21-D dual-path ('cache-purge.writes', flag OFF):
+      // the findFirst + upsert closure moves whole into one
+      // withTenant tx; anything else is the Prisma path below.
+      const drizzle = selectCachePurgeWrites(
+        this.flags,
+        this.drizzleWrites,
+        this.currentTenantId(),
       );
-      await this.prisma.systemSetting.upsert({
-        where: { tenantId_key: tenantCompound({  key: CACHE_VERSION_KEY  }) },
-        update: { value: next },
-        create: { key: CACHE_VERSION_KEY, value: next },
-      });
+      let next: string;
+      if (drizzle) {
+        const bumped = await drizzle.repository.bumpCacheVersion(
+          drizzle.tenantId,
+          CACHE_VERSION_KEY,
+        );
+        previous = bumped.previous;
+        next = bumped.next;
+      } else {
+        const current = await this.prisma.systemSetting.findFirst({
+          where: { key: CACHE_VERSION_KEY },
+        });
+        previous = current?.value ?? null;
+        const prev = Number.parseInt(current?.value ?? '', 10);
+        next = String(
+          Math.max(Date.now(), Number.isFinite(prev) ? prev + 1 : 0),
+        );
+        await this.prisma.systemSetting.upsert({
+          where: { tenantId_key: tenantCompound({  key: CACHE_VERSION_KEY  }) },
+          update: { value: next },
+          create: { key: CACHE_VERSION_KEY, value: next },
+        });
+      }
       return {
         version: next,
         result: {
@@ -400,8 +486,12 @@ export class CachePurgeService {
         },
       };
     } catch (error) {
+      const stored =
+        previous ??
+        (error as { previous?: string } | null)?.previous ??
+        null;
       return {
-        version: previous ?? '',
+        version: stored ?? '',
         result: {
           status: 'failed',
           detail:
@@ -443,9 +533,22 @@ export class CachePurgeService {
     // outcome honestly.
     let stored: { value: string } | null = null;
     try {
-      stored = await this.prisma.systemSetting.findFirst({
-        where: { key: 'storefront_url' },
-      });
+      const drizzle = selectCachePurgeReads(
+        this.flags,
+        this.drizzleWrites,
+        this.currentTenantId(),
+      );
+      if (drizzle) {
+        const value = await drizzle.repository.getSettingValue(
+          drizzle.tenantId,
+          'storefront_url',
+        );
+        stored = value === null ? null : { value };
+      } else {
+        stored = await this.prisma.systemSetting.findFirst({
+          where: { key: 'storefront_url' },
+        });
+      }
     } catch (error) {
       this.logger.warn(
         `Could not read storefront_url setting, falling back to env: ${safeMessage(error)}`,

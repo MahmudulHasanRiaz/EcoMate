@@ -1,9 +1,14 @@
-import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
+import {
+  getTenantContext,
+  requireTenantId,
+  tenantCompound,
+} from '../tenancy/tenant-context';
 import { ModuleRef } from '@nestjs/core';
 import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import {
   Controller,
   Get,
+  Inject,
   Post,
   Put,
   Body,
@@ -58,6 +63,31 @@ import {
   type FooterEntityRef,
   type FooterPageRef,
 } from './footer-config';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { SystemSettingsDrizzleRepository } from './system-settings-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  SystemSettingsSecretPresenceDrizzleRepository,
+  systemSettingsDrizzleSecretPresence,
+} from './system-settings-secret-presence-drizzle.repository';
+import {
+  SystemSettingsSecretWriteDrizzleRepository,
+  systemSettingsDrizzleSecretWrite,
+} from './system-settings-secret-write-drizzle.repository';
+import {
+  SystemSettingsTrackingDestinationSecretDrizzleRepository,
+  systemSettingsDrizzleTrackingDestinationSecret,
+} from './system-settings-tracking-destination-secret-drizzle.repository';
 
 interface HeroSlide {
   image: string;
@@ -212,8 +242,7 @@ function validateCatalogImageRatio(raw: string): CatalogImageRatio {
 // result carries the precise reason so an invalid save fails with a 400
 // naming the problem — a bad value must never be persisted.
 type CanonicalDomainResult =
-  | { ok: true; origin: string }
-  | { ok: false; reason: string };
+  { ok: true; origin: string } | { ok: false; reason: string };
 
 function isInternalCanonicalHostname(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
@@ -316,7 +345,6 @@ function resolveCanonicalDomain(
   return derived.ok ? derived.origin : '';
 }
 
-
 /**
  * SECURITY (2026-12-09 audit): SystemSetting rows hold live credentials
  * (storage_r2_secret_key, courier_hoorin_api_key, marketing_app_secret,
@@ -376,7 +404,214 @@ export class SystemSettingsController {
     private readonly tenantRegistry?: TenantRegistryService,
     @Optional()
     private readonly moduleRef?: ModuleRef,
-  ) {}
+    // Packet13-B: appended last + @Optional so existing direct
+    // constructions (specs) keep working on the Prisma path
+    // (fail-to-Prisma). SystemSettingsModule imports both;
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new SystemSettingsDrizzleRepository(database)
+      : undefined;
+    this.drizzleSecretPresenceRepo = database
+      ? new SystemSettingsSecretPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleSecretWriteRepo = database
+      ? new SystemSettingsSecretWriteDrizzleRepository(database)
+      : undefined;
+    this.drizzleTrackingDestinationSecretRepo = database
+      ? new SystemSettingsTrackingDestinationSecretDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleReads?: SystemSettingsDrizzleRepository;
+  private readonly drizzleSecretPresenceRepo?: SystemSettingsSecretPresenceDrizzleRepository;
+  private readonly drizzleSecretWriteRepo?: SystemSettingsSecretWriteDrizzleRepository;
+  private readonly drizzleTrackingDestinationSecretRepo?: SystemSettingsTrackingDestinationSecretDrizzleRepository;
+
+  /**
+   * Packet43-C 'system-settings.secret-presence' selector (flag
+   * OFF): getAll + getSmtpSettings presence-only reads; secret
+   * values never leave PostgreSQL on this path (see repository
+   * header). Context-less / flag-off = Prisma redaction path.
+   */
+  private drizzleSecretPresence() {
+    return systemSettingsDrizzleSecretPresence(
+      this.flags,
+      this.drizzleSecretPresenceRepo,
+    );
+  }
+
+  /**
+   * Packet44-C 'system-settings.secret-write' selector (flag
+   * OFF): set() secret-key leg + updateSmtpSettings write-only
+   * upserts; stored secrets never leave PostgreSQL on this
+   * path (see repository header). Context-less / flag-off =
+   * Prisma legs. Resolved only for secret/SMTP writes so
+   * other writes never gain a tenant-context requirement.
+   */
+  private drizzleSecretWrite() {
+    return systemSettingsDrizzleSecretWrite(
+      this.flags,
+      this.drizzleSecretWriteRepo,
+    );
+  }
+
+  /**
+   * Packet45-C 'system-settings.tracking-destination-secret'
+   * selector (flag OFF): tracking_meta_destinations set()
+   * leg — presence-only stored-token read, keep-stored merge
+   * in SQL, stored tokens never leave PostgreSQL on this
+   * path (see repository header). Context-less / flag-off =
+   * Prisma merge leg. Resolved only for that key so other
+   * writes never gain a tenant-context requirement.
+   */
+  private drizzleTrackingDestinationSecret() {
+    return systemSettingsDrizzleTrackingDestinationSecret(
+      this.flags,
+      this.drizzleTrackingDestinationSecretRepo,
+    );
+  }
+
+  /**
+   * Dual-path SAFE-read selection (packet13-B, tags pattern):
+   * the closure-flag system is the only enable path —
+   * 'system-settings.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_SYSTEM_SETTINGS_READS (+ optional tenant
+   * cohort), gated by the DRIZZLE_DATABASE_ENABLED master
+   * switch. Anything else is the Prisma path. Rollback is
+   * flipping the closure flag off.
+   *
+   * Only non-secret reads convert (allowlisted branding/PWA
+   * keys, menu_config, inventory_enabled, footer refs,
+   * shipping/payment options). Reads that return secret
+   * values — getAll, the storefront settings dump,
+   * getSmtpSettings/testSmtp, getStorageConfig — stay on
+   * Prisma with redaction untouched, as do all writes and
+   * write-closure reads; see
+   * system-settings-drizzle.repository.ts. The repository
+   * additionally refuses secret-bearing keys outright.
+   *
+   * requireTenantId() runs only once Drizzle is selected, so
+   * the Prisma path never gains a tenant-context requirement
+   * it did not have. Enabled but no DatabaseService wired
+   * throws instead of silently serving Prisma. Callers
+   * resolve selection OUTSIDE their error-swallowing
+   * wrappers so misconfiguration is never masked as an
+   * empty result. 'system-settings.reads' registry entry +
+   * env companions land in the coordinator integration
+   * packet; defaults off.
+   */
+  private drizzleRead(): {
+    repository: SystemSettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('system-settings.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "system-settings.reads" is enabled but ' +
+          'DatabaseService is not wired into ' +
+          'SystemSettingsModule; refusing to silently fall ' +
+          'back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Allowlisted non-secret settings as a key->value map.
+   * Packet53-G shadow (OFF): on the Prisma path the assembled
+   * map dual-read compares vs settingsByKeys; secret-bearing
+   * keys are refused by the repository and never wired here,
+   * and secret reads/writes are never dual-executed.
+   */
+  private async settingsMapRead(
+    keys: string[],
+  ): Promise<Record<string, string>> {
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const settings = await drizzle.repository.settingsByKeys(
+        drizzle.tenantId,
+        keys,
+      );
+      const map: Record<string, string> = {};
+      for (const s of settings) map[s.key] = s.value;
+      return map;
+    }
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const settings = await this.prisma.systemSetting.findMany({
+        where: { key: { in: keys } },
+      });
+      const map: Record<string, string> = {};
+      for (const s of settings) map[s.key] = s.value;
+      return map;
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'system-settings.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const settings = await repo.settingsByKeys(tenantId, keys);
+              const map: Record<string, string> = {};
+              for (const s of settings) map[s.key] = s.value;
+              return map;
+            }
+          : null,
+      )) ?? prismaRead()
+    );
+  }
+
+  /**
+   * Dual-path write selection (packet20i):
+   * 'system-settings.writes' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_SYSTEM_SETTINGS_WRITES (+ cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Covers ONLY set()'s
+   * final upsert leg for non-secret config keys; secret
+   * keys + updateSmtpSettings convert separately under
+   * 'system-settings.secret-write' (packet44-C),
+   * tracking_meta_destinations (embedded tokens) and the
+   * footer-migration upsert stay Prisma. Enabled but
+   * unwired throws.
+   * ClosureKey cast pending registry entry (parent packet
+   * integrates registry + env; do not enable before then).
+   */
+  private drizzleWrite(): {
+    repository: SystemSettingsDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags?.isClosureEnabled(
+        'system-settings.writes' as ClosureKey,
+        tenantId,
+      )
+    ) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "system-settings.writes" is enabled but ' +
+          'DatabaseService is not wired into ' +
+          'SystemSettingsModule; refusing to silently fall ' +
+          'back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
 
   /**
    * The storefront config is tenant-specific. A global key let the first
@@ -401,10 +636,8 @@ export class SystemSettingsController {
       : true;
   }
 
-  @Get()
-  @Roles('superadmin', 'admin', 'employee')
-  @RequiresFeature('admin_settings')
-  async getAll() {
+  /** Prisma form of getAll: loads secret values, redacts in JS. */
+  private async getAllPrismaRedacted(): Promise<Record<string, string>> {
     const settings = await this.prisma.systemSetting.findMany();
     const map: Record<string, string> = {};
     for (const s of settings) map[s.key] = s.value;
@@ -454,6 +687,18 @@ export class SystemSettingsController {
       }
     }
 
+    return map;
+  }
+
+  @Get()
+  @Roles('superadmin', 'admin', 'employee')
+  @RequiresFeature('admin_settings')
+  async getAll() {
+    const drizzle = this.drizzleSecretPresence();
+    const map: Record<string, string> = drizzle
+      ? await drizzle.repository.allSettingsPresence(drizzle.tenantId)
+      : await this.getAllPrismaRedacted();
+
     // Feature-gated setting families: without the add-on entitlement
     // the generic dump must not expose SMTP / own-storage config (the
     // dedicated routes are gated the same way) — otherwise admin_settings
@@ -496,19 +741,12 @@ export class SystemSettingsController {
    * storefront header renders. Only the three known modes pass
    * through; anything else is the storefront's own default ('name').
    */
-  private brandDisplay(
-    raw: string | undefined,
-  ): 'name' | 'logo' | 'name+logo' {
+  private brandDisplay(raw: string | undefined): 'name' | 'logo' | 'name+logo' {
     try {
       const systems = JSON.parse(raw || '[]') as unknown;
       const first = Array.isArray(systems) ? systems[0] : undefined;
-      const display = (first as Record<string, unknown> | undefined)
-        ?.display;
-      if (
-        display === 'name' ||
-        display === 'logo' ||
-        display === 'name+logo'
-      ) {
+      const display = (first as Record<string, unknown> | undefined)?.display;
+      if (display === 'name' || display === 'logo' || display === 'name+logo') {
         return display;
       }
     } catch {
@@ -625,7 +863,7 @@ export class SystemSettingsController {
     const configured = (idVar: string, secretVar: string): boolean =>
       Boolean(
         (process.env[idVar] || '').trim() &&
-          (process.env[secretVar] || '').trim(),
+        (process.env[secretVar] || '').trim(),
       );
     const envProviders: ('google' | 'github' | 'facebook')[] = [];
     if (configured('AUTH_GOOGLE_ID', 'AUTH_GOOGLE_SECRET'))
@@ -651,41 +889,34 @@ export class SystemSettingsController {
   @Public()
   @Get('branding')
   async getPublicBranding() {
-    const settings = await this.prisma.systemSetting.findMany({
-      where: {
-        key: {
-          in: [
-            'store_name',
-            'admin_title',
-            'admin_favicon',
-            'admin_tagline',
-            'storefront_favicon',
-            'storefront_og_image',
-            'store_logo',
-            'seo_title',
-            'seo_description',
-            'brand_primary',
-            'brand_primary_dark',
-            'brand_accent',
-            'brand_text',
-            'brand_bg',
-            'brand_success',
-            'brand_danger',
-            'brand_border',
-            // Login polish: the storefront's own brand display mode
-            // (systems[0].display) — the login header mirrors the
-            // storefront header exactly, from this same setting. No
-            // second display setting exists anywhere.
-            'store_systems',
-            // Login round 2: the sign-in methods setting (one JSON
-            // row, see loginMethods above).
-            'login_methods',
-          ],
-        },
-      },
-    });
-    const map: Record<string, string> = {};
-    for (const s of settings) map[s.key] = s.value;
+    const brandingKeys = [
+      'store_name',
+      'admin_title',
+      'admin_favicon',
+      'admin_tagline',
+      'storefront_favicon',
+      'storefront_og_image',
+      'store_logo',
+      'seo_title',
+      'seo_description',
+      'brand_primary',
+      'brand_primary_dark',
+      'brand_accent',
+      'brand_text',
+      'brand_bg',
+      'brand_success',
+      'brand_danger',
+      'brand_border',
+      // Login polish: the storefront's own brand display mode
+      // (systems[0].display) — the login header mirrors the
+      // storefront header exactly, from this same setting. No
+      // second display setting exists anywhere.
+      'store_systems',
+      // Login round 2: the sign-in methods setting (one JSON
+      // row, see loginMethods above).
+      'login_methods',
+    ];
+    const map = await this.settingsMapRead(brandingKeys);
     // SMS gateway phase: one availability check for this branding
     // response (the service caches 60 s, but a single call keeps the
     // loginMethods gate and the smsAvailable flag trivially in sync).
@@ -751,23 +982,16 @@ export class SystemSettingsController {
   }
 
   private async adminPwaBranding(): Promise<AdminPwaBranding> {
-    const settings = await this.prisma.systemSetting.findMany({
-      where: {
-        key: {
-          in: [
-            'store_name',
-            'admin_title',
-            'admin_favicon',
-            'storefront_favicon',
-            'store_logo',
-            'brand_primary',
-            'brand_bg',
-          ],
-        },
-      },
-    });
-    const map: Record<string, string> = {};
-    for (const setting of settings) map[setting.key] = setting.value;
+    const pwaKeys = [
+      'store_name',
+      'admin_title',
+      'admin_favicon',
+      'storefront_favicon',
+      'store_logo',
+      'brand_primary',
+      'brand_bg',
+    ];
+    const map = await this.settingsMapRead(pwaKeys);
     return {
       storeName: map['store_name'] || '',
       adminTitle: map['admin_title'] || '',
@@ -827,9 +1051,7 @@ export class SystemSettingsController {
   @Public()
   @Get('storefront-pwa-manifest')
   async getStorefrontPwaManifest(@Res() reply: FastifyReply) {
-    const manifest = buildStorefrontPwaManifest(
-      await this.adminPwaBranding(),
-    );
+    const manifest = buildStorefrontPwaManifest(await this.adminPwaBranding());
     return reply
       .header('Content-Type', 'application/manifest+json; charset=utf-8')
       .header('Cache-Control', 'no-cache')
@@ -892,10 +1114,7 @@ export class SystemSettingsController {
 
   @Public()
   @Get('pos-pwa-icon/:kind')
-  async getPosPwaIcon(
-    @Param('kind') kind: string,
-    @Res() reply: FastifyReply,
-  ) {
+  async getPosPwaIcon(@Param('kind') kind: string, @Res() reply: FastifyReply) {
     const allowed: AdminPwaIconKind[] = [
       '192',
       '512',
@@ -925,8 +1144,16 @@ export class SystemSettingsController {
   ): Promise<Buffer | null> {
     const candidates = (
       storefront
-        ? [branding.storefrontFavicon, branding.storeLogo, branding.adminFavicon]
-        : [branding.adminFavicon, branding.storefrontFavicon, branding.storeLogo]
+        ? [
+            branding.storefrontFavicon,
+            branding.storeLogo,
+            branding.adminFavicon,
+          ]
+        : [
+            branding.adminFavicon,
+            branding.storefrontFavicon,
+            branding.storeLogo,
+          ]
     ).filter(Boolean) as string[];
     for (const candidate of candidates) {
       // Only tenant media already in EcoMate storage may be read. An
@@ -943,9 +1170,7 @@ export class SystemSettingsController {
           const key = parsed.searchParams.get('key') ?? '';
           filename = decodeURIComponent(key.split('/').pop() || '');
         } else if (parsed.pathname.startsWith('/uploads/')) {
-          filename = decodeURIComponent(
-            parsed.pathname.split('/').pop() || '',
-          );
+          filename = decodeURIComponent(parsed.pathname.split('/').pop() || '');
         } else {
           continue;
         }
@@ -989,7 +1214,13 @@ export class SystemSettingsController {
    * 3. content-aware starter defaults (never persisted until tenant saves)
    * Entity refs are batch-loaded — no N+1.
    */
-  private async loadFooterState(menuConfigRaw: string | undefined): Promise<{
+  private async loadFooterState(
+    menuConfigRaw: string | undefined,
+    // Resolved by the caller OUTSIDE error-swallowing wrappers
+    // (see drizzleRead); undefined = Prisma path. The footer-
+    // migration upsert below stays Prisma either way.
+    drizzle?: ReturnType<SystemSettingsController['drizzleRead']>,
+  ): Promise<{
     config: FooterConfig;
     groups: ReturnType<typeof resolveFooterGroups>;
     brokenItemIds: string[];
@@ -1026,9 +1257,13 @@ export class SystemSettingsController {
     let allPages: FooterPageRef[] | null = null;
     if (!config) {
       try {
-        allPages = (await this.prisma.cmsPage.findMany({
-          select: pageSelect,
-        })) as FooterPageRef[];
+        allPages = (
+          drizzle
+            ? await drizzle.repository.footerPages(drizzle.tenantId)
+            : await this.prisma.cmsPage.findMany({
+                select: pageSelect,
+              })
+        ) as FooterPageRef[];
       } catch {
         // Footer must never take the whole storefront config down.
         allPages = [];
@@ -1055,7 +1290,7 @@ export class SystemSettingsController {
     }
 
     const { pageIds, categoryIds, brandIds } = footerRefIds(config);
-    const safe = async <T,>(load: () => Promise<T[]>): Promise<T[]> => {
+    const safe = async <T>(load: () => Promise<T[]>): Promise<T[]> => {
       try {
         return await load();
       } catch {
@@ -1068,26 +1303,48 @@ export class SystemSettingsController {
         : pageIds.length
           ? safe(
               () =>
-                this.prisma.cmsPage.findMany({
-                  where: { id: { in: pageIds } },
-                  select: pageSelect,
-                }) as Promise<FooterPageRef[]>,
+                (drizzle
+                  ? drizzle.repository.footerPagesByIds(
+                      drizzle.tenantId,
+                      pageIds,
+                    )
+                  : this.prisma.cmsPage.findMany({
+                      where: { id: { in: pageIds } },
+                      select: pageSelect,
+                    })) as Promise<FooterPageRef[]>,
             )
           : Promise.resolve([] as FooterPageRef[]),
       categoryIds.length
         ? safe(() =>
-            this.prisma.category.findMany({
-              where: { id: { in: categoryIds } },
-              select: { id: true, name: true, slug: true, isActive: true },
-            }),
+            drizzle
+              ? drizzle.repository.footerCategoriesByIds(
+                  drizzle.tenantId,
+                  categoryIds,
+                )
+              : this.prisma.category.findMany({
+                  where: { id: { in: categoryIds } },
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                    isActive: true,
+                  },
+                }),
           )
         : Promise.resolve([] as FooterEntityRef[]),
       brandIds.length
         ? safe(() =>
-            this.prisma.brand.findMany({
-              where: { id: { in: brandIds } },
-              select: { id: true, name: true, slug: true, isActive: true },
-            }),
+            drizzle
+              ? drizzle.repository.footerBrandsByIds(drizzle.tenantId, brandIds)
+              : this.prisma.brand.findMany({
+                  where: { id: { in: brandIds } },
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                    isActive: true,
+                  },
+                }),
           )
         : Promise.resolve([] as FooterEntityRef[]),
     ]);
@@ -1110,26 +1367,36 @@ export class SystemSettingsController {
   @Roles('superadmin', 'admin', 'employee')
   @RequiresFeature('admin_settings')
   async getFooterConfig(@Query('defaults') defaults?: string) {
+    const drizzle = this.drizzleRead();
     if (defaults === '1') {
-      const pages = (await this.prisma.cmsPage.findMany({
-        select: {
-          id: true,
-          slug: true,
-          title: true,
-          type: true,
-          isActive: true,
-          showInFooter: true,
-          sortOrder: true,
-          content: true,
-          config: true,
-        },
-      })) as FooterPageRef[];
-      return { config: buildStarterFooter(pages), brokenItemIds: [] as string[] };
+      const pages = (
+        drizzle
+          ? await drizzle.repository.footerPages(drizzle.tenantId)
+          : await this.prisma.cmsPage.findMany({
+              select: {
+                id: true,
+                slug: true,
+                title: true,
+                type: true,
+                isActive: true,
+                showInFooter: true,
+                sortOrder: true,
+                content: true,
+                config: true,
+              },
+            })
+      ) as FooterPageRef[];
+      return {
+        config: buildStarterFooter(pages),
+        brokenItemIds: [] as string[],
+      };
     }
-    const row = await this.prisma.systemSetting.findFirst({
-      where: { key: 'menu_config' },
-    });
-    const state = await this.loadFooterState(row?.value);
+    const row = drizzle
+      ? await drizzle.repository.settingValue(drizzle.tenantId, 'menu_config')
+      : await this.prisma.systemSetting.findFirst({
+          where: { key: 'menu_config' },
+        });
+    const state = await this.loadFooterState(row?.value, drizzle);
     return { config: state.config, brokenItemIds: state.brokenItemIds };
   }
 
@@ -1142,6 +1409,13 @@ export class SystemSettingsController {
 
     let result: any;
     try {
+      // Packet13-B: selection resolved here, outside the
+      // error-swallowing sub-read wrappers below, so a
+      // misconfiguration surfaces (outer catch -> stale/500)
+      // instead of masquerading as empty shipping/payment
+      // data. The settings dump itself stays Prisma: it reads
+      // secret values (tracking access token) internally.
+      const drizzle = this.drizzleRead();
       const settings = await this.prisma.systemSetting.findMany();
       const map: Record<string, string> = {};
       for (const s of settings) map[s.key] = s.value;
@@ -1177,11 +1451,18 @@ export class SystemSettingsController {
         sortOrder: number;
       }[] = [];
       try {
-        const opts = await this.prisma.shippingOption.findMany({
-          where: { isActive: true },
-          orderBy: { sortOrder: 'asc' },
-          select: { id: true, name: true, amount: true, sortOrder: true },
-        });
+        const opts = drizzle
+          ? await drizzle.repository.activeShippingOptions(drizzle.tenantId)
+          : await this.prisma.shippingOption.findMany({
+              where: { isActive: true },
+              orderBy: { sortOrder: 'asc' },
+              select: {
+                id: true,
+                name: true,
+                amount: true,
+                sortOrder: true,
+              },
+            });
         shippingOptions = opts.map((o) => ({ ...o, amount: Number(o.amount) }));
       } catch {}
 
@@ -1194,16 +1475,18 @@ export class SystemSettingsController {
         label: string | null;
       }[] = [];
       try {
-        const zones = await this.prisma.shippingZoneGroup.findMany({
-          where: { isActive: true },
-          select: {
-            id: true,
-            type: true,
-            amount: true,
-            districts: true,
-            label: true,
-          },
-        });
+        const zones = drizzle
+          ? await drizzle.repository.activeShippingZones(drizzle.tenantId)
+          : await this.prisma.shippingZoneGroup.findMany({
+              where: { isActive: true },
+              select: {
+                id: true,
+                type: true,
+                amount: true,
+                districts: true,
+                label: true,
+              },
+            });
         shippingZones = zones.map((z) => ({
           ...z,
           amount: z.amount ? Number(z.amount) : null,
@@ -1218,7 +1501,11 @@ export class SystemSettingsController {
         homepageSections = [];
       }
       // Explicit [] (new tenant) means empty; defaults only when unset.
-      if (!Array.isArray(homepageSections) || (homepageSections.length === 0 && map['homepage_sections'] === undefined)) {
+      if (
+        !Array.isArray(homepageSections) ||
+        (homepageSections.length === 0 &&
+          map['homepage_sections'] === undefined)
+      ) {
         homepageSections = [
           {
             id: '1',
@@ -1249,13 +1536,18 @@ export class SystemSettingsController {
         ? this.tenantRegistry?.resolveById(tenantId)?.mainHost
         : undefined;
       const canonicalDomain = resolveCanonicalDomain(map, mainHost);
-      const footerState = await this.loadFooterState(map['menu_config']);
+      const footerState = await this.loadFooterState(
+        map['menu_config'],
+        drizzle,
+      );
 
       const result = {
         storefrontUrl:
           map['storefront_url'] ||
           process.env.STOREFRONT_URL ||
-          (process.env.CLIENT_DOMAIN ? `https://${process.env.CLIENT_DOMAIN}` : 'http://localhost:3000'),
+          (process.env.CLIENT_DOMAIN
+            ? `https://${process.env.CLIENT_DOMAIN}`
+            : 'http://localhost:3000'),
         // Canonical domain — THE centralized source for the storefront's
         // public origin (sitemap, robots, canonical URLs, metadataBase).
         // A saved value wins. When unset, DERIVE from CLIENT_DOMAIN so
@@ -1373,11 +1665,12 @@ export class SystemSettingsController {
           // and must never be added to it.
           pixelIds: this.canUseFeature('integration_meta')
             ? publicMetaDestinations(
-            resolveMetaDestinations(
-              map['tracking_meta_destinations'],
-              map['tracking_meta_pixel_id'] || process.env.META_PIXEL_ID,
-              map['tracking_meta_access_token'] || process.env.META_ACCESS_TOKEN,
-            ),
+                resolveMetaDestinations(
+                  map['tracking_meta_destinations'],
+                  map['tracking_meta_pixel_id'] || process.env.META_PIXEL_ID,
+                  map['tracking_meta_access_token'] ||
+                    process.env.META_ACCESS_TOKEN,
+                ),
               ).map((d) => d.pixelId)
             : [],
           purchaseMode: map['tracking_meta_purchase_mode'] || 'validated',
@@ -1394,7 +1687,8 @@ export class SystemSettingsController {
               ''
             : '',
           purchaseMode: map['tracking_tiktok_purchase_mode'] || 'validated',
-          validatedStatus: map['tracking_tiktok_validated_status'] || 'Confirmed',
+          validatedStatus:
+            map['tracking_tiktok_validated_status'] || 'Confirmed',
         },
         menu: (() => {
           const menuConfig = parseJson<{
@@ -1470,9 +1764,11 @@ export class SystemSettingsController {
               CASH_ON_DELIVERY: true,
             };
             try {
-              const opts = await this.prisma.paymentOption.findMany({
-                select: { type: true, enabled: true },
-              });
+              const opts = drizzle
+                ? await drizzle.repository.paymentOptions(drizzle.tenantId)
+                : await this.prisma.paymentOption.findMany({
+                    select: { type: true, enabled: true },
+                  });
               for (const o of opts) {
                 paymentOptions[o.type] = o.enabled;
               }
@@ -1519,7 +1815,10 @@ export class SystemSettingsController {
           const parsed =
             rowsRaw === undefined
               ? fallback
-              : parseJson<{ label: string; value: string }[]>(rowsRaw, fallback);
+              : parseJson<{ label: string; value: string }[]>(
+                  rowsRaw,
+                  fallback,
+                );
           const rows = parsed
             .filter(
               (r) =>
@@ -1547,7 +1846,7 @@ export class SystemSettingsController {
         posAppStoreUrl: map['pos_app_store_url'] || '',
       };
       const heroImageUrls = [
-        ...heroSlides.map(s => s.image).filter(Boolean),
+        ...heroSlides.map((s) => s.image).filter(Boolean),
         map['hero_secondary_banner'] || '',
         map['storefront_favicon'] || '',
         map['storefront_og_image'] || '',
@@ -1555,7 +1854,8 @@ export class SystemSettingsController {
       ].filter(Boolean);
 
       if (heroImageUrls.length > 0) {
-        (result as any)._mediaMeta = await this.mediaResolver.resolve(heroImageUrls);
+        (result as any)._mediaMeta =
+          await this.mediaResolver.resolve(heroImageUrls);
       }
 
       await this.cache.set(cacheKey, result);
@@ -1572,25 +1872,53 @@ export class SystemSettingsController {
   @Public()
   @Get('inventory-enabled')
   async getInventoryEnabled() {
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key: 'inventory_enabled' },
-    });
-    return { enabled: setting?.value === 'true' };
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const setting = await drizzle.repository.settingValue(
+        drizzle.tenantId,
+        'inventory_enabled',
+      );
+      return { enabled: setting?.value === 'true' };
+    }
+    // Packet53-G shadow (OFF): assembled flag only.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const setting = await this.prisma.systemSetting.findFirst({
+        where: { key: 'inventory_enabled' },
+      });
+      return { enabled: setting?.value === 'true' };
+    };
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'system-settings.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const setting = await repo.settingValue(
+                tenantId,
+                'inventory_enabled',
+              );
+              return { enabled: setting?.value === 'true' };
+            }
+          : null,
+      )) ?? prismaRead()
+    );
   }
 
   @Get('storage')
   @Permissions('view_system_settings')
   @RequiresFeature('s3_storage', 'admin_settings')
   async getStorageConfig() {
-    const cfg = await this.storage.getConfig();
     // SECURITY (2026-12-09 audit): getConfig() carries the live R2/S3
     // secret key for internal callers; this HTTP response must only
-    // report whether one is set.
-    return {
-      ...cfg,
-      r2SecretKey: undefined,
-      r2SecretKeySet: Boolean(cfg.r2SecretKey),
-    };
+    // report whether one is set. Packet47-C
+    // 'storage.config-presence' (flag OFF): flag ON reads
+    // presence-only SQL so the secret is never selected;
+    // flag OFF is the exact getConfig()-masked leg.
+    return this.storage.getConfigPresence();
   }
 
   @Post(':key')
@@ -1621,9 +1949,7 @@ export class SystemSettingsController {
     if (key.startsWith('payments.')) {
       const role = user?.role;
       if (role !== 'superadmin' && role !== 'admin') {
-        throw new ForbiddenException(
-          'Only admins may change payment settings',
-        );
+        throw new ForbiddenException('Only admins may change payment settings');
       }
     }
     // Feature-gated setting families: the generic key write must not
@@ -1634,11 +1960,9 @@ export class SystemSettingsController {
       ? 'smtp_server'
       : key.startsWith('storage_')
         ? 's3_storage'
-        : key.startsWith('tracking_meta') ||
-            key.startsWith('meta_pixel')
+        : key.startsWith('tracking_meta') || key.startsWith('meta_pixel')
           ? 'integration_meta'
-          : key.startsWith('tracking_tiktok') ||
-              key.startsWith('tiktok_pixel')
+          : key.startsWith('tracking_tiktok') || key.startsWith('tiktok_pixel')
             ? 'integration_tiktok'
             : key.startsWith('tracking_ga4')
               ? 'integration_ga4'
@@ -1677,11 +2001,16 @@ export class SystemSettingsController {
     }
     // Masked-secret convention: an EMPTY submitted value for a redacted secret
     // means "keep the stored one" (the GET handler never returns the token). This
-    // is what makes redaction non-destructive.
-    if (
-      (value === '' || value === '********') &&
-      isSecretSettingKey(key)
-    ) {
+    // is what makes redaction non-destructive. Packet44-C: on the
+    // 'system-settings.secret-write' path the keep-merge happens in
+    // SQL at upsert time and the stored secret is never loaded here;
+    // the Prisma leg keeps its findFirst merge verbatim.
+    const secretWrite = isSecretSettingKey(key)
+      ? this.drizzleSecretWrite()
+      : null;
+    const keepStoredSecret =
+      (value === '' || value === '********') && isSecretSettingKey(key);
+    if (keepStoredSecret && !secretWrite) {
       const stored = await this.prisma.systemSetting.findFirst({
         where: { key },
       });
@@ -1701,6 +2030,16 @@ export class SystemSettingsController {
     // change. An empty submitted token therefore means "keep the stored one" — it
     // must never wipe a working credential. A destination id that does not yet
     // exist with an empty token is a real validation error (reported below).
+    // Packet45-C: on the tracking-destination-secret path the
+    // stored-token merge + validation run inside the
+    // repository tx at the final upsert leg (presence-only
+    // read, merge in SQL); only the JSON parse happens here.
+    // Flag OFF / context-less = Prisma merge below, verbatim.
+    const trackingDestinationSecret =
+      key === 'tracking_meta_destinations'
+        ? this.drizzleTrackingDestinationSecret()
+        : null;
+    let trackingDestinationParsed: unknown;
     if (key === 'tracking_meta_destinations') {
       // An empty value is a legitimate "no destinations configured" state — the
       // resolver falls back to the legacy single-pixel settings. Only a non-empty
@@ -1716,36 +2055,39 @@ export class SystemSettingsController {
             'tracking_meta_destinations must be valid JSON',
           );
         }
-
-        const stored = await this.prisma.systemSetting.findFirst({
-          where: { key },
-        });
-        const storedDestinations = stored?.value
-          ? resolveMetaDestinations(stored.value, null, null)
-          : [];
-        const storedTokenById = new Map(
-          storedDestinations.map((d) => [d.id, d.accessToken]),
-        );
-
-        if (Array.isArray(parsed)) {
-          parsed = parsed.map((raw) => {
-            if (!raw || typeof raw !== 'object') return raw;
-            const entry = { ...(raw as Record<string, unknown>) };
-            const id = typeof entry.id === 'string' ? entry.id : '';
-            const submittedToken =
-              typeof entry.accessToken === 'string' ? entry.accessToken : '';
-            if (!submittedToken && storedTokenById.get(id)) {
-              entry.accessToken = storedTokenById.get(id);
-            }
-            return entry;
+        if (trackingDestinationSecret) {
+          trackingDestinationParsed = parsed;
+        } else {
+          const stored = await this.prisma.systemSetting.findFirst({
+            where: { key },
           });
-        }
+          const storedDestinations = stored?.value
+            ? resolveMetaDestinations(stored.value, null, null)
+            : [];
+          const storedTokenById = new Map(
+            storedDestinations.map((d) => [d.id, d.accessToken]),
+          );
 
-        const result = validateMetaDestinations(parsed);
-        if (!result.ok) {
-          throw new BadRequestException(result.errors.join('; '));
+          if (Array.isArray(parsed)) {
+            parsed = parsed.map((raw) => {
+              if (!raw || typeof raw !== 'object') return raw;
+              const entry = { ...(raw as Record<string, unknown>) };
+              const id = typeof entry.id === 'string' ? entry.id : '';
+              const submittedToken =
+                typeof entry.accessToken === 'string' ? entry.accessToken : '';
+              if (!submittedToken && storedTokenById.get(id)) {
+                entry.accessToken = storedTokenById.get(id);
+              }
+              return entry;
+            });
+          }
+
+          const result = validateMetaDestinations(parsed);
+          if (!result.ok) {
+            throw new BadRequestException(result.errors.join('; '));
+          }
+          value = JSON.stringify(result.value);
         }
-        value = JSON.stringify(result.value);
       }
     }
 
@@ -1871,7 +2213,9 @@ export class SystemSettingsController {
         // Tenant-ref existence (batch): a footer may only reference this
         // tenant's own pages/categories/brands. Tenant scoping is applied
         // by the Prisma tenant guard on every query below.
-        const { pageIds, categoryIds, brandIds } = footerRefIds(validated.value);
+        const { pageIds, categoryIds, brandIds } = footerRefIds(
+          validated.value,
+        );
         const [pages, categories, brands] = await Promise.all([
           pageIds.length
             ? this.prisma.cmsPage.findMany({
@@ -1907,11 +2251,88 @@ export class SystemSettingsController {
       }
     }
 
-    await this.prisma.systemSetting.upsert({
-      where: { tenantId_key: tenantCompound({  key  }) },
-      create: { key, value },
-      update: { value },
-    });
+    // Packet20i: non-secret config leg may run on Drizzle
+    // ('system-settings.writes'); packet44-C secret keys run
+    // write-only on 'system-settings.secret-write' (selection
+    // resolved above, secret keys only); packet45-C
+    // tracking_meta_destinations runs presence/write-only on
+    // 'system-settings.tracking-destination-secret'. Both
+    // secret response values are redacted (repository
+    // headers) — never the submitted/stored secret.
+    const drizzleWrite =
+      !isSecretSettingKey(key) && key !== 'tracking_meta_destinations'
+        ? this.drizzleWrite()
+        : null;
+    let responseValue = value;
+    if (trackingDestinationSecret) {
+      await trackingDestinationSecret.repository.upsertTrackingDestinations(
+        trackingDestinationSecret.tenantId,
+        (presenceIds) => {
+          if (value === '') return { value: '', keepTokenIds: [] };
+          // Empty submitted token + stored token present =
+          // keep-stored: a placeholder satisfies the
+          // validator's presence check; the real token is
+          // merged in SQL and never reaches JS.
+          const keepTokenIds: string[] = [];
+          let parsed = trackingDestinationParsed;
+          if (Array.isArray(parsed)) {
+            parsed = parsed.map((raw) => {
+              if (!raw || typeof raw !== 'object') return raw;
+              const entry = { ...(raw as Record<string, unknown>) };
+              const id = typeof entry.id === 'string' ? entry.id : '';
+              const submittedToken =
+                typeof entry.accessToken === 'string' ? entry.accessToken : '';
+              if (!submittedToken && presenceIds.has(id)) {
+                keepTokenIds.push(id);
+                entry.accessToken = '__keep_stored__';
+              }
+              return entry;
+            });
+          }
+          const result = validateMetaDestinations(parsed);
+          if (!result.ok) {
+            throw new BadRequestException(result.errors.join('; '));
+          }
+          const keep = new Set(keepTokenIds);
+          responseValue = JSON.stringify(
+            result.value.map((d) => ({
+              ...d,
+              accessToken: '',
+              hasAccessToken: !!d.accessToken,
+            })),
+          );
+          return {
+            value: JSON.stringify(
+              result.value.map((d) =>
+                keep.has(d.id) ? { ...d, accessToken: '' } : d,
+              ),
+            ),
+            keepTokenIds,
+          };
+        },
+      );
+      if (value === '') responseValue = '';
+    } else if (secretWrite) {
+      const { present } = await secretWrite.repository.upsertSecretSetting(
+        secretWrite.tenantId,
+        key,
+        value,
+        keepStoredSecret,
+      );
+      responseValue = key === 'smtp_pass' && present ? '********' : '';
+    } else if (drizzleWrite) {
+      await drizzleWrite.repository.upsertSetting(
+        drizzleWrite.tenantId,
+        key,
+        value,
+      );
+    } else {
+      await this.prisma.systemSetting.upsert({
+        where: { tenantId_key: tenantCompound({ key }) },
+        create: { key, value },
+        update: { value },
+      });
+    }
     await this.cache.delete(this.storefrontConfigCacheKey());
     if (key === 'canonical_domain' || key === 'menu_config') {
       // Best-effort on-demand invalidation of the storefront's
@@ -1940,7 +2361,7 @@ export class SystemSettingsController {
     ) {
       notifyBridgeConfigChanged(this.moduleRef);
     }
-    return { key, value };
+    return { key, value: responseValue };
   }
 
   @Get('smtp')
@@ -1955,13 +2376,35 @@ export class SystemSettingsController {
       'smtp_from_email',
       'smtp_from_name',
     ];
-    const settings = await this.prisma.systemSetting.findMany({
-      where: { key: { in: keys } },
-    });
-    const map: Record<string, string> = {};
-    for (const s of settings) map[s.key] = s.value;
-    if (map['smtp_pass']) map['smtp_pass'] = '********';
-    return map;
+    const drizzle = this.drizzleSecretPresence();
+    if (drizzle) {
+      return drizzle.repository.smtpSettingsPresence(drizzle.tenantId, keys);
+    }
+    // Packet57-G shadow (OFF): masked SMTP map dual-read
+    // compare (Prisma leg redacted before compare; stored
+    // secret never compared); secret writes never dual-executed.
+    const prismaLeg = async () => {
+      const settings = await this.prisma.systemSetting.findMany({
+        where: { key: { in: keys } },
+      });
+      const map: Record<string, string> = {};
+      for (const s of settings) map[s.key] = s.value;
+      if (map['smtp_pass']) map['smtp_pass'] = '********';
+      return map;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleSecretPresenceRepo;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'system-settings.secret-presence',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.smtpSettingsPresence(tenantId, keys)
+          : null,
+      )) ?? prismaLeg()
+    );
   }
 
   @Put('smtp')
@@ -1982,10 +2425,23 @@ export class SystemSettingsController {
         'At least one valid SMTP field must be provided',
       );
     }
+    // Packet44-C 'system-settings.secret-write': write-only
+    // allowlisted upserts in one tx (smtp_pass never selected
+    // or returned); flag-off / context-less = Prisma loop.
+    const secretWrite = this.drizzleSecretWrite();
+    if (secretWrite) {
+      await secretWrite.repository.upsertSmtpSettings(
+        secretWrite.tenantId,
+        allowedKeys
+          .filter((key) => body[key] !== undefined)
+          .map((key) => [key, body[key]] as const),
+      );
+      return { success: true };
+    }
     for (const key of allowedKeys) {
       if (body[key] !== undefined) {
         await this.prisma.systemSetting.upsert({
-          where: { tenantId_key: tenantCompound({  key  }) },
+          where: { tenantId_key: tenantCompound({ key }) },
           create: { key, value: body[key] },
           update: { value: body[key] },
         });

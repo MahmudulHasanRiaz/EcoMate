@@ -59,25 +59,29 @@ func TestPostgresSendClaimRaceAndFinalize(t *testing.T) {
 
 	// Two workers race: exactly one wins.
 	outcomes := make([]ClaimOutcome, 2)
+	contexts := make([]SendContext, 2)
 	var wg sync.WaitGroup
 	for i, owner := range []string{"worker-1", "worker-2"} {
 		wg.Add(1)
 		go func(i int, owner string) {
 			defer wg.Done()
-			_, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp(owner))
+			sendCtx, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp(owner))
 			if err != nil {
 				t.Errorf("claim %s: %v", owner, err)
 			}
 			outcomes[i] = outcome
+			contexts[i] = sendCtx
 		}(i, owner)
 	}
 	wg.Wait()
 	wins := 0
 	winner := ""
+	var sendCtx SendContext
 	for i, o := range outcomes {
 		if o == ClaimWon {
 			wins++
 			winner = []string{"worker-1", "worker-2"}[i]
+			sendCtx = contexts[i]
 		} else if o != ClaimAlreadyClaimed {
 			t.Errorf("loser outcome = %s", o)
 		}
@@ -86,10 +90,13 @@ func TestPostgresSendClaimRaceAndFinalize(t *testing.T) {
 		t.Fatalf("claim wins = %d, want exactly 1", wins)
 	}
 
-	// Window anchor + connection loaded under claim.
-	sendCtx, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp(winner))
-	if err != nil || outcome != ClaimWon {
-		t.Fatalf("winner re-claim = %s %v", outcome, err)
+	// Packet53-D: the winner cannot re-claim its own live
+	// lease (process-wide worker owner — a duplicate job
+	// copy must not double-send). Window anchor +
+	// connection were loaded under the winning claim.
+	if _, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp(winner)); err != nil ||
+		outcome != ClaimAlreadyClaimed {
+		t.Fatalf("winner re-claim = %s %v, want already_claimed", outcome, err)
 	}
 	if sendCtx.LastInboundAt == nil {
 		t.Error("last inbound anchor missing")
@@ -144,7 +151,17 @@ func TestPostgresSendRetryAndFail(t *testing.T) {
 	if err := s.ReleaseSendForRetry(ctx, c.TenantA, msgID, "w1", "boom", next); err != nil {
 		t.Fatal(err)
 	}
-	// Claim released: another worker can claim; attempts/lastError kept.
+	// Packet51-D: claim released but backoff not expired —
+	// an early re-claim is deferred, not a provider attempt.
+	if _, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp("w-early")); err != nil ||
+		outcome != ClaimDeferred {
+		t.Fatalf("early re-claim = %s %v, want deferred", outcome, err)
+	}
+	// Backoff expires: another worker can claim;
+	// attempts/lastError kept.
+	adminSetSendStamp(t, c, c.TenantA, msgID,
+		`{"actor":{"kind":"staff"},"approvalState":"approved","reason":"boom","nextAttemptAt":"`+
+			time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)+`"}`)
 	sendCtx, outcome, err := s.ClaimSend(ctx, c.TenantA, msgID, claimStamp("w2"))
 	if err != nil || outcome != ClaimWon {
 		t.Fatalf("re-claim = %s %v", outcome, err)

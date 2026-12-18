@@ -2,9 +2,19 @@ import { tenantCompound } from '../tenancy/tenant-context';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
+  Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  ReconciliationDrizzleRepository,
+  selectReconciliationRunClaim,
+  selectReconciliationWrites,
+} from './reconciliation-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from '../stock/stock.service';
@@ -126,12 +136,52 @@ const RUNNING_STALE_MS = 30 * 60 * 1000;
 export class ReconciliationApplyService {
   private readonly logger = new Logger(ReconciliationApplyService.name);
 
+  private readonly drizzleReads?: ReconciliationDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly finder: ReconciliationFinderService,
     private readonly stockService: StockService,
     private readonly costingLotService: CostingLotService,
-  ) {}
+    // Packet20g SAFE run-finish writes ('reconciliation.writes',
+    // flag-off). Optional appended last: unit specs / script
+    // construction without database modules stay Prisma;
+    // InventoryModule already imports Database+ClosureFlags.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new ReconciliationDrizzleRepository(database)
+      : undefined;
+  }
+
+  private async finishRun(
+    runId: string,
+    data: {
+      status: 'COMPLETED' | 'FAILED';
+      appliedCount: number;
+      skippedCount: number;
+      result: unknown;
+    },
+  ): Promise<void> {
+    const drizzle = selectReconciliationWrites(this.flags, this.drizzleReads);
+    if (drizzle) {
+      await drizzle.repository.finishRun(drizzle.tenantId, runId, data);
+      return;
+    }
+    await this.prisma.reconciliationRun.update({
+      where: { id: runId },
+      data: {
+        status: data.status,
+        appliedCount: data.appliedCount,
+        skippedCount: data.skippedCount,
+        finishedAt: new Date(),
+        result: data.result as Prisma.InputJsonValue,
+      },
+    });
+  }
 
   async apply(input: ReconcileApplyInput): Promise<ReconcileApplyResult> {
     // §2.8 gates enforced HERE, in the write path itself — the admin
@@ -159,35 +209,47 @@ export class ReconciliationApplyService {
     // ONE transaction holding a transaction-scoped advisory lock, so two
     // simultaneous applies cannot both pass the check (the old
     // check-then-create outside a lock let both through).
-    const run = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(7272, 6301)`;
-      const staleBefore = new Date(Date.now() - RUNNING_STALE_MS);
-      await tx.reconciliationRun.updateMany({
-        where: { status: 'RUNNING', createdAt: { lt: staleBefore } },
-        data: { status: 'FAILED', finishedAt: new Date() },
-      });
-      const running = await tx.reconciliationRun.findFirst({
-        where: { status: 'RUNNING' },
-        select: { id: true },
-      });
-      if (running) {
-        throw new ConflictException(
-          'Another reconciliation Apply is already RUNNING — wait for it to finish.',
-        );
-      }
-      return tx.reconciliationRun.create({
-        data: {
+    // Packet23-D ('reconciliation.run-claim', flag-off): claim tx
+    // only; per-row stock apply stays Prisma pinned.
+    const drizzleClaim = selectReconciliationRunClaim(
+      this.flags,
+      this.drizzleReads,
+    );
+    const run = drizzleClaim
+      ? await drizzleClaim.repository.claimRun(drizzleClaim.tenantId, {
           performedBy: input.performedBy,
           backupId: input.backupId ?? null,
-          status: 'RUNNING',
-        },
-      });
-    });
+          staleBefore: new Date(Date.now() - RUNNING_STALE_MS),
+        })
+      : await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(7272, 6301)`;
+          const staleBefore = new Date(Date.now() - RUNNING_STALE_MS);
+          await tx.reconciliationRun.updateMany({
+            where: { status: 'RUNNING', createdAt: { lt: staleBefore } },
+            data: { status: 'FAILED', finishedAt: new Date() },
+          });
+          const running = await tx.reconciliationRun.findFirst({
+            where: { status: 'RUNNING' },
+            select: { id: true },
+          });
+          if (running) {
+            throw new ConflictException(
+              'Another reconciliation Apply is already RUNNING — wait for it to finish.',
+            );
+          }
+          return tx.reconciliationRun.create({
+            data: {
+              performedBy: input.performedBy,
+              backupId: input.backupId ?? null,
+              status: 'RUNNING',
+            },
+          });
+        });
 
     const applied: string[] = [];
     const skipped: { id: string; reason: string }[] = [];
     try {
-      const report = await this.finder.buildReport();
+      const report = await this.finder.buildReport({ prismaPinned: true });
       const byId = new Map(report.rows.map((r) => [r.id, r]));
       for (const rowId of input.rowIds) {
         const row = byId.get(rowId);
@@ -248,7 +310,7 @@ export class ReconciliationApplyService {
         }
       }
 
-      const post = await this.finder.buildReport();
+      const post = await this.finder.buildReport({ prismaPinned: true });
       const remainingR1R2 = post.counts.R1 + post.counts.R2;
       const remainingR6 = post.counts.R6 ?? 0;
       const remainingR8 = post.counts.R8 ?? 0;
@@ -271,38 +333,36 @@ export class ReconciliationApplyService {
         remainingR8,
       };
 
-      await this.prisma.reconciliationRun.update({
-        where: { id: run.id },
-        data: {
-          status: 'COMPLETED',
-          appliedCount: applied.length,
-          skippedCount: skipped.length,
-          finishedAt: new Date(),
-          result: {
-            applied,
-            skipped,
-            checks: post.checks,
-            idempotency,
-            clientLabel: input.clientLabel ?? null,
-          } as unknown as Prisma.InputJsonValue,
+      await this.finishRun(run.id, {
+        status: 'COMPLETED',
+        appliedCount: applied.length,
+        skippedCount: skipped.length,
+        result: {
+          applied,
+          skipped,
+          checks: post.checks,
+          idempotency,
+          clientLabel: input.clientLabel ?? null,
         },
       });
 
-      return { runId: run.id, applied, skipped, checks: post.checks, idempotency };
+      return {
+        runId: run.id,
+        applied,
+        skipped,
+        checks: post.checks,
+        idempotency,
+      };
     } catch (err) {
-      await this.prisma.reconciliationRun.update({
-        where: { id: run.id },
-        data: {
-          status: 'FAILED',
-          appliedCount: applied.length,
-          skippedCount: skipped.length,
-          finishedAt: new Date(),
-          result: {
-            applied,
-            skipped,
-            error: (err as Error).message,
-            clientLabel: input.clientLabel ?? null,
-          } as unknown as Prisma.InputJsonValue,
+      await this.finishRun(run.id, {
+        status: 'FAILED',
+        appliedCount: applied.length,
+        skippedCount: skipped.length,
+        result: {
+          applied,
+          skipped,
+          error: (err as Error).message,
+          clientLabel: input.clientLabel ?? null,
         },
       });
       throw err;
@@ -319,7 +379,10 @@ export class ReconciliationApplyService {
     performedBy: string,
   ): Promise<{ applied: true } | { applied: false; reason: string }> {
     if (!row.returnId) {
-      return { applied: false, reason: 'Row has no Return record to restore against.' };
+      return {
+        applied: false,
+        reason: 'Row has no Return record to restore against.',
+      };
     }
     const returnId = row.returnId;
     return this.prisma.$transaction(async (tx) => {
@@ -327,7 +390,8 @@ export class ReconciliationApplyService {
         where: { id: returnId },
         select: { id: true, orderId: true, items: true, status: true },
       });
-      if (!ret) return { applied: false, reason: 'Return record no longer exists.' };
+      if (!ret)
+        return { applied: false, reason: 'Return record no longer exists.' };
       // Re-validate the return is STILL in a received state at apply time —
       // the report may be stale (return re-opened / deleted since preview).
       if (
@@ -339,19 +403,30 @@ export class ReconciliationApplyService {
         };
       }
       const item = ((ret.items as any[]) ?? []).find(
-        (i) => i?.productId === row.productId && (i?.variantId ?? null) === row.variantId,
+        (i) =>
+          i?.productId === row.productId &&
+          (i?.variantId ?? null) === row.variantId,
       );
       if (!item || typeof item.quantity !== 'number') {
-        return { applied: false, reason: 'Return item quantity is no longer recorded.' };
+        return {
+          applied: false,
+          reason: 'Return item quantity is no longer recorded.',
+        };
       }
       const good = Math.max(0, item.quantity - (item.damagedQuantity ?? 0));
-      if (good <= 0) return { applied: false, reason: 'No good quantity to restore.' };
+      if (good <= 0)
+        return { applied: false, reason: 'No good quantity to restore.' };
 
       const product = await tx.product.findFirst({
         where: { id: row.productId },
-        select: { availabilityMode: true, warehouseId: true, manageStock: true },
+        select: {
+          availabilityMode: true,
+          warehouseId: true,
+          manageStock: true,
+        },
       });
-      if (!product) return { applied: false, reason: 'Product no longer exists.' };
+      if (!product)
+        return { applied: false, reason: 'Product no longer exists.' };
       const mode = product.availabilityMode as string;
 
       // Ordered quantity caps every restore (a return can never restore
@@ -359,12 +434,16 @@ export class ReconciliationApplyService {
       const order = await tx.order.findFirst({
         where: { id: ret.orderId },
         select: {
-          items: { select: { productId: true, variantId: true, quantity: true } },
+          items: {
+            select: { productId: true, variantId: true, quantity: true },
+          },
         },
       });
       const orderedQty =
         order?.items.find(
-          (li) => li.productId === row.productId && (li.variantId ?? null) === row.variantId,
+          (li) =>
+            li.productId === row.productId &&
+            (li.variantId ?? null) === row.variantId,
         )?.quantity ?? good;
 
       // Evidence includes BOTH key shapes: the per-return adds AND the
@@ -500,7 +579,8 @@ export class ReconciliationApplyService {
       if (existing) {
         return {
           applied: false,
-          reason: 'A Return record now exists for this order — already normalized.',
+          reason:
+            'A Return record now exists for this order — already normalized.',
         };
       }
       const order = await tx.order.findFirst({
@@ -527,7 +607,8 @@ export class ReconciliationApplyService {
       if (items.length === 0) {
         return {
           applied: false,
-          reason: 'Order has no lines — returned quantities are unknowable (R8-H).',
+          reason:
+            'Order has no lines — returned quantities are unknowable (R8-H).',
         };
       }
       const backfillActor = `reconcile-backfill:${performedBy}`;
@@ -538,7 +619,10 @@ export class ReconciliationApplyService {
       const createdBy = actorEmail ?? backfillActor;
 
       if (cls.kind === 'pending') {
-        const displayId = await this.generateBackfillDisplayId(tx, cls.pendingAt!);
+        const displayId = await this.generateBackfillDisplayId(
+          tx,
+          cls.pendingAt!,
+        );
         await tx.return.create({
           data: {
             orderId: row.orderId,
@@ -662,7 +746,8 @@ export class ReconciliationApplyService {
           });
         }
         const physicalExpected =
-          imEnabled && (mode === 'MANAGED_STOCK' || mode === 'INVENTORY_CONTROLLED');
+          imEnabled &&
+          (mode === 'MANAGED_STOCK' || mode === 'INVENTORY_CONTROLLED');
         const warehouseId = (it as any).warehouseId as string | undefined;
         if (physicalExpected && warehouseId) {
           const pi = await tx.physicalInventory.findFirst({
@@ -716,9 +801,14 @@ export class ReconciliationApplyService {
     return this.prisma.$transaction(async (tx) => {
       const product = await tx.product.findFirst({
         where: { id: row.productId },
-        select: { availabilityMode: true, type: true, managedStockQuantity: true },
+        select: {
+          availabilityMode: true,
+          type: true,
+          managedStockQuantity: true,
+        },
       });
-      if (!product) return { applied: false, reason: 'Product no longer exists.' };
+      if (!product)
+        return { applied: false, reason: 'Product no longer exists.' };
       if (product.availabilityMode !== 'INVENTORY_CONTROLLED') {
         return {
           applied: false,
@@ -734,7 +824,8 @@ export class ReconciliationApplyService {
           where: { id: row.variantId },
           select: { managedStockQuantity: true },
         });
-        if (!variant) return { applied: false, reason: 'Variant no longer exists.' };
+        if (!variant)
+          return { applied: false, reason: 'Variant no longer exists.' };
         qty = variant.managedStockQuantity;
       } else {
         qty = product.managedStockQuantity;
@@ -824,7 +915,9 @@ export class ReconciliationApplyService {
           status: { in: ['CONSUMED', 'RESTORED'] },
         },
         select: {
-          allocations: { select: { physicalInventoryId: true, quantity: true } },
+          allocations: {
+            select: { physicalInventoryId: true, quantity: true },
+          },
         },
       }),
       tx.comboComponentPhysicalReservation.findMany({
@@ -835,7 +928,9 @@ export class ReconciliationApplyService {
           status: { in: ['CONSUMED', 'RESTORED'] },
         },
         select: {
-          allocations: { select: { physicalInventoryId: true, quantity: true } },
+          allocations: {
+            select: { physicalInventoryId: true, quantity: true },
+          },
         },
       }),
     ]);
@@ -857,10 +952,12 @@ export class ReconciliationApplyService {
       );
       remaining -= n;
     }
-    const plan = [...planByRow.entries()].map(([physicalInventoryId, quantity]) => ({
-      physicalInventoryId,
-      quantity,
-    }));
+    const plan = [...planByRow.entries()].map(
+      ([physicalInventoryId, quantity]) => ({
+        physicalInventoryId,
+        quantity,
+      }),
+    );
     if (plan.length === 0) return { restored: 0 };
 
     // Costing lots first, grouped per warehouse: if a warehouse's lots

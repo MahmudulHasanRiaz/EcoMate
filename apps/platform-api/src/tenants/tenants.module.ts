@@ -1,5 +1,9 @@
 import { Module } from '@nestjs/common';
 import { BillingModule } from '../billing/billing.module';
+import {
+  ClosureFlagsModule,
+  PlatformDatabaseModule,
+} from '../database';
 import { DomainConfigModule } from '../config/domain-config.module';
 import { EmailBalanceModule } from '../email-balance/email-balance.module';
 import { SmsBalanceModule } from '../sms-balance/sms-balance.module';
@@ -26,6 +30,10 @@ import { TenantsService } from './tenants.service';
     EncryptionModule,
     ExternalStoresModule,
     PricingModule,
+    // tenants.reads dual-path (flag OFF = Prisma; construction never
+    // connects — the pool is lazy and closure flags fail to Prisma).
+    PlatformDatabaseModule,
+    ClosureFlagsModule,
   ],
   controllers: [TenantsController, PublicTenantLookupController],
   providers: [

@@ -1,5 +1,6 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import {
+  Inject,
   Injectable,
   Optional,
   UnauthorizedException,
@@ -16,6 +17,18 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { loadEffectivePermissions } from '../common/permissions/permissions-loader';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
+  AuthVerifyEmailTokenPresenceDrizzleRepository,
+  selectAuthVerifyEmailTokenPresence,
+} from './auth-verify-email-token-presence-drizzle.repository';
 
 /**
  * Identity collapse (2026-12-07, H3+M1+M3+M2): the tenant backend is no
@@ -39,7 +52,40 @@ export class AuthService {
     // present (Nest injects it from CentralAuthModule).
     @Optional()
     private readonly centralAuth?: CentralAuthClient,
-  ) {}
+    // Packet59-C dual-path ('auth.verify-email-token-presence',
+    // flag OFF): trailing @Optional so manual unit constructions
+    // keep working on Prisma; AuthModule wires both in production.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private readonly flags?: ClosureFlagsService,
+    // Packet60-G shadow (OFF): verify-email probe dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
+  ) {
+    this.drizzleVerifyEmailTokenPresence = database
+      ? new AuthVerifyEmailTokenPresenceDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleVerifyEmailTokenPresence?: AuthVerifyEmailTokenPresenceDrizzleRepository;
+
+  /**
+   * Packet59-C 'auth.verify-email-token-presence' (flag OFF,
+   * fail-to-Prisma): verifyEmail() token-match probe only —
+   * id + email + hasToken presence boolean in SQL, stored
+   * token hash never selected. Profile update, central
+   * mirror and token-consume legs unchanged. Context-less /
+   * flags-unwired stays Prisma; enabled-but-unwired throws
+   * (selector, on the probe leg only).
+   */
+  private drizzleVerifyEmailTokenPresenceSelection() {
+    return selectAuthVerifyEmailTokenPresence(
+      this.drizzleVerifyEmailTokenPresence,
+      this.flags,
+    );
+  }
 
   /**
    * Central client or a fail-closed 503 (central mode without the client).
@@ -229,14 +275,47 @@ export class AuthService {
     const hashedToken = createHash('sha256')
       .update(token + (process.env['JWT_SECRET'] || ''))
       .digest('hex');
-    const matched = await this.prisma.verificationToken.findFirst({
-      where: {
-        token: hashedToken,
-        type: 'EMAIL_VERIFICATION',
-        usedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-    });
+    const presence = this.drizzleVerifyEmailTokenPresenceSelection();
+    // Packet60-G shadow (OFF): id/email/hasToken presence
+    // dual-read compare (Prisma leg projected before compare,
+    // stored token hash never compared); profile/central/
+    // consume writes never dual-executed. Live matched shape
+    // narrows to the id/email the caller actually uses.
+    const probeNow = new Date();
+    const prismaLeg = async () => {
+      const row = await this.prisma.verificationToken.findFirst({
+        where: {
+          token: hashedToken,
+          type: 'EMAIL_VERIFICATION',
+          usedAt: null,
+          expiresAt: { gt: probeNow },
+        },
+        select: { id: true, email: true },
+      });
+      return row ? { id: row.id, email: row.email, hasToken: true } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleVerifyEmailTokenPresence;
+    const matched = presence
+      ? await presence.repository.findLiveVerificationToken(
+          presence.tenantId,
+          hashedToken,
+          probeNow,
+        )
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'auth.verify-email-token-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () =>
+                repo.findLiveVerificationToken(
+                  tenantId,
+                  hashedToken,
+                  probeNow,
+                )
+            : null,
+        )) ?? (await prismaLeg()));
 
     if (!matched) {
       throw new BadRequestException('Invalid or expired verification token');

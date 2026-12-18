@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Body, Param, Query, NotFoundException, BadRequestException, UseGuards, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, Query, NotFoundException, BadRequestException, UseGuards, Optional, Inject } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StockService } from '../stock/stock.service';
 // Value import: Nest needs the runtime token for DI. Acyclic: the
@@ -11,6 +11,15 @@ import { InventoryEnabledGuard } from '../stock/inventory-enabled.guard';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { AdjustPhysicalDto, BulkAdjustPhysicalDto, BulkAdjustPhysicalItemDto } from './dto/physical-inventory.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
 
 @Controller('inventory/physical')
 // Physical inventory is Advanced Inventory (add-on); managed stock
@@ -25,7 +34,36 @@ export class PhysicalInventoryController {
     // specs constructing the controller manually keep working; every call
     // is guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
-  ) {}
+    // Packet23 'inventory.physical-adjust' dual-path (flag OFF).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database
+      ? new InventoryWriteDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleWrites?: InventoryWriteDrizzleRepository;
+
+  private drizzlePhysicalAdjust() {
+    if (!this.flags) return null;
+    const tenantId = getTenantContext()?.tenantId;
+    if (
+      !this.flags.isClosureEnabled(
+        'inventory.physical-adjust' as ClosureKey,
+        tenantId,
+      )
+    )
+      return null;
+    if (!this.drizzleWrites)
+      throw new Error(
+        'Closure "inventory.physical-adjust" is enabled but DatabaseService ' +
+          'is not wired; refusing to silently fall back to Prisma',
+      );
+    return { repository: this.drizzleWrites, tenantId: requireTenantId() };
+  }
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
@@ -159,6 +197,25 @@ export class PhysicalInventoryController {
     if (dto.quantity > 0 && (!dto.unitCost || dto.unitCost <= 0)) {
       throw new BadRequestException('Unit cost is required when adding stock');
     }
+    const drizzleAdjust = this.drizzlePhysicalAdjust();
+    if (drizzleAdjust) {
+      await drizzleAdjust.repository.physicalAdjust(drizzleAdjust.tenantId, {
+        productId: dto.productId,
+        variantId: dto.variantId,
+        warehouseId: dto.warehouseId,
+        quantity: dto.quantity,
+        reason: dto.reason,
+        binLocationId: dto.binLocationId,
+        unitCost: dto.unitCost,
+        confirmDestructive: dto.confirmDestructive,
+        performedBy: user.email,
+      });
+      await this.cache.invalidateByPrefix('product:');
+      if (dto.productId) {
+        this.notifyStockChanged(dto.productId, dto.variantId ?? null, 'physical-adjust');
+      }
+      return { ok: true };
+    }
 
     // Reject product-level adjustment for variable parent products
     if (!dto.variantId && dto.productId) {
@@ -242,6 +299,25 @@ export class PhysicalInventoryController {
     @Body() dto: BulkAdjustPhysicalDto,
     @CurrentUser() user: { email: string },
   ) {
+    const drizzleBulk = this.drizzlePhysicalAdjust();
+    if (drizzleBulk) {
+      await drizzleBulk.repository.physicalBulkAdjust(drizzleBulk.tenantId, {
+        warehouseId: dto.warehouseId,
+        reason: dto.reason,
+        confirmDestructive: dto.confirmDestructive,
+        items: dto.items,
+        performedBy: user.email,
+      });
+      await this.cache.invalidateByPrefix('product:');
+      const seen = new Set<string>();
+      for (const item of dto.items) {
+        const k = `${item.productId}|${item.variantId ?? ''}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        this.notifyStockChanged(item.productId, item.variantId ?? null, 'physical-bulk-adjust');
+      }
+      return { ok: true };
+    }
     const hasPositive = dto.items.some(i => i.quantity > 0);
     const hasNegative = dto.items.some(i => i.quantity < 0);
     if (hasPositive && hasNegative) {
@@ -365,6 +441,14 @@ export class PhysicalInventoryController {
     @Param('id') id: string,
     @CurrentUser() user: { email: string },
   ) {
+    const drizzleRelease = this.drizzlePhysicalAdjust();
+    if (drizzleRelease) {
+      return drizzleRelease.repository.releaseReservation(
+        drizzleRelease.tenantId,
+        id,
+        user.email,
+      );
+    }
     // Every branch stamps the ACTING user (2026-11-02 audit): a release is a
     // manual staff act, but the managed legs hard-coded performedBy 'system'
     // and the physical leg stamped nobody, so a released hold could never be

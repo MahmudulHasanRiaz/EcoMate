@@ -1,9 +1,26 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  CombosDrizzleRepository,
+  selectCombosReads,
+  selectCombosStockGuard,
+  selectCombosWrites,
+} from './combos-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateComboDto, UpdateComboDto } from './dto/combos.dto';
 import { MediaService } from '../media/media.service';
@@ -15,7 +32,34 @@ export class CombosService {
     private readonly prisma: PrismaService,
     private readonly media: MediaService,
     private readonly stockRouter: StockRouterService,
-  ) {}
+    // Drizzle read path (packet12-B, 'combos.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new CombosDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: CombosDrizzleRepository;
+  private drizzleRead() {
+    return selectCombosReads(this.flags, this.drizzleReads);
+  }
+
+  /**
+   * Dual-path write selection (packet17-G): 'combos.writes' via
+   * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_COMBOS_WRITES (+ cohort),
+   * gated by DRIZZLE_DATABASE_ENABLED. Default off = Prisma.
+   * Registry + env companions land in the packet17 integration
+   * packet. Stock validation (validateComboItems) and MediaService
+   * sync/detach stay pinned Prisma on both paths; statement order
+   * around them is preserved (see repository header).
+   */
+  private drizzleWrite() {
+    return selectCombosWrites(this.flags, this.drizzleReads);
+  }
 
   private buildWhere(query: {
     search?: string;
@@ -108,24 +152,17 @@ export class CombosService {
     cursor?: string;
   }) {
     const page = query.page || 1;
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 12) || 12));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 12) || 12),
+    );
     const where = this.buildWhere(query);
     const sortField =
       query.sort && this.allowedSortFields.includes(query.sort)
         ? query.sort
         : 'createdAt';
-    const [data, total] = await Promise.all([
-      this.prisma.combo.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { [sortField]: query.order || 'desc' },
-        include: this.comboInclude,
-      }),
-      this.prisma.combo.count({ where }),
-    ]);
-
-    return {
+    const d = this.drizzleRead();
+    const assemble = (data: any[], total: number) => ({
       data,
       meta: {
         total,
@@ -135,7 +172,65 @@ export class CombosService {
         nextCursor: null,
         hasMore: false,
       },
+    });
+    if (d) {
+      const r = await d.repository.listCombos(
+        d.tenantId,
+        {
+          search: query.search,
+          categoryId: query.categoryId,
+          isActive: query.isActive,
+        },
+        sortField,
+        query.order || 'desc',
+        (page - 1) * perPage,
+        perPage,
+      );
+      return assemble(r.data, r.total);
+    }
+    // Packet44-G shadow dual-read (combos.reads), OFF default;
+    // assembled list shape compared. Stock-guard/write legs are
+    // never shadowed/dual-executed; cursor list stays sampled.
+    const prismaRead = async () => {
+      const [data, total] = await Promise.all([
+        this.prisma.combo.findMany({
+          where,
+          skip: (page - 1) * perPage,
+          take: perPage,
+          orderBy: { [sortField]: query.order || 'desc' },
+          include: this.comboInclude,
+        }),
+        this.prisma.combo.count({ where }),
+      ]);
+      return assemble(data, total);
     };
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'combos.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const r = await repo.listCombos(
+                tenantId,
+                {
+                  search: query.search,
+                  categoryId: query.categoryId,
+                  isActive: query.isActive,
+                },
+                sortField,
+                query.order || 'desc',
+                (page - 1) * perPage,
+                perPage,
+              );
+              return assemble(r.data, r.total);
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   async findAllCursor(query: {
@@ -145,7 +240,10 @@ export class CombosService {
     categoryId?: string;
     isActive?: boolean;
   }) {
-    const perPage = Math.min(100, Math.max(1, Math.floor(query.perPage ?? 12) || 12));
+    const perPage = Math.min(
+      100,
+      Math.max(1, Math.floor(query.perPage ?? 12) || 12),
+    );
     const where: any = { ...this.buildWhere(query) };
     if (query.cursor) {
       const decoded = this.decodeCursor(query.cursor);
@@ -163,17 +261,31 @@ export class CombosService {
         where.AND = andClauses;
       }
     }
-    const [data, total] = await Promise.all([
-      this.prisma.combo.findMany({
-        where,
-        take: perPage,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        include: this.comboInclude,
-      }),
-      this.prisma.combo.count({
-        where: this.buildWhere(query),
-      }),
-    ]);
+    const d = this.drizzleRead();
+    const [data, total]: [any[], number] = d
+      ? await d.repository
+          .listCombosCursor(
+            d.tenantId,
+            {
+              search: query.search,
+              categoryId: query.categoryId,
+              isActive: query.isActive,
+            },
+            query.cursor ? this.decodeCursor(query.cursor) : null,
+            perPage,
+          )
+          .then((r) => [r.data, r.total] as [any[], number])
+      : await Promise.all([
+          this.prisma.combo.findMany({
+            where,
+            take: perPage,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            include: this.comboInclude,
+          }),
+          this.prisma.combo.count({
+            where: this.buildWhere(query),
+          }),
+        ]);
     const hasMore = data.length === perPage;
     const last = data[data.length - 1];
     const nextCursor =
@@ -190,7 +302,14 @@ export class CombosService {
   }
 
   async findOne(id: string) {
-    const combo = await this.prisma.combo.findFirst({
+    const d = this.drizzleRead();
+    if (d) {
+      const combo = await d.repository.comboDetail(d.tenantId, id);
+      if (!combo) throw new NotFoundException('Combo not found');
+      return combo;
+    }
+    const prismaRead = () =>
+      this.prisma.combo.findFirst({
       where: { id },
       include: {
         category: true,
@@ -242,12 +361,54 @@ export class CombosService {
           },
         },
       },
-    });
+      });
+    const repo = this.drizzleReads;
+    const tenantId = getTenantContext()?.tenantId;
+    const combo = await (shadowReadOrNull(
+      this.shadow,
+      'combos.reads',
+      tenantId,
+      prismaRead,
+      repo && tenantId ? () => repo.comboDetail(tenantId, id) : null,
+    ) ?? prismaRead());
     if (!combo) throw new NotFoundException('Combo not found');
     return combo;
   }
 
   private async validateComboItems(
+    items: { productId: string; variantId?: string; quantity: number }[],
+  ) {
+    // Packet28 'combos.stock-guard' (flag OFF): whole guard one
+    // read-only tx; Prisma guard below is the fallback.
+    const drizzle = selectCombosStockGuard(this.flags, this.drizzleReads);
+    if (drizzle) {
+      return drizzle.repository.validateComboItems(drizzle.tenantId, items);
+    }
+    // Packet63-G shadow (OFF): guard ok-projection dual-read
+    // compare only; combo create/update writes and every
+    // stock movement are never dual-executed. A Prisma guard
+    // throw propagates untouched and no shadow run starts.
+    const prismaLeg = async () => {
+      await this.validateComboItemsPrisma(items);
+      return { ok: true as const };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    await (shadowReadOrNull(
+      this.shadow,
+      'combos.stock-guard',
+      tenantId,
+      prismaLeg,
+      repo && tenantId
+        ? async () => {
+            await repo.validateComboItems(tenantId, items);
+            return { ok: true as const };
+          }
+        : null,
+    ) ?? prismaLeg());
+  }
+
+  private async validateComboItemsPrisma(
     items: { productId: string; variantId?: string; quantity: number }[],
   ) {
     const productIds = [...new Set(items.map((i) => i.productId))];
@@ -272,8 +433,7 @@ export class CombosService {
     // read the parent managed counter for every mode and every variant.
     // INVENTORY_CONTROLLED components read physical availability summed
     // across all warehouses (a combo is fulfilled from wherever stock sits).
-    const imEnabled =
-      await this.stockRouter.isInventoryManagementEnabled();
+    const imEnabled = await this.stockRouter.isInventoryManagementEnabled();
     const icProductIds = products
       .filter((p) => p.availabilityMode === 'INVENTORY_CONTROLLED')
       .map((p) => p.id);
@@ -358,61 +518,99 @@ export class CombosService {
   }
 
   async create(dto: CreateComboDto) {
-    const existing = await this.prisma.combo.findFirst({
-      where: { slug: dto.slug },
-    });
-    if (existing) throw new ConflictException('Slug already exists');
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      if (await drizzle.repository.slugExists(drizzle.tenantId, dto.slug)) {
+        throw new ConflictException('Slug already exists');
+      }
+    } else {
+      const existing = await this.prisma.combo.findFirst({
+        where: { slug: dto.slug },
+      });
+      if (existing) throw new ConflictException('Slug already exists');
+    }
 
     await this.validateComboItems(dto.items);
 
-    const combo = await this.prisma.combo.create({
-      data: {
-        name: dto.name,
-        slug: dto.slug,
-        description: dto.description,
-        shortDesc: dto.shortDesc,
-        basePrice: dto.basePrice,
-        salePrice: dto.salePrice,
-        image: dto.image,
-        images: (dto.images || []) as any,
-        categoryId: dto.categoryId,
-        tags: dto.tags as any,
-        seoMeta: dto.seoMeta,
-        isFeatured: dto.isFeatured || false,
-        isActive: dto.isActive ?? true,
-        startDate: dto.startDate
-          ? this.parseDate(dto.startDate, 'startDate')
-          : undefined,
-        endDate: dto.endDate
-          ? this.parseDate(dto.endDate, 'endDate')
-          : undefined,
-        items: {
-          create: dto.items.map((item) => ({
-            productId: item.productId,
-            variantId: item.variantId,
-            quantity: item.quantity,
-            price: item.price,
-          })),
-        },
-      },
-      include: {
-        category: true,
-        items: {
+    const combo = drizzle
+      ? await drizzle.repository
+          .createCombo(drizzle.tenantId, {
+            name: dto.name,
+            slug: dto.slug,
+            description: dto.description,
+            shortDesc: dto.shortDesc,
+            basePrice: dto.basePrice,
+            salePrice: dto.salePrice,
+            image: dto.image,
+            images: dto.images || [],
+            categoryId: dto.categoryId,
+            tags: dto.tags,
+            seoMeta: dto.seoMeta,
+            isFeatured: dto.isFeatured || false,
+            isActive: dto.isActive ?? true,
+            startDate: dto.startDate
+              ? this.parseDate(dto.startDate, 'startDate')
+              : undefined,
+            endDate: dto.endDate
+              ? this.parseDate(dto.endDate, 'endDate')
+              : undefined,
+            items: dto.items,
+          })
+          .catch((e: any) => {
+            // Slug race between guard read and insert.
+            if (e?.code === 'P2002') {
+              throw new ConflictException('Slug already exists');
+            }
+            throw e;
+          })
+      : await this.prisma.combo.create({
+          data: {
+            name: dto.name,
+            slug: dto.slug,
+            description: dto.description,
+            shortDesc: dto.shortDesc,
+            basePrice: dto.basePrice,
+            salePrice: dto.salePrice,
+            image: dto.image,
+            images: (dto.images || []) as any,
+            categoryId: dto.categoryId,
+            tags: dto.tags as any,
+            seoMeta: dto.seoMeta,
+            isFeatured: dto.isFeatured || false,
+            isActive: dto.isActive ?? true,
+            startDate: dto.startDate
+              ? this.parseDate(dto.startDate, 'startDate')
+              : undefined,
+            endDate: dto.endDate
+              ? this.parseDate(dto.endDate, 'endDate')
+              : undefined,
+            items: {
+              create: dto.items.map((item) => ({
+                productId: item.productId,
+                variantId: item.variantId,
+                quantity: item.quantity,
+                price: item.price,
+              })),
+            },
+          },
           include: {
-            product: {
-              select: {
-                id: true,
-                name: true,
-                slug: true,
-                images: true,
-                basePrice: true,
+            category: true,
+            items: {
+              include: {
+                product: {
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                    images: true,
+                    basePrice: true,
+                  },
+                },
+                variant: { select: { id: true, sku: true, price: true } },
               },
             },
-            variant: { select: { id: true, sku: true, price: true } },
           },
-        },
-      },
-    });
+        });
 
     const allUrls = [...(dto.image ? [dto.image] : []), ...(dto.images || [])];
     if (allUrls.length) {
@@ -426,10 +624,19 @@ export class CombosService {
         featured !== dto.image ||
         JSON.stringify(rest) !== JSON.stringify(dto.images || [])
       ) {
-        await this.prisma.combo.update({
-          where: { id: combo.id },
-          data: { image: featured || null, images: rest as any },
-        });
+        if (drizzle) {
+          await drizzle.repository.updateComboImages(
+            drizzle.tenantId,
+            combo.id,
+            featured || null,
+            rest,
+          );
+        } else {
+          await this.prisma.combo.update({
+            where: { id: combo.id },
+            data: { image: featured || null, images: rest as any },
+          });
+        }
         combo.image = featured || null;
         combo.images = rest;
       }
@@ -439,13 +646,18 @@ export class CombosService {
   }
 
   async update(id: string, dto: UpdateComboDto) {
-    const combo = await this.prisma.combo.findFirst({ where: { id } });
+    const drizzle = this.drizzleWrite();
+    const combo = drizzle
+      ? await drizzle.repository.findWriteBasics(drizzle.tenantId, id)
+      : await this.prisma.combo.findFirst({ where: { id } });
     if (!combo) throw new NotFoundException('Combo not found');
 
     if (dto.slug && dto.slug !== combo.slug) {
-      const exist = await this.prisma.combo.findFirst({
-        where: { slug: dto.slug },
-      });
+      const exist = drizzle
+        ? await drizzle.repository.slugExists(drizzle.tenantId, dto.slug, id)
+        : await this.prisma.combo.findFirst({
+            where: { slug: dto.slug },
+          });
       if (exist) throw new ConflictException('Slug already exists');
     }
 
@@ -459,24 +671,39 @@ export class CombosService {
       data.startDate = this.parseDate(dto.startDate, 'startDate');
     if (dto.endDate) data.endDate = this.parseDate(dto.endDate, 'endDate');
 
-    await this.prisma.combo.update({
-      where: { id },
-      data,
-      include: { category: true },
-    });
+    if (drizzle) {
+      await drizzle.repository
+        .updateCombo(drizzle.tenantId, id, data)
+        .catch((e: any) => {
+          if (e?.code === 'P2002') {
+            throw new ConflictException('Slug already exists');
+          }
+          throw e;
+        });
+    } else {
+      await this.prisma.combo.update({
+        where: { id },
+        data,
+        include: { category: true },
+      });
+    }
 
     if (dto.items) {
       await this.validateComboItems(dto.items);
-      await this.prisma.comboItem.deleteMany({ where: { comboId: id } });
-      await this.prisma.comboItem.createMany({
-        data: dto.items.map((item) => ({
-          comboId: id,
-          productId: item.productId,
-          variantId: item.variantId,
-          quantity: item.quantity,
-          price: item.price,
-        })),
-      });
+      if (drizzle) {
+        await drizzle.repository.replaceItems(drizzle.tenantId, id, dto.items);
+      } else {
+        await this.prisma.comboItem.deleteMany({ where: { comboId: id } });
+        await this.prisma.comboItem.createMany({
+          data: dto.items.map((item) => ({
+            comboId: id,
+            productId: item.productId,
+            variantId: item.variantId,
+            quantity: item.quantity,
+            price: item.price,
+          })),
+        });
+      }
     }
 
     if (dto.image !== undefined || dto.images !== undefined) {
@@ -488,20 +715,47 @@ export class CombosService {
       const allUrls = [...(featured ? [featured] : []), ...gallery];
       const synced = await this.media.syncEntityImages('combo', id, allUrls);
       const [newFeatured, ...rest] = synced;
-      await this.prisma.combo.update({
-        where: { id },
-        data: { image: newFeatured || null, images: rest as any },
-      });
+      if (drizzle) {
+        await drizzle.repository.updateComboImages(
+          drizzle.tenantId,
+          id,
+          newFeatured || null,
+          rest,
+        );
+      } else {
+        await this.prisma.combo.update({
+          where: { id },
+          data: { image: newFeatured || null, images: rest as any },
+        });
+      }
     }
 
     return this.findOne(id);
   }
 
   async remove(id: string) {
-    await this.prisma.combo.findFirstOrThrow({ where: { id } });
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      const combo = await drizzle.repository.findWriteBasics(
+        drizzle.tenantId,
+        id,
+      );
+      if (!combo) {
+        // findFirstOrThrow parity: P2025 surfaces uncaught.
+        const err = new Error('No Combo found') as Error & { code: string };
+        err.code = 'P2025';
+        throw err;
+      }
+    } else {
+      await this.prisma.combo.findFirstOrThrow({ where: { id } });
+    }
     await this.media.detachAll('combo', id);
     try {
-      await this.prisma.combo.delete({ where: { id } });
+      if (drizzle) {
+        await drizzle.repository.removeCombo(drizzle.tenantId, id);
+      } else {
+        await this.prisma.combo.delete({ where: { id } });
+      }
     } catch (e: any) {
       if (e.code === 'P2003') {
         throw new BadRequestException(

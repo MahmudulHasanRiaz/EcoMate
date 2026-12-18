@@ -26,32 +26,51 @@ describe('UsersController', () => {
   it('delegates reads and passes the actor id on writes', async () => {
     const { controller, users } = makeController();
 
-    await controller.list({ page: '1' });
-    expect(users.list).toHaveBeenCalledWith({ page: '1' });
+    await controller.list({ page: '1' }, ACTOR);
+    expect(users.list).toHaveBeenCalledWith(
+      { page: '1' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
 
-    await controller.detail('u1');
-    expect(users.detail).toHaveBeenCalledWith('u1');
+    await controller.detail('u1', ACTOR);
+    expect(users.detail).toHaveBeenCalledWith('u1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     await controller.create({ email: 'n@test.com' } as any, ACTOR);
     expect(users.create).toHaveBeenCalledWith(
       { email: 'n@test.com' },
       'admin-1',
+      { id: 'admin-1', role: 'SUPERADMIN' },
     );
 
     await controller.update('u1', { name: 'X' } as any, ACTOR);
-    expect(users.update).toHaveBeenCalledWith('u1', { name: 'X' }, 'admin-1');
+    expect(users.update).toHaveBeenCalledWith('u1', { name: 'X' }, 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     await controller.remove('u1', ACTOR);
-    expect(users.remove).toHaveBeenCalledWith('u1', 'admin-1');
+    expect(users.remove).toHaveBeenCalledWith('u1', 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     const reset = await controller.resetPassword('u1', ACTOR);
-    expect(users.resetPassword).toHaveBeenCalledWith('u1', 'admin-1');
+    expect(users.resetPassword).toHaveBeenCalledWith('u1', 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
     expect(reset.temporaryPassword).toBe('temp-123456789012');
 
     const mfaReset = await controller.resetMfa('u1', { reason: 'lost' } as any, ACTOR);
-    expect(users.resetMfa).toHaveBeenCalledWith('u1', 'admin-1', {
-      reason: 'lost',
-    });
+    expect(users.resetMfa).toHaveBeenCalledWith(
+      'u1',
+      'admin-1',
+      { reason: 'lost' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
     expect(mfaReset).toEqual({ success: true });
   });
 
@@ -62,13 +81,20 @@ describe('UsersController', () => {
     expect(users.invite).toHaveBeenCalledWith(
       { email: 'i@test.com' },
       'admin-1',
+      { id: 'admin-1', role: 'SUPERADMIN' },
     );
 
-    await controller.invites();
-    expect(users.listInvites).toHaveBeenCalled();
+    await controller.invites(ACTOR);
+    expect(users.listInvites).toHaveBeenCalledWith({
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     await controller.revokeInvite('i1', ACTOR);
-    expect(users.revokeInvite).toHaveBeenCalledWith('i1', 'admin-1');
+    expect(users.revokeInvite).toHaveBeenCalledWith('i1', 'admin-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
 
     const accepted = await controller.accept({
       token: 't',

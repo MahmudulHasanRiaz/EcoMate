@@ -15,8 +15,15 @@
  * Revenue basis per order = Σ lineNet (lineGross − allocatedDiscount, the
  * single §2 discount definition) — delivery charge is never inside (F10).
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import {
+  BusinessAnalyticsDrizzleRepository,
+  selectBusinessAnalyticsReads,
+} from './business-analytics-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import {
   resolveRevenueEvent,
@@ -222,9 +229,12 @@ export function computeCustomerMetrics(input: {
     repeatRate: withLifetime > 0 ? repeat / withLifetime : null,
     rangeRevenue,
     rangeOrders,
-    revenuePerCustomer: customersInRange > 0 ? rangeRevenue / customersInRange : null,
-    ordersPerCustomer: customersInRange > 0 ? rangeOrders / customersInRange : null,
-    averageCustomerOrderValue: rangeOrders > 0 ? rangeRevenue / rangeOrders : null,
+    revenuePerCustomer:
+      customersInRange > 0 ? rangeRevenue / customersInRange : null,
+    ordersPerCustomer:
+      customersInRange > 0 ? rangeOrders / customersInRange : null,
+    averageCustomerOrderValue:
+      rangeOrders > 0 ? rangeRevenue / rangeOrders : null,
     cumulativeClr,
     lifetimes,
     unattributed,
@@ -272,7 +282,12 @@ export function windowMonths(range: CustomerRange): string[] {
 export interface CohortRow {
   acquisitionMonth: string;
   size: number;
-  retention: { month: string; offset: number; active: number; rate: number | null }[];
+  retention: {
+    month: string;
+    offset: number;
+    active: number;
+    rate: number | null;
+  }[];
   /** Observed cumulative revenue of the cohort's members. */
   cumulativeClr: number;
   rangeRevenue: number;
@@ -387,7 +402,18 @@ export class AnalyticsCustomersService {
     private readonly prisma: PrismaService,
     private readonly filters: AnalyticsFilterService,
     private readonly cache: CacheService,
-  ) {}
+    // Drizzle read path (packet12-A, 'business-analytics.reads', flag-off).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleReads = database
+      ? new BusinessAnalyticsDrizzleRepository(database)
+      : undefined;
+  }
+  private readonly drizzleReads?: BusinessAnalyticsDrizzleRepository;
+  private drizzleRead() {
+    return selectBusinessAnalyticsReads(this.flags, this.drizzleReads);
+  }
 
   private money(
     amount: number | null,
@@ -421,65 +447,96 @@ export class AnalyticsCustomersService {
       ? await this.filters.resolveMarketingOrderIds(filters.marketingSource)
       : undefined;
     const where = this.filters.buildOrderWhere(filters, marketingOrderIds);
-    const rows = await this.prisma.order.findMany({
-      // Shared recognised cohort (Piece B) with lifetime history: every
-      // metric here derives from recognised events only (firstAt /
-      // lifetime / range revenue), so the cohort is all recognised orders
-      // up to range.end — the materialised revenueDate makes that an
-      // index range scan instead of the old createdAt<=end full-history
-      // load. Note the one deliberate delta vs the old bound: an order
-      // created after range.end but delivered (backdated) before it is
-      // now correctly included — its revenue was recognised in the
-      // window; the old bound missed it. Orders created before the range
-      // but delivered after it contributed nothing (unrecognised) and
-      // stay excluded.
-      where: recognisedCohortWhere(where, range, { includeLifetime: true }),
-      select: {
-        id: true,
-        displayId: true,
-        subtotal: true,
-        discount: true,
-        discountType: true,
-        status: { select: { name: true } },
-        timeline: true,
-        customerId: true,
-        customerPhone: true,
-        guestPhone: true,
-        customer: { select: { id: true, name: true, phone: true } },
-        items: { select: { price: true, quantity: true } },
-        dispatches: {
-          select: { deliveredAt: true },
-          orderBy: { deliveredAt: 'desc' },
-        },
+    const d = this.drizzleRead();
+    const rows = (await (d
+      ? d.repository.orders(
+          d.tenantId,
+          recognisedCohortWhere(where, range, { includeLifetime: true }),
+          {
+            scalars: [
+              'id',
+              'displayId',
+              'subtotal',
+              'discount',
+              'discountType',
+              'timeline',
+              'customerId',
+              'customerPhone',
+              'guestPhone',
+            ],
+            statusName: true,
+            customer: true,
+            items: { fields: ['price', 'quantity'] },
+            dispatches: true,
+          },
+        )
+      : this.prisma.order.findMany({
+          // Shared recognised cohort (Piece B) with lifetime history: every
+          // metric here derives from recognised events only (firstAt /
+          // lifetime / range revenue), so the cohort is all recognised orders
+          // up to range.end — the materialised revenueDate makes that an
+          // index range scan instead of the old createdAt<=end full-history
+          // load. Note the one deliberate delta vs the old bound: an order
+          // created after range.end but delivered (backdated) before it is
+          // now correctly included — its revenue was recognised in the
+          // window; the old bound missed it. Orders created before the range
+          // but delivered after it contributed nothing (unrecognised) and
+          // stay excluded.
+          where: recognisedCohortWhere(where, range, { includeLifetime: true }),
+          select: {
+            id: true,
+            displayId: true,
+            subtotal: true,
+            discount: true,
+            discountType: true,
+            status: { select: { name: true } },
+            timeline: true,
+            customerId: true,
+            customerPhone: true,
+            guestPhone: true,
+            customer: { select: { id: true, name: true, phone: true } },
+            items: { select: { price: true, quantity: true } },
+            dispatches: {
+              select: { deliveredAt: true },
+              orderBy: { deliveredAt: 'desc' },
+            },
+          },
+        }))) as any;
+    return rows.map(
+      (
+        o: any,
+      ): CustomerOrderInput & {
+        profile?: { id: string; name: string; phone: string } | null;
+      } => {
+        const deliveredAts = (o.dispatches ?? [])
+          .map((d: any) => d.deliveredAt)
+          .filter(Boolean)
+          .map((d: any) => new Date(d));
+        return {
+          id: o.id,
+          displayId: o.displayId,
+          subtotal: Number(o.subtotal),
+          discount: Number(o.discount),
+          discountType: o.discountType === 'percentage' ? 'percentage' : 'flat',
+          status: o.status?.name ?? '',
+          timeline: Array.isArray(o.timeline) ? (o.timeline as any) : [],
+          dispatchDeliveredAt:
+            deliveredAts.length > 0
+              ? new Date(
+                  Math.max(...deliveredAts.map((d: Date) => d.getTime())),
+                )
+              : null,
+          customerId: o.customerId,
+          customerPhone: o.customerPhone,
+          guestPhone: o.guestPhone,
+          items: (o.items ?? []).map((i: any) => ({
+            price: Number(i.price),
+            quantity: i.quantity,
+          })),
+          profile: o.customer ?? null,
+        };
       },
-    });
-    return rows.map((o: any): CustomerOrderInput & { profile?: { id: string; name: string; phone: string } | null } => {
-      const deliveredAts = (o.dispatches ?? [])
-        .map((d: any) => d.deliveredAt)
-        .filter(Boolean)
-        .map((d: any) => new Date(d));
-      return {
-        id: o.id,
-        displayId: o.displayId,
-        subtotal: Number(o.subtotal),
-        discount: Number(o.discount),
-        discountType: o.discountType === 'percentage' ? 'percentage' : 'flat',
-        status: o.status?.name ?? '',
-        timeline: Array.isArray(o.timeline) ? (o.timeline as any) : [],
-        dispatchDeliveredAt:
-          deliveredAts.length > 0
-            ? new Date(Math.max(...deliveredAts.map((d: Date) => d.getTime())))
-            : null,
-        customerId: o.customerId,
-        customerPhone: o.customerPhone,
-        guestPhone: o.guestPhone,
-        items: (o.items ?? []).map((i: any) => ({
-          price: Number(i.price),
-          quantity: i.quantity,
-        })),
-        profile: o.customer ?? null,
-      };
-    });
+    );
   }
 
   private applyCustomerSegment(
@@ -508,11 +565,14 @@ export class AnalyticsCustomersService {
   }
 
   private profileOf(
-    candidates: (CustomerOrderInput & { profile?: { id: string; name: string; phone: string } | null })[],
+    candidates: (CustomerOrderInput & {
+      profile?: { id: string; name: string; phone: string } | null;
+    })[],
   ): Map<string, { id: string; name: string; phone: string }> {
     const map = new Map<string, { id: string; name: string; phone: string }>();
     for (const c of candidates) {
-      if (c.profile && c.customerId) map.set(`customer:${c.customerId}`, c.profile);
+      if (c.profile && c.customerId)
+        map.set(`customer:${c.customerId}`, c.profile);
     }
     return map;
   }
@@ -572,7 +632,11 @@ export class AnalyticsCustomersService {
     };
   }
 
-  private async cacheSet(key: string, value: unknown, ttlMs: number): Promise<void> {
+  private async cacheSet(
+    key: string,
+    value: unknown,
+    ttlMs: number,
+  ): Promise<void> {
     try {
       await this.cache.set(key, value, ttlMs);
     } catch {
@@ -588,7 +652,10 @@ export class AnalyticsCustomersService {
     const ctx = this.filters.resolveContext(query);
     const raw = await this.fetchCandidates(ctx);
     const candidates = this.applyCustomerSegment(raw, ctx);
-    const metrics = computeCustomerMetrics({ range: ctx.range, orders: candidates });
+    const metrics = computeCustomerMetrics({
+      range: ctx.range,
+      orders: candidates,
+    });
     const empty = metrics.customersInRange === 0;
     const base = { dateBasis: DATE_BASIS_REVENUE, empty };
     const response = this.respond(
@@ -601,11 +668,17 @@ export class AnalyticsCustomersService {
         repeat: {
           rate:
             metrics.repeatRate === null || empty
-              ? { value: null, state: 'no_data', reason: 'no recognised customers in range', dateBasis: DATE_BASIS_COHORT }
+              ? {
+                  value: null,
+                  state: 'no_data',
+                  reason: 'no recognised customers in range',
+                  dateBasis: DATE_BASIS_COHORT,
+                }
               : {
                   value: metrics.repeatRate,
                   state: 'ok' as const,
-                  reason: 'customers with ≥2 lifetime recognised orders ÷ customers with ≥1',
+                  reason:
+                    'customers with ≥2 lifetime recognised orders ÷ customers with ≥1',
                   dateBasis: DATE_BASIS_COHORT,
                 },
         },
@@ -615,7 +688,10 @@ export class AnalyticsCustomersService {
             ...base,
             reason: 'recognised orders ÷ recognised customers',
           }),
-          averageCustomerOrderValue: this.money(metrics.averageCustomerOrderValue, base),
+          averageCustomerOrderValue: this.money(
+            metrics.averageCustomerOrderValue,
+            base,
+          ),
         },
         clr: {
           total: this.money(metrics.cumulativeClr, {
@@ -647,7 +723,10 @@ export class AnalyticsCustomersService {
     const raw = await this.fetchCandidates(ctx);
     const candidates = this.applyCustomerSegment(raw, ctx);
     const result = computeCohorts({ range: ctx.range, orders: candidates });
-    const metrics = computeCustomerMetrics({ range: ctx.range, orders: candidates });
+    const metrics = computeCustomerMetrics({
+      range: ctx.range,
+      orders: candidates,
+    });
     const response = this.respond(
       result.state === 'ok'
         ? {
@@ -677,10 +756,12 @@ export class AnalyticsCustomersService {
     const ctx = this.filters.resolveContext(query);
     const raw = await this.fetchCandidates(ctx);
     const candidates = this.applyCustomerSegment(raw, ctx);
-    const metrics = computeCustomerMetrics({ range: ctx.range, orders: candidates });
+    const metrics = computeCustomerMetrics({
+      range: ctx.range,
+      orders: candidates,
+    });
     const segmentFilter = (query as { segment?: string }).segment as
-      | CustomerSegmentLabel
-      | undefined;
+      CustomerSegmentLabel | undefined;
     const rows = this.rowsFrom(metrics, ctx.range, this.profileOf(raw)).filter(
       (r) => !segmentFilter || r.segment === segmentFilter,
     );

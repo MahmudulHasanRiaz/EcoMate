@@ -43,10 +43,15 @@ export class SearchController {
           .map((t) => t.trim())
           .filter(Boolean)
       : undefined;
-    return this.searchService.search(q ?? '', user?.role ?? '', {
-      types,
-      status,
-      limit: limit === undefined ? undefined : Number(limit),
-    });
+    return this.searchService.search(
+      q ?? '',
+      user?.role ?? '',
+      {
+        types,
+        status,
+        limit: limit === undefined ? undefined : Number(limit),
+      },
+      user ? { id: user.id, role: user.role } : undefined,
+    );
   }
 }

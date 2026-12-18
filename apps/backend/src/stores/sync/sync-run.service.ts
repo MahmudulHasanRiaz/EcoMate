@@ -15,9 +15,20 @@
  * the log line. Repeated-failure emails fan out best-effort via
  * SyncNotifyService (never throws into the engine).
  */
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
+import {
+  StoresWritesDrizzleRepository,
+  storesDrizzleWrite,
+} from '../stores-writes-drizzle.repository';
+import {
+  StoresSyncExactlyOnceDrizzleRepository,
+  storesSyncExactlyOnce,
+} from '../stores-sync-exactly-once-drizzle.repository';
 import { currentCorrelationId, logSync } from './store-sync-logger';
 import { sanitizeIssueMessage } from './issue-message';
 import { SyncNotifyService } from './sync-notify.service';
@@ -62,8 +73,41 @@ export class SyncRunService {
     // manually keep working; production always wires it. Best-effort only
     // — a report failure never throws into the run flow (R-2).
     @Optional() private readonly bindingClient?: PlatformBindingClient,
-  ) {}
+    // Packet19a ('stores.writes', flag OFF): issue rows only
+    // (resolveIssue/upsertIssue). Run/attempt lifecycle stays
+    // Prisma — sync exactly-once. Trailing @Optional so manual
+    // spec constructions keep working.
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleWrites = database
+      ? new StoresWritesDrizzleRepository(database)
+      : undefined;
+    this.drizzleSync = database
+      ? new StoresSyncExactlyOnceDrizzleRepository(database)
+      : undefined;
+  }
 
+  private readonly drizzleWrites?: StoresWritesDrizzleRepository;
+  private readonly drizzleSync?: StoresSyncExactlyOnceDrizzleRepository;
+
+  private drizzleWrite() {
+    return storesDrizzleWrite(this.flags, this.drizzleWrites);
+  }
+
+  /**
+   * Packet27-D ('stores.sync-exactly-once', flag OFF): run/
+   * attempt lifecycle + decision reads convert whole-method
+   * (each leg one autocommit today; reportSync/notify stay
+   * post-commit external). Context-less legs stay Prisma.
+   * See stores-sync-exactly-once-drizzle.repository.ts header.
+   */
+  private drizzleSyncOnce() {
+    return storesSyncExactlyOnce(this.flags, this.drizzleSync);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async begin(opts: {
     scope: SyncScope;
     triggerType?: TriggerType;
@@ -76,10 +120,24 @@ export class SyncRunService {
     parentRunId?: string;
     /** Import batch runs store run options + decisions here (§10.5). */
     metadata?: Record<string, unknown>;
-  }) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  }): Promise<any> {
     // P11 §10/§12: ambient request correlation id when the caller passes none.
     const correlationId = opts.correlationId ?? currentCorrelationId() ?? randomUUID();
-    const run = await this.prisma.syncRun.create({
+    const drizzle = this.drizzleSyncOnce();
+    const run = drizzle
+      ? await drizzle.repository.beginSyncRun(drizzle.tenantId, {
+          scope: opts.scope,
+          triggerType: opts.triggerType ?? 'MANUAL',
+          storeId: opts.storeId,
+          initiatedById: opts.initiatedById,
+          windowDays: opts.windowDays,
+          wideningReason: opts.wideningReason,
+          correlationId,
+          parentRunId: opts.parentRunId,
+          metadata: opts.metadata,
+        })
+      : await this.prisma.syncRun.create({
       data: {
         scope: opts.scope as any,
         triggerType: (opts.triggerType ?? 'MANUAL') as any,
@@ -90,9 +148,9 @@ export class SyncRunService {
         correlationId,
         parentRunId: opts.parentRunId,
         metadata: opts.metadata as any,
-        status: 'RUNNING' as any,
-      },
-    });
+          status: 'RUNNING' as any,
+        },
+      });
     logSync(this.logger, 'log', 'sync-run: begin', {
       runId: (run as any)?.id,
       storeId: opts.storeId,
@@ -131,11 +189,16 @@ export class SyncRunService {
       durationMs: item.durationMs,
       errorCategory: item.errorCategory,
     }));
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      await drizzle.repository.recordSyncRunItems(drizzle.tenantId, runId, data);
+    } else {
     const delegate = this.prisma.syncRunItem as any;
     if (typeof delegate.createMany === 'function') {
       await delegate.createMany({ data });
     } else {
       for (const row of data) await delegate.create({ data: row });
+    }
     }
     for (const item of items) {
       logSync(this.logger, item.status === 'FAILED' ? 'warn' : 'log', 'sync-run: item', {
@@ -173,7 +236,10 @@ export class SyncRunService {
     /** Remote identity when known (logged; DB carries it via objectKey). */
     externalObjectId?: string;
   }) {
-    await this.prisma.syncAttempt.create({
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      await drizzle.repository.recordSyncAttempt(drizzle.tenantId, attempt);
+    } else await this.prisma.syncAttempt.create({
       data: {
         runId: attempt.runId,
         storeId: attempt.storeId,
@@ -213,6 +279,13 @@ export class SyncRunService {
     objectKey: string,
     note: string,
   ): Promise<void> {
+    const drizzle = this.drizzleWrite();
+    if (drizzle) {
+      await drizzle.repository.resolveSyncIssue(
+        drizzle.tenantId, storeId, code, objectKey, note,
+      );
+      return;
+    }
     await this.prisma.storeSyncIssue.updateMany({
       where: { storeId, code, objectKey, status: 'OPEN' as any },
       data: {
@@ -234,13 +307,17 @@ export class SyncRunService {
   }) {
     // Operator-facing: never persist UUIDs/hashes embedded in messages.
     issue = { ...issue, message: sanitizeIssueMessage(issue.message) };
+    const drizzle = this.drizzleWrite();
+    let row: any;
+    if (drizzle) {
+      row = await drizzle.repository.upsertSyncIssue(drizzle.tenantId, issue);
+    } else {
     const existing = await this.prisma.storeSyncIssue.findUnique({
       where: { storeId_code_objectKey: { storeId: issue.storeId, code: issue.code, objectKey: issue.objectKey } },
     });
     // BR-19 compact-state rule: repeated failures update ONE row (occurrences
     // + message), never N rows — 200 failed attempts yield exactly one OPEN
     // issue (proven in sync-retention.spec).
-    let row: any;
     if (existing) {
       row = await this.prisma.storeSyncIssue.update({
         where: { id: existing.id },
@@ -271,6 +348,7 @@ export class SyncRunService {
         },
       });
     }
+    }
     logSync(this.logger, 'warn', `sync-run: issue ${issue.code}`, {
       storeId: issue.storeId,
       status: row?.status ?? 'OPEN',
@@ -298,11 +376,21 @@ export class SyncRunService {
     return row;
   }
 
-  async finish(runId: string, counts: { created: number; updated: number; skipped?: number; failed: number }) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async finish(runId: string, counts: { created: number; updated: number; skipped?: number; failed: number }): Promise<any> {
     const failed = counts.failed;
     const succeeded = counts.created + counts.updated;
     const status = failed === 0 ? 'SUCCESS' : succeeded > 0 ? 'PARTIAL' : 'FAILED';
-    const run = await this.prisma.syncRun.update({
+    const drizzle = this.drizzleSyncOnce();
+    const run = drizzle
+      ? await drizzle.repository.finishSyncRun(drizzle.tenantId, runId, status, {
+          createdCount: counts.created,
+          updatedCount: counts.updated,
+          skippedCount: counts.skipped ?? 0,
+          failedCount: failed,
+          totalCount: succeeded + failed + (counts.skipped ?? 0),
+        })
+      : await this.prisma.syncRun.update({
       where: { id: runId },
       data: {
         status: status as any,
@@ -311,9 +399,9 @@ export class SyncRunService {
         skippedCount: counts.skipped ?? 0,
         failedCount: failed,
         totalCount: succeeded + failed + (counts.skipped ?? 0),
-        finishedAt: new Date(),
-      },
-    });
+          finishedAt: new Date(),
+        },
+      });
     // SaaS §6.2: completion report for the console panel. Success clears
     // lastError; failure sends the count-based message UNLESS a specific
     // issue was just reported for this store (upsertIssue above — the
@@ -357,7 +445,10 @@ export class SyncRunService {
     }
   }
 
-  async cancel(runId: string) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async cancel(runId: string): Promise<any> {
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) return drizzle.repository.cancelSyncRun(drizzle.tenantId, runId);
     return this.prisma.syncRun.update({
       where: { id: runId },
       data: { status: 'CANCELLED' as any, finishedAt: new Date() },
@@ -365,6 +456,10 @@ export class SyncRunService {
   }
 
   async countAttempts(storeId: string, objectKey: string): Promise<number> {
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      return drizzle.repository.countSyncAttempts(drizzle.tenantId, storeId, objectKey);
+    }
     return this.prisma.syncAttempt.count({ where: { storeId, objectKey } });
   }
 
@@ -377,6 +472,10 @@ export class SyncRunService {
    */
   async countItemsByReason(runIds: string[]): Promise<Array<{ reason: string; count: number }>> {
     if (runIds.length === 0) return [];
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) {
+      return drizzle.repository.countSyncItemsByReason(drizzle.tenantId, runIds);
+    }
     const rows = await this.prisma.syncRunItem.groupBy({
       by: ['reason'],
       where: { runId: { in: runIds } },
@@ -389,7 +488,10 @@ export class SyncRunService {
   }
 
   /** Import §10.3: the child runs of one batch run (completion sweep). */
-  async childRuns(batchRunId: string) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async childRuns(batchRunId: string): Promise<any[]> {
+    const drizzle = this.drizzleSyncOnce();
+    if (drizzle) return drizzle.repository.childSyncRuns(drizzle.tenantId, batchRunId);
     return this.prisma.syncRun.findMany({
       where: { parentRunId: batchRunId },
       orderBy: { startedAt: 'asc' },

@@ -17,11 +17,21 @@
  * hammers the provider. Best-effort throughout: a provider error
  * leaves the letter avatar, never breaks the list.
  */
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { ChannelAppsClient, InboxChannelApps } from './channel-apps.client';
 import { fetchChannelProfilePicture } from './providers';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+} from '../database/flags';
+import {
+  InboxThreadMutateDrizzleRepository,
+  inboxThreadMutateFor,
+} from './inbox-thread-mutate-drizzle.repository';
 
 export interface ProfilePictureConnection {
   id: string;
@@ -54,11 +64,31 @@ export class ChannelProfilePictureService {
   private readonly logger = new Logger(ChannelProfilePictureService.name);
   private readonly nextAttempt = new Map<string, number>();
 
+  private readonly drizzleThreadRepo?: InboxThreadMutateDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly apps: ChannelAppsClient,
     private readonly encryption: EncryptionService,
-  ) {}
+    // Packet35-C dual-path writes ('inbox.thread-mutate').
+    // @Optional appended: contexts without Database/Flags
+    // modules keep the Prisma path (fail-to-Prisma). The
+    // connection read selecting accessTokenEnc stays Prisma
+    // either way (secret class).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+  ) {
+    this.drizzleThreadRepo = database
+      ? new InboxThreadMutateDrizzleRepository(database)
+      : undefined;
+  }
+
+  private drizzleThreadFor(tenantId?: string) {
+    if (!tenantId) return null;
+    return inboxThreadMutateFor(this.drizzleThreadRepo, this.flags, tenantId);
+  }
 
   private needsRefresh(connection: ProfilePictureConnection): boolean {
     if (
@@ -84,6 +114,7 @@ export class ChannelProfilePictureService {
   async backfill(
     connections: ProfilePictureConnection[],
     apps?: InboxChannelApps,
+    tenantId?: string,
   ): Promise<Map<string, string>> {
     const pictures = new Map<string, string>();
     for (const c of connections) {
@@ -114,21 +145,33 @@ export class ChannelProfilePictureService {
           );
           if (!url) return;
           const previous = connectionProfilePicture(connection.metadata);
-          await this.prisma.inboxChannelConnection.update({
-            where: { id: connection.id },
-            data: {
-              metadata: {
-                ...asRecord(connection.metadata),
-                profilePictureUrl: url,
-                profilePictureFetchedAt: new Date().toISOString(),
-              } as never,
-            },
-          });
+          const fetchedAt = new Date().toISOString();
+          const thread = this.drizzleThreadFor(tenantId);
+          if (thread) {
+            await thread.repository.stampProfilePicture(
+              thread.tenantId,
+              connection.id,
+              url,
+              fetchedAt,
+            );
+          } else {
+            await this.prisma.inboxChannelConnection.update({
+              where: { id: connection.id },
+              data: {
+                metadata: {
+                  ...asRecord(connection.metadata),
+                  profilePictureUrl: url,
+                  profilePictureFetchedAt: fetchedAt,
+                } as never,
+              },
+            });
+          }
           if (connection.salesChannelEntityId) {
             await this.applyToEntity(
               connection.salesChannelEntityId,
               url,
               previous,
+              tenantId,
             );
           }
           pictures.set(connection.id, url);
@@ -158,7 +201,7 @@ export class ChannelProfilePictureService {
         metadata: true,
       },
     });
-    return this.backfill(connections as ProfilePictureConnection[]);
+    return this.backfill(connections as ProfilePictureConnection[], undefined, tenantId);
   }
 
   /**
@@ -170,7 +213,18 @@ export class ChannelProfilePictureService {
     entityId: string,
     url: string,
     previousUrl?: string | null,
+    tenantId?: string,
   ): Promise<void> {
+    const thread = this.drizzleThreadFor(tenantId);
+    if (thread) {
+      await thread.repository.applyEntityLogo(
+        thread.tenantId,
+        entityId,
+        url,
+        previousUrl,
+      );
+      return;
+    }
     await this.prisma.salesChannelEntity.updateMany({
       where: {
         id: entityId,

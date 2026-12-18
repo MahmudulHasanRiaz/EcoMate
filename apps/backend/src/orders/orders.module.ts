@@ -22,6 +22,26 @@ import { AccountingModule } from '../accounting/accounting.module';
 import { StoresModule } from '../stores/stores.module';
 import { ReferralsModule } from '../referrals/referrals.module';
 import { OrderSmsModule } from '../order-sms/order-sms.module';
+import { DatabaseModule } from '../database/database.module';
+import { ClosureFlagsModule } from '../database/flags';
+import { ShadowModule } from '../database/shadow';
+
+/**
+ * DatabaseModule + ClosureFlagsModule are imported for the
+ * closure-flag-gated Drizzle read path ('orders.reads' via
+ * DRIZZLE_CLOSURES / DRIZZLE_CLOSURE_ORDERS_READS, gated by
+ * the DRIZZLE_DATABASE_ENABLED master switch). Safe while
+ * flags are off: DatabaseService construction never connects
+ * — the pg pool is created lazily on the first withTenant
+ * call, which only happens when the closure is enabled.
+ * The 'orders.reads' registry entry (none exists yet —
+ * checked packet10) + DRIZZLE_CLOSURE_ORDERS_READS
+ * (+_TENANTS) companions in docker-compose.yml,
+ * .env.example, apps/backend/.env.example and
+ * portainer/portainer-stack.json land in the packet10
+ * integration packet (change-completeness rule); defaults
+ * are off (fail-to-Prisma).
+ */
 
 @Module({
   controllers: [OrdersController, OrderStatusController],
@@ -66,6 +86,10 @@ import { OrderSmsModule } from '../order-sms/order-sms.module';
     // Prisma + its own BullMQ queue). OrdersService injects OrderSmsService
     // @Optional; the hook is opt-in per tenant template setting.
     OrderSmsModule,
+    DatabaseModule,
+    ClosureFlagsModule,
+    // Packet40-B: orders.reads + orders.others-read shadow, OFF.
+    ShadowModule,
   ],
 })
 export class OrdersModule {}

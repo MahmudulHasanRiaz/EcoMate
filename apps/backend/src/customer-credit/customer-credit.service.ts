@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -9,6 +10,20 @@ import { PaymentStatus } from '@prisma/client';
 import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
 import { deriveOrderDue } from '../common/finance/order-due';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CLOSURE_FLAGS,
+  type ClosureFlagsService,
+  type ClosureKey,
+} from '../database/flags';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { CustomerCreditDrizzleRepository } from './customer-credit-drizzle.repository';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -46,13 +61,112 @@ export interface GrantOverpaymentArgs {
  */
 @Injectable()
 export class CustomerCreditService {
+  private readonly drizzleReads?: CustomerCreditDrizzleRepository;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
     // Shared COD alert recompute (Feature A) + analytics cache. Optional so
     // unit tests that build the service without them keep working.
     @Optional() private readonly codMismatch?: CodMismatchService,
-  ) {}
+    // Optional (appended last) so existing tests/boot without the
+    // database modules keep working on Prisma (fail-to-Prisma);
+    // construction never connects (lazy pool).
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(CLOSURE_FLAGS)
+    private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleReads = database
+      ? new CustomerCreditDrizzleRepository(database)
+      : undefined;
+  }
+
+  /**
+   * Dual-path read selection (packet16-G, hr-schedule pattern):
+   * 'customer-credit.reads' via DRIZZLE_CLOSURES /
+   * DRIZZLE_CLOSURE_CUSTOMER_CREDIT_READS (+ cohort), gated by
+   * DRIZZLE_DATABASE_ENABLED. Anything else is Prisma; rollback
+   * is flipping the flag off. Pure reads only (balance,
+   * getProfile); grant/apply are the packet22-A money closure
+   * 'customer-credit.grant-spend' below. Enabled but unwired
+   * throws rather than silently serving Prisma.
+   */
+  private drizzleRead(): {
+    repository: CustomerCreditDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    if (!this.flags?.isClosureEnabled('customer-credit.reads', tenantId)) {
+      return null;
+    }
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customer-credit.reads" is enabled but ' +
+          'DatabaseService is not wired into CustomerCreditModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Packet22-A money closure selection:
+   * 'customer-credit.grant-spend' (granular; coordinator
+   * registers it + env companions at integration — unknown
+   * keys never enable, fail-to-Prisma until then). Governs
+   * applyCredit here; the grant leg converts only inside a
+   * converted payments tx (payments.create-verify requires
+   * this closure) — the Prisma grantFromOverpayment below
+   * stays for Prisma-path payments and courier-settlement
+   * import, whose txs must never split across pools.
+   */
+  private drizzleGrantSpend(): {
+    repository: CustomerCreditDrizzleRepository;
+    tenantId: string;
+  } | null {
+    const tenantId = getTenantContext()?.tenantId;
+    const key = 'customer-credit.grant-spend' as ClosureKey;
+    if (!this.flags?.isClosureEnabled(key, tenantId)) return null;
+    if (!this.drizzleReads) {
+      throw new Error(
+        'Closure "customer-credit.grant-spend" is enabled but ' +
+          'DatabaseService is not wired into CustomerCreditModule; ' +
+          'refusing to silently fall back to Prisma',
+      );
+    }
+    return { repository: this.drizzleReads, tenantId: requireTenantId() };
+  }
+
+  /**
+   * Exact-money grant joining a converted payments TenantTx
+   * (packet22-A). Called only from PaymentsService's Drizzle
+   * create/verify branch; amounts are exact decimal text.
+   */
+  async grantFromOverpaymentDrizzle(
+    tx: { query: (sql: string, params?: unknown[]) => Promise<any[]> },
+    tenantId: string,
+    args: {
+      customerId: string;
+      orderId: string;
+      paymentId: string;
+      orderTotal: string;
+      paidBefore: string;
+      newAmount: string;
+      isPaid: boolean;
+    },
+  ) {
+    if (!this.drizzleReads) {
+      throw new Error(
+        'grantFromOverpaymentDrizzle called but DatabaseService is ' +
+          'not wired into CustomerCreditModule',
+      );
+    }
+    return this.drizzleReads.grantInTx(tx, tenantId, args);
+  }
 
   /**
    * Post-dispatch COD alert refresh. Resilient — mirrors invalidateAnalytics:
@@ -75,11 +189,37 @@ export class CustomerCreditService {
   }
 
   async balance(customerId: string): Promise<number> {
-    const agg = await this.prisma.customerCreditEntry.aggregate({
-      where: { customerId },
-      _sum: { amount: true },
-    });
-    return round2(Number(agg._sum.amount ?? 0));
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const sumText = await drizzle.repository.balanceSumText(
+        drizzle.tenantId,
+        customerId,
+      );
+      return round2(Number(sumText));
+    }
+    // Packet51-G shadow (OFF): balance/profile reads only;
+    // grant/apply money legs never dual-execute.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const agg = await this.prisma.customerCreditEntry.aggregate({
+        where: { customerId },
+        _sum: { amount: true },
+      });
+      return round2(Number(agg._sum.amount ?? 0));
+    };
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'customer-credit.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () =>
+              round2(Number(await repo.balanceSumText(tenantId, customerId)))
+          : null,
+      ) ?? prismaRead()
+    );
   }
 
   /**
@@ -123,6 +263,18 @@ export class CustomerCreditService {
     const requested = Number(amount);
     if (isNaN(requested) || requested <= 0) {
       throw new BadRequestException('Credit amount must be a positive number');
+    }
+    const drizzle = this.drizzleGrantSpend();
+    if (drizzle) {
+      const result = await drizzle.repository.applyCredit(
+        drizzle.tenantId,
+        orderId,
+        amount,
+        userId,
+      );
+      await this.invalidateAnalytics();
+      await this.refreshCodAlert(orderId);
+      return result;
     }
     const result = await this.prisma.$transaction(async (tx) => {
       // Lock the order row first (same lock payments.create/verify take,
@@ -218,16 +370,45 @@ export class CustomerCreditService {
 
   /** Profile ledger: live balance + entries newest-first (Task 11 UI). */
   async getProfile(customerId: string) {
-    const [agg, entries] = await Promise.all([
-      this.prisma.customerCreditEntry.aggregate({
-        where: { customerId },
-        _sum: { amount: true },
-      }),
-      this.prisma.customerCreditEntry.findMany({
-        where: { customerId },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
-    return { balance: round2(Number(agg._sum.amount ?? 0)), entries };
+    const drizzle = this.drizzleRead();
+    if (drizzle) {
+      const read = await drizzle.repository.profile(
+        drizzle.tenantId,
+        customerId,
+      );
+      return { balance: round2(Number(read.sumText)), entries: read.entries };
+    }
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaRead = async () => {
+      const [agg, entries] = await Promise.all([
+        this.prisma.customerCreditEntry.aggregate({
+          where: { customerId },
+          _sum: { amount: true },
+        }),
+        this.prisma.customerCreditEntry.findMany({
+          where: { customerId },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
+      return { balance: round2(Number(agg._sum.amount ?? 0)), entries };
+    };
+    return (
+      shadowReadOrNull(
+        this.shadow,
+        'customer-credit.reads',
+        tenantId,
+        prismaRead,
+        repo && tenantId
+          ? async () => {
+              const read = await repo.profile(tenantId, customerId);
+              return {
+                balance: round2(Number(read.sumText)),
+                entries: read.entries,
+              };
+            }
+          : null,
+      ) ?? prismaRead()
+    );
   }
 }

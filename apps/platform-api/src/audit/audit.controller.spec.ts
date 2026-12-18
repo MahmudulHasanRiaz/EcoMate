@@ -18,19 +18,32 @@ describe('AuditController', () => {
   it('delegates list and detail', async () => {
     const { controller, audit } = makeController();
 
-    await controller.list({ action: 'users' } as any);
-    expect(audit.list).toHaveBeenCalledWith({ action: 'users' });
+    const actor = { id: 'admin-1', email: 'a@test.com', name: 'A', role: 'SUPERADMIN' };
+    await controller.list({ action: 'users' } as any, actor);
+    expect(audit.list).toHaveBeenCalledWith(
+      { action: 'users' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
 
-    await controller.detail('log-1');
-    expect(audit.detail).toHaveBeenCalledWith('log-1');
+    await controller.detail('log-1', actor);
+    expect(audit.detail).toHaveBeenCalledWith('log-1', {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    });
   });
 
   it('exports CSV as a downloadable file', async () => {
     const { controller, audit } = makeController();
 
-    const result = await controller.export({ format: 'csv' } as any);
+    const result = await controller.export({ format: 'csv' } as any, {
+      id: 'admin-1',
+      role: 'SUPERADMIN',
+    } as any);
 
-    expect(audit.exportRows).toHaveBeenCalledWith({ format: 'csv' });
+    expect(audit.exportRows).toHaveBeenCalledWith(
+      { format: 'csv' },
+      { id: 'admin-1', role: 'SUPERADMIN' },
+    );
     expect(audit.toCsv).toHaveBeenCalledWith([{ id: 'log-1' }]);
     expect(result).toBeInstanceOf(StreamableFile);
     const options = (result as any).options;
