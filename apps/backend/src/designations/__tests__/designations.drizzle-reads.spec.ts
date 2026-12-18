@@ -463,7 +463,10 @@ describe('DesignationsService closure-flag read selection', () => {
   it('enabled: Drizzle error surfaces, never falls back to Prisma', async () => {
     const prisma = makePrisma();
     const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
+    const database = {
+      withTenant: jest.fn().mockRejectedValue(boom),
+      readTenantPipelined: jest.fn().mockRejectedValue(boom),
+    };
     const service = new DesignationsService(
       prisma as never,
       database as never,
