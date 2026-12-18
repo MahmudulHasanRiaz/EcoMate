@@ -364,3 +364,31 @@ describe('resolveContext', () => {
     ).not.toThrow();
   });
 });
+
+describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
+  it('arbitrary utm_source never hits the slug enum query, returns []', async () => {
+    const orderAttribution = { findMany: jest.fn() };
+    const prisma = {
+      orderAttribution,
+      marketingSession: { findMany: jest.fn().mockResolvedValue([]) },
+      order: { findMany: jest.fn() },
+    };
+    const svc = new AnalyticsFilterService(prisma as any);
+    await expect(svc.resolveMarketingOrderIds('probe123')).resolves.toEqual([]);
+    expect(orderAttribution.findMany).not.toHaveBeenCalled();
+  });
+
+  it('known platform slug still queries attribution chain', async () => {
+    const orderAttribution = {
+      findMany: jest.fn().mockResolvedValue([{ orderId: 'o1' }]),
+    };
+    const prisma = {
+      orderAttribution,
+      marketingSession: { findMany: jest.fn().mockResolvedValue([]) },
+      order: { findMany: jest.fn() },
+    };
+    const svc = new AnalyticsFilterService(prisma as any);
+    await expect(svc.resolveMarketingOrderIds('facebook')).resolves.toEqual(['o1']);
+    expect(orderAttribution.findMany).toHaveBeenCalledTimes(1);
+  });
+});

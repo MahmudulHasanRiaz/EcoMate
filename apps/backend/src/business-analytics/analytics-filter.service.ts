@@ -31,6 +31,14 @@ import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
 
 export { MARKETING_UNATTRIBUTED };
 
+/** MarketingPlatformSlug enum values — keep in sync with schema.prisma. */
+export const MARKETING_PLATFORM_SLUGS = new Set([
+  'facebook',
+  'google_ads',
+  'tiktok',
+  'linkedin',
+]);
+
 /**
  * VIP default policy — not a universal truth. A returning customer (recognised
  * order before the range) with at least this many lifetime recognised orders
@@ -502,15 +510,25 @@ export class AnalyticsFilterService {
     // The attribution-chain and session lookups are independent reads —
     // issue them together (the session-token → order lookup below still
     // depends on the session rows, so it stays sequential).
+    // MarketingPlatform.slug is a Prisma enum (facebook/google_ads/
+    // tiktok/linkedin): an arbitrary utm_source like 'probe123' passed
+    // as slug throws PrismaClientValidationError -> 500. Only query the
+    // attribution chain for known slugs; anything else is utm-only
+    // (empty result, never an error).
+    const isPlatformSlug = MARKETING_PLATFORM_SLUGS.has(source);
     const [attributed, sessions] = await Promise.all([
-      this.prisma.orderAttribution.findMany({
-        where: {
-          campaign: {
-            adAccount: { connection: { platform: { slug: source as any } } },
-          },
-        } as any,
-        select: { orderId: true },
-      }),
+      isPlatformSlug
+        ? this.prisma.orderAttribution.findMany({
+            where: {
+              campaign: {
+                adAccount: {
+                  connection: { platform: { slug: source as any } },
+                },
+              },
+            } as any,
+            select: { orderId: true },
+          })
+        : Promise.resolve([] as { orderId: string }[]),
       this.prisma.marketingSession.findMany({
         where: { utmSource: source },
         select: { sessionToken: true },
