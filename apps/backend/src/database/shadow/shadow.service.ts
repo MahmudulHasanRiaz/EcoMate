@@ -130,6 +130,8 @@ export interface ShadowServiceOptions extends ShadowConfigOptions {
   /** Monotonic clock in ms; injectable for deterministic tests. */
   now?: () => number;
   metrics?: ShadowMetrics;
+  /** G6 periodic soak-log interval ms; 0=off. Default env/60s. */
+  soakLogIntervalMs?: number;
 }
 
 export interface KillSwitchState {
@@ -152,6 +154,7 @@ export class ShadowCompareService {
   readonly #pending = new Set<Promise<void>>();
   #inFlight = 0;
   #kill: KillSwitchState;
+  #soakTimer?: ReturnType<typeof setInterval>;
 
   constructor(options: ShadowServiceOptions = {}) {
     const logger = new Logger(ShadowCompareService.name);
@@ -197,6 +200,70 @@ export class ShadowCompareService {
         );
       }
     }
+
+    // G6 live soak visibility: periodic structured log, only when
+    // shadow master is ON. Many module instances exist; emitSoakLog
+    // skips zero-run closures so only the instance that recorded
+    // runs speaks. Timer unref'd: never keeps process alive.
+    const envInterval = (
+      options.env ?? process.env
+    ).DRIZZLE_SHADOW_SOAK_LOG_INTERVAL_MS;
+    const rawInterval =
+      options.soakLogIntervalMs ??
+      (envInterval === undefined || envInterval.trim() === ''
+        ? 60_000
+        : Number(envInterval));
+    const intervalMs =
+      Number.isFinite(rawInterval) && rawInterval >= 0
+        ? rawInterval
+        : 60_000;
+    if (this.#config.masterEnabled && intervalMs > 0) {
+      this.#soakTimer = setInterval(() => this.emitSoakLog(), intervalMs);
+      this.#soakTimer.unref?.();
+    }
+  }
+
+  /**
+   * G6: one JSON line per closure with observed runs:
+   * event=drizzle.soak_report + counters + p95s + DEC-27 verdict.
+   * No tenant id / value / error message. Returns lines emitted.
+   */
+  emitSoakLog(): number {
+    let emitted = 0;
+    for (const snap of this.#metrics.snapshotAll()) {
+      if (snap.runs === 0 && snap.skippedFlipped === 0) continue;
+      const report = evaluateSoakVerdict(snap, {
+        killSwitchTripped: this.#kill.tripped,
+      });
+      this.#audit(
+        JSON.stringify({
+          event: 'drizzle.soak_report',
+          key: snap.key,
+          verdict: report.verdict,
+          runs: snap.runs,
+          shadowRuns: snap.shadowRuns,
+          sampledOut: snap.sampledOut,
+          skippedFlipped: snap.skippedFlipped,
+          droppedConcurrency: snap.droppedConcurrency,
+          diffRuns: snap.diffRuns,
+          diffEntries: snap.diffEntries,
+          truncatedCompares: snap.truncatedCompares,
+          prismaErrors: snap.prismaErrors,
+          shadowErrors: snap.shadowErrors,
+          shadowTimeouts: snap.shadowTimeouts,
+          prismaP95Ms: Math.round(snap.prismaLatency.p95Ms * 1000) / 1000,
+          shadowP95Ms: Math.round(snap.shadowLatency.p95Ms * 1000) / 1000,
+          killSwitch: this.#kill.tripped,
+        }),
+      );
+      emitted += 1;
+    }
+    return emitted;
+  }
+
+  onModuleDestroy(): void {
+    if (this.#soakTimer) clearInterval(this.#soakTimer);
+    this.#soakTimer = undefined;
   }
 
   /** True when any closure could shadow; the OFF fast-path check. */
