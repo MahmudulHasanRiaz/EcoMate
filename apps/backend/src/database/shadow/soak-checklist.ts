@@ -98,7 +98,12 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * processor/list tranche (scanner.linked-return-
  * candidates/combos.stock-guard/stock.reconcile-scan/
  * stock.costing-restorable/media.queue-processor/
- * blocked-entries.crud).
+ * blocked-entries.crud), packet64-G the probe/presence/
+ * payload/pre-read tranche (job-postings.unique-slug-
+ * probe/inbox.internal-start-connection-presence/
+ * attributes.add-value-existence/marketing.disconnect-
+ * connection-presence/stores.bridge-config-push/
+ * stores.distribution-bulk).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -246,6 +251,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'stock.costing-restorable',
   'media.queue-processor',
   'blocked-entries.crud',
+  'job-postings.unique-slug-probe',
+  'inbox.internal-start-connection-presence',
+  'attributes.add-value-existence',
+  'marketing.disconnect-connection-presence',
+  'stores.bridge-config-push',
+  'stores.distribution-bulk',
 ];
 
 export interface PublicRouteClosure {

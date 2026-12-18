@@ -9,6 +9,7 @@ import {
   approveRefundWholeOpRow,
   billingMoneyEnabled,
   createOpenCreditNoteRow,
+  createAppliedCreditNoteWholeOpRow,
   createOpenCreditNoteWholeOpRow,
   enableTrustedRow,
   monthEndTopUpRow,
@@ -301,6 +302,73 @@ describe('createOpenCreditNoteRow', () => {
     ).rejects.toThrow('Tenant not found');
     expect(calls).toHaveLength(1);
     expect(calls[0].text).toContain('FOR UPDATE');
+  });
+});
+
+describe('createAppliedCreditNoteWholeOpRow (Packet64-E)', () => {
+  const INVOICE = {
+    id: 'inv-1', tenantId: 't1', number: 'INV-1', status: 'OPEN',
+    kind: 'MANUAL', subscriptionId: null, periodStart: null, periodEnd: null,
+  };
+  const BALANCE = {
+    total: '100.00', status: 'OPEN', number: 'INV-1', tenantId: 't1',
+    paid: '0.00', credit: '10.50',
+  };
+  it('invoice FOR UPDATE narrowed, exact amountText shared note bind, partial stays OPEN', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 't1', name: 'T', slug: 't', status: 'ACTIVE' }],
+      [INVOICE],
+      [{ ...NOTE, amount: '10.50', appliedInvoiceId: 'inv-1' }],
+      [BALANCE],
+    ]);
+    const result = await createAppliedCreditNoteWholeOpRow(
+      tx,
+      { tenantId: 't1', amount: 10.5, currency: 'bdt', reason: '  applied  ', appliedInvoiceId: 'inv-1' },
+      {} as never,
+    );
+    // Tenant read unlocked (lock-order vs approveProof), invoice locked.
+    expect(calls[0].text).not.toContain('FOR UPDATE');
+    expect(calls[1].text).toContain('FOR UPDATE');
+    expect(calls[1].text).not.toContain('total');
+    expect(calls[1].text).not.toContain('metadata');
+    // '10.50' exact text (audit reuses it), not String(10.5)='10.5'.
+    expect(result.amountText).toBe('10.50');
+    expect(result.currency).toBe('BDT');
+    expect(result.invoiceStatusBefore).toBe('OPEN');
+    expect(calls[2].params[2]).toBe('10.50');
+    expect(calls[2].params[3]).toBe('BDT');
+    expect(calls[2].params[4]).toBe('applied');
+    expect(calls[2].params[5]).toBe('inv-1');
+    expect(result.note.tenant).toEqual({ id: 't1', name: 'T', slug: 't' });
+    expect(result.note.appliedInvoice).toEqual({ id: 'inv-1', number: 'INV-1' });
+    expect(result.purchaseApplied).toBeNull();
+    expect(result.extended).toBe(false);
+  });
+  it('validation order: tenant 404, invoice 404, mismatch 400 — no mint', async () => {
+    const noTenant = fakeTx([[]]);
+    await expect(
+      createAppliedCreditNoteWholeOpRow(noTenant.tx,
+        { tenantId: 't-x', amount: 5, reason: 'x', appliedInvoiceId: 'inv-1' }, {} as never),
+    ).rejects.toThrow('Tenant not found');
+    expect(noTenant.calls).toHaveLength(1);
+    const noInvoice = fakeTx([
+      [{ id: 't1', name: 'T', slug: 't', status: 'ACTIVE' }], [],
+    ]);
+    await expect(
+      createAppliedCreditNoteWholeOpRow(noInvoice.tx,
+        { tenantId: 't1', amount: 5, reason: 'x', appliedInvoiceId: 'inv-x' }, {} as never),
+    ).rejects.toThrow('Invoice not found');
+    expect(noInvoice.calls).toHaveLength(2);
+    expect(noInvoice.calls[1].text).toContain('FOR UPDATE');
+    const mismatch = fakeTx([
+      [{ id: 't1', name: 'T', slug: 't', status: 'ACTIVE' }],
+      [{ ...INVOICE, tenantId: 't-other' }],
+    ]);
+    await expect(
+      createAppliedCreditNoteWholeOpRow(mismatch.tx,
+        { tenantId: 't1', amount: 5, reason: 'x', appliedInvoiceId: 'inv-1' }, {} as never),
+    ).rejects.toThrow('The invoice does not belong to this tenant');
+    expect(mismatch.calls).toHaveLength(2);
   });
 });
 

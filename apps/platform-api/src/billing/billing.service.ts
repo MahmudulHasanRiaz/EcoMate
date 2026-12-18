@@ -65,7 +65,7 @@ import {
   applyPaidInvoiceEffectsWholeOpRow,
   approveProofRow,
   billingMoneyEnabled,
-  createAppliedCreditNoteRow,
+  createAppliedCreditNoteWholeOpRow,
   createInvoiceRow,
   createOpenCreditNoteWholeOpRow,
   perOrderRateText,
@@ -2132,6 +2132,9 @@ export class BillingService {
         return note;
       }
       const appliedInvoiceId = dto.appliedInvoiceId;
+      // Packet64-E whole-op: invoice FOR UPDATE narrowed cols,
+      // exact amountText row=audit + currency in one tx
+      // (fail-closed). Prisma leg below unchanged.
       const result = await runBillingMoney(
         this.readDeps(),
         { actor },
@@ -2141,7 +2144,8 @@ export class BillingService {
           entity: 'CreditNote',
           entityId: r.note.id,
           after: {
-            amount: String(dto.amount),
+            amount: r.amountText,
+            currency: r.currency,
             appliedInvoiceId,
             purchaseApplied: r.purchaseApplied,
             zeroTotalActivated: r.extended,
@@ -2149,7 +2153,7 @@ export class BillingService {
           },
         }),
         (tx) =>
-          createAppliedCreditNoteRow(
+          createAppliedCreditNoteWholeOpRow(
             tx,
             { ...dto, appliedInvoiceId },
             this.paidEffectsSettings(),

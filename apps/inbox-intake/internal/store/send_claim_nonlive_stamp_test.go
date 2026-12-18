@@ -34,8 +34,8 @@ func TestMemoryClaimNonLiveStamp(t *testing.T) {
 	seed := func(id string, owner string, until *time.Time) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: domain.DirectionOutbound,
-			Status:    domain.StatusQueued, CreatedAt: now,
+			Direction: domain.DirectionOutbound, Body: "hello",
+			Status: domain.StatusQueued, CreatedAt: now,
 			Attempts: 1,
 			Send: &domain.SendStamp{
 				Actor:         domain.SendActor{Kind: domain.ActorStaff},

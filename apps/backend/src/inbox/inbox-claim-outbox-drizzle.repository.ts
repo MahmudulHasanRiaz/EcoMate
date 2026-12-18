@@ -444,6 +444,37 @@ import {
  * already be delivered). Whitespace-free thread rows
  * behave exactly as before.
  *
+ * Packet64-D no-deliverable-content fence (Node +
+ * standalone Go, flag OFF): Packet61-63-D fenced the
+ * conversation shape, but claim/sweep/markFailed
+ * never checked the message content — body is TEXT
+ * NOT NULL with no CHECK, so a QUEUED outbound row
+ * with an empty/whitespace-only body and no
+ * attachment/catalog/template/quick-replies
+ * (corrupt/import/manual edit, or media expiry
+ * nulling the attachment of a body-less row) claimed
+ * normally: Node buildSendParts produced zero parts
+ * and failed 'Message has no deliverable content'
+ * only after claiming, Go Plan errored the same way,
+ * WEBSITE marked the empty row SENT to the visitor,
+ * and the sweep relayed such rows every tick
+ * (bounded-batch starvation) with both alert counts
+ * including them. Canonical both engines: a QUEUED
+ * row is sendable only with deliverable content —
+ * a non-whitespace body character, an attachment
+ * (kind/type/url/link/latitude/contact(s)), catalog
+ * products, a template name, or a usable quick
+ * reply (the exact buildSendParts/Plan part sources;
+ * DELIVERABLE_SEND_CONTENT, identical JS/Go/SQL).
+ * Claim refuses 'not_queued' (no stamp, no attempt
+ * burn; conditional UPDATE carries the predicate),
+ * sweep relay + both counts exclude it, ownerless
+ * markFailed flips it FAILED even when
+ * held/deferred, still refused under a live claim.
+ * Owner-fenced ledger unchanged (parts may already
+ * be delivered). Content-bearing rows behave exactly
+ * as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -913,6 +944,53 @@ const VALID_SEND_CONVERSATION = `EXISTS (
       'TIKTOK', 'WEBSITE')
     AND c."externalThreadId" ~ '^[^[:space:]]+$'
 )`;
+/**
+ * Packet64-D deliverable-content predicate (Go
+ * deliverableSendContentSQL verbatim, alias m): the
+ * exact part sources Node buildSendParts / Go Plan
+ * compose from — non-whitespace body, attachment
+ * kind/type/url/link/latitude/contact(s), catalog
+ * products, template name, usable quick reply.
+ * NOT deliverable = terminal for claim/sweep,
+ * markFailed-cleanable.
+ */
+const DELIVERABLE_SEND_CONTENT = `(
+  m.body ~ '[^[:space:]]'
+  OR (
+    COALESCE(jsonb_typeof(m.metadata -> 'attachment') = 'object', false)
+    AND (
+      COALESCE(m.metadata -> 'attachment' ->> 'kind', '') <> ''
+      OR COALESCE(m.metadata -> 'attachment' ->> 'type', '') <> ''
+      OR COALESCE(m.metadata -> 'attachment' ->> 'url', '') <> ''
+      OR COALESCE(m.metadata -> 'attachment' ->> 'link', '') <> ''
+      OR (m.metadata -> 'attachment' -> 'latitude') IS NOT NULL
+      OR (m.metadata -> 'attachment' -> 'contact') IS NOT NULL
+      OR (m.metadata -> 'attachment' -> 'contacts') IS NOT NULL
+    )
+  )
+  OR (
+    COALESCE(jsonb_typeof(m.metadata -> 'catalog' -> 'products') = 'array', false)
+    AND jsonb_array_length(m.metadata -> 'catalog' -> 'products') > 0
+  )
+  OR COALESCE(m.metadata -> 'template' ->> 'name', '') <> ''
+  OR COALESCE(m.metadata -> 'whatsappTemplate' ->> 'name', '') <> ''
+  OR EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(
+      CASE
+        WHEN jsonb_typeof(m.metadata -> 'quickReplies') = 'array'
+          THEN m.metadata -> 'quickReplies'
+        WHEN jsonb_typeof(m.metadata -> 'quick_replies') = 'array'
+          THEN m.metadata -> 'quick_replies'
+        ELSE '[]'::jsonb
+      END
+    ) AS q(elem)
+    WHERE (jsonb_typeof(q.elem) = 'string' AND q.elem #>> '{}' <> '')
+      OR (jsonb_typeof(q.elem) = 'object' AND COALESCE(
+        q.elem ->> 'title', q.elem ->> 'label', q.elem ->> 'text', ''
+      ) ~ '[^[:space:]]')
+  )
+)`;
 const METADATA_BASE = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
   THEN m.metadata ELSE '{}'::jsonb END)`;
 const SEND_BASE = `(CASE WHEN jsonb_typeof(m.metadata -> 'send') = 'object'
@@ -921,6 +999,53 @@ const MERGE_STAMP = `metadata = jsonb_set(
   ${METADATA_BASE} ||
   jsonb_build_object('send', ${SEND_BASE} || $STAMP::jsonb),
   '{send,updatedAt}', to_jsonb(now()))`;
+
+/**
+ * Packet64-D JS form of DELIVERABLE_SEND_CONTENT (Go
+ * deliverableSendContent parity): same part sources,
+ * same POSIX whitespace set for the body check.
+ */
+function hasDeliverableSendContent(
+  body: string,
+  metadata: Record<string, unknown>,
+): boolean {
+  if (/[^ \t\n\v\f\r]/.test(body)) return true;
+  const rec = (v: unknown): Record<string, unknown> =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : {};
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const attachment = rec(metadata.attachment);
+  if (
+    str(attachment.kind) ||
+    str(attachment.type) ||
+    str(attachment.url) ||
+    str(attachment.link) ||
+    attachment.latitude !== undefined ||
+    attachment.contact !== undefined ||
+    attachment.contacts !== undefined
+  ) {
+    return true;
+  }
+  const catalog = rec(metadata.catalog);
+  if (Array.isArray(catalog.products) && catalog.products.length > 0) {
+    return true;
+  }
+  if (str(rec(metadata.template).name)) return true;
+  if (str(rec(metadata.whatsappTemplate).name)) return true;
+  const quick = Array.isArray(metadata.quickReplies)
+    ? metadata.quickReplies
+    : Array.isArray(metadata.quick_replies)
+      ? metadata.quick_replies
+      : [];
+  return quick.some((item) =>
+    typeof item === 'string'
+      ? item !== ''
+      : /[^ \t\n\v\f\r]/.test(
+          str(rec(item).title) || str(rec(item).label) || str(rec(item).text),
+        ),
+  );
+}
 
 export class InboxClaimOutboxDrizzleRepository {
   constructor(
@@ -1072,7 +1197,13 @@ export class InboxClaimOutboxDrizzleRepository {
           // Whitespace set is POSIX [:space:],
           // VALID_SEND_CONVERSATION parity (not JS trim's
           // unicode superset).
-          !/^[^ \t\n\v\f\r]+$/.test(conversation.externalThreadId)
+          !/^[^ \t\n\v\f\r]+$/.test(conversation.externalThreadId) ||
+          // Packet64-D no-deliverable-content fence (Go
+          // ClaimSend parity): empty/whitespace body
+          // with no attachment/catalog/template/quick
+          // reply composes zero parts — WEBSITE would
+          // mark SENT empty. Terminal, never claimed.
+          !hasDeliverableSendContent(message.body, metadata)
         ) {
           return { outcome: 'not_queued' as const };
         }
@@ -1109,6 +1240,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND' ` +
             `AND m."deletedAt" IS NULL ` +
             `AND ${VALID_SEND_CONVERSATION} ` +
+            `AND ${DELIVERABLE_SEND_CONTENT} ` +
             `AND m.attempts >= 0 AND m.attempts < $4 ` +
             `AND ${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED} ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1254,9 +1386,11 @@ export class InboxClaimOutboxDrizzleRepository {
           // refused under a live claim (Go parity).
           // Packet61/62/63-D: same for a malformed-channel
           // / empty/whitespace-thread / cross-tenant row.
+          // Packet64-D: same for no-deliverable-content.
           `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
           `AND (m."deletedAt" IS NOT NULL OR ` +
           `NOT ${VALID_SEND_CONVERSATION} OR ` +
+          `NOT ${DELIVERABLE_SEND_CONTENT} OR ` +
           `(${APPROVAL_ELIGIBLE} AND ${NOT_DEFERRED}))`;
     const params: unknown[] =
       owner !== null
@@ -1367,6 +1501,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
             `AND ${VALID_SEND_CONVERSATION} ` +
+            `AND ${DELIVERABLE_SEND_CONTENT} ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +
@@ -1414,6 +1549,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
             `AND ${VALID_SEND_CONVERSATION} ` +
+            `AND ${DELIVERABLE_SEND_CONTENT} ` +
             `AND ${STUCK_AGE} ` +
             `AND (m.attempts < 0 OR m.attempts >= $3) ` +
             `AND NOT ${LIVE_CLAIM}`,
@@ -1447,6 +1583,7 @@ export class InboxClaimOutboxDrizzleRepository {
             `WHERE m.tenant_id = $1 AND m.direction = 'OUTBOUND' ` +
             `AND m.status = 'QUEUED' AND m."deletedAt" IS NULL ` +
             `AND ${VALID_SEND_CONVERSATION} ` +
+            `AND ${DELIVERABLE_SEND_CONTENT} ` +
             `AND ${STUCK_AGE} ` +
             `AND m.attempts >= 0 AND m.attempts < $3 ` +
             `AND NOT ${LIVE_CLAIM} ` +

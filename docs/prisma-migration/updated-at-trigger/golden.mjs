@@ -25,6 +25,10 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 64H: same plant spelled without the optional COLUMN
+// keyword (ADD IF NOT EXISTS "updatedAt" ... UNIQUE) -- also a
+// NOTICE no-op in PostgreSQL; verify/preflight stay clean and
+// the direct ADD CONSTRAINT form blocks. Planted per DB.
 // Packet 63H: ADD COLUMN IF NOT EXISTS on the existing expected
 // column with a UNIQUE in its definition is a NOTICE no-op --
 // verify/preflight must stay clean; the direct ADD CONSTRAINT
@@ -1308,6 +1312,39 @@ async function plantedBlockers(db, app, table) {
       && Number(bAddColClean.missing) === 0,
     bAddColClean);
 
+  // 64H planted: ADD IF NOT EXISTS (no COLUMN keyword) on the existing
+  // expected column, UNIQUE in its definition -- NOTICE no-op.
+  await db.exec(`ALTER TABLE public."Department"
+    ADD IF NOT EXISTS "updatedAt" timestamp(3) UNIQUE`);
+  const bAddNoColVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify add-no-column-if-not-exists unique stays clean',
+    Number(bAddNoColVerify.extra) === 0
+      && Number(bAddNoColVerify.missing) === 0,
+    bAddNoColVerify);
+  const bAddNoColPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight add-no-column-if-not-exists unique stays clean',
+    Number(bAddNoColPre.unexpected_unique_constraints) === 0,
+    bAddNoColPre);
+  await db.exec(`ALTER TABLE public."Department"
+    ADD CONSTRAINT p64_updatedat_unique UNIQUE ("updatedAt", id)`);
+  const bAddNoColRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify direct unique constraint (64H) fails',
+    Number(bAddNoColRealVerify.extra) >= 1
+      && Number(bAddNoColRealVerify.missing) === 0,
+    bAddNoColRealVerify);
+  const bAddNoColRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight direct unique constraint (64H) blocks',
+    Number(bAddNoColRealPre.unexpected_unique_constraints) === 1
+      && Number(bAddNoColRealPre.blockers) >= 1,
+    bAddNoColRealPre);
+  await db.exec(`ALTER TABLE public."Department"
+    DROP CONSTRAINT p64_updatedat_unique`);
+  const bAddNoColClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after add-no-column plant restore',
+    Number(bAddNoColClean.extra) === 0
+      && Number(bAddNoColClean.missing) === 0,
+    bAddNoColClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1875,6 +1912,36 @@ async function plantedBlockers(db, app, table) {
   ok('platform verify clean after add-column plant restore',
     Number(pAddColClean.extra) === 0,
     pAddColClean);
+
+  // 64H planted: ADD IF NOT EXISTS (no COLUMN keyword) on the existing
+  // expected column, UNIQUE in its definition -- NOTICE no-op.
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+    ADD IF NOT EXISTS "updatedAt" timestamp(3) UNIQUE`);
+  const pAddNoColVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify add-no-column-if-not-exists unique stays clean',
+    Number(pAddNoColVerify.extra) === 0,
+    pAddNoColVerify);
+  const pAddNoColPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight add-no-column-if-not-exists unique stays clean',
+    Number(pAddNoColPre.unexpected_unique_constraints) === 0,
+    pAddNoColPre);
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+    ADD CONSTRAINT p64_updatedat_unique UNIQUE ("updatedAt", key)`);
+  const pAddNoColRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify direct unique constraint (64H) fails',
+    Number(pAddNoColRealVerify.extra) >= 1,
+    pAddNoColRealVerify);
+  const pAddNoColRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight direct unique constraint (64H) blocks',
+    Number(pAddNoColRealPre.unexpected_unique_constraints) === 1
+      && Number(pAddNoColRealPre.blockers) >= 1,
+    pAddNoColRealPre);
+  await db.exec(`ALTER TABLE public."PlatformSetting"
+    DROP CONSTRAINT p64_updatedat_unique`);
+  const pAddNoColClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after add-no-column plant restore',
+    Number(pAddNoColClean.extra) === 0,
+    pAddNoColClean);
   await db.close();
 }
 
@@ -2457,6 +2524,36 @@ async function plantedBlockers(db, app, table) {
   ok('auth verify clean after add-column plant restore',
     Number(aAddColClean.extra) === 0,
     aAddColClean);
+
+  // 64H planted: ADD IF NOT EXISTS (no COLUMN keyword) on the existing
+  // expected column, UNIQUE in its definition -- NOTICE no-op.
+  await db.exec(`ALTER TABLE public.login_lockout
+    ADD IF NOT EXISTS "updatedAt" timestamp(3) UNIQUE`);
+  const aAddNoColVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify add-no-column-if-not-exists unique stays clean',
+    Number(aAddNoColVerify.extra) === 0,
+    aAddNoColVerify);
+  const aAddNoColPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight add-no-column-if-not-exists unique stays clean',
+    Number(aAddNoColPre.unexpected_unique_constraints) === 0,
+    aAddNoColPre);
+  await db.exec(`ALTER TABLE public.login_lockout
+    ADD CONSTRAINT p64_updatedat_unique UNIQUE ("updatedAt", email)`);
+  const aAddNoColRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify direct unique constraint (64H) fails',
+    Number(aAddNoColRealVerify.extra) >= 1,
+    aAddNoColRealVerify);
+  const aAddNoColRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight direct unique constraint (64H) blocks',
+    Number(aAddNoColRealPre.unexpected_unique_constraints) === 1
+      && Number(aAddNoColRealPre.blockers) >= 1,
+    aAddNoColRealPre);
+  await db.exec(`ALTER TABLE public.login_lockout
+    DROP CONSTRAINT p64_updatedat_unique`);
+  const aAddNoColClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after add-no-column plant restore',
+    Number(aAddNoColClean.extra) === 0,
+    aAddNoColClean);
   await db.close();
 }
 

@@ -26,6 +26,10 @@ import {
   selectAttributesAddValueExistence,
 } from './attributes-add-value-existence-drizzle.repository';
 import {
+  AttributesCreateNameExistenceDrizzleRepository,
+  selectAttributesCreateNameExistence,
+} from './attributes-create-name-existence-drizzle.repository';
+import {
   CreateAttributeDto,
   UpdateAttributeDto,
   CreateAttributeValueDto,
@@ -100,6 +104,7 @@ function hslToHex(h: number, s: number, l: number): string {
 export class AttributesService {
   private readonly drizzleReads?: AttributesDrizzleRepository;
   private readonly addValueExistenceRepo?: AttributesAddValueExistenceDrizzleRepository;
+  private readonly createNameExistenceRepo?: AttributesCreateNameExistenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -122,6 +127,9 @@ export class AttributesService {
       : undefined;
     this.addValueExistenceRepo = database
       ? new AttributesAddValueExistenceDrizzleRepository(database)
+      : undefined;
+    this.createNameExistenceRepo = database
+      ? new AttributesCreateNameExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -266,9 +274,29 @@ export class AttributesService {
           resolvedValues,
         );
       }
-      const existing = await this.prisma.attribute.findFirst({
-        where: { name: dto.name },
-      });
+      // Packet64-B dual-path
+      // ('attributes.create-name-existence', flag OFF =
+      // exact Prisma probe below): the name 409
+      // existence gate only, standalone before the
+      // create it feeds (create + nested values stay
+      // Prisma / 'attributes.writes' on both paths; no
+      // transaction split). Probe narrows full row to
+      // id (existence only consumed; pinned read-width).
+      // Context-less stays Prisma; enabled-but-unwired
+      // throws before any probe. See
+      // attributes-create-name-existence-drizzle.repository.ts.
+      const existence = selectAttributesCreateNameExistence(
+        this.flags,
+        this.createNameExistenceRepo,
+      );
+      const existing = existence
+        ? await existence.repository.findAttributeIdByName(
+            existence.tenantId,
+            dto.name,
+          )
+        : await this.prisma.attribute.findFirst({
+            where: { name: dto.name },
+          });
       if (existing) throw new ConflictException('Attribute already exists');
       return await this.prisma.attribute.create({
         data: {
@@ -344,26 +372,54 @@ export class AttributesService {
         this.flags,
         this.addValueExistenceRepo,
       );
+      // Packet64-G shadow (OFF): 404+409 id-gate dual-read
+      // compare only, sequential per probe (id-only compare
+      // shape; exact Prisma probe calls unchanged); the
+      // value create is never dual-executed.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.addValueExistenceRepo;
+      const attrPrismaLeg = () =>
+        this.prisma.attribute.findFirst({
+          where: { id: attributeId },
+          select: { id: true },
+        });
       const attr = existence
         ? await existence.repository.findAttributeId(
             existence.tenantId,
             attributeId,
           )
-        : await this.prisma.attribute.findFirst({
-            where: { id: attributeId },
-            select: { id: true },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'attributes.add-value-existence',
+            tenantId,
+            attrPrismaLeg,
+            repo && tenantId
+              ? () => repo.findAttributeId(tenantId, attributeId)
+              : null,
+          )) ?? (await attrPrismaLeg()));
       if (!attr) throw new NotFoundException('Attribute not found');
 
+      const valuePrismaLeg = async () => {
+        const row = await this.prisma.attributeValue.findFirst({
+          where: { attributeId, value: dto.value },
+        });
+        return row ? { id: row.id } : null;
+      };
       const existing = existence
         ? await existence.repository.findValueId(
             existence.tenantId,
             attributeId,
             dto.value,
           )
-        : await this.prisma.attributeValue.findFirst({
-            where: { attributeId, value: dto.value },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'attributes.add-value-existence',
+            tenantId,
+            valuePrismaLeg,
+            repo && tenantId
+              ? () => repo.findValueId(tenantId, attributeId, dto.value)
+              : null,
+          )) ?? (await valuePrismaLeg()));
       if (existing)
         throw new ConflictException('Value already exists for this attribute');
 

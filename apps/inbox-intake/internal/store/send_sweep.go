@@ -155,6 +155,23 @@ import (
 // refused under a live claim. Owner-fenced ledger
 // unchanged. Whitespace-free rows behave as before.
 //
+// Packet64-D no-deliverable-content fence (Node
+// identical, flag OFF, Go 0 live): Packet61-63-D
+// fenced the conversation shape, but claim/sweep/
+// markFailed never checked message content — a
+// QUEUED row with empty/whitespace body and no
+// attachment/catalog/template/quick reply claimed
+// normally, Plan/buildSendParts composed zero parts
+// and failed only after claiming, Node WEBSITE
+// marked SENT empty, and the sweep relayed such
+// rows every tick with both counts including them.
+// Canonical: deliverableSendContentSQL beside
+// validSendConversationSQL on every leg. Claim
+// refuses ClaimNotQueued, sweep relay + both counts
+// exclude, MarkSendFailed flips FAILED even when
+// held/deferred, still refused under a live claim.
+// Owner-fenced ledger unchanged.
+//
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
 // only on createdAt < now-300s and cast
@@ -349,6 +366,50 @@ const validSendConversationSQL = `EXISTS (
 		AND c."externalThreadId" ~ '^[^[:space:]]+$'
 )`
 
+// deliverableSendContentSQL is Node
+// DELIVERABLE_SEND_CONTENT verbatim (Packet64-D,
+// alias m): non-whitespace body, attachment
+// kind/type/url/link/latitude/contact(s), catalog
+// products, template name, or usable quick reply —
+// the exact Plan/buildSendParts part sources.
+const deliverableSendContentSQL = `(
+	m.body ~ '[^[:space:]]'
+	OR (
+		COALESCE(jsonb_typeof(m.metadata -> 'attachment') = 'object', false)
+		AND (
+			COALESCE(m.metadata -> 'attachment' ->> 'kind', '') <> ''
+			OR COALESCE(m.metadata -> 'attachment' ->> 'type', '') <> ''
+			OR COALESCE(m.metadata -> 'attachment' ->> 'url', '') <> ''
+			OR COALESCE(m.metadata -> 'attachment' ->> 'link', '') <> ''
+			OR (m.metadata -> 'attachment' -> 'latitude') IS NOT NULL
+			OR (m.metadata -> 'attachment' -> 'contact') IS NOT NULL
+			OR (m.metadata -> 'attachment' -> 'contacts') IS NOT NULL
+		)
+	)
+	OR (
+		COALESCE(jsonb_typeof(m.metadata -> 'catalog' -> 'products') = 'array', false)
+		AND jsonb_array_length(m.metadata -> 'catalog' -> 'products') > 0
+	)
+	OR COALESCE(m.metadata -> 'template' ->> 'name', '') <> ''
+	OR COALESCE(m.metadata -> 'whatsappTemplate' ->> 'name', '') <> ''
+	OR EXISTS (
+		SELECT 1
+		FROM jsonb_array_elements(
+			CASE
+				WHEN jsonb_typeof(m.metadata -> 'quickReplies') = 'array'
+					THEN m.metadata -> 'quickReplies'
+				WHEN jsonb_typeof(m.metadata -> 'quick_replies') = 'array'
+					THEN m.metadata -> 'quick_replies'
+				ELSE '[]'::jsonb
+			END
+		) AS q(elem)
+		WHERE (jsonb_typeof(q.elem) = 'string' AND q.elem #>> '{}' <> '')
+			OR (jsonb_typeof(q.elem) = 'object' AND COALESCE(
+				q.elem ->> 'title', q.elem ->> 'label', q.elem ->> 'text', ''
+			) ~ '[^[:space:]]')
+	)
+)`
+
 // Packet48-D merge bases (Node METADATA_BASE/SEND_BASE
 // verbatim): non-object metadata/send = empty object, so
 // a stamp merge never buries the stamp inside an array.
@@ -411,6 +472,7 @@ func (s *PostgresStore) StuckQueued(ctx context.Context, tenantID string, olderT
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
 			AND `+validSendConversationSQL+`
+			AND `+deliverableSendContentSQL+`
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -453,6 +515,7 @@ func (s *PostgresStore) StuckExhaustedCount(ctx context.Context, tenantID string
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
 			AND `+validSendConversationSQL+`
+			AND `+deliverableSendContentSQL+`
 			AND `+stuckAgeSQL+`
 			AND (m.attempts < 0 OR m.attempts >= $3)
 		AND NOT `+liveClaimSQL,
@@ -478,6 +541,7 @@ func (s *PostgresStore) StuckHeldApprovalCount(ctx context.Context, tenantID str
 		WHERE m.tenant_id = $1::uuid AND m.direction = 'OUTBOUND'
 			AND m.status = 'QUEUED' AND m."deletedAt" IS NULL
 			AND `+validSendConversationSQL+`
+			AND `+deliverableSendContentSQL+`
 			AND `+stuckAgeSQL+`
 			AND m.attempts >= 0 AND m.attempts < $3
 		AND NOT `+liveClaimSQL+`
@@ -525,6 +589,7 @@ func (s *PostgresStore) MarkSendFailed(ctx context.Context, tenantID, messageID,
 			AND NOT `+liveClaimSQL+`
 			AND (m."deletedAt" IS NOT NULL OR
 				NOT `+validSendConversationSQL+` OR
+				NOT `+deliverableSendContentSQL+` OR
 				(`+approvalEligibleSQL+` AND `+notDeferredSQL+`))`,
 		tenantID, messageID, reason, countAttempt, patch)
 	if err != nil {

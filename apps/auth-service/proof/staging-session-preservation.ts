@@ -135,7 +135,14 @@
 // createdAt — still passed; no real row orders that way
 // (@default(now) / @updatedAt, expiresIn after creation),
 // and a swapped created/updated column mapping on the
-// adapter flip is exactly the divergence that produces it).
+// adapter flip is exactly the divergence that produces it) +
+// packet 64 batch F (cross-object date coherence: 63 F
+// ordered each object's dates internally, but a session
+// predating its own user — session createdAt/updatedAt/
+// expiresAt before user.createdAt — still passed; the
+// session row FK-references the user row, so no real pair
+// orders that way, and a user/session join or column
+// mapping mixing rows on the flip emits exactly it).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -486,6 +493,51 @@ function hasCoherentDateOrder(
     const ms = parseIsoStrict(row[k]);
     if (!Number.isFinite(ms) || ms < prev) return false;
     prev = ms;
+  }
+  return true;
+}
+
+/**
+ * 64 F: cross-object date coherence, the level 63 F left
+ * open. 63 F ordered each object's dates internally, but
+ * the pair could still order impossibly beside the exact
+ * keys/types/spellings: a session created (or updated, or
+ * even expiring) before its own user was created. No real
+ * pair orders that way on either adapter — the session
+ * row FK-references the user row (Session.userId -> User,
+ * onDelete Cascade), so the user exists before any session
+ * for it can be minted, updated or expire. A session
+ * predating its user is a proxy/wrong-app body — or
+ * exactly what a join/column mapping mixing user and
+ * session rows in the Drizzle schema would emit after the
+ * flip, which preservation must not attest as the same
+ * session/user. Present fields only (60 F subsets stay
+ * allowed: no user.createdAt, nothing to pin against;
+ * user.updatedAt and banExpires are deliberately unpinned
+ * against the session — a profile update or a lapsed ban
+ * legitimately postdates/predates the session). Callers
+ * run this after hasExactFieldTypes + hasCoherentDateOrder,
+ * so present dates are already canonical instants.
+ */
+function hasCoherentCrossDateOrder(
+  session: unknown,
+  user: unknown,
+): boolean {
+  if (
+    !session || typeof session !== 'object' || Array.isArray(session) ||
+    !user || typeof user !== 'object' || Array.isArray(user)
+  ) {
+    return false;
+  }
+  const userCreated = (user as Record<string, unknown>).createdAt;
+  if (userCreated === undefined || userCreated === null) return true;
+  const userMs = parseIsoStrict(userCreated);
+  if (!Number.isFinite(userMs)) return false;
+  const row = session as Record<string, unknown>;
+  for (const k of ['createdAt', 'updatedAt', 'expiresAt']) {
+    if (row[k] === undefined || row[k] === null) continue;
+    const ms = parseIsoStrict(row[k]);
+    if (!Number.isFinite(ms) || ms < userMs) return false;
   }
   return true;
 }
@@ -1342,6 +1394,12 @@ interface ResolvedSession {
   expiresAt: string;
   userId: string;
   email: string | null;
+  /** 64 F: resolved session dates, for the mint-body cross check. */
+  sessionDates: {
+    createdAt?: unknown;
+    updatedAt?: unknown;
+    expiresAt: string;
+  };
 }
 
 /**
@@ -1514,12 +1572,15 @@ async function getSessionRaw(
   // 63 F: date order too — canonical dates ordering
   // impossibly (updatedAt before createdAt, createdAt after
   // expiresAt) are not a real row on either adapter (see
-  // hasCoherentDateOrder).
+  // hasCoherentDateOrder). 64 F: cross-object too — a
+  // session predating its own user is not a real pair
+  // either (see hasCoherentCrossDateOrder).
   if (
     !hasCoherentDateOrder(r.json.session, [
       'createdAt', 'updatedAt', 'expiresAt',
     ]) ||
-    !hasCoherentDateOrder(r.json.user, ['createdAt', 'updatedAt'])
+    !hasCoherentDateOrder(r.json.user, ['createdAt', 'updatedAt']) ||
+    !hasCoherentCrossDateOrder(r.json.session, r.json.user)
   ) {
     throw new Error(
       'get-session session/user carries incoherent date ordering outside the BA output shape; state kept',
@@ -1530,6 +1591,11 @@ async function getSessionRaw(
     expiresAt: new Date(expMs).toISOString(),
     userId,
     email: r.json?.user?.email ?? null,
+    sessionDates: {
+      createdAt: (r.json.session as Record<string, unknown>).createdAt,
+      updatedAt: (r.json.session as Record<string, unknown>).updatedAt,
+      expiresAt,
+    },
   };
 }
 
@@ -1842,7 +1908,14 @@ async function validateMint(
   // 63 F: date order too — a mint user updated before it was
   // created is not a real row on either adapter (see
   // hasCoherentDateOrder); mint self-revokes via 44 F path.
-  if (!hasCoherentDateOrder(body.user, ['createdAt', 'updatedAt'])) {
+  // 64 F: cross-object too — a mint user created after the
+  // resolved session's own dates is not a real pair either
+  // (see hasCoherentCrossDateOrder), even when the resolved
+  // get-session user carried no createdAt to pin against.
+  if (
+    !hasCoherentDateOrder(body.user, ['createdAt', 'updatedAt']) ||
+    !hasCoherentCrossDateOrder(s.sessionDates, body.user)
+  ) {
     throw new Error(
       'sign-in body user carries incoherent date ordering outside the BA output shape; refusing proof',
     );

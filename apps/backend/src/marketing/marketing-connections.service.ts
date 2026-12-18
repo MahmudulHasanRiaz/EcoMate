@@ -400,44 +400,64 @@ export class MarketingConnectionsService {
   }
 
   async disconnect(id: string, userId?: string) {
-    // Packet63-C probe leg (flag OFF = exact Prisma findFirst).
+    // Packet63-C probe leg (flag OFF = Prisma findFirst,
+    // projected to the probe shape before compare).
     const presence = this.drizzleDisconnectConnectionPresenceSelection();
+    // Packet64-G shadow (OFF): disconnect existence-probe
+    // dual-read compare only (token ciphertext projected to
+    // presence booleans, never compared); provider
+    // revocation, token wipe, deactivate and audit are
+    // never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.marketingConnection.findFirst({
+        where: { id },
+        include: { platform: true },
+      });
+      return row
+        ? {
+            id: row.id,
+            status: row.status as string,
+            platformSlug:
+              ((row as any).platform?.slug as string | undefined) ?? null,
+            hasAccessToken: Boolean((row as any).accessTokenEnc),
+            hasRefreshToken: Boolean((row as any).refreshTokenEnc),
+          }
+        : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleDisconnectConnectionPresence;
     const probe = presence
       ? await presence.repository.findConnectionExistence(
           presence.tenantId,
           id,
         )
-      : null;
-    const existing = presence
-      ? probe
-      : await this.prisma.marketingConnection.findFirst({
-          where: { id },
-          include: { platform: true },
-        });
-    if (!existing) throw new NotFoundException('Connection not found');
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'marketing.disconnect-connection-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findConnectionExistence(tenantId, id)
+            : null,
+        )) ?? (await prismaLeg()));
+    if (!probe) throw new NotFoundException('Connection not found');
     // Best-effort provider-side revocation, then wipe stored tokens:
     // a disconnected connection must not retain usable credentials.
     // History (ad accounts, campaigns, funding) is preserved.
     let revoked = false;
-    const slug = presence
-      ? (probe?.platformSlug ?? '')
-      : ((existing as any).platform?.slug ?? '');
-    const hasStoredToken = presence
-      ? probe?.hasAccessToken === true
-      : Boolean((existing as any).accessTokenEnc);
+    const slug = probe.platformSlug ?? '';
+    const hasStoredToken = probe.hasAccessToken === true;
     if (this.oauthApps && isMarketingOAuthProvider(slug) && hasStoredToken) {
       try {
         const apps = await this.oauthApps.getApps();
         if (marketingProviderConfigured(apps, slug)) {
-          // Presence path: ciphertext loads only here, on the
-          // explicit Prisma secret leg that actually revokes
+          // Ciphertext loads only here, on the explicit
+          // Prisma secret leg that actually revokes
           // (probe/secret race pinned in the repository doc).
-          const secret = presence
-            ? await this.prisma.marketingConnection.findFirst({
-                where: { id },
-                select: { accessTokenEnc: true, refreshTokenEnc: true },
-              })
-            : (existing as any);
+          const secret = await this.prisma.marketingConnection.findFirst({
+            where: { id },
+            select: { accessTokenEnc: true, refreshTokenEnc: true },
+          });
           if (secret?.accessTokenEnc) {
             revoked = await revokeProviderToken(slug, apps, {
               accessToken: this.encryption.decrypt(secret.accessTokenEnc),

@@ -37,7 +37,7 @@ func TestMemorySoftDeletedQueued(t *testing.T) {
 	seed := func(id string, attempts int, send *domain.SendStamp, deleted bool) {
 		m := &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: domain.DirectionOutbound, Status: domain.StatusQueued,
+			Direction: domain.DirectionOutbound, Body: "hello", Status: domain.StatusQueued,
 			Attempts:  attempts,
 			CreatedAt: now.Add(-600 * time.Second),
 			Send:      send,

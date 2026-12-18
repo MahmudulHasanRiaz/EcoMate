@@ -50,7 +50,7 @@ func TestMemoryWhitespaceThreadQueued(t *testing.T) {
 	seed := func(id, convID string, attempts int, send *domain.SendStamp) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: convID,
-			Direction: domain.DirectionOutbound, Status: domain.StatusQueued,
+			Direction: domain.DirectionOutbound, Body: "hello", Status: domain.StatusQueued,
 			Attempts:  attempts,
 			CreatedAt: now.Add(-600 * time.Second),
 			Send:      send,

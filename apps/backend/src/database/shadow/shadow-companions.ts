@@ -302,6 +302,29 @@ import {
  * row, blocked list rows — diffs hashed, raw values
  * never logged). settings.reads stays deferred
  * (write-in-read).
+ * Packet64-G adds the probe/presence/payload/pre-read
+ * tranche (job-postings.unique-slug-probe candidate
+ * id probe only/inbox.internal-start-connection-
+ * presence CONNECTED-WhatsApp probe only/attributes.
+ * add-value-existence 404+409 id gates only/marketing.
+ * disconnect-connection-presence disconnect probe
+ * only/stores.bridge-config-push config payload
+ * sources only/stores.distribution-bulk bulkSet
+ * pre-reads only), same wiring — 170 companions /
+ * 510 env names, OFF, appended empty/OFF to all 4
+ * surfaces in this batch. Their write/money/stock/
+ * secret/send legs (posting create/salary, operator
+ * profile + conversation create/reopen, attribute
+ * value create, provider revocation + token wipe/
+ * deactivate/audit, bridge provider push + store
+ * secrets, per-row assignment upserts) are NOT
+ * shadowed/dual-executed; compare shapes are the
+ * read legs only (candidate id, connection id/
+ * channel/status + token presence, gate ids,
+ * id/status/platformSlug + token presence, built
+ * config payload, product-existence + store id/kind
+ * list — diffs hashed, raw values never logged).
+ * settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -870,6 +893,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'blocked-entries.crud',
     'blocked list leg only (create/unblock/expire excluded)',
+  ),
+  // Packet64-G tranche: probe/presence/payload/pre-read
+  // pure reads (read legs only compared; write/money/stock/
+  // secret/send legs excluded, see header).
+  dual(
+    'job-postings.unique-slug-probe',
+    'slug candidate id probe only (posting create/salary excluded)',
+  ),
+  dual(
+    'inbox.internal-start-connection-presence',
+    'CONNECTED WhatsApp probe only (profile/conversation writes excluded)',
+  ),
+  dual(
+    'attributes.add-value-existence',
+    'attribute/value id gates only (value create excluded)',
+  ),
+  dual(
+    'marketing.disconnect-connection-presence',
+    'disconnect existence probe only (revoke/wipe/audit excluded)',
+  ),
+  dual(
+    'stores.bridge-config-push',
+    'config payload sources only (provider push/secrets excluded)',
+  ),
+  dual(
+    'stores.distribution-bulk',
+    'bulkSet pre-reads only (per-row assignment writes excluded)',
   ),
 ];
 

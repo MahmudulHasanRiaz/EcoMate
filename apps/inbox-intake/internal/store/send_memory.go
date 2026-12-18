@@ -106,9 +106,10 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	if conv == nil || conv.TenantID != tenantID {
 		return SendContext{}, ClaimNotFound, nil
 	}
-	// Packet61-D malformed-channel + Packet62-D
-	// empty/whitespace-thread fence (PG/Node parity).
-	if !validSendConversation(conv) {
+	// Packet61-D malformed-channel + Packet62/63-D
+	// thread + Packet64-D content fence (PG/Node parity).
+	if !validSendConversation(conv) ||
+		!deliverableSendContent(m) {
 		return SendContext{}, ClaimNotQueued, nil
 	}
 	// Stamp/refresh the claim, preserving delivered-part progress.
@@ -430,7 +431,8 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 		// fence (PG/Node parity): conversation must
 		// exist in-tenant, canonical channel, recipient.
 		if conv := s.conversations[m.ConversationID]; conv == nil ||
-			conv.TenantID != tenantID || !validSendConversation(conv) {
+			conv.TenantID != tenantID || !validSendConversation(conv) ||
+			!deliverableSendContent(m) {
 			continue
 		}
 		switch class {
@@ -533,7 +535,8 @@ func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, rea
 		conv = s.conversations[m.ConversationID]
 	}
 	terminal := ok && (m.DeletedAt != nil || conv == nil ||
-		conv.TenantID != tenantID || !validSendConversation(conv))
+		conv.TenantID != tenantID || !validSendConversation(conv) ||
+		!deliverableSendContent(m))
 	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued ||
 		m.Direction != domain.DirectionOutbound ||
 		liveClaimed(m, now) ||

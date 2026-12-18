@@ -25,8 +25,8 @@ func TestMemoryClaimApprovalGate(t *testing.T) {
 	seed := func(id string, send *domain.SendStamp) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: domain.DirectionOutbound,
-			Status:    domain.StatusQueued, CreatedAt: nowMS(),
+			Direction: domain.DirectionOutbound, Body: "hello",
+			Status: domain.StatusQueued, CreatedAt: nowMS(),
 			Send: send,
 		}
 		s.order = append(s.order, id)

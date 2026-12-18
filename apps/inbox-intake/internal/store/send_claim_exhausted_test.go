@@ -25,8 +25,8 @@ func TestMemoryClaimExhaustedGate(t *testing.T) {
 	seed := func(id string, attempts int) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: domain.DirectionOutbound,
-			Status:    domain.StatusQueued, CreatedAt: nowMS(),
+			Direction: domain.DirectionOutbound, Body: "hello",
+			Status: domain.StatusQueued, CreatedAt: nowMS(),
 			Attempts: attempts,
 			Send: &domain.SendStamp{
 				Actor:         domain.SendActor{Kind: domain.ActorStaff},

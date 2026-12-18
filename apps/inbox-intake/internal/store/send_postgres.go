@@ -159,7 +159,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	msg, _, err := lockMessageTx(ctx, tx, tenantID, messageID)
+	msg, rawMetadata, err := lockMessageTx(ctx, tx, tenantID, messageID)
 	if errors.Is(err, ErrNotFound) {
 		return SendContext{}, ClaimNotFound, nil
 	}
@@ -244,7 +244,11 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		// Packet62/63-D empty/whitespace-thread fence (Node parity):
 		// no recipient — RecipientID '' burns attempts,
 		// Node WEBSITE marks SENT to no visitor.
-		!validExternalThreadID(conv.ExternalThreadID) {
+		!validExternalThreadID(conv.ExternalThreadID) ||
+		// Packet64-D no-deliverable-content fence (Node
+		// parity): zero parts — Plan fails after claim,
+		// Node WEBSITE marks SENT empty.
+		!deliverableSendContentRaw(msg.Body, rawMetadata) {
 		return SendContext{}, ClaimNotQueued, nil
 	}
 	leaseUntil := leaseUntilDB(now, stamp.LeaseUntil)
@@ -281,6 +285,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		` AND m.status = 'QUEUED' AND m.direction = 'OUTBOUND'
 		 AND m."deletedAt" IS NULL
 		 AND `+validSendConversationSQL+`
+		 AND `+deliverableSendContentSQL+`
 		 AND m.attempts >= 0 AND m.attempts < $4
 		 AND `+approvalEligibleSQL+` AND `+notDeferredSQL+`
 		 AND NOT `+liveClaimSQL,

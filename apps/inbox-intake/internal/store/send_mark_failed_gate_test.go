@@ -33,7 +33,7 @@ func TestMemoryMarkSendFailedGate(t *testing.T) {
 	seed := func(id, direction string, attempts int, send *domain.SendStamp) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: direction, Status: domain.StatusQueued,
+			Direction: direction, Body: "hello", Status: domain.StatusQueued,
 			Attempts: attempts, CreatedAt: now, Send: send,
 		}
 		s.order = append(s.order, id)

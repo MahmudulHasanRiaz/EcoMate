@@ -30,6 +30,13 @@ const REGISTRY = {
     description: 't',
     expiry: 't',
   },
+  // packet64-B: known but never enabled here — the create
+  // Prisma leg's name-existence gate stays Prisma.
+  'attributes.create-name-existence': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 const attrRow = {
   tenantId: TENANT_ID,

@@ -34,6 +34,11 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import {
   StoresBridgeDistributionDrizzleRepository,
   storesBridgeConfigPush,
 } from './stores-bridge-distribution-drizzle.repository';
@@ -212,6 +217,11 @@ export class BridgeConfigPushService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet64-G shadow (OFF): config-payload dual-read
+    // compare only; StoresModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleRepo = database
       ? new StoresBridgeDistributionDrizzleRepository(database)
@@ -288,28 +298,55 @@ export class BridgeConfigPushService {
       );
       return buildBridgeConfigPayload(sources as BridgeConfigSources);
     }
-    const [coupons, settingRows, shippingOptions, zoneGroups] =
-      await Promise.all([
-        this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } }),
-        this.prisma.systemSetting.findMany({
-          where: { key: { in: CONFIG_SETTING_KEYS } },
-        }),
-        this.prisma.shippingOption.findMany({
-          where: { isActive: true },
-          orderBy: { sortOrder: 'asc' },
-        }),
-        this.prisma.shippingZoneGroup.findMany({
-          where: { isActive: true },
-        }),
-      ]);
-    const settings: Record<string, string> = {};
-    for (const row of settingRows as any[]) settings[row.key] = row.value;
-    return buildBridgeConfigPayload({
-      coupons: coupons as any[],
-      settings,
-      shippingOptions: shippingOptions as any[],
-      zoneGroups: zoneGroups as any[],
-    });
+    // Packet64-G shadow (OFF): built config-payload
+    // dual-read compare only (payload builder normalises
+    // both legs; diffs hashed, amounts never logged);
+    // provider push and store secrets are never
+    // dual-executed — the push sends the Prisma payload
+    // exactly once.
+    const prismaLeg = async () => {
+      const [coupons, settingRows, shippingOptions, zoneGroups] =
+        await Promise.all([
+          this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } }),
+          this.prisma.systemSetting.findMany({
+            where: { key: { in: CONFIG_SETTING_KEYS } },
+          }),
+          this.prisma.shippingOption.findMany({
+            where: { isActive: true },
+            orderBy: { sortOrder: 'asc' },
+          }),
+          this.prisma.shippingZoneGroup.findMany({
+            where: { isActive: true },
+          }),
+        ]);
+      const settings: Record<string, string> = {};
+      for (const row of settingRows as any[]) settings[row.key] = row.value;
+      return buildBridgeConfigPayload({
+        coupons: coupons as any[],
+        settings,
+        shippingOptions: shippingOptions as any[],
+        zoneGroups: zoneGroups as any[],
+      });
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'stores.bridge-config-push',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? async () =>
+              buildBridgeConfigPayload(
+                (await repo.configSources(
+                  tenantId,
+                  CONFIG_SETTING_KEYS,
+                )) as BridgeConfigSources,
+              )
+          : null,
+      )) ?? (await prismaLeg())
+    );
   }
 
   private async pushConfigToStoreRow(

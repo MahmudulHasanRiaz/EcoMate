@@ -32,8 +32,8 @@ func TestMemoryClaimLeaseBound(t *testing.T) {
 	seed := func(id string) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: domain.DirectionOutbound,
-			Status:    domain.StatusQueued, CreatedAt: now,
+			Direction: domain.DirectionOutbound, Body: "hello",
+			Status: domain.StatusQueued, CreatedAt: now,
 			Attempts: 1,
 		}
 		s.order = append(s.order, id)

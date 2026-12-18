@@ -28,8 +28,8 @@ func TestMemoryClaimDeferredGate(t *testing.T) {
 	seed := func(id string, next *time.Time) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: "tenant-a", ConversationID: "conv-1",
-			Direction: domain.DirectionOutbound,
-			Status:    domain.StatusQueued, CreatedAt: nowMS(),
+			Direction: domain.DirectionOutbound, Body: "hello",
+			Status: domain.StatusQueued, CreatedAt: nowMS(),
 			Attempts: 2,
 			Send: &domain.SendStamp{
 				Actor:         domain.SendActor{Kind: domain.ActorStaff},

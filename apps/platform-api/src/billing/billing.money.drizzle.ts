@@ -81,6 +81,11 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   appliedInvoiceId): tenant check + open-credit mint
  *   (Packet63-E deepens it into a tenant FOR UPDATE whole-op
  *   with exact amountText row=audit, mirror of Packet61/62-E).
+ * - BillingService.createCreditNote APPLIED branch:
+ *   Packet64-E deepens it into an invoice FOR UPDATE whole-op
+ *   with exact amountText row=audit + currency (tenant read
+ *   stays unlocked: locking tenant before invoice would invert
+ *   approveProof's invoice->tenant lock order).
  * - BillingModeService.enableTrusted / monthEndTopUp whole-ops
  *   (P6; atomicity/audit gains noted at flip, see git history).
  * - P8-A paid-effects (33 of the census 40 billing sites):
@@ -1946,13 +1951,44 @@ export interface AppliedCreditNoteResult {
   skippedUnlimitedLimits: PaidInvoiceEffectsResult['skippedUnlimitedLimits'];
 }
 
+export interface CreateAppliedCreditNoteWholeOpResult
+  extends AppliedCreditNoteResult {
+  /** Exact 2dp text bound into the note row; audit reuses it. */
+  amountText: string;
+  currency: string;
+  /** Invoice status under the lock, before mint/settle. */
+  invoiceStatusBefore: string;
+}
+
 /**
- * BillingService.createCreditNote applied branch whole-op:
- * tenant + invoice validation (in-tx, Prisma order/messages),
- * note mint applied to the invoice, settle, paid effects when
- * PAID (transitioned only when the invoice was OPEN before).
+ * Packet64-E: BillingService.createCreditNote APPLIED branch
+ * whole-op deepen (mirror of Packet63-E OPEN branch). The
+ * invoice row is read FOR UPDATE inside the billing.money tx
+ * (invoiceEffectRow narrowed cols only, never total/metadata/
+ * notes), so concurrent applied mints — and approveProof,
+ * which locks the same invoice row — serialise: the second
+ * mint re-reads the settled status under the lock, so wasOpen
+ * (the paid-effects transitioned guard) is truthful and
+ * effects cannot run twice for one OPEN->PAID transition —
+ * previously an unlocked invoice pre-read, then mint + settle
+ * (conditional claim only). The tenant read stays unlocked
+ * narrowed (id/name/slug/status): locking tenant before
+ * invoice would invert approveProof's invoice->subscription->
+ * tenant lock order and invite deadlock. The DTO amount
+ * enters exact bignumber via moneyText, rounded ONCE HALF_UP
+ * 2dp; that same text is bound into the minted credit note
+ * and returned for the caller's D1 audit descriptor in-tx
+ * fail-closed (note row amount = audit amount, currency
+ * normalised once) — previously the audit carried
+ * String(dto.amount) ('10.5' for a '10.50' row) with no
+ * currency. No idempotency invented: two concurrent applied
+ * mints both land, serialised by the invoice lock, exactly
+ * as Prisma minted both. Existing billing.money
+ * closure/purpose only, flag OFF. Prisma leg byte-identical.
+ * Validation order/messages kept: tenant 404, invoice 404,
+ * tenant-mismatch 400, before mint/settle/effects.
  */
-export async function createAppliedCreditNoteRow(
+export async function createAppliedCreditNoteWholeOpRow(
   tx: PlatformTx,
   dto: {
     tenantId: string;
@@ -1962,7 +1998,7 @@ export async function createAppliedCreditNoteRow(
     appliedInvoiceId: string;
   },
   settings: PaidEffectsSettings,
-): Promise<AppliedCreditNoteResult> {
+): Promise<CreateAppliedCreditNoteWholeOpResult> {
   const tenants = await query<{
     id: string;
     name: string;
@@ -1976,7 +2012,8 @@ export async function createAppliedCreditNoteRow(
   );
   const tenant = tenants[0];
   if (!tenant) throw new NotFoundException('Tenant not found');
-  const invoice = await invoiceEffectRow(tx, dto.appliedInvoiceId);
+  // Packet64-E: invoice FOR UPDATE (see header lock-order note).
+  const invoice = await invoiceEffectRow(tx, dto.appliedInvoiceId, true);
   if (!invoice) throw new NotFoundException('Invoice not found');
   if (invoice.tenantId !== dto.tenantId) {
     throw new BadRequestException(
@@ -1984,10 +2021,12 @@ export async function createAppliedCreditNoteRow(
     );
   }
   const wasOpen = invoice.status === 'OPEN';
+  const amountText = moneyText(dto.amount);
+  const currency = (dto.currency || 'BDT').toUpperCase();
   const note = await insertCreditNote(tx, {
     tenantId: dto.tenantId,
-    amountText: moneyText(dto.amount),
-    currency: (dto.currency || 'BDT').toUpperCase(),
+    amountText,
+    currency,
     reason: dto.reason.trim(),
     appliedInvoiceId: dto.appliedInvoiceId,
   });
@@ -2008,7 +2047,31 @@ export async function createAppliedCreditNoteRow(
     tenantSlug: tenant.slug,
     missingGrantApplies: effects?.missingGrantApplies ?? [],
     skippedUnlimitedLimits: effects?.skippedUnlimitedLimits ?? [],
+    amountText,
+    currency,
+    invoiceStatusBefore: invoice.status,
   };
+}
+
+/** Row-only shape kept for existing golden callers (P8-A). */
+export async function createAppliedCreditNoteRow(
+  tx: PlatformTx,
+  dto: {
+    tenantId: string;
+    amount: number;
+    currency?: string;
+    reason: string;
+    appliedInvoiceId: string;
+  },
+  settings: PaidEffectsSettings,
+): Promise<AppliedCreditNoteResult> {
+  const {
+    amountText: _amountText,
+    currency: _currency,
+    invoiceStatusBefore: _invoiceStatusBefore,
+    ...result
+  } = await createAppliedCreditNoteWholeOpRow(tx, dto, settings);
+  return result;
 }
 
 // ── offers apply/redemption + standalone deposit sweep (P9-D) ──────

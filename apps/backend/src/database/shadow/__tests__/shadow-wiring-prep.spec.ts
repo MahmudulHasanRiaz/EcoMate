@@ -175,6 +175,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/import/import.module.ts',
       'apps/backend/src/import/import.service.ts',
       'apps/backend/src/inbox/inbox-channels.service.ts',
+      'apps/backend/src/inbox/inbox-internal.controller.ts',
       'apps/backend/src/inbox/inbox.module.ts',
       'apps/backend/src/inbox/inbox.service.ts',
       'apps/backend/src/inventory/inventory.module.ts',
@@ -256,6 +257,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/storage/storage.service.ts',
       'apps/backend/src/store-locations/store-locations.module.ts',
       'apps/backend/src/store-locations/store-locations.service.ts',
+      'apps/backend/src/stores/bridge-config-push.service.ts',
       'apps/backend/src/stores/distribution/distribution.service.ts',
       'apps/backend/src/stores/stores.module.ts',
       'apps/backend/src/stores/sync/sync.processors.ts',
@@ -335,7 +337,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(492);
+      expect(distinct.size).toBe(510);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

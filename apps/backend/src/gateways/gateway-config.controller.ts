@@ -39,6 +39,10 @@ import {
   GatewayBankGatewayPresenceDrizzleRepository,
   selectGatewayBankGatewayPresence,
 } from './gateway-bank-gateway-presence-drizzle.repository';
+import {
+  GatewayPublicListPresenceDrizzleRepository,
+  selectGatewayPublicListPresence,
+} from './gateway-public-list-presence-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -87,6 +91,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   private readonly drizzleReads?: GatewaysDrizzleRepository;
   private readonly drizzlePaymentForm?: GatewayPaymentFormPresenceDrizzleRepository;
   private readonly drizzleBankGatewayPresence?: GatewayBankGatewayPresenceDrizzleRepository;
+  private readonly drizzlePublicListPresence?: GatewayPublicListPresenceDrizzleRepository;
   private readonly drizzleDatabase?: DatabaseService;
 
   constructor(
@@ -112,6 +117,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       : undefined;
     this.drizzleBankGatewayPresence = database
       ? new GatewayBankGatewayPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzlePublicListPresence = database
+      ? new GatewayPublicListPresenceDrizzleRepository(database)
       : undefined;
     this.drizzleDatabase = database;
   }
@@ -212,6 +220,24 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   private drizzleBankGatewayPresenceSelection() {
     return selectGatewayBankGatewayPresence(
       this.drizzleBankGatewayPresence,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet64-C 'gateways.public-list-presence' (flag OFF,
+   * fail-to-Prisma): public storefront/POS list whole-op —
+   * enabled surface gateways + paymentOption name + active
+   * bank accounts + SQL-side PipraPay-configured boolean,
+   * credential values never selected. Context-less /
+   * flags-unwired stays Prisma (public-route tenant proof
+   * C-P2 still owed before enabling); enabled-but-unwired
+   * throws (selector). Provider credential reads and
+   * gateway writes stay PINNED on Prisma.
+   */
+  private drizzlePublicListPresenceSelection() {
+    return selectGatewayPublicListPresence(
+      this.drizzlePublicListPresence,
       this.flags,
     );
   }
@@ -511,7 +537,11 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const surfaceWhere = isPos
       ? { showOnPos: true }
       : { showOnStorefront: true };
-    const gateways = await this.prisma.paymentGateway.findMany({
+    // Packet64-C probe leg (flag OFF = exact Prisma findMany).
+    const presence = this.drizzlePublicListPresenceSelection();
+    const gateways: any[] = presence
+      ? await presence.repository.findAllPublic(presence.tenantId, isPos)
+      : await this.prisma.paymentGateway.findMany({
       where: {
         enabled: true,
         ...surfaceWhere,
@@ -539,7 +569,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         name: g.name,
         type: g.type,
         paymentOptionType: g.paymentOptionType,
-        paymentOptionName: g.paymentOption?.name,
+        paymentOptionName: g.paymentOption?.name ?? g.paymentOptionName,
         enabled: g.enabled,
         mode: g.mode,
         phoneNumber: g.phoneNumber,

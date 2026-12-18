@@ -403,19 +403,39 @@ export class DistributionService {
     confirm?: string,
   ): Promise<BulkAvailabilityResult> {
     const bulk = this.drizzleBulkRead();
-    let stores: { id: string; kind: string }[];
-    if (bulk) {
-      const inputs = await bulk.repository.distributionBulkInputs(
-        bulk.tenantId, productId,
-      );
-      if (!inputs.productExists) {
-        throw new NotFoundException('Product not found');
-      }
-      stores = inputs.stores;
-    } else {
+    // Packet64-G shadow (OFF): bulkSet pre-read dual-read
+    // compare only (product existence + store id/kind);
+    // per-row assignment upserts below are never
+    // dual-executed.
+    const prismaLeg = async () => {
       await this.requireProduct(productId);
-      stores = await this.prisma.store.findMany({ orderBy: { createdAt: 'asc' } });
+      const rows = await this.prisma.store.findMany({
+        orderBy: { createdAt: 'asc' },
+      });
+      return {
+        productExists: true,
+        stores: rows.map((s: any) => ({ id: s.id, kind: s.kind })),
+      };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleBulk;
+    const inputs = bulk
+      ? await bulk.repository.distributionBulkInputs(
+          bulk.tenantId, productId,
+        )
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'stores.distribution-bulk',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.distributionBulkInputs(tenantId, productId)
+            : null,
+        )) ?? (await prismaLeg()));
+    if (!inputs.productExists) {
+      throw new NotFoundException('Product not found');
     }
+    const stores: { id: string; kind: string }[] = inputs.stores;
     if (action === 'all_off' && confirm !== DISABLE_ALL_CONFIRM) {
       throw new BadRequestException(
         `Disable-all requires typed confirmation: pass confirm: '${DISABLE_ALL_CONFIRM}'`,

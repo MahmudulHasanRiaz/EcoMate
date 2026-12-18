@@ -1241,3 +1241,57 @@ diffs. catalog self-diff OK. Trigger golden 354 → 369/369.
 drizzle-kit Boss-gated) — hardening is not adoption, no push in
 this batch. Cautions Packet62 note appended (tracker ended at
 Packet61; sourced from PACKET-62-REPORT.md).
+
+## Packet 64 batch H — ADD/DROP without COLUMN keyword closure (still NOT-READY)
+
+One false-pass/false-missing class, name+owner+51H-shape+52H-semantics
++53H-opclass+54H-identity+55H-mutation+56H-squatting+57H-auto-named
++58H-exclusion+59H-LIKE-copy+60H-unnamed-auto-name+61H-composite-type
++62H-ALTER-identity+63H-existing-column correct: **the optional
+COLUMN keyword was required by replay**. PostgreSQL accepts
+`ADD [COLUMN] [IF NOT EXISTS] x ...` and `DROP [COLUMN] [IF EXISTS] x`
+(measured in PGlite), yet the add-column-constraint, add-column-auto,
+drop-column and drop-column-cascade scans all required `COLUMN`:
+a legit `ADD y text UNIQUE` (named, unnamed, PK, multi-action,
+quoted) was invisible (false-missing), its serial/identity sequence
+never squatted a later `CREATE INDEX IF NOT EXISTS` (false-pass),
+and `DROP x` / `DROP x CASCADE` left the dropped column's unique
+live forever (false-pass) and never healed 63H proven-column
+existence. The keyword is now optional in all four scans and in the
+63H IF NOT EXISTS suppression test, so `ADD IF NOT EXISTS x text
+UNIQUE` on a proven-existing column no-ops exactly like the COLUMN
+spelling. Table-constraint and sub-action forms never match as a
+column: lookaheads exclude ADD CONSTRAINT/UNIQUE/PRIMARY/EXCLUDE/
+CHECK/FOREIGN/GENERATED (so `ALTER COLUMN id ADD GENERATED ...
+AS IDENTITY` creates no phantom `m_generated_seq`) and DROP
+CONSTRAINT/IDENTITY/DEFAULT/NOT/EXPRESSION/GENERATED — those words
+are not valid unquoted column names (measured: `ADD unique text`,
+`ADD check text`, `ADD constraint text` are syntax errors); quoted
+keyword column names still match.
+
+Trigger side, same form in real PostgreSQL: `ADD IF NOT EXISTS
+"updatedAt" timestamp(3) UNIQUE` (no COLUMN keyword) on the existing
+expected column is planted per DB — verify/preflight must stay
+clean, and the direct `ADD CONSTRAINT ... UNIQUE ("updatedAt", …)`
+on the same columns must block exactly like the direct form.
+
+Proof: planted tests 97 → 100 (drift 81 + verifier 19); 2 of the 3
+new 64H tests failed before the fix (run against the Packet-63
+module; the IF NOT EXISTS suppression test passed trivially before
+because the form was invisible, and now pins that registering it
+does not break 63H suppression) and all pass after. Real-repo
+index-drift strict unchanged: backend 765 declared/1017 live,
+platform 147/220, auth 24/35, same 3 allowlisted, remaining 0 (no
+keyword-less ADD/DROP column forms in real migration history).
+Gate A full verify OK all three DBs on fresh scratch catalogs
+(PGlite PG17.5; rows backend 5,577 / platform 1,296 / auth 210):
+backend 242/242 tables, 3093/3093 cols, indexes 775/775, FKs
+298/298, CHECKs 6/6, policies 240/240, enums 88/88; platform
+65/65, 771/771, 155/155, 89/89, 3/3, 41/41; auth 12/12, 101/101,
+indexes 23/23, FKs 8/8, 9 exact intentional diffs. catalog
+self-diff OK. Trigger golden 369 → 384/384. `generate.py --check`
+OK (153/44/6), drizzle-drift-check OK (327+78). `generate-diff`
+still exits **3 NOT-READY** (journal + drizzle-kit Boss-gated) —
+hardening is not adoption, no push in this batch. Cautions Packet63
+note appended (tracker ended at Packet62; sourced from
+PACKET-63-REPORT.md).

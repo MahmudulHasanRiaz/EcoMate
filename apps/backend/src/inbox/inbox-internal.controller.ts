@@ -75,7 +75,12 @@ import { PlatformServiceTokenGuard } from '../entitlements/platform-service-toke
 import { PrismaService } from '../prisma/prisma.service';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { SkipTenant } from '../tenancy/skip-tenant.decorator';
-import { runWithTenant } from '../tenancy/tenant-context';
+import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -161,6 +166,11 @@ export class InboxInternalController {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet64-G shadow (OFF): CONNECTED-WhatsApp probe
+    // dual-read compare only; InboxModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleInternalStartPresenceRepo = database
       ? new InboxInternalStartConnectionPresenceDrizzleRepository(database)
@@ -459,14 +469,16 @@ export class InboxInternalController {
       }
       const phone = this.startPhone(body?.phone ?? '');
 
-      // Packet62-C probe leg (flag OFF = exact Prisma findFirst).
+      // Packet62-C probe leg (flag OFF = Prisma findFirst,
+      // projected to the probe shape before compare).
       const presence = this.drizzleInternalStartPresence();
-      const connection = presence
-        ? await presence.repository.findConnectedWhatsAppConnection(
-            presence.tenantId,
-            body?.connectionId,
-          )
-        : body?.connectionId
+      // Packet64-G shadow (OFF): CONNECTED-WhatsApp probe
+      // dual-read compare only (token ciphertext projected
+      // to presence booleans, never compared; earliest
+      // tie id ASC pinned); operator-profile mapping and
+      // conversation create/reopen are never dual-executed.
+      const prismaLeg = async () => {
+        const row = body?.connectionId
           ? await this.prisma.inboxChannelConnection.findFirst({
               where: {
                 tenantId,
@@ -479,6 +491,36 @@ export class InboxInternalController {
               where: { tenantId, channel: 'WHATSAPP', status: 'CONNECTED' },
               orderBy: { createdAt: 'asc' },
             });
+        return row
+          ? {
+              id: row.id,
+              channel: row.channel as string,
+              status: row.status as string,
+              hasAccessToken: Boolean((row as any).accessTokenEnc),
+              hasRefreshToken: Boolean((row as any).refreshTokenEnc),
+            }
+          : null;
+      };
+      const shadowTenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleInternalStartPresenceRepo;
+      const connection = presence
+        ? await presence.repository.findConnectedWhatsAppConnection(
+            presence.tenantId,
+            body?.connectionId,
+          )
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'inbox.internal-start-connection-presence',
+            shadowTenantId,
+            prismaLeg,
+            repo && shadowTenantId
+              ? () =>
+                  repo.findConnectedWhatsAppConnection(
+                    shadowTenantId,
+                    body?.connectionId,
+                  )
+              : null,
+          )) ?? (await prismaLeg()));
       if (!connection) {
         throw new ConflictException(
           'WhatsApp is not connected for EcoMate Support; connect it in channel settings before starting a chat',

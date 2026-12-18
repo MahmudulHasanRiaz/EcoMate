@@ -65,12 +65,22 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 64 batch H: index-drift tracks ADD/DROP without the
+ * optional COLUMN keyword -- PostgreSQL accepts ADD [COLUMN]
+ * [IF NOT EXISTS] x ... and DROP [COLUMN] [IF EXISTS] x, yet
+ * replay required COLUMN: a legit ADD y text UNIQUE / serial
+ * was invisible (false-missing, squat unseen) and DROP x left
+ * its unique live forever (false-pass). Table-constraint
+ * actions (ADD CONSTRAINT/UNIQUE/PRIMARY KEY/EXCLUDE/CHECK/
+ * FOREIGN KEY, DROP CONSTRAINT) never match as columns --
+ * those words are not valid unquoted column names (measured).
+ * Adoption NOT-READY.
  * Packet 63 batch H: index-drift tracks proven column existence
  * (CREATE TABLE body / LIKE copy / ADD COLUMN) so ADD COLUMN
  * IF NOT EXISTS on an existing column -- a PostgreSQL NOTICE
  * no-op -- no longer registers its UNIQUE/PK constraint or
  * serial/identity sequence as created. Unknown columns (CTAS /
- * PARTITION OF / INHERITS parent / ADD without COLUMN keyword /
+ * PARTITION OF / INHERITS parent /
  * fragment with no CREATE TABLE) stay unproven and register as
  * before. Adoption NOT-READY.
  * Packet 62 batch H: index-drift tracks ALTER TABLE ... ALTER
@@ -687,8 +697,8 @@ export function parseMigrationIndexes(sqlTexts) {
   // ADD COLUMN IF NOT EXISTS on a proven-existing column is a
   // PostgreSQL NOTICE no-op -- its UNIQUE/PK/serial/identity
   // objects never exist, yet replay registered them. Unknown
-  // columns (CTAS/PARTITION OF/INHERITS parent/ADD without the
-  // COLUMN keyword/no CREATE TABLE fragment) are unproven and
+  // columns (CTAS/PARTITION OF/INHERITS parent/no CREATE TABLE
+  // fragment) are unproven and
   // register as before: suppression only on proof, never guess.
   const tableColumns = new Map();
   const moveColumns = (fromKey, toKey) => {
@@ -793,12 +803,15 @@ export function parseMigrationIndexes(sqlTexts) {
       String.raw`ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?${QUAL_IDENT}\s+RENAME\s+(?:COLUMN\s+)?${IDENT}\s+TO\s+${IDENT}`, 'gi'),
     'rename-column');
     // 54H: ADD COLUMN ... CONSTRAINT x UNIQUE is a column unique
-    // constraint (bare form; table via alterContext). Invisible
+    // constraint (bare form; table via alterContext). 64H: the
+    // COLUMN keyword is optional, as in PostgreSQL; the lookahead
+    // keeps ADD CONSTRAINT/UNIQUE/... table actions from matching
+    // as a column named after the keyword. Invisible
     // before -- false-missing for the legit form. Type text between
     // column and CONSTRAINT may carry paren groups (numeric(10,2))
     // but no top-level comma (that would be the next action).
     scan(new RegExp(
-      String.raw`\bADD COLUMN\s+(?:IF NOT EXISTS\s+)?${IDENT}(?:\([^()]*\)|[^,;()])*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?\b`, 'gi'),
+      String.raw`\bADD\s+(?:COLUMN\s+)?(?:IF NOT EXISTS\s+)?(?!(?:CONSTRAINT|UNIQUE|PRIMARY|EXCLUDE|CHECK|FOREIGN|GENERATED)\b)${IDENT}(?:\([^()]*\)|[^,;()])*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?\b`, 'gi'),
     'add-column-constraint');
     // 57H: auto-named relations + PK constraint indexes (the 56H
     // residual). Scanned before the 56H create-relation scans so a
@@ -813,13 +826,13 @@ export function parseMigrationIndexes(sqlTexts) {
       String.raw`CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP(?:ORARY)?)\s+|UNLOGGED\s+)?TABLE\s+(IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\(`, 'gi'),
     'create-table-auto');
     scan(new RegExp(
-      String.raw`\bADD COLUMN\s+(?:IF NOT EXISTS\s+)?${IDENT}`, 'gi'),
+      String.raw`\bADD\s+(?:COLUMN\s+)?(?:IF NOT EXISTS\s+)?(?!(?:CONSTRAINT|UNIQUE|PRIMARY|EXCLUDE|CHECK|FOREIGN|GENERATED)\b)${IDENT}`, 'gi'),
     'add-column-auto');
     scan(new RegExp(
       String.raw`\bADD\s+(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY|EXCLUDE)\b`, 'gi'),
     'add-constraint-auto');
     scan(new RegExp(
-      String.raw`\bDROP COLUMN\s+(?:IF EXISTS\s+)?${IDENT}`, 'gi'),
+      String.raw`\bDROP\s+(?:COLUMN\s+)?(?:IF EXISTS\s+)?(?!(?:CONSTRAINT|IDENTITY|DEFAULT|NOT|EXPRESSION|GENERATED)\b)${IDENT}`, 'gi'),
     'drop-column');
     scan(new RegExp(
       String.raw`ALTER INDEX\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
@@ -845,7 +858,7 @@ export function parseMigrationIndexes(sqlTexts) {
     // the role owns (owner unknown here -> fail-closed clear).
     // Bare form + alterContext (multi-action ALTER TABLE lists).
     scan(new RegExp(
-      String.raw`\bDROP COLUMN\s+(?:IF EXISTS\s+)?${IDENT}\s+CASCADE\b`, 'gi'),
+      String.raw`\bDROP\s+(?:COLUMN\s+)?(?:IF EXISTS\s+)?(?!(?:CONSTRAINT|IDENTITY|DEFAULT|NOT|EXPRESSION|GENERATED)\b)${IDENT}\s+CASCADE\b`, 'gi'),
     'drop-column-cascade');
     scan(new RegExp(
       String.raw`DROP MATERIALIZED VIEW\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
@@ -1425,7 +1438,7 @@ export function parseMigrationIndexes(sqlTexts) {
         const effSchema = !ctx.qualified
             && relations.has(`pg_temp.${ctx.table}`)
           ? 'pg_temp' : ctx.schema;
-        if (/ADD COLUMN\s+IF NOT EXISTS/i.test(m[0])
+        if (/ADD\s+(?:COLUMN\s+)?IF NOT EXISTS/i.test(m[0])
             && tableColumns.get(`${effSchema}.${ctx.table}`)?.has(column)) {
           continue;
         }
@@ -1580,7 +1593,7 @@ export function parseMigrationIndexes(sqlTexts) {
         const effSchema = !ctx.qualified
             && relations.has(`pg_temp.${ctx.table}`)
           ? 'pg_temp' : ctx.schema;
-        if (/ADD COLUMN\s+IF NOT EXISTS/i.test(m[0])
+        if (/ADD\s+(?:COLUMN\s+)?IF NOT EXISTS/i.test(m[0])
             && tableColumns.get(`${effSchema}.${ctx.table}`)?.has(column)) {
           continue;
         }

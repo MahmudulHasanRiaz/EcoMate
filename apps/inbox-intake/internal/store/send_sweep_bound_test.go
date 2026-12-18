@@ -41,7 +41,7 @@ func TestMemorySweepBound(t *testing.T) {
 	seed := func(tenant, id string, ageSecs, attempts int, send *domain.SendStamp) {
 		s.messages[id] = &domain.Message{
 			ID: id, TenantID: tenant, ConversationID: "conv-" + tenant,
-			Direction: domain.DirectionOutbound, Status: domain.StatusQueued,
+			Direction: domain.DirectionOutbound, Body: "hello", Status: domain.StatusQueued,
 			Attempts:  attempts,
 			CreatedAt: now.Add(-time.Duration(ageSecs) * time.Second),
 			Send:      send,

@@ -615,19 +615,34 @@ export class JobPostingsService {
     );
     let candidate = base;
     let n = 2;
-    while (
-      drizzle
+    // Packet64-G shadow (OFF): candidate id-probe dual-read
+    // compare only; posting create/salary legs are never
+    // dual-executed. Prisma probe is live truth per candidate.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.uniqueSlugProbeRepo;
+    for (;;) {
+      const slug = candidate;
+      const prismaLeg = () =>
+        this.prisma.jobPosting.findFirst({
+          where: { slug },
+          select: { id: true },
+        });
+      const hit = drizzle
         ? await drizzle.repository.findPostingIdBySlug(
             drizzle.tenantId,
-            candidate,
+            slug,
           )
-        : await this.prisma.jobPosting.findFirst({
-            where: { slug: candidate },
-            select: { id: true },
-          })
-    ) {
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'job-postings.unique-slug-probe',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.findPostingIdBySlug(tenantId, slug)
+              : null,
+          )) ?? (await prismaLeg()));
+      if (!hit) return candidate;
       candidate = `${base}-${n++}`;
     }
-    return candidate;
   }
 }

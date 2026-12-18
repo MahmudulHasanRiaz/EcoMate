@@ -2737,3 +2737,131 @@ test('63H planted: column existence lifecycle (drop/rename/set-schema)', () => {
     + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
   ]), []);
 });
+
+test('64H planted: ADD without COLUMN keyword registers its objects', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // PostgreSQL: COLUMN is optional -- ADD [COLUMN] [IF NOT EXISTS].
+  // Replay required COLUMN, so a legit ADD y text UNIQUE was
+  // invisible (false-missing) named, unnamed and PK alike.
+  for (const add of [
+    'ALTER TABLE public.m ADD y text UNIQUE;',
+    'ALTER TABLE public.m ADD y text CONSTRAINT m_y_key UNIQUE;',
+    'ALTER TABLE public.m ADD IF NOT EXISTS y text UNIQUE;',
+    'ALTER TABLE public.m ADD "y" text UNIQUE;',
+    'ALTER TABLE public.m ADD z text, ADD y text UNIQUE;',
+  ]) {
+    assert.deepEqual(miss(decl('unique', 'm_y_key', 'y'), [base + add]),
+      [], add);
+  }
+  assert.deepEqual(miss(decl('unique', 'm_pkey'), [
+    'CREATE TABLE public.m (id text);'
+    + ' ALTER TABLE public.m ADD x text PRIMARY KEY;',
+  ]), []);
+  // Serial/identity sequence squats exactly like the COLUMN form.
+  for (const add of [
+    'ALTER TABLE public.m ADD y serial;',
+    'ALTER TABLE public.m ADD y int GENERATED ALWAYS AS IDENTITY;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_y_seq', 'id'), [
+      base + add + ' CREATE INDEX IF NOT EXISTS m_y_seq ON public.m (id);',
+    ]), ['m_y_seq'], add);
+  }
+  // Table-constraint actions never match as a column: ADD
+  // CONSTRAINT / ADD UNIQUE still register via their own events,
+  // and ALTER COLUMN ... ADD GENERATED creates no phantom
+  // m_generated_seq sequence.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER TABLE public.m ADD CONSTRAINT m_x_key UNIQUE (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER TABLE public.m ADD UNIQUE (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('index', 'm_generated_seq', 'id'), [
+    'CREATE TABLE public.m (id int, x text);'
+    + ' ALTER TABLE public.m ALTER COLUMN id'
+    + ' ADD GENERATED ALWAYS AS IDENTITY;'
+    + ' CREATE INDEX IF NOT EXISTS m_generated_seq ON public.m (id);',
+  ]), []);
+});
+
+test('64H planted: ADD IF NOT EXISTS without COLUMN on existing column no-ops', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // 63H suppression must cover the keyword-less spelling too:
+  // the UNIQUE/PK/sequence in the definition never exists.
+  for (const add of [
+    'ALTER TABLE public.m ADD IF NOT EXISTS x text UNIQUE;',
+    'ALTER TABLE public.m ADD IF NOT EXISTS x text'
+      + ' CONSTRAINT m_x_key UNIQUE;',
+    'ALTER TABLE public.m ADD IF NOT EXISTS "x" text UNIQUE;',
+  ]) {
+    assert.deepEqual(miss(decl('unique', 'm_x_key'), [base + add]),
+      ['m_x_key'], add);
+  }
+  assert.deepEqual(miss(decl('unique', 'm_pkey'), [
+    base + ' ALTER TABLE public.m ADD IF NOT EXISTS x text PRIMARY KEY;',
+  ]), ['m_pkey']);
+  for (const add of [
+    'ALTER TABLE public.m ADD IF NOT EXISTS x serial;',
+    'ALTER TABLE public.m ADD IF NOT EXISTS x int'
+      + ' GENERATED ALWAYS AS IDENTITY;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_seq', 'id'), [
+      base + add + ' CREATE INDEX IF NOT EXISTS m_x_seq ON public.m (id);',
+    ]), [], add);
+  }
+  // Duplicate keyword-less IF NOT EXISTS in one statement: first
+  // adds the column, second no-ops exactly like PostgreSQL.
+  assert.deepEqual(miss(decl('unique', 'm_y_key', 'y'), [
+    base + ' ALTER TABLE public.m ADD IF NOT EXISTS y text,'
+      + ' ADD IF NOT EXISTS y text UNIQUE;',
+  ]), ['m_y_key']);
+});
+
+test('64H planted: DROP without COLUMN keyword removes owned objects', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // DROP [COLUMN] [IF EXISTS] x: replay required COLUMN, so the
+  // dropped column's unique stayed live forever (false-pass).
+  for (const drop of [
+    'ALTER TABLE public.m DROP x;',
+    'ALTER TABLE public.m DROP IF EXISTS x;',
+    'ALTER TABLE public.m DROP x CASCADE;',
+    'ALTER TABLE public.m DROP IF EXISTS x CASCADE;',
+  ]) {
+    assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+      'CREATE TABLE public.m (id text, x text UNIQUE);' + drop,
+    ]), ['m_x_key'], drop);
+  }
+  // Proven existence heals: re-adding x for real registers.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER TABLE public.m DROP x;'
+      + ' ALTER TABLE public.m ADD IF NOT EXISTS x text UNIQUE;',
+  ]), []);
+  // DROP CONSTRAINT is not a column drop, and ALTER COLUMN
+  // sub-actions (DROP IDENTITY / DROP NOT NULL) keep the column
+  // and its unique live.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER TABLE public.m ADD CONSTRAINT m_x_key UNIQUE (x);'
+      + ' ALTER TABLE public.m DROP CONSTRAINT m_x_key;',
+  ]), ['m_x_key']);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TABLE public.m (id int GENERATED ALWAYS AS IDENTITY,'
+      + ' x text UNIQUE);'
+      + ' ALTER TABLE public.m ALTER COLUMN id DROP IDENTITY;',
+  ]), []);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TABLE public.m (id text, x text UNIQUE);'
+      + ' ALTER TABLE public.m ALTER COLUMN x DROP NOT NULL;',
+  ]), []);
+});

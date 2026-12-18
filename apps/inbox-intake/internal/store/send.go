@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -259,6 +260,157 @@ func validExternalThreadID(threadID string) bool {
 func validSendConversation(conv *domain.Conversation) bool {
 	return validSendChannel(conv.Channel) &&
 		validExternalThreadID(conv.ExternalThreadID)
+}
+
+// deliverableSendContent is the Packet64-D
+// no-deliverable-content fence predicate (Node
+// hasDeliverableSendContent parity, flag OFF, Go 0
+// live): Packet61-63-D fenced the conversation
+// shape, but a QUEUED row with an empty/whitespace
+// body and no attachment/catalog/template/quick
+// reply (body TEXT NOT NULL, no CHECK; corrupt/
+// import/manual edit, media expiry nulling a
+// body-less row's attachment) claimed normally —
+// Plan/buildSendParts composed zero parts and failed
+// only after claiming, Node WEBSITE marked SENT
+// empty, and the sweep relayed such rows every tick
+// with both alert counts including them. Canonical:
+// deliverable iff a part source exists —
+// non-whitespace body character (POSIX [:space:]
+// set, SQL/Node identical), attachment
+// kind/url/latitude/contact (type/link/contacts ride
+// ExtraMetadata on the PG leg via the SQL predicate;
+// the decoded Attachment carries kind/url), catalog
+// products, template name, or a usable quick reply.
+// Terminal: claim refuses ClaimNotQueued, sweep/
+// counts exclude, MarkSendFailed cleans up even when
+// held/deferred.
+func deliverableSendContent(m *domain.Message) bool {
+	if strings.ContainsFunc(m.Body, func(r rune) bool {
+		return !strings.ContainsRune(" \t\n\v\f\r", r)
+	}) {
+		return true
+	}
+	if a := m.Attachment; a != nil &&
+		(a.Kind != "" || a.URL != "" || a.Latitude != nil ||
+			a.Contact != nil) {
+		return true
+	}
+	switch c := m.Catalog.(type) {
+	case *domain.Catalog:
+		if c != nil && len(c.Products) > 0 {
+			return true
+		}
+	case domain.Catalog:
+		if len(c.Products) > 0 {
+			return true
+		}
+	case map[string]any:
+		if products, ok := c["products"].([]any); ok &&
+			len(products) > 0 {
+			return true
+		}
+	}
+	for _, q := range m.QuickReplies {
+		if q != "" {
+			return true
+		}
+	}
+	for _, key := range []string{"template", "whatsappTemplate"} {
+		if tpl, ok := m.ExtraMetadata[key].(map[string]any); ok {
+			if name, ok := tpl["name"].(string); ok && name != "" {
+				return true
+			}
+		}
+	}
+	// Legacy quick_replies shape (Node parity) rides
+	// ExtraMetadata; object titles count when
+	// non-blank, string chips when non-empty.
+	if raw, ok := m.ExtraMetadata["quick_replies"].([]any); ok {
+		for _, item := range raw {
+			switch v := item.(type) {
+			case string:
+				if v != "" {
+					return true
+				}
+			case map[string]any:
+				for _, k := range []string{"title", "label", "text"} {
+					if title, ok := v[k].(string); ok &&
+						strings.ContainsFunc(title, func(r rune) bool {
+							return !strings.ContainsRune(" \t\n\v\f\r", r)
+						}) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// deliverableSendContentRaw is the PG claim form:
+// raw metadata jsonb, so legacy attachment
+// type/link/contacts keys the decoded Attachment
+// drops still count exactly like the SQL predicate
+// and Node (Packet64-D).
+func deliverableSendContentRaw(body string, raw []byte) bool {
+	if strings.ContainsFunc(body, func(r rune) bool {
+		return !strings.ContainsRune(" \t\n\v\f\r", r)
+	}) {
+		return true
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return false
+	}
+	str := func(m map[string]any, k string) string {
+		s, _ := m[k].(string)
+		return s
+	}
+	if att, ok := meta["attachment"].(map[string]any); ok {
+		if str(att, "kind") != "" || str(att, "type") != "" ||
+			str(att, "url") != "" || str(att, "link") != "" {
+			return true
+		}
+		for _, k := range []string{"latitude", "contact", "contacts"} {
+			if _, present := att[k]; present {
+				return true
+			}
+		}
+	}
+	if catalog, ok := meta["catalog"].(map[string]any); ok {
+		if products, ok := catalog["products"].([]any); ok &&
+			len(products) > 0 {
+			return true
+		}
+	}
+	for _, key := range []string{"template", "whatsappTemplate"} {
+		if tpl, ok := meta[key].(map[string]any); ok &&
+			str(tpl, "name") != "" {
+			return true
+		}
+	}
+	quick, _ := meta["quickReplies"].([]any)
+	if quick == nil {
+		quick, _ = meta["quick_replies"].([]any)
+	}
+	for _, item := range quick {
+		switch v := item.(type) {
+		case string:
+			if v != "" {
+				return true
+			}
+		case map[string]any:
+			for _, k := range []string{"title", "label", "text"} {
+				if strings.ContainsFunc(str(v, k), func(r rune) bool {
+					return !strings.ContainsRune(" \t\n\v\f\r", r)
+				}) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func validSendChannel(channel string) bool {
