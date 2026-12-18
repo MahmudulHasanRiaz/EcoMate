@@ -17,20 +17,30 @@ export class FeatureGuard implements CanActivate {
       this.featureFlags = this.moduleRef.get(FeatureFlagsService, { strict: false });
     }
 
-    const featureMeta = this.reflector.getAllAndOverride<{ feature: string; dependencies: string[] }>(FEATURE_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
-    if (!featureMeta) return true;
+    // Handler AND class metadata both apply: a method-level feature is
+    // an additional gate on top of the controller's class gate, never a
+    // replacement for it. getAllAndOverride dropped the class gate
+    // whenever a handler carried its own @RequiresFeature without
+    // re-stating the class feature as a dependency; getAllAndMerge is
+    // not usable here either (it shallow-merges the metadata objects,
+    // so the handler's `feature` would overwrite the class's). Read
+    // both targets with getAll and enforce the union, de-duplicated —
+    // existing handlers that re-state the class feature are unaffected.
+    const featureMetas =
+      this.reflector.getAll<Array<{ feature: string; dependencies: string[] } | undefined>>(FEATURE_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? [];
+    const requiredFeatures = [
+      ...new Set(
+        featureMetas.flatMap((meta) =>
+          meta ? [meta.feature, ...(meta.dependencies ?? [])] : [],
+        ),
+      ),
+    ];
+    if (requiredFeatures.length === 0) return true;
 
-    // Handler metadata overrides class metadata (getAllAndOverride), so
-    // a method-level feature must re-state its parent as a dependency —
-    // e.g. @RequiresFeature('admin_inventory_valuation',
-    // 'admin_inventory') on a controller class-gated by admin_inventory.
-    // Dependencies were previously ignored, which silently dropped the
-    // parent check on such overrides; enforce them here. Callers that
-    // pass no dependencies are unaffected.
-    for (const required of [featureMeta.feature, ...(featureMeta.dependencies ?? [])]) {
+    for (const required of requiredFeatures) {
       if (!this.featureFlags.canUse(required)) {
         throw new ForbiddenException({ statusCode: 403, code: 'FEATURE_NOT_INCLUDED', feature: required, message: `Feature "${required}" is not included in your plan` });
       }

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { DEPENDENCY_MAP } from '@ecomate/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { getTenantContext } from './tenant-context';
 import {
@@ -112,12 +113,40 @@ export class TenantEntitlementsService {
   }
 
   canUse(rawFeatureKey: string): boolean {
-    const featureKey = normaliseFeatureKey(rawFeatureKey);
-    const record = this.currentRecord();
+    return this.canUseWithAncestors(
+      normaliseFeatureKey(rawFeatureKey),
+      new Set(),
+    );
+  }
+
+  /**
+   * A child feature is usable only when the feature itself AND every
+   * catalogue prerequisite (DEPENDENCY_MAP, transitively) are held.
+   * The flat check this replaces let a child present in the registry
+   * snapshot without its parent (e.g. inbox_facebook without
+   * admin_unified_inbox, admin_inventory_valuation without
+   * admin_inventory) pass every gate naming only the child. The
+   * platform prunes registry payloads to dependency closure, so this
+   * is the runtime backstop for a stale/hand-edited/future payload —
+   * fail closed, tenant-scoped exactly as before (the snapshot read
+   * is still the current tenant's record only). '*' satisfies all;
+   * the system tenant's inbox grant includes its own prerequisites
+   * (admin_unified_inbox + storefront), so it is unaffected. Unknown
+   * keys declare no prerequisites and stay flat.
+   */
+  private canUseWithAncestors(
+    featureKey: string,
+    path: Set<string>,
+  ): boolean {
+    if (path.has(featureKey)) return false; // dependency cycle: fail closed
+    const nextPath = new Set(path).add(featureKey);
+    for (const dep of DEPENDENCY_MAP[featureKey] ?? []) {
+      if (!this.canUseWithAncestors(dep, nextPath)) return false;
+    }
     if (this.isSystemTenant() && SYSTEM_TENANT_INBOX_FEATURES.has(featureKey)) {
       return true;
     }
-    const features = record?.features;
+    const features = this.currentRecord()?.features;
     if (features) {
       return features.includes('*') || features.includes(featureKey);
     }
@@ -128,9 +157,12 @@ export class TenantEntitlementsService {
     const record = this.currentRecord();
     const features = record?.features;
     if (features) {
-      return this.isSystemTenant()
+      const active = this.isSystemTenant()
         ? [...new Set([...features, ...SYSTEM_TENANT_INBOX_FEATURES])]
         : [...features];
+      // Report only usable features: an orphaned child (parent
+      // missing) must not show as active while canUse denies it.
+      return active.filter((feature) => this.canUse(feature));
     }
     if (this.isSystemTenant()) return [...SYSTEM_TENANT_INBOX_FEATURES];
     return this.devWildcard() ? ['*'] : [];

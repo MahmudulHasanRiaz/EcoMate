@@ -17,6 +17,14 @@ import { RequiresFeature } from '@ecomate/feature-flags';
 
 @UseGuards(AccountingEnabledGuard)
 @Controller('financial-periods')
+// Class gate = parent feature. Reads (list/one) stay under
+// admin_accounting alone: journal entries and reports use the period
+// list as a picker, so a parent-only tenant must still read periods.
+// Period EDITS (create/close/open) are the admin_financial_periods
+// add-on and carry the handler gate below (handler metadata overrides
+// class metadata in FeatureGuard, so the parent is re-stated as a
+// dependency). Internal bootstrap (ensureYearPeriods /
+// ensurePeriodCovering) is service-level, not HTTP, and is untouched.
 @RequiresFeature('admin_accounting')
 export class FinancialPeriodsController {
   constructor(
@@ -24,6 +32,7 @@ export class FinancialPeriodsController {
   ) {}
 
   @Post()
+  @RequiresFeature('admin_financial_periods', 'admin_accounting')
   @Permissions('post_journal_accounting')
   create(@Body() dto: CreateFinancialPeriodDto) {
     return this.financialPeriodsService.create(dto);
@@ -69,12 +78,14 @@ export class FinancialPeriodsController {
   }
 
   @Patch(':id/close')
+  @RequiresFeature('admin_financial_periods', 'admin_accounting')
   @Permissions('post_journal_accounting')
   closePeriod(@Param('id') id: string) {
     return this.financialPeriodsService.closePeriod(id);
   }
 
   @Patch(':id/open')
+  @RequiresFeature('admin_financial_periods', 'admin_accounting')
   @Permissions('post_journal_accounting')
   openPeriod(@Param('id') id: string) {
     return this.financialPeriodsService.openPeriod(id);

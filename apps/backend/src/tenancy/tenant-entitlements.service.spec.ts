@@ -577,3 +577,56 @@ describe('TenantEntitlementsService system tenant (console inbox)', () => {
     expect(result).toBe(false);
   });
 });
+
+describe('TenantEntitlementsService child-without-parent (catalogue closure)', () => {
+  const registry = new TenantRegistryService();
+  const service = new TenantEntitlementsService(
+    registry,
+    { order: { count: jest.fn().mockResolvedValue(0) } } as any,
+  );
+  const ctx = { tenantId: 'tenant-orphan', slug: 'orphan' };
+
+  function seed(features: string[]) {
+    process.env.NODE_ENV = 'production';
+    registry.replace([
+      {
+        id: ctx.tenantId,
+        slug: ctx.slug,
+        status: 'ACTIVE',
+        hosts: [],
+        features,
+      },
+    ]);
+  }
+
+  it('denies a child present in the snapshot without its parent', () => {
+    seed(['inbox_facebook']);
+    const result = runWithTenant(ctx, () => ({
+      facebook: service.canUse('inbox_facebook'),
+      messengerAlias: service.canUse('inbox_messenger'),
+      active: service.getActiveFeatures(),
+    }));
+    expect(result.facebook).toBe(false);
+    expect(result.messengerAlias).toBe(false);
+    expect(result.active).toEqual([]);
+  });
+
+  it('denies a child whose grandparent is missing, allows full ancestry', () => {
+    // admin_inventory_valuation -> admin_inventory -> admin_products
+    seed(['admin_inventory_valuation', 'admin_inventory']);
+    expect(
+      runWithTenant(ctx, () => service.canUse('admin_inventory_valuation')),
+    ).toBe(false);
+    seed(['admin_inventory_valuation', 'admin_inventory', 'admin_products']);
+    expect(
+      runWithTenant(ctx, () => service.canUse('admin_inventory_valuation')),
+    ).toBe(true);
+  });
+
+  it('wildcard snapshot still satisfies every prerequisite', () => {
+    seed(['*']);
+    expect(
+      runWithTenant(ctx, () => service.canUse('admin_inventory_valuation')),
+    ).toBe(true);
+  });
+});

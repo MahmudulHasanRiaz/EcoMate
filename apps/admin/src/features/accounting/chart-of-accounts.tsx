@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PageInfo } from '@/components/page-info'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 function formatDate(dateStr: string) {
   return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
@@ -127,6 +128,11 @@ export function ChartOfAccounts() {
     startDate: '',
     endDate: '',
   })
+
+  // Period edits are the admin_financial_periods add-on (backend
+  // handler gate enforces the same); the period list itself stays
+  // visible read-only under admin_accounting.
+  const canEditPeriods = useEntitlementsStore((s) => s.hasFeature('admin_financial_periods'))
 
   const { data: accounts, isLoading: accountsLoading } = useQuery({
     queryKey: ['accounts'],
@@ -275,9 +281,11 @@ export function ChartOfAccounts() {
             <Button size='sm' onClick={openCreateAccount}>
               <Plus className='h-4 w-4 mr-1' /> Add Account
             </Button>
-            <Button size='sm' variant='outline' onClick={() => setPeriodDialogOpen(true)}>
-              <Plus className='h-4 w-4 mr-1' /> Create Period
-            </Button>
+            {canEditPeriods && (
+              <Button size='sm' variant='outline' onClick={() => setPeriodDialogOpen(true)}>
+                <Plus className='h-4 w-4 mr-1' /> Create Period
+              </Button>
+            )}
           </div>
         </div>
 
@@ -311,6 +319,7 @@ export function ChartOfAccounts() {
                     <div className='text-xs text-muted-foreground'>
                       {formatDate(period.startDate)} — {formatDate(period.endDate)}
                     </div>
+                    {canEditPeriods && (
                     <div className='flex gap-1 pt-1'>
                       {period.isClosed ? (
                         <Button variant='outline' size='sm' className='h-7 text-xs' onClick={() => openPeriodMut.mutate(period.id)} disabled={openPeriodMut.isPending}>
@@ -322,6 +331,7 @@ export function ChartOfAccounts() {
                         </Button>
                       )}
                     </div>
+                    )}
                   </div>
                 ))}
               </div>

@@ -26,6 +26,32 @@ describe('FeatureFlagsService', () => {
       svc.setFeatures(['a', 'b', 'c']);
       expect(svc.getActiveFeatures()).toEqual(['a', 'b', 'c']);
     });
+
+    it('denies a child granted without its catalogue parent', () => {
+      const svc = new FeatureFlagsService();
+      svc.setFeatures(['admin_inventory_valuation']);
+      expect(svc.canUse('admin_inventory_valuation')).toBe(false);
+      expect(svc.getActiveFeatures()).toEqual([]);
+    });
+
+    it('denies a child whose grandparent is missing (transitive)', () => {
+      const svc = new FeatureFlagsService();
+      // admin_inventory_valuation -> admin_inventory -> admin_products
+      svc.setFeatures(['admin_inventory_valuation', 'admin_inventory']);
+      expect(svc.canUse('admin_inventory_valuation')).toBe(false);
+      svc.setFeatures([
+        'admin_inventory_valuation',
+        'admin_inventory',
+        'admin_products',
+      ]);
+      expect(svc.canUse('admin_inventory_valuation')).toBe(true);
+    });
+
+    it('wildcard satisfies every prerequisite', () => {
+      const svc = new FeatureFlagsService();
+      svc.setFeatures(['*']);
+      expect(svc.canUse('admin_inventory_valuation')).toBe(true);
+    });
   });
 
   describe('initialize', () => {
@@ -47,20 +73,23 @@ describe('FeatureFlagsService', () => {
 
     it('excludes features with unmet dependencies', () => {
       const svc = new FeatureFlagsService();
-      const result = svc.validateDependencies(['gateway_bkash']);
-      expect(result).not.toContain('gateway_bkash');
+      // storefront_reviews -> storefront. (gateway_bkash declares no
+      // dependencies in the catalogue, so it cannot prove this.)
+      const result = svc.validateDependencies(['storefront_reviews']);
+      expect(result).not.toContain('storefront_reviews');
     });
 
     it('handles chain dependency — removes cascading features', () => {
       const svc = new FeatureFlagsService();
-      // Two-level chain: admin_barcode_search → pos_system → admin_products
-      // admin_products missing → both removed (iteration needed for 2nd level)
+      // Two-level chain: admin_discount_campaigns -> admin_coupons ->
+      // admin_products + admin_orders. Grandparents missing -> the
+      // parent is removed first, then the child (iteration needed).
       const result = svc.validateDependencies([
-        'admin_barcode_search',
-        'pos_system',
+        'admin_discount_campaigns',
+        'admin_coupons',
       ]);
-      expect(result).not.toContain('pos_system');
-      expect(result).not.toContain('admin_barcode_search');
+      expect(result).not.toContain('admin_coupons');
+      expect(result).not.toContain('admin_discount_campaigns');
     });
 
     it('keeps features with no dependencies', () => {
