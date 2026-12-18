@@ -81,7 +81,13 @@
 // to the exact 55 F set before any pin saw it, while first-wins
 // readers see the other value — a duplicate key at any depth,
 // escaped spelling included, in any counted body refuses proof /
-// self-revokes the mint; JSON.stringify emitters never send one).
+// self-revokes the mint; JSON.stringify emitters never send one) +
+// packet 57 batch F (duplicate JSON keys in the operator-side
+// JSON too: the boot-log attestation line, the state file and
+// prior evidence JSONL lines were still parsed last-wins, so a
+// line naming adapter drizzle-then-prisma attested prisma while
+// first-wins log readers see drizzle — logger/state/evidence
+// emitters are JSON.stringify and never repeat a key).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -275,7 +281,8 @@ function hasExactKeys(value: unknown, keys: string[]): boolean {
 }
 
 /**
- * 56 F: duplicate keys anywhere in a counted JSON body.
+ * 56 F: duplicate keys anywhere in a counted JSON body
+ * (57 F: same scan for boot line / state / evidence JSON).
  * JSON.parse is last-wins, so {"status":"degraded","status":
  * "ok"} collapsed to the exact 55 F key set with the passing
  * value before any pin saw it — while first-wins readers
@@ -438,6 +445,17 @@ export function validateEnvDetailed(
     parsed = JSON.parse(line) as Record<string, unknown>;
   } catch {
     throw new Error('AUTH_STAGING_ADAPTER_LOG_LINE is not JSON');
+  }
+  // 57 F: duplicate keys collapse last-wins before the exact-key
+  // pin below (56 F, attestation side): "adapter":"drizzle",
+  // "adapter":"prisma" attests prisma here while first-wins log
+  // pipelines read drizzle, and a closures auth.adapter
+  // true-then-false hides a closure ON the same way. The logger
+  // (src/logger.ts) is JSON.stringify and never repeats a key.
+  if (hasDuplicateJsonKeys(line)) {
+    throw new Error(
+      'boot log line carries duplicate JSON keys; paste the full logger line',
+    );
   }
   // 45 F: logger emits exactly these 6 keys (src/logger.ts +
   // src/auth.ts); a pasted line with smuggled extra fields is not
@@ -1835,6 +1853,14 @@ export function checkEvidencePath(evidencePath: string): void {
             'evidence file contains a non-JSON line (not harness JSONL); start a fresh evidence file',
           );
         }
+        // 57 F: "result":"FAIL","result":"PASS" files as PASS
+        // under last-wins parse (56 F, evidence side);
+        // appendEvidenceFile is JSON.stringify, never a repeat.
+        if (hasDuplicateJsonKeys(line)) {
+          throw new Error(
+            'evidence file contains a line with duplicate JSON keys (not harness JSONL); start a fresh evidence file',
+          );
+        }
       }
     }
   }
@@ -1861,7 +1887,16 @@ export function readStateFile(statePath: string): ProofState {
       `state file mode ${mode.toString(8)} is group/world-accessible (live cookie inside); chmod 600 it before continuing`,
     );
   }
-  return parseState(JSON.parse(readFileSync(statePath, 'utf8')) as unknown);
+  const text = readFileSync(statePath, 'utf8');
+  const parsed = JSON.parse(text) as unknown;
+  // 57 F: a repeated phase/cookie key collapses last-wins to
+  // the exact 44 F key set before parseState sees it (56 F,
+  // state side); writeStateFile is JSON.stringify and never
+  // repeats a key, so this state was hand-edited/corrupted.
+  if (hasDuplicateJsonKeys(text)) {
+    throw new Error('state file carries duplicate JSON keys; re-run baseline');
+  }
+  return parseState(parsed);
 }
 
 /** 44 F: evidence appended into the state file (or vice versa)

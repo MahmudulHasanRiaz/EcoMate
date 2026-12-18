@@ -8,6 +8,7 @@ import {
   grantPostpaidRow,
   moneyText,
   rejectDepositRow,
+  rejectDepositWholeOpRow,
   rejectProofRow,
   rejectProofWholeOpRow,
   requestDepositWholeOpRow,
@@ -430,6 +431,71 @@ describe('rejectDepositRow', () => {
     await expect(rejectDepositRow(tx, 'dep-1', 'op-1', '')).rejects.toThrow(
       'This deposit has already been decided',
     );
+  });
+});
+
+describe('rejectDepositWholeOpRow (Packet57-E)', () => {
+  const RETURNED = {
+    id: 'dep-1',
+    tenantId: 't1',
+    amount: '2500.01',
+    currency: 'BDT',
+    methodId: 'm1',
+    transactionId: 'TXN-1',
+    status: 'REJECTED',
+    reviewedById: 'op-1',
+    rejectionReason: 'no proof',
+    decidedAt: NOW,
+    creditNoteId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  it('deposit FOR UPDATE narrowed, exact amountText for audit, claim kept', async () => {
+    const { tx, calls } = fakeTx([
+      [
+        {
+          tenantId: 't1',
+          amount: '2500.005',
+          currency: 'BDT',
+          status: 'PENDING',
+        },
+      ],
+      [RETURNED],
+    ]);
+    const result = await rejectDepositWholeOpRow(tx, 'dep-1', 'op-1', ' no proof ');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('transactionId');
+    expect(calls[0].text).not.toContain('creditNoteId');
+    // Stored amount rounded once HALF_UP; audit reuses this text.
+    expect(result.amountText).toBe('2500.01');
+    expect(result.currency).toBe('BDT');
+    expect(result.deposit.status).toBe('REJECTED');
+    expect(calls[1].text).toContain('status = $7');
+    expect(calls[1].params).toContain('PENDING');
+    expect(calls[1].params).toContain('no proof');
+  });
+  it('missing 404 / pending without reason 400, no claim query', async () => {
+    const missing = fakeTx([[]]);
+    await expect(
+      rejectDepositWholeOpRow(missing.tx, 'dep-x', 'op-1', 'no proof'),
+    ).rejects.toThrow('Deposit not found');
+    expect(missing.calls).toHaveLength(1);
+    const pending = fakeTx([
+      [{ tenantId: 't1', amount: '10.00', currency: 'BDT', status: 'PENDING' }],
+    ]);
+    await expect(
+      rejectDepositWholeOpRow(pending.tx, 'dep-1', 'op-1', '  '),
+    ).rejects.toThrow('A rejection reason is required');
+    expect(pending.calls).toHaveLength(1);
+  });
+  it('0-row claim is the already-decided 409', async () => {
+    const { tx } = fakeTx([
+      [{ tenantId: 't1', amount: '10.00', currency: 'BDT', status: 'PENDING' }],
+      [],
+    ]);
+    await expect(
+      rejectDepositWholeOpRow(tx, 'dep-1', 'op-1', 'no proof'),
+    ).rejects.toThrow('This deposit has already been decided');
   });
 });
 

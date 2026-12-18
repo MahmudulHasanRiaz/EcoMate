@@ -171,11 +171,22 @@ type SweepStore interface {
 	MarkSendFailed(ctx context.Context, tenantID, messageID, reason string, countAttempt bool) (applied bool, err error)
 }
 
+// Packet57-D far-future stamp-time horizon fence (Node
+// identical, flag OFF, Go 0 live): a claimUntil beyond
+// StampTimeHorizon read as a live lease forever (claim/
+// sweep/counts/markFailed all refuse — silent QUEUED
+// forever, the Packet55-D wedge for stamps already on
+// the row) and a nextAttemptAt beyond it deferred
+// forever, counted nowhere. No D1 lease has >300s
+// remaining and no D8 backoff exceeds 40s, so beyond-
+// horizon stamp times are malformed in effect
+// (Packet47-D precedent): not live, not deferred.
+//
 // approvalEligibleSQL / notDeferredSQL are Node
 // APPROVAL_ELIGIBLE / NOT_DEFERRED verbatim (Packet46-D,
 // Packet48-D type guards: present-but-malformed
 // approvalState is held, non-string nextAttemptAt is not
-// a deferral).
+// a deferral; Packet57-D horizon bound).
 const approvalEligibleSQL = `(
 	(m.metadata -> 'send' -> 'approvalState') IS NULL
 	OR jsonb_typeof(m.metadata -> 'send' -> 'approvalState') = 'null'
@@ -190,6 +201,8 @@ const notDeferredSQL = `NOT (
 	AND pg_input_is_valid(
 		m.metadata -> 'send' ->> 'nextAttemptAt', 'timestamptz')
 	AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz > now()
+	AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz
+		<= now() + make_interval(secs => 300)
 )`
 
 // liveClaimSQL is Node LIVE_CLAIM verbatim (alias m).
@@ -197,6 +210,8 @@ const notDeferredSQL = `NOT (
 // claimUntil is not a live lease, never a cast error
 // poisoning the tenant sweep / markFailed legs.
 // Packet48-D: claimOwner must be a JSON string.
+// Packet57-D: claimUntil beyond the 300s stamp-time
+// horizon is not a live lease either.
 const liveClaimSQL = `(
 	jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
 	AND COALESCE(m.metadata -> 'send' ->> 'claimOwner', '') <> ''
@@ -204,6 +219,8 @@ const liveClaimSQL = `(
 	AND pg_input_is_valid(
 		m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
 	AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
+	AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz
+		<= now() + make_interval(secs => 300)
 )`
 
 // Packet48-D merge bases (Node METADATA_BASE/SEND_BASE

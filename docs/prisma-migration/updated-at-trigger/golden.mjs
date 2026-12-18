@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 57H: same squat form with an AUTO-NAMED sequence as the
+// squatter (serial column creates p57_squat_id_seq): CREATE UNIQUE
+// INDEX IF NOT EXISTS under that name is a NOTICE no-op --
+// verify/preflight must stay clean, and after dropping the owning
+// table (sequence drops with it) the identical statement must
+// block exactly like the direct form. Planted per DB.
 // Packet 56H: CREATE UNIQUE INDEX IF NOT EXISTS on the expected
 // column squatted by an existing table of the same name is a
 // PostgreSQL NOTICE no-op -- verify/preflight must stay clean
@@ -1029,6 +1035,35 @@ async function plantedBlockers(db, app, table) {
     Number(bSquatClean.missing) === 0 && Number(bSquatClean.extra) === 0,
     bSquatClean);
 
+  // 57H planted: auto-named sequence squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (serial column's p57_squat_id_seq).
+  await db.exec(`CREATE TABLE public.p57_squat (id serial);
+    CREATE UNIQUE INDEX IF NOT EXISTS p57_squat_id_seq
+      ON public."Department" ("updatedAt", id)`);
+  const bAutoVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify auto-sequence-squatted unique index stays clean',
+    Number(bAutoVerify.missing) === 0 && Number(bAutoVerify.extra) === 0,
+    bAutoVerify);
+  const bAutoPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight auto-sequence-squatted unique index stays clean',
+    Number(bAutoPre.unexpected_unique_constraints) === 0, bAutoPre);
+  await db.exec(`DROP TABLE public.p57_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p57_squat_id_seq
+      ON public."Department" ("updatedAt", id)`);
+  const bAutoRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted auto-name unique index fails',
+    Number(bAutoRealVerify.extra) >= 1
+      && Number(bAutoRealVerify.missing) === 0, bAutoRealVerify);
+  const bAutoRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted auto-name unique index blocks',
+    Number(bAutoRealPre.unexpected_unique_constraints) === 1
+      && Number(bAutoRealPre.blockers) >= 1, bAutoRealPre);
+  await db.exec('DROP INDEX public.p57_squat_id_seq');
+  const bAutoClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after auto-sequence-squat restore',
+    Number(bAutoClean.missing) === 0 && Number(bAutoClean.extra) === 0,
+    bAutoClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1383,6 +1418,31 @@ async function plantedBlockers(db, app, table) {
   const pSquatClean = await one(db, sql('verify-platform-api.sql'));
   ok('platform verify clean after squatted-index restore',
     Number(pSquatClean.extra) === 0, pSquatClean);
+  // 57H planted: auto-named sequence squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (post-rollback).
+  await db.exec(`CREATE TABLE public.p57_squat (id serial);
+    CREATE UNIQUE INDEX IF NOT EXISTS p57_squat_id_seq
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pAutoVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify auto-sequence-squatted unique index stays clean',
+    Number(pAutoVerify.extra) === 0, pAutoVerify);
+  const pAutoPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight auto-sequence-squatted unique index stays clean',
+    Number(pAutoPre.unexpected_unique_constraints) === 0, pAutoPre);
+  await db.exec(`DROP TABLE public.p57_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p57_squat_id_seq
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pAutoRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted auto-name unique index fails',
+    Number(pAutoRealVerify.extra) >= 1, pAutoRealVerify);
+  const pAutoRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted auto-name unique index blocks',
+    Number(pAutoRealPre.unexpected_unique_constraints) === 1
+      && Number(pAutoRealPre.blockers) >= 1, pAutoRealPre);
+  await db.exec('DROP INDEX public.p57_squat_id_seq');
+  const pAutoClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after auto-sequence-squat restore',
+    Number(pAutoClean.extra) === 0, pAutoClean);
   await db.close();
 }
 
@@ -1752,6 +1812,31 @@ async function plantedBlockers(db, app, table) {
   const aSquatClean = await one(db, sql('verify-auth-service.sql'));
   ok('auth verify clean after squatted-index restore',
     Number(aSquatClean.extra) === 0, aSquatClean);
+  // 57H planted: auto-named sequence squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (post-rollback).
+  await db.exec(`CREATE TABLE public.p57_squat (id serial);
+    CREATE UNIQUE INDEX IF NOT EXISTS p57_squat_id_seq
+      ON public.login_lockout ("updatedAt", email)`);
+  const aAutoVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify auto-sequence-squatted unique index stays clean',
+    Number(aAutoVerify.extra) === 0, aAutoVerify);
+  const aAutoPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight auto-sequence-squatted unique index stays clean',
+    Number(aAutoPre.unexpected_unique_constraints) === 0, aAutoPre);
+  await db.exec(`DROP TABLE public.p57_squat;
+    CREATE UNIQUE INDEX IF NOT EXISTS p57_squat_id_seq
+      ON public.login_lockout ("updatedAt", email)`);
+  const aAutoRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted auto-name unique index fails',
+    Number(aAutoRealVerify.extra) >= 1, aAutoRealVerify);
+  const aAutoRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted auto-name unique index blocks',
+    Number(aAutoRealPre.unexpected_unique_constraints) === 1
+      && Number(aAutoRealPre.blockers) >= 1, aAutoRealPre);
+  await db.exec('DROP INDEX public.p57_squat_id_seq');
+  const aAutoClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after auto-sequence-squat restore',
+    Number(aAutoClean.extra) === 0, aAutoClean);
   await db.close();
 }
 

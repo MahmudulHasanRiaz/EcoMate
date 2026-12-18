@@ -5442,6 +5442,22 @@
       "value": ""
     },
     {
+      "name": "DRIZZLE_CLOSURE_HR_SCHEDULE_EMPLOYEE_EXISTENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_HR_SCHEDULE_EMPLOYEE_EXISTENCE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_GATEWAYS_BANK_GATEWAY_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_GATEWAYS_BANK_GATEWAY_PRESENCE_TENANTS",
+      "value": ""
+    },
+    {
       "name": "DRIZZLE_CLOSURE_ATTENDANCE_DEVICES_DEVICE_EXISTENCE_PRESENCE",
       "value": ""
     },
@@ -6169,6 +6185,96 @@
       "default": "",
       "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PAYMENT_FORM_PRESENCE_SAMPLE_RATE (dual-read shadow, packet56)",
       "name": "DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PAYMENT_FORM_PRESENCE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_PRESET_ASSIGNMENT_GATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_PRESET_ASSIGNMENT_GATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_PRESET_ASSIGNMENT_GATE_TENANTS (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_PRESET_ASSIGNMENT_GATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_PRESET_ASSIGNMENT_GATE_SAMPLE_RATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_PRESET_ASSIGNMENT_GATE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_FEED_CREATE_CONFIG_PRESENCE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_FEED_CREATE_CONFIG_PRESENCE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_FEED_CREATE_CONFIG_PRESENCE_TENANTS (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_FEED_CREATE_CONFIG_PRESENCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_FEED_CREATE_CONFIG_PRESENCE_SAMPLE_RATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_FEED_CREATE_CONFIG_PRESENCE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE_TENANTS (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE_SAMPLE_RATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_COURIER_MANAGER_WEBHOOK_STATUS_PRESENCE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_BALANCES_CALENDAR (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_BALANCES_CALENDAR"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_BALANCES_CALENDAR_TENANTS (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_BALANCES_CALENDAR_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_BALANCES_CALENDAR_SAMPLE_RATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_LEAVE_BALANCES_CALENDAR_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_DAY_STATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_DAY_STATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_DAY_STATE_TENANTS (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_DAY_STATE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_DAY_STATE_SAMPLE_RATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_HR_ATTENDANCE_DAY_STATE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_TENANTS (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_SAMPLE_RATE (dual-read shadow, packet57)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_SYSTEM_SETTINGS_SECRET_PRESENCE_SAMPLE_RATE"
     }
   ]
 }

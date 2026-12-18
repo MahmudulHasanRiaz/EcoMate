@@ -2380,13 +2380,31 @@ export class SystemSettingsController {
     if (drizzle) {
       return drizzle.repository.smtpSettingsPresence(drizzle.tenantId, keys);
     }
-    const settings = await this.prisma.systemSetting.findMany({
-      where: { key: { in: keys } },
-    });
-    const map: Record<string, string> = {};
-    for (const s of settings) map[s.key] = s.value;
-    if (map['smtp_pass']) map['smtp_pass'] = '********';
-    return map;
+    // Packet57-G shadow (OFF): masked SMTP map dual-read
+    // compare (Prisma leg redacted before compare; stored
+    // secret never compared); secret writes never dual-executed.
+    const prismaLeg = async () => {
+      const settings = await this.prisma.systemSetting.findMany({
+        where: { key: { in: keys } },
+      });
+      const map: Record<string, string> = {};
+      for (const s of settings) map[s.key] = s.value;
+      if (map['smtp_pass']) map['smtp_pass'] = '********';
+      return map;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleSecretPresenceRepo;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'system-settings.secret-presence',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.smtpSettingsPresence(tenantId, keys)
+          : null,
+      )) ?? prismaLeg()
+    );
   }
 
   @Put('smtp')

@@ -104,8 +104,8 @@ describe('packet56-G companions (OFF, +18 pending coordinator surfaces)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(122);
-    expect(allShadowCompanionEnvNames()).toHaveLength(366);
+    expect(SHADOW_COMPANIONS).toHaveLength(128) // +6 packet57-G;
+    expect(allShadowCompanionEnvNames()).toHaveLength(384) // +18 packet57-G;
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -129,7 +129,7 @@ describe('packet56-G companions (OFF, +18 pending coordinator surfaces)', () => 
     expect(shadowCompanionFor('settings.reads')).toBeUndefined();
   });
 
-  it('tranche +18 exact names; surfaces 366 after coordinator append OFF', () => {
+  it('tranche +18 exact names; surfaces 384 after packet57-G append OFF', () => {
     const tranche = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(tranche).toEqual([
       'DRIZZLE_SHADOW_CLOSURE_HR_SHIFTS_EMPLOYEE_EXISTENCE',
@@ -151,8 +151,8 @@ describe('packet56-G companions (OFF, +18 pending coordinator surfaces)', () => 
       'DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PAYMENT_FORM_PRESENCE_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PAYMENT_FORM_PRESENCE_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(348)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(348)) {
+    expect(allShadowCompanionEnvNames().slice(348, 366)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(348, 366)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -165,7 +165,7 @@ describe('packet56-G companions (OFF, +18 pending coordinator surfaces)', () => 
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
       // Coordinator appended the +18 empty/OFF at integration (packet56).
-      expect(distinct.size).toBe(366);
+      expect(distinct.size).toBe(384);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

@@ -275,6 +275,27 @@ import {
  * whatever duration the caller hands in (claim +
  * part-progress extension, both engines).
  *
+ * Packet57-D far-future stamp-time horizon fence (Node +
+ * standalone Go, flag OFF): Packet55-D bounded the lease
+ * DURATION at write, but a stamp already on the row with
+ * claimUntil far in the future (corrupt, pre-55
+ * misconfigured ClaimLease, manual edit) still read as a
+ * live lease forever — claim refused already_claimed, the
+ * sweep and both counts excluded it, markFailed refused:
+ * silent QUEUED forever, the exact wedge Packet55-D
+ * closed at write. Same for a far-future nextAttemptAt:
+ * deferred forever, counted nowhere. No legitimate stamp
+ * can be that far out — D1 lease remaining is at most
+ * 120s, D8 backoff at most 40s (5s exponential, attempts
+ * 5, BullMQ and Go defaults alike) — so a stamp time more
+ * than the 300s horizon (D4 stuck age; absorbs app/DB
+ * clock skew on the Go app-clock backoff stamp and legacy
+ * app-clock leases) in the future is malformed in effect
+ * (Packet47-D precedent): not a live lease, not a
+ * deferral. The row is reclaimable/sweepable/markFailed-
+ * able and the next claim stamp heals it; an in-horizon
+ * stamp behaves exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -321,6 +342,15 @@ export const INBOX_STUCK_QUEUED_LIMIT = 100;
  * never grants a second provider budget.
  */
 export const INBOX_SEND_MAX_ATTEMPTS = 5;
+/**
+ * Packet57-D stamp-time horizon (Go StampTimeHorizon
+ * parity): a claimUntil/nextAttemptAt further than this
+ * in the future cannot be a D1 lease (<=120s remaining)
+ * or a D8 backoff (<=40s) — malformed in effect, not a
+ * live lease / not a deferral. 300s = D4 stuck age,
+ * absorbing app/DB clock skew.
+ */
+export const INBOX_STAMP_TIME_HORIZON_SECONDS = 300;
 
 /**
  * Packet54-D: a non-positive/non-finite lease is a caller
@@ -626,6 +656,10 @@ const OWNER_FENCE =
  * Packet48-D: claimOwner must be a JSON string — 123/true
  * read as '123'/'true' via ->> and fenced the row as a
  * live lease the JS check (typeof string) said was dead.
+ * Packet57-D: claimUntil beyond the stamp-time horizon
+ * is not a live lease either — no D1 lease has >300s
+ * remaining, and honoring it wedged the row beyond
+ * claim/sweep/markFailed recovery forever.
  */
 const LIVE_CLAIM = `(
   jsonb_typeof(m.metadata -> 'send' -> 'claimOwner') = 'string'
@@ -634,6 +668,9 @@ const LIVE_CLAIM = `(
   AND pg_input_is_valid(
     m.metadata -> 'send' ->> 'claimUntil', 'timestamptz')
   AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz > now()
+  AND (m.metadata -> 'send' ->> 'claimUntil')::timestamptz
+    <= now() + make_interval(
+      secs => ${INBOX_STAMP_TIME_HORIZON_SECONDS})
 )`;
 /**
  * Packet46-D sweep eligibility (Go send_sweep.go verbatim):
@@ -660,6 +697,10 @@ const APPROVAL_ELIGIBLE = `(
  * (12345 ->> '12345' is a valid far-future timestamptz and
  * deferred the row effectively forever; Go decode drops
  * it, so the sweep must not defer on it either).
+ * Packet57-D: a string nextAttemptAt beyond the
+ * stamp-time horizon is the same wedge with a valid
+ * shape — no D8 backoff exceeds 40s, so it is not a
+ * deferral.
  */
 const NOT_DEFERRED = `NOT (
   jsonb_typeof(m.metadata -> 'send' -> 'nextAttemptAt') = 'string'
@@ -667,6 +708,9 @@ const NOT_DEFERRED = `NOT (
   AND pg_input_is_valid(
     m.metadata -> 'send' ->> 'nextAttemptAt', 'timestamptz')
   AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz > now()
+  AND (m.metadata -> 'send' ->> 'nextAttemptAt')::timestamptz
+    <= now() + make_interval(
+      secs => ${INBOX_STAMP_TIME_HORIZON_SECONDS})
 )`;
 /**
  * Packet48-D merge bases: metadata/send must be JSON
@@ -762,11 +806,17 @@ export class InboxClaimOutboxDrizzleRepository {
         // is process-wide, so a duplicate job copy on that
         // process must not re-claim and double-send. Lease
         // renewal is recordPartProgress, never re-claim.
+        // Packet57-D horizon (LIVE_CLAIM parity): a
+        // claimUntil beyond the horizon is malformed in
+        // effect, not a live lease — reclaimable, and the
+        // claim stamp below heals it.
         if (
           typeof send.claimOwner === 'string' &&
           send.claimOwner !== '' &&
           Number.isFinite(claimUntil) &&
-          claimUntil > dbNow.getTime()
+          claimUntil > dbNow.getTime() &&
+          claimUntil <=
+            dbNow.getTime() + INBOX_STAMP_TIME_HORIZON_SECONDS * 1000
         ) {
           return { outcome: 'already_claimed' as const };
         }
@@ -779,9 +829,14 @@ export class InboxClaimOutboxDrizzleRepository {
           typeof send.nextAttemptAt === 'string'
             ? Date.parse(send.nextAttemptAt)
             : NaN;
+        // Packet57-D horizon (NOT_DEFERRED parity): a
+        // nextAttemptAt beyond the horizon is no D8
+        // backoff — not a deferral.
         if (
           Number.isFinite(nextAttemptAt) &&
-          nextAttemptAt > dbNow.getTime()
+          nextAttemptAt > dbNow.getTime() &&
+          nextAttemptAt <=
+            dbNow.getTime() + INBOX_STAMP_TIME_HORIZON_SECONDS * 1000
         ) {
           return { outcome: 'deferred' as const };
         }

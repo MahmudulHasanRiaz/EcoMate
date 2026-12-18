@@ -37,6 +37,13 @@ function makeFlags(closure: string, env: Record<string, string>) {
         description: 'test',
         expiry: 'test',
       },
+      // Packet57-B: ensureEmployee queries this key on the
+      // Prisma leg; registered here, never enabled in writes tests.
+      'hr-schedule.employee-existence': {
+        owner: 'drizzle-migration',
+        description: 'packet57-B employee-existence closure (off).',
+        expiry: 'test',
+      },
     },
     auditLog: () => {},
     warnLog: () => {},

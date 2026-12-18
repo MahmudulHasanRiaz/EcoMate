@@ -27,6 +27,33 @@ type Connection struct {
 // INBOX_CLAIM_LEASE_SECONDS), extended per part.
 const DefaultClaimLease = 2 * time.Minute
 
+// StampTimeHorizon is the Packet57-D far-future
+// stamp-time bound (Node INBOX_STAMP_TIME_HORIZON_SECONDS
+// parity, flag OFF, Go 0 live): Packet55-D bounded the
+// lease duration at write, but a stamp already on the
+// row with claimUntil far in the future (corrupt,
+// pre-55 misconfigured ClaimLease, manual edit) still
+// read as a live lease forever — claim refused, sweep
+// and both counts excluded it, markFailed refused:
+// silent QUEUED forever. A far-future nextAttemptAt
+// deferred forever, counted nowhere. No legitimate
+// stamp is that far out (D1 lease remaining <=120s, D8
+// backoff <=40s: 5s exponential, attempts 5), so a stamp
+// time beyond this horizon (D4 stuck age; absorbs
+// app/DB clock skew on the app-clock backoff stamp) is
+// malformed in effect (Packet47-D precedent): not a
+// live lease, not a deferral. The next claim stamp
+// heals it; in-horizon stamps behave as before.
+const StampTimeHorizon = 300 * time.Second
+
+// stampTimeWithinHorizon reports whether a stamp time
+// is a plausible future lease/backoff instant: after
+// now, but not beyond the Packet57-D horizon.
+func stampTimeWithinHorizon(t *time.Time, now time.Time) bool {
+	return t != nil && t.After(now) &&
+		!t.After(now.Add(StampTimeHorizon))
+}
+
 // Packet54-D non-live claim stamp fence (Node claimSend
 // parity, flag OFF, Go 0 live): liveClaimSQL only
 // recognizes a non-empty claimOwner with a future

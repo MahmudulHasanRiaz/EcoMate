@@ -25,6 +25,11 @@ const REGISTERED = {
     description: 'packet17-F write closure (off in read tests).',
     expiry: 'Remove with the hr-schedule Prisma write path at L3.',
   },
+  'hr-schedule.employee-existence': {
+    owner: 'drizzle-migration',
+    description: 'packet57-B employee-existence closure (off in read tests).',
+    expiry: 'Remove with the hr-schedule.employee-existence Prisma path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>) {

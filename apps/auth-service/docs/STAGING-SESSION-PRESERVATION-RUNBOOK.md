@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -175,7 +175,12 @@ proof, mint self-revoking: `JSON.parse` is last-wins so the
 duplicate collapsed to the exact 55 F set, while first-wins
 readers see the other value, and the real `JSON.stringify`
 emitters never repeat a key; key-like text inside a string
-value is not a duplicate.
+value is not a duplicate; 57 F: the same duplicate-key refusal
+covers the operator-side JSON — boot-log attestation line
+(adapter/closures named twice, escaped spelling included),
+state file (repeated `phase`/`cookie`), and prior evidence
+JSONL lines (repeated `result`) — all `JSON.stringify`-written,
+so a repeat is hand-edited/corrupted, never the real artifact.
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -210,6 +215,7 @@ PASS line manually; re-running is out-of-order by design.
 | baseline/verify FAIL (sign-in body shape) | mint body is not BA's exact `{redirect:false, token, user}` session JSON matching the resolved session (proxy/WAF rewriting, wrong app, or a two-factor intercept beside a live cookie): mint NOT proven as BA's | mint self-revoked; investigate staging routing/app, re-run from baseline |
 | any FAIL (body is not exactly {...}) | counted body carries smuggled top-level extras beside the checked fields, or get-session resolves with no `user` object (proxy/WAF rewriting or wrong app): health/mint/preservation/revocation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
 | any FAIL (duplicate JSON keys) | counted body repeats a JSON key (proxy/WAF rewriting or wrong app; the real `JSON.stringify` emitters never do): the passing value is only the last-wins reading, health/mint/preservation/revocation NOT proven | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
+| any FAIL (duplicate JSON keys in boot line/state/evidence) | boot-log line, state file, or a prior evidence line repeats a JSON key (hand-edited/corrupted artifact; logger/state/evidence writers are `JSON.stringify` and never repeat): attestation/state/evidence is only the last-wins reading, NOT proven | nothing minted/signed out behind it; paste the untouched full logger line, or start a fresh evidence file; a duplicate-key state is never edited back — finish/cleanup is impossible on it, so revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

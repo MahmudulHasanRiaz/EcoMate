@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/domain"
 	"github.com/MahmudulHasanRiaz/EcoMate/apps/inbox-intake/internal/pgtest"
@@ -19,6 +20,13 @@ import (
 // claim excludes from sweep and fences markFailed; expired
 // DB-clock lease re-enters the sweep. Run:
 // go test ./internal/store/ -run SweepParity
+
+// nearStampTime is an in-horizon future stamp time
+// (Packet57-D: 2999 is beyond the stamp-time horizon and
+// no longer reads as a live lease / deferral).
+func nearStampTime() string {
+	return time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+}
 
 func seedQueuedExtra(t *testing.T, s *PostgresStore, tenantID, convID, clientID string) string {
 	t.Helper()
@@ -81,9 +89,9 @@ func TestPostgresSendSweepParity(t *testing.T) {
 		"claimUntil":"2000-01-01T00:00:00.000Z",
 		"parts":[{"index":0,"externalId":"e0"}],
 		"futureField":{"x":1}}`, expiredB))
-	adminSetSendStamp(t, c, c.TenantA, liveC, `{
+	adminSetSendStamp(t, c, c.TenantA, liveC, fmt.Sprintf(`{
 		"v":1,"claimOwner":"node:live",
-		"claimUntil":"2999-01-01T00:00:00.000Z","parts":[]}`)
+		"claimUntil":%q,"parts":[]}`, nearStampTime()))
 
 	rows, err := s.StuckQueued(ctx, c.TenantA, 0, 0) // defaults 300s/100
 	if err != nil {
@@ -248,7 +256,7 @@ func TestPostgresSendSweepParity(t *testing.T) {
 	adminSetSendStamp(t, c, c.TenantB, heldOld2,
 		`{"actor":{"kind":"ai"},"approvalState":"rejected"}`)
 	adminSetSendStamp(t, c, c.TenantB, deferred,
-		`{"approvalState":"approved","nextAttemptAt":"2999-01-01T00:00:00.000Z"}`)
+		fmt.Sprintf(`{"approvalState":"approved","nextAttemptAt":%q}`, nearStampTime()))
 	adminSetSendStamp(t, c, c.TenantB, deferralPast,
 		`{"approvalState":"approved","nextAttemptAt":"2000-01-01T00:00:00.000Z"}`)
 	adminSetSendStamp(t, c, c.TenantB, deferralBad,
@@ -289,7 +297,7 @@ func TestPostgresSendSweepParity(t *testing.T) {
 	adminSetSendStamp(t, c, c.TenantB, badClaimNum,
 		`{"approvalState":"approved","claimOwner":"node:dead","claimUntil":12345}`)
 	adminSetSendStamp(t, c, c.TenantB, liveValid,
-		`{"approvalState":"approved","claimOwner":"node:live","claimUntil":"2999-01-01T00:00:00.000Z"}`)
+		fmt.Sprintf(`{"approvalState":"approved","claimOwner":"node:live","claimUntil":%q}`, nearStampTime()))
 	adminSetSendStamp(t, c, c.TenantB, exhaustedBad,
 		`{"approvalState":"approved","claimOwner":"node:dead","claimUntil":""}`)
 
@@ -388,7 +396,7 @@ func TestPostgresSendStampShapeParity(t *testing.T) {
 	adminSetSendStamp(t, c, c.TenantA, actorJunk,
 		`{"approvalState":"approved","actor":{"kind":7,"userId":9}}`)
 	adminSetSendStamp(t, c, c.TenantA, liveValid,
-		`{"approvalState":"approved","claimOwner":"node:live","claimUntil":"2999-01-01T00:00:00.000Z"}`)
+		fmt.Sprintf(`{"approvalState":"approved","claimOwner":"node:live","claimUntil":%q}`, nearStampTime()))
 
 	rows, err := s.StuckQueued(ctx, c.TenantA, 0, 0)
 	if err != nil || len(rows) != 5 ||

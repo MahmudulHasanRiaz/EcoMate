@@ -952,14 +952,38 @@ export class FeedService {
       this.drizzleCreateConfigPresence,
       this.flags,
     );
+    // Packet57-G shadow (OFF): presence-only dual-read
+    // compare (Prisma leg projected to id/platform/
+    // hasSecureToken; stored token never compared); the
+    // config create write is never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.productFeedConfig.findFirst({
+        where: { platform: dto.platform },
+      });
+      return row
+        ? {
+            id: row.id,
+            platform: row.platform,
+            hasSecureToken: Boolean(row.secureToken),
+          }
+        : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleCreateConfigPresence;
     const existing = presence
       ? await presence.repository.findConfigExistenceByPlatform(
           presence.tenantId,
           dto.platform,
         )
-      : await this.prisma.productFeedConfig.findFirst({
-          where: { platform: dto.platform },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'feed.create-config-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findConfigExistenceByPlatform(tenantId, dto.platform)
+            : null,
+        )) ?? (await prismaLeg()));
     if (existing)
       throw new BadRequestException(
         `Feed config for ${dto.platform} already exists`,

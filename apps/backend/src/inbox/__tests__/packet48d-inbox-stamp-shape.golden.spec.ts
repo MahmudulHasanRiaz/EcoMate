@@ -219,7 +219,8 @@ describeGolden('packet48-D inbox stamp-shape golden', () => {
         send: {
           approvalState: 'approved',
           claimOwner: 'node:live',
-          claimUntil: '2999-01-01T00:00:00.000Z',
+          // In-horizon live lease (Packet57-D horizon).
+          claimUntil: new Date(Date.now() + 60_000).toISOString(),
         },
       },
     });

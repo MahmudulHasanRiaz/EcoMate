@@ -961,25 +961,62 @@ export async function requestDepositRow(
   return deposit;
 }
 
-export async function rejectDepositRow(
+export interface RejectDepositWholeOpResult {
+  deposit: BillingRow;
+  /** Exact 2dp text of the locked row amount; audit reuses it. */
+  amountText: string;
+  currency: string;
+}
+
+/**
+ * Packet57-E: DepositService.review REJECTED branch whole-op
+ * deepen (mirror of Packet56-E rejectProof). The deposit row is
+ * read FOR UPDATE inside the billing.writes tx with narrowed
+ * columns only (never transactionId/methodId/creditNoteId), so a
+ * concurrent approveDepositRow conditional claim (billing.money,
+ * same row) blocks on the lock and then re-evaluates PENDING to
+ * the already-decided 409 instead of racing this reject — and
+ * vice versa — previously an unlocked full-row read (transactionId
+ * included) then conditional update. The stored amount
+ * (numeric(12,2)) is returned as exact bignumber text rounded
+ * ONCE HALF_UP 2dp for the caller's D1 audit descriptor in-tx
+ * fail-closed (row amount = audit amount, before/after status +
+ * currency) — previously the audit carried only the rejection
+ * reason, no amount/status/currency context. The PENDING
+ * conditional claim is kept as defence in depth; RETURNING keeps
+ * the existing response row shape. Existing billing.writes
+ * closure/purpose only, flag OFF. Prisma leg byte-identical.
+ * Validation order/messages kept: 404, already-decided 409, then
+ * reason 400.
+ */
+export async function rejectDepositWholeOpRow(
   tx: PlatformTx,
   id: string,
   reviewerId: string | undefined,
   rejectionReason: string | undefined,
-): Promise<BillingRow> {
-  const existing = await rowById(
+): Promise<RejectDepositWholeOpResult> {
+  const existing = await query<{
+    tenantId: string;
+    amount: string;
+    currency: string;
+    status: string;
+  }>(
     tx,
-    'PrepaidDeposit',
-    PREPAID_DEPOSIT_COLS,
-    id,
+    'SELECT "tenantId", amount::text AS amount, currency, status ' +
+      'FROM "PrepaidDeposit" WHERE id = $1 LIMIT 1 FOR UPDATE',
+    [id],
   );
-  if (!existing) throw new NotFoundException('Deposit not found');
-  if (existing.status !== 'PENDING') {
+  const deposit = existing[0];
+  if (!deposit) throw new NotFoundException('Deposit not found');
+  if (deposit.status !== 'PENDING') {
     throw new ConflictException('This deposit has already been decided');
   }
   if (!rejectionReason?.trim()) {
     throw new BadRequestException('A rejection reason is required');
   }
+  const amountText = new BigNumber(deposit.amount)
+    .decimalPlaces(2, BigNumber.ROUND_HALF_UP)
+    .toFixed(2);
   const now = wallTime(new Date());
   const rows = await query(
     tx,
@@ -992,7 +1029,27 @@ export async function rejectDepositRow(
   if (rows.length === 0) {
     throw new ConflictException('This deposit has already been decided');
   }
-  return mapRow(PREPAID_DEPOSIT_COLS, rows[0]);
+  return {
+    deposit: mapRow(PREPAID_DEPOSIT_COLS, rows[0]),
+    amountText,
+    currency: deposit.currency,
+  };
+}
+
+/** Row-only shape kept for existing golden callers (P5-A). */
+export async function rejectDepositRow(
+  tx: PlatformTx,
+  id: string,
+  reviewerId: string | undefined,
+  rejectionReason: string | undefined,
+): Promise<BillingRow> {
+  const { deposit } = await rejectDepositWholeOpRow(
+    tx,
+    id,
+    reviewerId,
+    rejectionReason,
+  );
+  return deposit;
 }
 
 export interface RequestRefundWholeOpResult {

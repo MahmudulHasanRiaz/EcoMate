@@ -624,49 +624,74 @@ export class HrLeaveService {
       if (!balances) throw new NotFoundException('Employee not found');
       return balances;
     }
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-    });
-    if (!employee) throw new NotFoundException('Employee not found');
-
-    const year = new Date().getFullYear();
-    const start = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
-    const end = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
-
-    const types = await this.prisma.leaveType.findMany({
-      where: { isActive: true },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    const result: Array<{
-      typeId: string;
-      typeName: string;
-      isPaid: boolean;
-      entitlement: number;
-      used: number;
-      remaining: number;
-    }> = [];
-    for (const type of types) {
-      const agg = await this.prisma.leaveRequest.aggregate({
-        where: {
-          employeeId,
+    // Packet57-G shadow (OFF): assembled balances dual-read
+    // compare (null = employee missing, matching the repo
+    // shape; 404 throw stays shared below); leave decisions/
+    // writes are never dual-executed.
+    const prismaLeg = async () => {
+      const employee = await this.prisma.employee.findFirst({
+        where: { id: employeeId },
+      });
+      if (!employee) return null;
+      const year = new Date().getFullYear();
+      const start = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
+      const end = new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999));
+      const types = await this.prisma.leaveType.findMany({
+        where: { isActive: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      const result: Array<{
+        typeId: string;
+        typeName: string;
+        isPaid: boolean;
+        entitlement: number;
+        used: number;
+        remaining: number;
+      }> = [];
+      for (const type of types) {
+        const agg = await this.prisma.leaveRequest.aggregate({
+          where: {
+            employeeId,
+            typeId: type.id,
+            status: 'approved',
+            startDate: { gte: start, lte: end },
+          },
+          _sum: { days: true },
+        });
+        const used = agg._sum.days ?? 0;
+        result.push({
           typeId: type.id,
-          status: 'approved',
-          startDate: { gte: start, lte: end },
-        },
-        _sum: { days: true },
-      });
-      const used = agg._sum.days ?? 0;
-      result.push({
-        typeId: type.id,
-        typeName: type.name,
-        isPaid: type.isPaid,
-        entitlement: type.daysPerYear,
-        used,
-        remaining: type.daysPerYear - used,
-      });
-    }
-    return result;
+          typeName: type.name,
+          isPaid: type.isPaid,
+          entitlement: type.daysPerYear,
+          used,
+          remaining: type.daysPerYear - used,
+        });
+      }
+      return result;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.balancesCalendarRepo;
+    const balances =
+      (await shadowReadOrNull(
+        this.shadow,
+        'hr-leave.balances-calendar',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => {
+              const year = new Date().getFullYear();
+              return repo.leaveBalances(
+                tenantId,
+                employeeId,
+                new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0)),
+                new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999)),
+              );
+            }
+          : null,
+      )) ?? (await prismaLeg());
+    if (!balances) throw new NotFoundException('Employee not found');
+    return balances;
   }
 
   async leaveCalendar(

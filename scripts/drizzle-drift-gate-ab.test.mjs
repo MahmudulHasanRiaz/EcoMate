@@ -1805,3 +1805,139 @@ test('56H planted: dropping/renaming/moving squatter heals creation', () => {
     'ALTER TABLE public.squatter RENAME TO "m_id_idx";', create,
   ]), ['m_id_idx']);
 });
+
+test('57H planted: auto-named relation squats CREATE INDEX IF NOT EXISTS', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([x], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // 56H residual: serial/identity sequences and unnamed UNIQUE/PK
+  // indexes are auto-named relations; a squatted IF NOT EXISTS
+  // creation is a NOTICE no-op. All passed before 57H.
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TABLE public.m (id serial, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), ['m_id_seq']);
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TABLE public.m (id bigint GENERATED ALWAYS AS IDENTITY, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), ['m_id_seq']);
+  assert.deepEqual(miss(idx('m_id_key'), [
+    'CREATE TABLE public.m (id text UNIQUE, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_key ON public.m (x);',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss(idx('m_pkey'), [
+    'CREATE TABLE public.m (id text PRIMARY KEY, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_pkey ON public.m (x);',
+  ]), ['m_pkey']);
+  // Named PK constraint index squats the same way (was invisible).
+  assert.deepEqual(miss(idx('m_pk'), [
+    'CREATE TABLE public.m (id text, x text, CONSTRAINT m_pk PRIMARY KEY (id));'
+    + ' CREATE INDEX IF NOT EXISTS m_pk ON public.m (x);',
+  ]), ['m_pk']);
+  // Auto-name dedup: second unnamed unique on id is m_id_key1.
+  assert.deepEqual(miss(idx('m_id_key1'), [
+    'CREATE TABLE public.m (id text UNIQUE, x text);'
+    + ' ALTER TABLE public.m ADD UNIQUE (id);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_key1 ON public.m (x);',
+  ]), ['m_id_key1']);
+  // Away-schema / TEMP auto relations do not block public.
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TABLE other.m (id serial, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TEMP TABLE m (id serial, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), []);
+});
+
+test('57H planted: unnamed UNIQUE/PK and named PK register with shape', () => {
+  const uniq = (name, cols = 'id') => 'model M {\n  id String @id\n  x String\n'
+    + `  @@unique([${cols}], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Legit forms were invisible before 57H (false-missing).
+  assert.deepEqual(miss(uniq('m_id_key'), [
+    'CREATE TABLE public.m (x text);'
+    + ' ALTER TABLE public.m ADD COLUMN id text UNIQUE;',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_id_x_key', 'id, x'), [
+    'CREATE TABLE public.m (id text, x text, UNIQUE (id, x));',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_pkey'), [
+    'CREATE TABLE public.m (id text, x text, PRIMARY KEY (id));',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_id_key'), [
+    'ALTER TABLE public.m ADD UNIQUE (id);',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_pk'), [
+    'ALTER TABLE public.m ADD CONSTRAINT m_pk PRIMARY KEY (id);',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_pkey'), [
+    'ALTER TABLE public.m ADD PRIMARY KEY (id);',
+  ]), []);
+  // Shape still exact: auto unique on x does not satisfy id, and a
+  // PK index does not satisfy a declared plain index of its name.
+  assert.deepEqual(miss(uniq('m_x_key', 'x'), [
+    'CREATE TABLE public.m (id text, x text UNIQUE);',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_id_key'), [
+    'CREATE TABLE public.m (id text, x text UNIQUE);',
+  ]), ['m_id_key']);
+  const plainIdx = 'model M {\n  id String @id\n  x String\n'
+    + '  @@index([id], map: "m_pkey")\n  @@map("m")\n}';
+  assert.deepEqual(miss(plainIdx, [
+    'CREATE TABLE public.m (id text PRIMARY KEY, x text);',
+  ]), ['m_pkey']);
+  // CREATE TABLE unique+PK same columns: PostgreSQL reuses the
+  // unique index as the PK (only m_pkey exists, measured).
+  assert.deepEqual(miss(uniq('m_id_key'), [
+    'CREATE TABLE public.m (id text UNIQUE PRIMARY KEY, x text);',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss(uniq('m_pkey'), [
+    'CREATE TABLE public.m (id text UNIQUE PRIMARY KEY, x text);',
+  ]), []);
+});
+
+test('57H planted: auto-relation lifecycle (squat, drop column/table, rename)', () => {
+  const idx = (name) => 'model M {\n  id String @id\n  x String\n'
+    + `  @@index([x], map: "${name}")\n  @@map("m")\n}`;
+  const uniq = (name, cols = 'id') => 'model M {\n  id String @id\n  x String\n'
+    + `  @@unique([${cols}], map: "${name}")\n  @@map("m")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  // Squatted CREATE TABLE IF NOT EXISTS: its auto sequence/unique
+  // never exist, so the sequence name does not squat a later index
+  // and the unnamed unique does not satisfy the declaration.
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TABLE public.m (id text, x text);'
+    + ' CREATE TABLE IF NOT EXISTS public.m (id serial, x text);'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(uniq('m_id_key'), [
+    'CREATE TABLE public.m (id text, x text);'
+    + ' CREATE TABLE IF NOT EXISTS public.m (id text UNIQUE, x text);',
+  ]), ['m_id_key']);
+  // Plain DROP COLUMN drops the auto unique and owned sequence
+  // (no CASCADE needed, measured); re-adding the column does not
+  // resurrect the unique, and the freed sequence name heals.
+  assert.deepEqual(miss(uniq('m_id_key'), [
+    'CREATE TABLE public.m (id text UNIQUE, x text);'
+    + ' ALTER TABLE public.m DROP COLUMN id;'
+    + ' ALTER TABLE public.m ADD COLUMN id text;',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss(idx('m_id_seq'), [
+    'CREATE TABLE public.m (id serial, x text);'
+    + ' ALTER TABLE public.m DROP COLUMN id;'
+    + ' CREATE INDEX IF NOT EXISTS m_id_seq ON public.m (x);',
+  ]), []);
+  // DROP TABLE drops the owned sequence with it.
+  assert.deepEqual(miss(idx('squatter_id_seq'), [
+    'CREATE TABLE public.squatter (id serial, x text);'
+    + ' DROP TABLE public.squatter;'
+    + ' CREATE INDEX IF NOT EXISTS squatter_id_seq ON public.m (x);',
+  ]), []);
+  // Rename column: auto unique shape follows, name does not.
+  assert.deepEqual(miss(uniq('m_id_key', 'x'), [
+    'CREATE TABLE public.m (id text UNIQUE, x text);'
+    + ' ALTER TABLE public.m RENAME COLUMN id TO x;',
+  ]), []);
+});

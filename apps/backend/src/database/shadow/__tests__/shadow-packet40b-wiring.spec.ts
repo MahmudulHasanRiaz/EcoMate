@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 101 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 107 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -184,6 +184,16 @@ describe('wiring census: all 101 dual-read closures, no money/stock site', () =>
     ],
     'gateways.payment-form-presence': [
       'gateways/gateway-config.controller.ts',
+    ],
+    'hr-shifts.preset-assignment-gate': ['hr-shifts/hr-shifts.service.ts'],
+    'feed.create-config-presence': ['feed/feed.service.ts'],
+    'courier-manager.webhook-status-presence': [
+      'courier-manager/courier-manager.controller.ts',
+    ],
+    'hr-leave.balances-calendar': ['hr-leave/hr-leave.service.ts'],
+    'hr-attendance.day-state': ['hr-attendance/hr-attendance.service.ts'],
+    'system-settings.secret-presence': [
+      'system-settings/system-settings.controller.ts',
     ],
   };
 

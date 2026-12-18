@@ -334,7 +334,7 @@ describeGolden('packet37-B inbox sweep+parts golden', () => {
       metadata: {
         send: {
           approvalState: 'approved',
-          nextAttemptAt: '2999-01-01T00:00:00.000Z',
+          nextAttemptAt: new Date(Date.now() + 60_000).toISOString(),
         },
       },
     });
@@ -424,7 +424,7 @@ describeGolden('packet37-B inbox sweep+parts golden', () => {
         send: {
           approvalState: 'approved',
           claimOwner: 'node:live',
-          claimUntil: '2999-01-01T00:00:00.000Z',
+          claimUntil: new Date(Date.now() + 60_000).toISOString(),
         },
       },
     });

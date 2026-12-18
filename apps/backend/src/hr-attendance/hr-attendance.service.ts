@@ -892,12 +892,27 @@ export class HrAttendanceService {
         ? { appBlockedReason: access.blockedReason }
         : {}),
     };
+    // Packet57-G shadow (OFF): day+sessions row dual-read
+    // compare at the day leg only (employee-method leg above
+    // not shadowed); punches/adjust writes never dual-executed.
+    const prismaDayLeg = () =>
+      this.prisma.attendanceDay.findFirst({
+        where: { employeeId, date: d },
+        include: DAY_INCLUDE,
+      }) as Promise<HistoryDayRow | null>;
+    const tenantId = getTenantContext()?.tenantId;
+    const dayRepo = this.dayStateRepo;
     const day: HistoryDayRow | null = drizzle
       ? await drizzle.repository.dayState(drizzle.tenantId, employeeId, d)
-      : await this.prisma.attendanceDay.findFirst({
-          where: { employeeId, date: d },
-          include: DAY_INCLUDE,
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-attendance.day-state',
+          tenantId,
+          prismaDayLeg,
+          dayRepo && tenantId
+            ? () => dayRepo.dayState(tenantId, employeeId, d)
+            : null,
+        )) ?? (await prismaDayLeg()));
     const nowDate = new Date();
 
     // Shift metrics are resolved for EVERY state, including before any punch.

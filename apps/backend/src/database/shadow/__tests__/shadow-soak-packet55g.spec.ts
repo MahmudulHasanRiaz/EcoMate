@@ -103,8 +103,8 @@ describe('packet55-G companions + surfaces (OFF, +18 appended in batch)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(122); // +6 packet56-G
-    expect(allShadowCompanionEnvNames()).toHaveLength(366); // +18 packet56-G, surfaces pending coordinator
+    expect(SHADOW_COMPANIONS).toHaveLength(128) // +6 packet57-G; // +6 packet56-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(384) // +18 packet57-G; // +18 packet56-G, surfaces pending coordinator
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -131,17 +131,17 @@ describe('packet55-G companions + surfaces (OFF, +18 appended in batch)', () => 
 
   it('all 348 OFF verbatim on surfaces; tranche +18, none =true', () => {
     expect(read('docker-compose.yml')).toContain(
-      renderComposeCompanions().split('\n').slice(0, 348).join('\n'),
+      renderComposeCompanions().split('\n').slice(0, 384).join('\n'),
     ); // packet56-G +18 pending coordinator
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(
-        renderEnvExampleCompanions().split('\n').slice(0, 348).join('\n'),
+        renderEnvExampleCompanions().split('\n').slice(0, 384).join('\n'),
       ); // packet56-G +18 pending coordinator
     }
     const stack = JSON.parse(read('portainer/portainer-stack.json')) as {
       env: Array<{ name: string; default?: string; value?: string }>;
     };
-    for (const name of allShadowCompanionEnvNames().slice(0, 348)) { // packet56-G pending coordinator
+    for (const name of allShadowCompanionEnvNames().slice(0, 384)) { // packet56-G pending coordinator
       const found = stack.env.find((e) => e.name === name);
       expect(found).toBeDefined();
       expect(found?.default ?? found?.value).toBe('');
@@ -180,7 +180,7 @@ describe('packet55-G companions + surfaces (OFF, +18 appended in batch)', () => 
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(366);
+      expect(distinct.size).toBe(384);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(RECONCILIATION_READS|SIZE_CHARTS_PRODUCT_RESOLUTION|HR_ATTENDANCE_HISTORY|HR_ATTENDANCE_DAILY_OVERVIEW|TASKS_REPORTS|EMPLOYEES_EMPLOYEE_EXISTENCE)[=:] ?true/,
       );

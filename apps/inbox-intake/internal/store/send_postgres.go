@@ -199,8 +199,12 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	// previously re-claimed its own lease and both copies
 	// sent to the provider. Lease renewal is
 	// RecordSendPart, never re-claim.
+	// Packet57-D horizon (liveClaimSQL parity): a
+	// claimUntil beyond StampTimeHorizon is malformed in
+	// effect, not a live lease — reclaimable, healed by
+	// the stamp below.
 	if msg.Send != nil && msg.Send.ClaimOwner != "" &&
-		msg.Send.ClaimUntil != nil && msg.Send.ClaimUntil.After(now) {
+		stampTimeWithinHorizon(msg.Send.ClaimUntil, now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
 	// Packet51-D deferred-backoff gate (Node parity): the
@@ -209,8 +213,11 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 	// must not claim it either and burn an attempt early.
 	// Malformed stamps decode as absent (Packet47/48-D), so
 	// only a real future time defers. DB clock (now).
-	if msg.Send != nil && msg.Send.NextAttemptAt != nil &&
-		msg.Send.NextAttemptAt.After(now) {
+	// Packet57-D horizon (notDeferredSQL parity): a
+	// nextAttemptAt beyond StampTimeHorizon is no D8
+	// backoff — not a deferral.
+	if msg.Send != nil &&
+		stampTimeWithinHorizon(msg.Send.NextAttemptAt, now) {
 		return SendContext{}, ClaimDeferred, nil
 	}
 	leaseUntil := leaseUntilDB(now, stamp.LeaseUntil)

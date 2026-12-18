@@ -2053,3 +2053,88 @@ test('56F duplicate JSON keys in counted bodies refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('57F duplicate JSON keys in boot line/state/evidence refused', async () => {
+  // 56 F closed duplicate keys in counted response bodies, but
+  // the operator-side JSON the proof rests on was still parsed
+  // last-wins: a boot line naming adapter drizzle then prisma
+  // attested prisma to the harness while a first-wins log
+  // pipeline reads drizzle (likewise a closures auth.adapter
+  // true-then-false, or an escaped "adapt\u0065r" spelling);
+  // a state file repeating phase/cookie collapsed to the exact
+  // 44 F key set with the passing value; an evidence line
+  // repeating result FAIL-then-PASS filed as PASS. The real
+  // emitters (src/logger.ts, writeStateFile, appendEvidenceFile)
+  // are all JSON.stringify and never repeat a key. Key-like
+  // text inside a string value is not a duplicate.
+  const line = logLine('prisma', -60_000);
+  for (const dup of [
+    line.replace('"adapter":"prisma"', '"adapter":"drizzle","adapter":"prisma"'),
+    line.replace('"adapt', '"adapt\\u0065r":"drizzle","adapt'),
+    line.replace(
+      '"auth.adapter":false',
+      '"auth.adapter":true,"auth.adapter":false',
+    ),
+  ]) {
+    assert.throws(
+      () =>
+        validateEnv(
+          { ...baseEnv('prisma'), AUTH_STAGING_ADAPTER_LOG_LINE: dup },
+          'baseline-prisma',
+          NOW,
+        ),
+      /boot log line carries duplicate JSON keys/,
+    );
+  }
+  // Positive control: the untouched logger line still attests.
+  assert.equal(
+    validateEnv(baseEnv('prisma'), 'baseline-prisma', NOW).host,
+    'auth-staging.example.test',
+  );
+  // State file: duplicate phase/cookie refused at read, before
+  // any phase can act on the last-wins value.
+  const { fetchFn } = mockFetch();
+  const m = memIo();
+  await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+  const dir = mkdtempSync(join(tmpdir(), 'p57f-dup-'));
+  chmodSync(dir, 0o700);
+  const statePath = join(dir, 'state.json');
+  writeStateFile(statePath, m.get()!);
+  assert.equal(readStateFile(statePath).phase, 'baseline-prisma');
+  const stateText = readFileSync(statePath, 'utf8');
+  for (const dup of [
+    stateText.replace(
+      '"phase":"baseline-prisma"',
+      '"phase":"cleanup","phase":"baseline-prisma"',
+    ),
+    stateText.replace(
+      '"cookie":"',
+      '"cookie":"__Secure-better-auth.session_token=other.sig","cookie":"',
+    ),
+  ]) {
+    writeFileSync(statePath, dup);
+    chmodSync(statePath, 0o600);
+    assert.throws(
+      () => readStateFile(statePath),
+      /state file carries duplicate JSON keys/,
+    );
+  }
+  // Evidence JSONL: a prior line repeating result is not
+  // harness evidence; key-like text in a string value is fine.
+  const evPath = join(dir, 'evidence.jsonl');
+  writeFileSync(
+    evPath,
+    `${JSON.stringify({ ts: bootAt(0), phase: 'preflight', host: 'h{"result":"FAIL","result":"PASS"}', adapterAttested: null, bootTs: null, tokenSha256: null, expiresAt: null, result: 'PASS' })}\n`,
+    { mode: 0o600 },
+  );
+  checkEvidencePath(evPath);
+  writeFileSync(
+    evPath,
+    '{"ts":"2026-12-18T00:00:00.000Z","phase":"preflight","host":"h","adapterAttested":null,"bootTs":null,"tokenSha256":null,"expiresAt":null,"result":"FAIL","result":"PASS"}\n',
+  );
+  chmodSync(evPath, 0o600);
+  assert.throws(
+    () => checkEvidencePath(evPath),
+    /evidence file contains a line with duplicate JSON keys/,
+  );
+});

@@ -24,7 +24,7 @@ import {
 } from './billing.drizzle';
 import {
   billingWritesEnabled,
-  rejectDepositRow,
+  rejectDepositWholeOpRow,
   requestDepositWholeOpRow,
   runBillingWrite,
 } from './billing.writes.drizzle';
@@ -191,17 +191,30 @@ export class DepositService {
       return { deposit, creditNote };
     }
     if (decision === 'REJECTED' && billingWritesEnabled(this.readDeps())) {
-      const decided = await runBillingWrite(
+      // Packet57-E whole-op: deposit FOR UPDATE narrowed cols (no
+      // transactionId), exact amountText row=audit before/after
+      // in one tx (fail-closed). Prisma leg below unchanged.
+      const { deposit: decided } = await runBillingWrite(
         this.readDeps(),
         { actor },
-        (row) => ({
-          tenantId: row.tenantId,
+        (result) => ({
+          tenantId: result.deposit.tenantId,
           action: 'billing.deposit.rejected',
           entity: 'PrepaidDeposit',
           entityId: id,
-          after: { rejectionReason: rejectionReason!.trim() },
+          before: {
+            status: 'PENDING',
+            amount: result.amountText,
+            currency: result.currency,
+          },
+          after: {
+            status: 'REJECTED',
+            rejectionReason: rejectionReason!.trim(),
+            amount: result.amountText,
+            currency: result.currency,
+          },
         }),
-        (tx) => rejectDepositRow(tx, id, reviewerId, rejectionReason),
+        (tx) => rejectDepositWholeOpRow(tx, id, reviewerId, rejectionReason),
       );
       return { deposit: decided, creditNote: null };
     }

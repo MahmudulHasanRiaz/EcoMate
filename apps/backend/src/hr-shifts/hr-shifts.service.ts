@@ -567,14 +567,31 @@ export class ShiftService {
       this.flags,
       this.presetAssignmentGateRepo,
     );
+    // Packet57-G shadow (OFF): name+isActive gate dual-read
+    // compare (Prisma leg projected); rotation/assignment
+    // writes are never dual-executed.
+    const prismaLeg = async () => {
+      const row = await this.prisma.shiftPreset.findFirst({
+        where: { id: shiftPresetId },
+      });
+      return row ? { name: row.name, isActive: row.isActive } : null;
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.presetAssignmentGateRepo;
     const preset = drizzle
       ? await drizzle.repository.findPresetGate(
           drizzle.tenantId,
           shiftPresetId,
         )
-      : await this.prisma.shiftPreset.findFirst({
-          where: { id: shiftPresetId },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'hr-shifts.preset-assignment-gate',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findPresetGate(tenantId, shiftPresetId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!preset) throw new NotFoundException('Shift preset not found');
     if (!preset.isActive) {
       throw new BadRequestException(

@@ -21,10 +21,15 @@ import {
 } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { HrScheduleDrizzleRepository } from './hr-schedule-drizzle.repository';
+import {
+  HrScheduleEmployeeExistenceDrizzleRepository,
+  selectHrScheduleEmployeeExistence,
+} from './hr-schedule-employee-existence-drizzle.repository';
 
 @Injectable()
 export class HrScheduleService {
   private readonly drizzleReads?: HrScheduleDrizzleRepository;
+  private readonly employeeExistenceRepo?: HrScheduleEmployeeExistenceDrizzleRepository;
 
   constructor(
     private prisma: PrismaService,
@@ -41,6 +46,9 @@ export class HrScheduleService {
   ) {
     this.drizzleReads = database
       ? new HrScheduleDrizzleRepository(database)
+      : undefined;
+    this.employeeExistenceRepo = database
+      ? new HrScheduleEmployeeExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -102,9 +110,25 @@ export class HrScheduleService {
   }
 
   private async ensureEmployee(employeeId: string) {
-    const employee = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-    });
+    // Packet57-B dual-path ('hr-schedule.employee-existence',
+    // flag OFF = exact Prisma leg below): the existence read
+    // only, standalone before the schedule/history reads and
+    // the Prisma $transaction it gates; the 404 throw and
+    // every weeklyOff/history leg stay shared/Prisma on both
+    // paths. All callers discard the return value, so the
+    // Drizzle leg narrows to id only (pinned divergence:
+    // internal { id } shape vs full Prisma row). Context-less
+    // stays Prisma; enabled-but-unwired throws. See
+    // hr-schedule-employee-existence-drizzle.repository.ts.
+    const drizzle = selectHrScheduleEmployeeExistence(
+      this.flags,
+      this.employeeExistenceRepo,
+    );
+    const employee = drizzle
+      ? await drizzle.repository.findEmployeeId(drizzle.tenantId, employeeId)
+      : await this.prisma.employee.findFirst({
+          where: { id: employeeId },
+        });
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }

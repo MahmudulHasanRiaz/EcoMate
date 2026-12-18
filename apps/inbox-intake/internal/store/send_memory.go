@@ -87,13 +87,17 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 	// parity): a live lease refuses every claim, same
 	// owner included (process-wide worker owner — a
 	// duplicate job copy must not double-send).
+	// Packet57-D horizon (PG/Node parity): beyond-
+	// horizon claimUntil is not a live lease.
 	if m.Send != nil && m.Send.ClaimOwner != "" &&
-		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now) {
+		stampTimeWithinHorizon(m.Send.ClaimUntil, now) {
 		return SendContext{}, ClaimAlreadyClaimed, nil
 	}
-	// Packet51-D deferred-backoff gate (PG/Node parity).
-	if m.Send != nil && m.Send.NextAttemptAt != nil &&
-		m.Send.NextAttemptAt.After(now) {
+	// Packet51-D deferred-backoff gate (PG/Node parity);
+	// Packet57-D horizon: beyond-horizon nextAttemptAt
+	// is not a deferral.
+	if m.Send != nil &&
+		stampTimeWithinHorizon(m.Send.NextAttemptAt, now) {
 		return SendContext{}, ClaimDeferred, nil
 	}
 	conv := s.conversations[m.ConversationID]
@@ -349,8 +353,16 @@ func (s *MemoryStore) RefreshConnectionToken(ctx context.Context, tenantID, conn
 // Packet42-D sweep parity (see send_sweep.go): same
 // predicates as the Postgres/Node legs under the store mutex.
 func liveClaimed(m *domain.Message, now time.Time) bool {
+	// Packet57-D horizon (PG/Node parity).
 	return m.Send != nil && m.Send.ClaimOwner != "" &&
-		m.Send.ClaimUntil != nil && m.Send.ClaimUntil.After(now)
+		stampTimeWithinHorizon(m.Send.ClaimUntil, now)
+}
+
+// deferredStamp is the Packet46/51-D backoff deferral
+// with the Packet57-D horizon bound (PG/Node parity).
+func deferredStamp(m *domain.Message, now time.Time) bool {
+	return m.Send != nil &&
+		stampTimeWithinHorizon(m.Send.NextAttemptAt, now)
 }
 
 // stuckClass is the Packet46-D eligibility split, identical
@@ -392,8 +404,7 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 			}
 		default: // recoverable
 			if m.Attempts >= SendMaxAttempts || !approvalEligible(m) ||
-				(m.Send != nil && m.Send.NextAttemptAt != nil &&
-					m.Send.NextAttemptAt.After(now)) {
+				deferredStamp(m, now) {
 				continue
 			}
 		}
@@ -469,8 +480,7 @@ func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, rea
 	if !ok || m.TenantID != tenantID || m.Status != domain.StatusQueued ||
 		m.Direction != domain.DirectionOutbound ||
 		liveClaimed(m, now) || !approvalEligible(m) ||
-		(m.Send != nil && m.Send.NextAttemptAt != nil &&
-			m.Send.NextAttemptAt.After(now)) {
+		deferredStamp(m, now) {
 		return false, nil
 	}
 	m.Status = domain.StatusFailed

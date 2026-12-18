@@ -65,6 +65,17 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 57 batch H: index-drift tracks AUTO-NAMED relations (the
+ * 56H documented residual) and PK constraint indexes -- a serial/
+ * identity sequence (`m_id_seq`), an unnamed UNIQUE/PK index
+ * (`m_id_key`/`m_pkey`) or a named PK index squats CREATE INDEX
+ * IF NOT EXISTS exactly like an explicit relation, yet replay
+ * registered the squatted index live; unnamed UNIQUE/PK and named
+ * PK creations were also invisible, so a declared unique they
+ * satisfy false-missinged. Auto names dedup with numeric suffixes
+ * like PostgreSQL; plain DROP COLUMN removes owned indexes/
+ * sequences on that column (measured: no CASCADE needed).
+ * Adoption NOT-READY.
  * Packet 56 batch H: index-drift tracks relation-name SQUATTING --
  * CREATE INDEX/TABLE IF NOT EXISTS is a PostgreSQL no-op when ANY
  * relation (table/view/sequence/materialized view/foreign table)
@@ -614,6 +625,51 @@ export function parseMigrationIndexes(sqlTexts) {
   // IF NOT EXISTS creation squatted by a table/view/sequence/
   // materialized view/foreign table registers nothing (below).
   const relations = new Set();
+  // 57H: auto-named sequence owner (`<schema>.<seq>` ->
+  // { table: `<schema>.<table>`, column }), so DROP TABLE / plain
+  // DROP COLUMN / SET SCHEMA remove or move the sequence relation
+  // with its owning column (explicit sequences need no owner).
+  const seqOwner = new Map();
+  const nameTaken = (schema, name) => relations.has(`${schema}.${name}`)
+    || (schema === 'public' ? live.has(name) : away.has(`${schema}.${name}`));
+  // PostgreSQL auto-name choice: plain 63-byte truncation, numeric
+  // suffix on collision (m_id_key, then m_id_key1 -- measured).
+  const autoName = (schema, base) => {
+    const plain = (s) => pgIdent(s, undefined);
+    let candidate = plain(base);
+    for (let i = 1; nameTaken(schema, candidate); i += 1) {
+      const suffix = String(i);
+      candidate = plain(base.slice(0, 63 - suffix.length)) + suffix;
+    }
+    return candidate;
+  };
+  const uniqueShape = (columns, deferrable = false, nullsNotDistinct = false) => ({
+    unique: true,
+    columns,
+    ordering: columns.map(() => ({ sort: 'asc', nulls: 'last' })),
+    opclasses: columns.map(() => null),
+    collations: columns.map(() => null),
+    partial: false,
+    method: 'btree',
+    nullsNotDistinct,
+    deferrable,
+  });
+  const registerIndex = (schema, name, table, shape) => {
+    if (schema === 'public') {
+      live.add(name); dropped.delete(name);
+      detail.set(name, shape);
+      if (table) owner.set(name, `public.${table}`);
+    } else {
+      away.set(`${schema}.${name}`, table ? `${schema}.${table}` : null);
+      awayDetail.set(`${schema}.${name}`, shape);
+    }
+  };
+  const registerSequence = (schema, table, column) => {
+    const name = autoName(schema, `${table}_${column}_seq`);
+    relations.add(`${schema}.${name}`);
+    seqOwner.set(`${schema}.${name}`, { name, table: `${schema}.${table}`, column });
+    return name;
+  };
   const events = [];
   for (const sql of sqlTexts) {
     const clean = stripSqlNoise(sql);
@@ -675,6 +731,27 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`\bADD COLUMN\s+(?:IF NOT EXISTS\s+)?${IDENT}(?:\([^()]*\)|[^,;()])*?\bCONSTRAINT\s+${IDENT}\s+UNIQUE(?:\s+NULLS\s+(?:NOT\s+)?DISTINCT)?\b`, 'gi'),
     'add-column-constraint');
+    // 57H: auto-named relations + PK constraint indexes (the 56H
+    // residual). Scanned before the 56H create-relation scans so a
+    // CREATE TABLE's auto objects replay before its own table name
+    // enters `relations` (first creation is not self-squatted).
+    // CREATE TABLE body is parsed in the handler (balanced parens);
+    // ADD COLUMN / ADD UNIQUE|PRIMARY KEY are bare forms resolved
+    // through alterContext. Plain DROP COLUMN removes owned
+    // indexes/sequences on that column without CASCADE (measured
+    // in PostgreSQL; 49H tracked only the CASCADE form).
+    scan(new RegExp(
+      String.raw`CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP(?:ORARY)?)\s+|UNLOGGED\s+)?TABLE\s+(IF NOT EXISTS\s+)?${QUAL_IDENT}\s*\(`, 'gi'),
+    'create-table-auto');
+    scan(new RegExp(
+      String.raw`\bADD COLUMN\s+(?:IF NOT EXISTS\s+)?${IDENT}`, 'gi'),
+    'add-column-auto');
+    scan(new RegExp(
+      String.raw`\bADD\s+(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY)\b`, 'gi'),
+    'add-constraint-auto');
+    scan(new RegExp(
+      String.raw`\bDROP COLUMN\s+(?:IF EXISTS\s+)?${IDENT}`, 'gi'),
+    'drop-column');
     scan(new RegExp(
       String.raw`ALTER INDEX\s+(?:IF EXISTS\s+)?${QUAL_IDENT}\s+SET SCHEMA\s+${IDENT}`, 'gi'),
     'index-set-schema');
@@ -768,6 +845,82 @@ export function parseMigrationIndexes(sqlTexts) {
       if (!m || head.slice(m.index).includes(';')) return null;
       const { schema, name } = qualParts(m, 1);
       return { schema: schema ?? 'public', table: name };
+    };
+    // 57H: UNIQUE / PRIMARY KEY occurrences in a column element or
+    // ADD COLUMN action, named (CONSTRAINT x ...) or unnamed.
+    // Quoted "unique" type names and unique(...) calls are not
+    // constraints. Named UNIQUE is registered by the pre-57H events
+    // (recorded here only so a same-statement PK can reuse it).
+    const constraintOccurrences = (text) => {
+      const out = [];
+      for (const m of text.matchAll(/\b(UNIQUE|PRIMARY\s+KEY)\b/gi)) {
+        if (text[m.index - 1] === '"' || text[m.index + m[0].length] === '"') continue;
+        if (/^UNIQUE$/i.test(m[1]) && /^\s*\(/.test(text.slice(m.index + m[0].length))) continue;
+        const named = text.slice(0, m.index)
+          .match(new RegExp(String.raw`CONSTRAINT\s+${IDENT}\s*$`, 'i'));
+        out.push({
+          kind: /^UNIQUE$/i.test(m[1]) ? 'unique' : 'pk',
+          name: named ? identAt(named, 1) : null,
+          at: m.index,
+          tail: text.slice(m.index + m[0].length),
+        });
+      }
+      return out;
+    };
+    const deferrableIn = (tail) => /\bINITIALLY\s+DEFERRED\b/i.test(tail)
+      || (/\bDEFERRABLE\b/i.test(tail) && !/\bNOT\s+DEFERRABLE\b/i.test(tail));
+    // Register one unique/PK constraint index. `stmt` (CREATE TABLE
+    // only) tracks same-statement registrations: PostgreSQL reuses
+    // a same-columns unique index for the PK (renamed to *_pkey)
+    // and creates no second index for a duplicate unnamed unique
+    // (both measured); ALTER TABLE ADD UNIQUE dedups to *_key1.
+    const registerConstraint = (schema, table, occ, columns, stmt) => {
+      const shape = uniqueShape(
+        columns, deferrableIn(occ.tail),
+        /\bNULLS\s+NOT\s+DISTINCT\b/i.test(occ.tail));
+      if (occ.name) {
+        if (occ.kind === 'unique') {
+          stmt?.push({ name: occ.name, columns, kind: 'unique' });
+          return; // pre-57H events register named uniques
+        }
+        registerIndex(schema, occ.name, table, shape);
+        stmt?.push({ name: occ.name, columns, kind: 'pk' });
+        return;
+      }
+      if (stmt) {
+        const same = stmt.find((s) => s.kind === 'unique'
+          && JSON.stringify(s.columns) === JSON.stringify(columns));
+        if (same && occ.kind === 'unique') return;
+        if (same && occ.kind === 'pk') {
+          const pkName = autoName(schema, `${table}_pkey`);
+          if (schema === 'public') {
+            live.delete(same.name); detail.delete(same.name);
+            owner.delete(same.name); dropped.add(same.name);
+          } else {
+            away.delete(`${schema}.${same.name}`);
+            awayDetail.delete(`${schema}.${same.name}`);
+          }
+          registerIndex(schema, pkName, table, shape);
+          same.name = pkName; same.kind = 'pk';
+          return;
+        }
+      }
+      const base = occ.kind === 'pk'
+        ? `${table}_pkey`
+        : `${table}_${columns.join('_')}_key`;
+      const name = autoName(schema, base);
+      registerIndex(schema, name, table, shape);
+      stmt?.push({ name, columns, kind: occ.kind });
+    };
+    const columnAuto = (schema, table, column, text, stmt) => {
+      const rest = text.replace(new RegExp(String.raw`^\s*${IDENT}`), '');
+      if (/^\s*(?:smallserial|serial|bigserial)\b/i.test(rest)
+          || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.test(rest)) {
+        registerSequence(schema, table, column);
+      }
+      for (const occ of constraintOccurrences(rest)) {
+        registerConstraint(schema, table, occ, [column], stmt);
+      }
     };
     for (const { at, kind, m } of events.splice(0)) {
       if (kind === 'create') {
@@ -1058,6 +1211,11 @@ export function parseMigrationIndexes(sqlTexts) {
         if (relations.delete(`${schema}.${tbl.name}`)) {
           relations.add(`${schema}.${to}`);
         }
+        // 57H: auto sequence names do not follow a table rename;
+        // only their owner pointer moves.
+        for (const seq of seqOwner.values()) {
+          if (seq.table === `${schema}.${tbl.name}`) seq.table = `${schema}.${to}`;
+        }
       } else if (kind === 'rename-column') {
         // 54H: key columns follow the rename for every index/
         // constraint owned by the table (live and away). Unknown
@@ -1077,6 +1235,9 @@ export function parseMigrationIndexes(sqlTexts) {
         }
         for (const [key, table] of away) {
           if (table === target) renameCols(awayDetail.get(key));
+        }
+        for (const seq of seqOwner.values()) {
+          if (seq.table === target && seq.column === from) seq.column = to;
         }
       } else if (kind === 'add-column-constraint') {
         // 54H: column unique constraint via ADD COLUMN. Require the
@@ -1105,6 +1266,101 @@ export function parseMigrationIndexes(sqlTexts) {
         live.add(name); dropped.delete(name);
         detail.set(name, shape);
         owner.set(name, `public.${ctx.table}`);
+      } else if (kind === 'create-table-auto') {
+        // 57H: parse the CREATE TABLE body for auto-named
+        // sequences and unnamed/named-PK constraint indexes.
+        const isTemp = Boolean(m[1]);
+        const tbl = qualParts(m, 3);
+        const schema = isTemp && !tbl.schema ? 'pg_temp' : (tbl.schema ?? 'public');
+        // Squatted IF NOT EXISTS: whole statement no-ops (56H), so
+        // its auto objects never exist either.
+        if (m[2] && nameTaken(schema, tbl.name)) continue;
+        const body = balancedArgs(clean, at + m[0].length - 1);
+        const stmt = [];
+        for (const element of splitTopLevel(body)) {
+          const tableConstraint = element.match(new RegExp(
+            String.raw`^(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY)\b`, 'i'));
+          if (tableConstraint) {
+            const colsText = element.slice(tableConstraint[0].length)
+              .match(/^\s*(?:NULLS\s+(?:NOT\s+)?DISTINCT\s*)?\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i)?.[1];
+            if (colsText == null) continue;
+            registerConstraint(schema, tbl.name, {
+              kind: /^UNIQUE$/i.test(tableConstraint[3]) ? 'unique' : 'pk',
+              name: identAt(tableConstraint, 1),
+              tail: element.slice(tableConstraint[0].length),
+            }, parseKeyShape(colsText).columns
+              ?? splitTopLevel(colsText).map((c) => c.trim()), stmt);
+            continue;
+          }
+          if (/^(?:CONSTRAINT|CHECK|FOREIGN\s+KEY|EXCLUDE|LIKE)\b/i.test(element)) {
+            continue; // exclusion auto-index name: documented residual
+          }
+          const colMatch = element.match(new RegExp(String.raw`^${IDENT}`));
+          if (colMatch) columnAuto(schema, tbl.name, identAt(colMatch, 1), element, stmt);
+        }
+      } else if (kind === 'add-column-auto') {
+        // 57H: ADD COLUMN serial/identity sequence and unnamed or
+        // named-PK unique/PK constraint. ADD COLUMN IF NOT EXISTS
+        // on an existing column no-ops in PostgreSQL; column
+        // existence is not tracked, so that form stays a documented
+        // residual (unknown columns register, like unknown owner).
+        const ctx = alterContext(at);
+        if (!ctx) continue;
+        const column = identAt(m, 1);
+        let depth = 0;
+        let end = at + m[0].length;
+        while (end < clean.length) {
+          const ch = clean[end];
+          if (ch === '(') depth += 1;
+          else if (ch === ')') depth -= 1;
+          else if (depth === 0 && (ch === ',' || ch === ';')) break;
+          end += 1;
+        }
+        columnAuto(ctx.schema, ctx.table, column,
+          `${column} ${clean.slice(at + m[0].length, end)}`, null);
+      } else if (kind === 'add-constraint-auto') {
+        // 57H: ADD UNIQUE / ADD PRIMARY KEY unnamed (auto name) and
+        // ADD CONSTRAINT x PRIMARY KEY (named PK index). Named
+        // UNIQUE and USING INDEX forms are pre-57H events.
+        const ctx = alterContext(at);
+        if (!ctx) continue;
+        const tail = clean.slice(at + m[0].length);
+        if (/^\s+USING\s+INDEX\b/i.test(tail)) continue;
+        const colsMatch = tail.match(
+          /^\s*(?:NULLS\s+(?:NOT\s+)?DISTINCT\s*)?\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i);
+        if (!colsMatch) continue;
+        registerConstraint(ctx.schema, ctx.table, {
+          kind: /^UNIQUE$/i.test(m[3]) ? 'unique' : 'pk',
+          name: identAt(m, 1),
+          tail,
+        }, parseKeyShape(colsMatch[1]).columns
+          ?? splitTopLevel(colsMatch[1]).map((c) => c.trim()), null);
+      } else if (kind === 'drop-column') {
+        // 57H: plain DROP COLUMN drops indexes/constraints and the
+        // owned sequence on that column (measured, no CASCADE
+        // needed); CASCADE form removes every owned index (49H).
+        const ctx = alterContext(at);
+        if (!ctx) continue;
+        const column = identAt(m, 1);
+        const target = `${ctx.schema}.${ctx.table}`;
+        for (const [idx, table] of [...owner]) {
+          if (table === target
+              && detail.get(idx)?.columns?.includes(column)) {
+            live.delete(idx); owner.delete(idx); dropped.add(idx);
+            detail.delete(idx);
+          }
+        }
+        for (const [key, table] of [...away]) {
+          if (table === target
+              && awayDetail.get(key)?.columns?.includes(column)) {
+            away.delete(key); awayDetail.delete(key);
+          }
+        }
+        for (const [key, seq] of [...seqOwner]) {
+          if (seq.table === target && seq.column === column) {
+            relations.delete(key); seqOwner.delete(key);
+          }
+        }
       } else if (kind === 'create-relation') {
         // 56H: group 1 is the TEMP/MATERIALIZED/FOREIGN marker
         // (present in every create-relation regex), so the
@@ -1122,6 +1378,7 @@ export function parseMigrationIndexes(sqlTexts) {
           const { schema, name } = qualParts(mm, 1);
           if (!name || name === 'cascade' || name === 'restrict') continue;
           relations.delete(`${schema ?? 'public'}.${name}`);
+          seqOwner.delete(`${schema ?? 'public'}.${name}`);
         }
       } else if (kind === 'rename-relation') {
         const from = qualParts(m, 1);
@@ -1141,12 +1398,22 @@ export function parseMigrationIndexes(sqlTexts) {
             away.set(key, `${schema}.${to}`);
           }
         }
+        if (seqOwner.has(`${schema}.${from.name}`)) {
+          seqOwner.set(`${schema}.${to}`,
+            { ...seqOwner.get(`${schema}.${from.name}`), name: to });
+          seqOwner.delete(`${schema}.${from.name}`);
+        }
       } else if (kind === 'relation-set-schema') {
         const from = qualParts(m, 1);
         const fromSchema = from.schema ?? 'public';
         const toSchema = identAt(m, 5);
         if (relations.delete(`${fromSchema}.${from.name}`)) {
           relations.add(`${toSchema}.${from.name}`);
+        }
+        if (seqOwner.has(`${fromSchema}.${from.name}`)) {
+          seqOwner.set(`${toSchema}.${from.name}`,
+            seqOwner.get(`${fromSchema}.${from.name}`));
+          seqOwner.delete(`${fromSchema}.${from.name}`);
         }
       } else if (kind === 'drop-table' || kind === 'drop-matview') {
         const list = m[0].replace(
@@ -1169,6 +1436,12 @@ export function parseMigrationIndexes(sqlTexts) {
           }
         }
         for (const table of tables) relations.delete(table);
+        // 57H: owned auto sequences drop with their table.
+        for (const [key, seq] of [...seqOwner]) {
+          if (tables.includes(seq.table)) {
+            relations.delete(key); seqOwner.delete(key);
+          }
+        }
       } else if (kind === 'index-set-schema') {
         const from = qualParts(m, 1);
         const fromSchema = from.schema ?? 'public';
@@ -1207,6 +1480,13 @@ export function parseMigrationIndexes(sqlTexts) {
         const fromOwner = `${fromSchema}.${tbl.name}`;
         const toOwner = `${toSchema}.${tbl.name}`;
         if (relations.delete(fromOwner)) relations.add(toOwner);
+        // 57H: owned auto sequences move with their table.
+        for (const [key, seq] of [...seqOwner]) {
+          if (seq.table !== fromOwner) continue;
+          relations.delete(key); relations.add(`${toSchema}.${seq.name}`);
+          seqOwner.delete(key);
+          seqOwner.set(`${toSchema}.${seq.name}`, { ...seq, table: toOwner });
+        }
         if (fromSchema === 'public') {
           for (const [idx, table] of [...owner]) {
             if (table !== fromOwner) continue;
@@ -1249,6 +1529,15 @@ export function parseMigrationIndexes(sqlTexts) {
             relations.delete(key);
             relations.add(`${to}.${key.slice(from.length + 1)}`);
           }
+        }
+        for (const [key, seq] of [...seqOwner]) {
+          if (!key.startsWith(`${from}.`)) continue;
+          seqOwner.delete(key);
+          seqOwner.set(`${to}.${seq.name}`, {
+            ...seq,
+            table: seq.table.startsWith(`${from}.`)
+              ? `${to}.${seq.table.slice(from.length + 1)}` : seq.table,
+          });
         }
         if (from === 'public') {
           for (const idx of [...live]) {
@@ -1293,9 +1582,8 @@ export function parseMigrationIndexes(sqlTexts) {
         // 49H: CASCADE drops indexes dependent on the column. Index
         // columns are not tracked here, so every index owned by the
         // table is removed -- fail-closed (false-missing is visible,
-        // a dropped index counting as present is not). Without
-        // CASCADE PostgreSQL errors if an index depends on the
-        // column, so plain DROP COLUMN removes nothing.
+        // a dropped index counting as present is not). Plain DROP
+        // COLUMN removes only known-column dependents (57H).
         const ctx = alterContext(at);
         if (!ctx) continue;
         const target = `${ctx.schema}.${ctx.table}`;
@@ -1311,6 +1599,11 @@ export function parseMigrationIndexes(sqlTexts) {
             away.delete(key); awayDetail.delete(key);
           }
         }
+        for (const [key, seq] of [...seqOwner]) {
+          if (seq.table === target) {
+            relations.delete(key); seqOwner.delete(key);
+          }
+        }
       } else if (kind === 'drop-owned-by') {
         // 49H: DROP OWNED BY drops every object the role owns; the
         // owner of each tracked index is unknown here, so clear
@@ -1318,6 +1611,7 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const idx of live) dropped.add(idx);
         live.clear(); owner.clear(); away.clear();
         detail.clear(); awayDetail.clear(); relations.clear();
+        seqOwner.clear();
       } else if (kind === 'drop-schema') {
         // 48H: DROP SCHEMA public CASCADE removed every live index
         // invisibly -- declared indexes stayed "created" forever.
@@ -1336,6 +1630,9 @@ export function parseMigrationIndexes(sqlTexts) {
           }
           for (const key of [...relations]) {
             if (key.startsWith(`${name}.`)) relations.delete(key);
+          }
+          for (const key of [...seqOwner.keys()]) {
+            if (key.startsWith(`${name}.`)) seqOwner.delete(key);
           }
         }
       }

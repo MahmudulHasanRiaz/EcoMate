@@ -911,6 +911,21 @@ export class CourierManagerController {
     // Packet48-C (flag OFF): flag ON reads presence booleans
     // computed in SQL; the secret value is never selected.
     const presence = this.drizzleWebhookStatusPresence();
+    // Packet57-G shadow (OFF): presence-only dual-read
+    // compare (Prisma leg projected to courier/hasSecret;
+    // stored secret never compared); credential writes/
+    // reveal/generate-secret are never dual-executed.
+    const prismaLeg = async () =>
+      (
+        await this.prisma.courierCredentials.findMany({
+          select: { courier: true, webhookSecret: true },
+        })
+      ).map((c) => ({
+        courier: c.courier,
+        hasSecret: !!c.webhookSecret?.trim(),
+      }));
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleWebhookStatusPresenceRepo;
     const hasSecret = presence
       ? new Map(
           (
@@ -921,10 +936,16 @@ export class CourierManagerController {
         )
       : new Map(
           (
-            await this.prisma.courierCredentials.findMany({
-              select: { courier: true, webhookSecret: true },
-            })
-          ).map((c) => [c.courier, !!c.webhookSecret?.trim()] as const),
+            (await shadowReadOrNull(
+              this.shadow,
+              'courier-manager.webhook-status-presence',
+              tenantId,
+              prismaLeg,
+              repo && tenantId
+                ? () => repo.webhookSecretPresence(tenantId)
+                : null,
+            )) ?? (await prismaLeg())
+          ).map((r) => [r.courier, r.hasSecret] as const),
         );
     const redxEnv = !!process.env['REDX_WEBHOOK_SECRET']?.trim();
     // Task 8: steadfast counts as configured when the legacy secret OR any

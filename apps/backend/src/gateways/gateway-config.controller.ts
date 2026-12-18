@@ -35,6 +35,10 @@ import {
   selectGatewayPaymentFormPresence,
   type PaymentFormGatewayRow,
 } from './gateway-payment-form-presence-drizzle.repository';
+import {
+  GatewayBankGatewayPresenceDrizzleRepository,
+  selectGatewayBankGatewayPresence,
+} from './gateway-bank-gateway-presence-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PaymentOptionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -82,6 +86,7 @@ const toPublicBankAccount = (a: any) => ({
 export class GatewayConfigController implements OnApplicationBootstrap {
   private readonly drizzleReads?: GatewaysDrizzleRepository;
   private readonly drizzlePaymentForm?: GatewayPaymentFormPresenceDrizzleRepository;
+  private readonly drizzleBankGatewayPresence?: GatewayBankGatewayPresenceDrizzleRepository;
   private readonly drizzleDatabase?: DatabaseService;
 
   constructor(
@@ -104,6 +109,9 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       : undefined;
     this.drizzlePaymentForm = database
       ? new GatewayPaymentFormPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleBankGatewayPresence = database
+      ? new GatewayBankGatewayPresenceDrizzleRepository(database)
       : undefined;
     this.drizzleDatabase = database;
   }
@@ -186,6 +194,24 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   private drizzlePaymentFormPresence() {
     return selectGatewayPaymentFormPresence(
       this.drizzlePaymentForm,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet57-C 'gateways.bank-gateway-presence' (flag OFF,
+   * fail-to-Prisma): requireBankGateway existence probe
+   * only — id/code + hasCredentials presence boolean in
+   * SQL, stored credentials JSON never selected.
+   * 'gateways.reads'/'gateways.writes' whole-op legs keep
+   * precedence (they return before the probe); the Prisma
+   * bankAccount legs below are unchanged. Context-less /
+   * flags-unwired stays Prisma; enabled-but-unwired
+   * throws (selector, after the entitlement assert).
+   */
+  private drizzleBankGatewayPresenceSelection() {
+    return selectGatewayBankGatewayPresence(
+      this.drizzleBankGatewayPresence,
       this.flags,
     );
   }
@@ -1241,11 +1267,15 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   // responses return every field, mirroring a manual gateway's
   // phoneNumber. Writes reuse the gateway settings permissions — no new
   // permission key: managing accounts is part of managing gateways.
-  private async requireBankGateway() {
+  private async requireBankGateway(): Promise<{ id: string }> {
     this.assertGatewayEntitled({ code: 'bank', type: 'manual' });
-    const gateway = await this.prisma.paymentGateway.findFirst({
-      where: { code: 'bank' },
-    });
+    // Packet57-C probe leg (flag OFF = exact Prisma findFirst).
+    const presence = this.drizzleBankGatewayPresenceSelection();
+    const gateway = presence
+      ? await presence.repository.findBankGatewayExistence(presence.tenantId)
+      : await this.prisma.paymentGateway.findFirst({
+          where: { code: 'bank' },
+        });
     if (!gateway)
       throw new NotFoundException(
         'Bank gateway is not configured yet (run the gateway seed)',

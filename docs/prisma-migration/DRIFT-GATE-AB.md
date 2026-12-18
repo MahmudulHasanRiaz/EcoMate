@@ -902,3 +902,52 @@ diffs. catalog self-diff OK. Trigger golden 249 → 264/264.
 Boss-gated) — hardening is not adoption, no push in this batch.
 Cautions Packet55 note appended (tracker ended at Packet54;
 sourced from PACKET-55-REPORT.md).
+
+## Packet 57 batch H — auto-named relation closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting correct for explicitly
+named relations: **auto-named relations were untracked** (the 56H
+documented residual). A serial/identity sequence (`m_id_seq`), an
+unnamed UNIQUE/PK index (`m_id_key`/`m_pkey`) or a named PK
+constraint index squats `CREATE INDEX IF NOT EXISTS` exactly like
+an explicit table/view/sequence — the creation is a NOTICE no-op —
+yet replay registered the squatted index live and the declared
+index passed. Unnamed UNIQUE/PK and named PK creations were also
+invisible, so a declared unique they satisfy false-missinged.
+Auto-named sequences and unnamed/named-PK constraint indexes are
+now replayed with shape (CREATE TABLE body, ADD COLUMN, ADD
+UNIQUE/PRIMARY KEY, ADD CONSTRAINT .. PRIMARY KEY), PostgreSQL
+auto-name dedup (`m_id_key` then `m_id_key1`, measured) and
+same-statement unique→PK index reuse (only `m_pkey` exists,
+measured); plain DROP COLUMN removes owned indexes/sequences on
+that column (no CASCADE needed, measured — 49H tracked only the
+CASCADE form), and drop/rename/SET SCHEMA lifecycle follows the
+owning table/column. Residuals: ADD COLUMN IF NOT EXISTS on an
+existing column (column existence untracked), exclusion-constraint
+auto-index names, LIKE INCLUDING INDEXES auto indexes.
+
+Trigger side, same form in real PostgreSQL: a unique index on
+`updatedAt` created `IF NOT EXISTS` under an auto-named serial
+sequence's name is planted per DB — verify/preflight must stay
+clean (no unique exists), and the identical statement after
+dropping the owning table must block exactly like the direct form.
+
+Proof: planted tests 76 → 79 (drift 60 + verifier 19); the 3 new
+57H tests' squat/legit cases passed or false-missinged before the
+fix and are exact after. Real-repo index-drift strict: backend 765
+declared/1017 live, platform 147/220, auth 24/35, same 3
+allowlisted, remaining 0 — live counts rise by exactly the PK
+constraint indexes now tracked (242/65/12, one per table). Gate A
+full verify OK all three DBs on fresh scratch catalogs (PGlite
+PG17.5; rows backend 5,577 / platform 1,296 / auth 210): backend
+242/242 tables, 3093/3093 cols, indexes 775/775, FKs 298/298,
+CHECKs 6/6, policies 240/240, enums 88/88; platform 65/65,
+771/771, 155/155, 89/89, 3/3, 41/41; auth 12/12, 101/101,
+indexes 23/23, FKs 8/8, 9 exact intentional diffs. catalog
+self-diff OK. Trigger golden 264 → 279/279. `generate.py --check`
+OK, drizzle-drift-check OK (313+78). `generate-diff` still exits
+**3 NOT-READY** (journal + drizzle-kit Boss-gated) — hardening is
+not adoption, no push in this batch. Cautions Packet56 note
+appended (tracker ended at Packet55; sourced from
+PACKET-56-REPORT.md).

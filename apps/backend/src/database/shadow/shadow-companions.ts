@@ -176,7 +176,22 @@ import {
  * presence booleans, mode-only). settings.reads stays
  * deferred (write-in-read). The +18 env names are reported
  * to the packet56 coordinator for the shared surfaces
- * (append empty/OFF); surfaces still carry 348 until then.
+ * (append empty/OFF); packet56 integration appended them
+ * (surfaces carry 366).
+ * Packet57-G adds the presence/gate/balances tranche
+ * (hr-shifts.preset-assignment-gate/feed.create-config-
+ * presence/courier-manager.webhook-status-presence/hr-leave.
+ * balances-calendar/hr-attendance.day-state/system-settings.
+ * secret-presence pure reads), same wiring — 128 companions /
+ * 384 env names, OFF, appended empty/OFF to all 4 surfaces in
+ * this batch. Their write/secret legs (rotation/assignment
+ * writes, feed config create + token write, courier credential
+ * writes/reveal/generate-secret, leave decisions, attendance
+ * punches/adjust, secret setting values + writes) are NOT
+ * shadowed/dual-executed; compare shapes are secret-free
+ * projections only (name+isActive, hasSecureToken/hasSecret
+ * presence booleans, balances rows, day+sessions row, masked
+ * SMTP map). settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -561,6 +576,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'gateways.payment-form-presence',
     'payment-form gateway presence list (credentials/writes excluded)',
+  ),
+  // Packet57-G tranche: presence/gate/balances pure reads
+  // (secret-free projections compared; write/secret legs
+  // excluded, see header).
+  dual(
+    'hr-shifts.preset-assignment-gate',
+    'preset name+isActive gate (rotation writes excluded)',
+  ),
+  dual(
+    'feed.create-config-presence',
+    'feed duplicate-probe presence gate (config create/token excluded)',
+  ),
+  dual(
+    'courier-manager.webhook-status-presence',
+    'webhook secret presence list (credentials/reveal excluded)',
+  ),
+  dual(
+    'hr-leave.balances-calendar',
+    'leave balances rows (decisions/calendar writes excluded)',
+  ),
+  dual(
+    'hr-attendance.day-state',
+    'day+sessions state row (punches/adjust/report excluded)',
+  ),
+  dual(
+    'system-settings.secret-presence',
+    'masked SMTP settings map (secret values/writes excluded)',
   ),
 ];
 
