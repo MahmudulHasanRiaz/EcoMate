@@ -32,6 +32,7 @@ import {
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   RefundsDrizzleRepository,
+  type RefundRow,
   RefundsTargetCancelledPinnedError,
   selectRefundsCancelToo,
   selectRefundsCreateApprove,
@@ -151,7 +152,10 @@ export class RefundsService {
 
     // Packet48-G shadow dual-read (assembled page compared);
     // refund create/approve/cancel money legs never dual-execute.
-    const prismaRead = async () => {
+    const prismaRead = async (): Promise<{
+      data: RefundRow[];
+      meta: { total: number; page: number; perPage: number; totalPages: number };
+    }> => {
       const [data, total] = await Promise.all([
         this.prisma.refund.findMany({
           where,
@@ -210,7 +214,7 @@ export class RefundsService {
       if (!refund) throw new NotFoundException('Refund not found');
       return refund;
     }
-    const prismaRead = () =>
+    const prismaRead = (): Promise<RefundRow | null> =>
       this.prisma.refund.findFirst({
         where: { id },
         include: {

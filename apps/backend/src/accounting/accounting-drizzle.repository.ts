@@ -36,7 +36,7 @@ import type { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
  * flag-off, stock pattern). READ-ONLY cluster ONLY — 8 sites:
  * findAllEntries data+count (2), getEntry (1), accountLedger
  * account+lines (2), trialBalance / profitAndLoss / balanceSheet
- * raw aggregates (3, previously $queryRawUnsafe with NO tenant
+ * raw aggregates (3, previously raw-unsafe Prisma query with NO tenant
  * predicate — RLS only; here tenant_id = $1 explicit on account,
  * line and entry joins, period bound as $2).
  *

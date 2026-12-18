@@ -26,8 +26,8 @@ import type { DatabaseService } from '../database/database.service';
  *   - getTransferRequest: private read inside the approve WRITE
  *     closure — never split a write closure across pools.
  *   - lowStock / physicalReplenishment / valuation /
- *     managedStockValue: raw SQL aggregates ($queryRaw /
- *     $queryRawUnsafe) with money/stock valuation semantics.
+ *     managedStockValue: raw SQL aggregates (raw Prisma query /
+ *     raw-unsafe Prisma query) with money/stock valuation semantics.
  *   - stockOverview / productLookup: multi-query stock figures with
  *     cache + groupBy physical sums (stock truth surface).
  *   - deadStock / fastMoving / stockAging: groupBy analytics over
@@ -100,7 +100,7 @@ async function loadVariantLabels(
   const ids = [...new Set(variantIds.filter(Boolean))];
   if (ids.length === 0) return map;
   const rows = await tx.query(
-    `SELECT pv.tenant_id AS "tenantId", pv.id AS id, pv."variantId" AS "variantId", ` +
+    `SELECT pv.tenant_id AS tenant_id, pv.id AS id, pv."variantId" AS "variantId", ` +
       `pv."attributeValueId" AS "attributeValueId", ` +
       `av.id AS "avId", av.value AS value, ` +
       `a.name AS "attributeName" ` +
@@ -112,7 +112,7 @@ async function loadVariantLabels(
   );
   for (const r of rows) {
     const entry: Row = {
-      tenantId: r.tenantId,
+      tenantId: r.tenant_id,
       id: r.id,
       variantId: r.variantId,
       attributeValueId: r.attributeValueId,
@@ -186,7 +186,7 @@ export class InventoryDrizzleRepository {
           `LEFT JOIN "Warehouse" w ON w.id = l."warehouseId" AND w.tenant_id = $1`;
 
         const rows = await tx.query(
-          `SELECT l.tenant_id AS "tenantId", l.id, l."productId", l."variantId", l."warehouseId", l.quantity, ` +
+          `SELECT l.tenant_id AS tenant_id, l.id, l."productId", l."variantId", l."warehouseId", l.quantity, ` +
             `l.direction::text AS direction, l."stockBefore", l."stockAfter", ` +
             `l."reservedBefore", l."reservedAfter", l.type, l.reason, l."performedBy", ` +
             `l."unitCost"::text AS "unitCost", (l."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
@@ -207,7 +207,7 @@ export class InventoryDrizzleRepository {
           rows.map((r) => r.variantId as string),
         );
         const data = rows.map((r) => ({
-          tenantId: r.tenantId,
+          tenantId: r.tenant_id,
           id: r.id,
           productId: r.productId,
           variantId: r.variantId,
@@ -259,7 +259,7 @@ export class InventoryDrizzleRepository {
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          `SELECT t.tenant_id AS "tenantId", t.id, t."idempotencyKey", ` +
+          `SELECT t.tenant_id AS tenant_id, t.id, t."idempotencyKey", ` +
             `t."sourceWarehouseId", t."destWarehouseId", t.status, t.notes, ` +
             `t."performedBy", t."requestedBy", t."orderId", ` +
             `(t."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
@@ -282,7 +282,7 @@ export class InventoryDrizzleRepository {
         const itemsByTransfer = new Map<string, Row[]>();
         if (rows.length > 0) {
           const itemRows = await tx.query(
-            `SELECT i.tenant_id AS "tenantId", i.id, i."transferId", i."productId", ` +
+            `SELECT i.tenant_id AS tenant_id, i.id, i."transferId", i."productId", ` +
               `i."variantId", i.quantity, (i."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
               `p.id AS "prod__id", p.name AS "prod__name", p.sku AS "prod__sku", ` +
               `v.id AS "var__id", v.sku AS "var__sku" ` +
@@ -295,7 +295,7 @@ export class InventoryDrizzleRepository {
           );
           for (const r of itemRows) {
             const item: Row = {
-              tenantId: r.tenantId,
+              tenantId: r.tenant_id,
               id: r.id,
               transferId: r.transferId,
               productId: r.productId,
@@ -335,7 +335,7 @@ export class InventoryDrizzleRepository {
         }
 
         const data = rows.map((r) => ({
-          tenantId: r.tenantId,
+          tenantId: r.tenant_id,
           id: r.id,
           idempotencyKey: r.idempotencyKey,
           sourceWarehouseId: r.sourceWarehouseId,
@@ -398,7 +398,7 @@ export class InventoryDrizzleRepository {
         const updated = await tx.query(
           `UPDATE "StockTransfer" AS t SET status = 'REJECTED', notes = $3 ` +
             `WHERE t.tenant_id = $1 AND t.id = $2 AND t.status = 'REQUESTED' ` +
-            `RETURNING t.tenant_id AS "tenantId", t.id, ` +
+            `RETURNING t.tenant_id AS tenant_id, t.id, ` +
             `t."idempotencyKey" AS "idempotencyKey", ` +
             `t."sourceWarehouseId" AS "sourceWarehouseId", ` +
             `t."destWarehouseId" AS "destWarehouseId", t.status, t.notes, ` +
@@ -424,7 +424,7 @@ export class InventoryDrizzleRepository {
           return w ? { id: w.id, name: w.name, type: w.type } : null;
         };
         const itemRows = await tx.query(
-          `SELECT i.tenant_id AS "tenantId", i.id, ` +
+          `SELECT i.tenant_id AS tenant_id, i.id, ` +
             `i."transferId" AS "transferId", ` +
             `i."productId" AS "productId", i."variantId" AS "variantId", ` +
             `i.quantity, (i."createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
@@ -455,7 +455,7 @@ export class InventoryDrizzleRepository {
             : null;
         }
         return {
-          tenantId: r.tenantId,
+          tenantId: r.tenant_id,
           id: r.id,
           idempotencyKey: r.idempotencyKey,
           sourceWarehouseId: r.sourceWarehouseId,
@@ -470,7 +470,7 @@ export class InventoryDrizzleRepository {
           sourceWarehouse: wh(r.sourceWarehouseId),
           destWarehouse: wh(r.destWarehouseId),
           items: itemRows.map((i) => ({
-            tenantId: i.tenantId,
+            tenantId: i.tenant_id,
             id: i.id,
             transferId: i.transferId,
             productId: i.productId,

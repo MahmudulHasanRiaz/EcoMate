@@ -14,7 +14,7 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * KPIs (6 incl. cohort pair), activity log (1).
  *
  * SECURITY (the point of this packet): the five live
- * $queryRawUnsafe sites (low-stock x2, top-products,
+ * raw-unsafe Prisma query sites (low-stock x2, top-products,
  * revenue-by-method, lifecycle) carry NO tenant predicate — RLS
  * via app.tenant_id is their only boundary, and the Prisma
  * delegate sites predicate tenant nowhere either. The dual path

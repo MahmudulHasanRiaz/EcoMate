@@ -8,7 +8,7 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
  * pos pattern). READ-ONLY cluster ONLY — all 6 Prisma sites in
  * AnalyticsService: getSalesKpi order/payment/refund aggregates
  * (3) + getRevenueTrend / getMarketingKpi / getTrafficSources
- * $queryRawUnsafe aggregates (3).
+ * raw-unsafe Prisma query aggregates (3).
  *
  * SECURITY (the point of this packet): the three live raw queries
  * carry NO tenant predicate — RLS via app.tenant_id is their only

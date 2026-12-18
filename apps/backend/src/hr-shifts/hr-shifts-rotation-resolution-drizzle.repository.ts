@@ -170,14 +170,14 @@ export class HrShiftsRotationResolutionDrizzleRepository {
           ],
         );
         if (rows.length === 0) return null;
-        const r = rows[0] as DerivableShift;
+        const r = rows[0];
         return {
-          startTime: r.startTime,
-          endTime: r.endTime,
-          graceMinutes: r.graceMinutes,
-          breakMinutes: r.breakMinutes,
-          standardMinutes: r.standardMinutes,
-          overnight: r.overnight,
+          startTime: r.startTime as string,
+          endTime: r.endTime as string,
+          graceMinutes: r.graceMinutes as number,
+          breakMinutes: r.breakMinutes as number,
+          standardMinutes: r.standardMinutes as number,
+          overnight: r.overnight as boolean,
         };
       },
       READ_OPTIONS,

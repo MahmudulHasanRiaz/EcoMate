@@ -18,7 +18,7 @@ const REGISTRY = {
   'inventory.transfer': { owner: 'd', description: 't', expiry: 't' },
 };
 const transferRow = {
-  tenantId: TENANT_ID, id: 'tr-1', idempotencyKey: 'k1',
+  tenant_id: TENANT_ID, id: 'tr-1', idempotencyKey: 'k1',
   sourceWarehouseId: 'wh-1', destWarehouseId: 'wh-2',
   status: 'REJECTED', notes: 'orig — rejected, reason: no, by u1',
   performedBy: null, requestedBy: 'u9', orderId: null,
@@ -75,7 +75,7 @@ const happy: Handler = (text) => {
       { id: 'wh-1', name: 'A', type: 'warehouse' },
       { id: 'wh-2', name: 'B', type: 'showroom' },
     ];
-  if (text.includes('FROM "UserProfile" u'))
+  if (text.includes('FROM "User" u'))
     return [{ id: 'u9', firstName: 'F', lastName: 'L', email: 'e@x' }];
   return [];
 };

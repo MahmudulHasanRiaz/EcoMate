@@ -11,7 +11,7 @@ import {
  * flag-off, pos pattern). READ-ONLY cluster ONLY — 17 Prisma sites
  * in DashboardQueryService: getSummary counts/top-type (7),
  * getTimeline cursor+page+count (3), getTrends hourly/daily (2),
- * getTopOffenders $queryRawUnsafe (1), getBlockActivity (1),
+ * getTopOffenders raw-unsafe Prisma query (1), getBlockActivity (1),
  * getEventDetail (1), getCorrelationChain (1), getRetentionConfig
  * (1).
  *
