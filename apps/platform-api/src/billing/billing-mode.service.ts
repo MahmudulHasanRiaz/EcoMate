@@ -38,14 +38,13 @@ import {
   applyPaidDepositWholeOpRow,
   applyUnappliedPaidDepositsRow,
   billingMoneyEnabled,
-  enableTrustedRow,
+  enableTrustedWholeOpRow,
   monthEndTopUpRow,
   runBillingMoney,
   type ApplyPaidDepositWholeOpResult,
   type BillingMoneyIdentity,
   type MissingGrantApply,
 } from './billing.money.drizzle';
-import { moneyText } from './billing.writes.drizzle';
 import { InvoiceService } from './invoice.service';
 import { computeTrustedMonthEnd, round2 } from './trusted-postpaid';
 
@@ -431,7 +430,12 @@ export class BillingModeService {
         'Initial deposit must be a number of 0 or more',
       );
     }
-    // Whole op in one tx — billing.money dual-path (P6-A).
+    // Packet65-E whole-op: grant FOR UPDATE narrowed cols (no
+    // grantedById/reason/revokedById pre-read; COALESCE
+    // fallbacks in the UPDATE), exact initialDeposit/
+    // depositDue texts shared by grant/invoice rows and the
+    // D1 audit in one tx (fail-closed). Prisma leg below
+    // unchanged.
     if (billingMoneyEnabled(this.readDeps())) {
       const result = await runBillingMoney(
         this.readDeps(),
@@ -442,14 +446,19 @@ export class BillingModeService {
           entity: 'PostpaidGrant',
           entityId: result.grantId,
           after: {
-            initialDeposit: Number(moneyText(initialDeposit)),
-            depositDue: result.depositDue,
+            initialDeposit: result.initialDepositText,
+            depositDue: result.depositDueText,
             invoiceId: result.invoice?.id ?? null,
             reason: reason ?? null,
           },
         }),
         (tx) =>
-          enableTrustedRow(tx, { tenantId, initialDeposit, actorId, reason }),
+          enableTrustedWholeOpRow(tx, {
+            tenantId,
+            initialDeposit,
+            actorId,
+            reason,
+          }),
       );
       this.logMissingGrantApplies(result.missingGrantApplies);
       return {

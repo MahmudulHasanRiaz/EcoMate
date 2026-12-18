@@ -321,6 +321,32 @@ export class ImportDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
 
   /**
+   * Packet65-G shadow read leg only: existing status
+   * id/name list, read-only tx, id order (Prisma leg
+   * sorted to match). Create-missing is never
+   * dual-executed.
+   */
+  async existingStatuses(
+    tenantId: string,
+  ): Promise<{ id: string; name: string }[]> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT id, name FROM "OrderStatus" ` +
+            `WHERE tenant_id = $1 ORDER BY id ASC`,
+          [tenantId],
+        );
+        return rows.map((row) => ({
+          id: row.id as string,
+          name: row.name as string,
+        }));
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
    * ensureStatuses leg (packet28): existing statuses +
    * create-missing in ONE read-write tx. Returns name->id for
    * every status plus the names actually created (service

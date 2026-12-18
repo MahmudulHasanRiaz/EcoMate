@@ -325,6 +325,26 @@ import {
  * config payload, product-existence + store id/kind
  * list — diffs hashed, raw values never logged).
  * settings.reads stays deferred (write-in-read).
+ * Packet65-G adds the probe/list/candidate/pre-read
+ * tranche (attributes.create-name-existence 409 id
+ * gate only/gateways.public-list-presence public list
+ * projection only, context-less Prisma/dispatch-cancel.
+ * confirm confirm-candidate row only/warehouses.
+ * bin-manage update bin-row probe only/tasks.timer
+ * start active-entry id probe only/import.ensure-
+ * statuses existing-status list leg only), same
+ * wiring — 176 companions / 528 env names, OFF,
+ * appended empty/OFF to all 4 surfaces in this batch.
+ * Their write/money/stock/secret/send legs (attribute
+ * create+nested values, gateway writes + credential
+ * values, CAS claim + timeline, bin move/delete +
+ * stock guards, timer create/assign, status create-
+ * missing) are NOT shadowed/dual-executed; compare
+ * shapes are the read legs only (gate id, public
+ * projection + pipraPayConfigured presence, candidate
+ * row, bin row, active-entry id, status id/name list
+ * — diffs hashed, raw values never logged).
+ * settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -920,6 +940,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'stores.distribution-bulk',
     'bulkSet pre-reads only (per-row assignment writes excluded)',
+  ),
+  // Packet65-G tranche: probe/list/candidate/pre-read
+  // pure reads (read legs only compared; write/money/
+  // stock/secret/send legs excluded, see header).
+  dual(
+    'attributes.create-name-existence',
+    'create name 409 id gate only (create+nested values excluded)',
+  ),
+  dual(
+    'gateways.public-list-presence',
+    'public list projection only (gateway writes/credentials excluded)',
+  ),
+  dual(
+    'dispatch-cancel.confirm',
+    'confirm candidate row only (CAS claim/timeline excluded)',
+  ),
+  dual(
+    'warehouses.bin-manage',
+    'update bin-row probe only (bin move/delete/stock guards excluded)',
+  ),
+  dual(
+    'tasks.timer',
+    'start active-entry id probe only (timer create/assign excluded)',
+  ),
+  dual(
+    'import.ensure-statuses',
+    'existing status id/name list only (create-missing excluded)',
   ),
 ];
 

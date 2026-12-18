@@ -14,7 +14,7 @@ func TestMemorySendSweepParity(t *testing.T) {
 	s := NewMemoryStore()
 	// Packet61-D: canonical-channel conversation fixture.
 	s.conversations["conv-1"] = &domain.Conversation{
-		ID: "conv-1", TenantID: "tenant-a", Channel: domain.ChannelWhatsApp, ExternalThreadID: "thread-1",
+		ID: "conv-1", TenantID: "tenant-a", Channel: domain.ChannelWhatsApp, ExternalThreadID: "thread-1", ConnectionID: "conn-1", // Packet65-D canonical fixture
 	}
 	ctx := context.Background()
 	now := nowMS()

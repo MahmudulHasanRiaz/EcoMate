@@ -245,6 +245,10 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		// no recipient — RecipientID '' burns attempts,
 		// Node WEBSITE marks SENT to no visitor.
 		!validExternalThreadID(conv.ExternalThreadID) ||
+		// Packet65-D malformed-connectionId fence (Node
+		// parity): no usable connection reference — the
+		// post-claim lookup by a padded/empty id misses.
+		!validConnectionID(conv.ConnectionID) ||
 		// Packet64-D no-deliverable-content fence (Node
 		// parity): zero parts — Plan fails after claim,
 		// Node WEBSITE marks SENT empty.

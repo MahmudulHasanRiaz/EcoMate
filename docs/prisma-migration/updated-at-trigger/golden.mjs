@@ -25,6 +25,12 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 65H: same squat form with a SELECT INTO table as the
+// squatter (SELECT 1 AS x INTO public.p65_squat_x_idx creates a
+// real table): CREATE UNIQUE INDEX IF NOT EXISTS under that name
+// is a NOTICE no-op -- verify/preflight must stay clean, and
+// after dropping the table the identical statement must block
+// exactly like the direct form. Planted per DB.
 // Packet 64H: same plant spelled without the optional COLUMN
 // keyword (ADD IF NOT EXISTS "updatedAt" ... UNIQUE) -- also a
 // NOTICE no-op in PostgreSQL; verify/preflight stay clean and
@@ -1345,6 +1351,40 @@ async function plantedBlockers(db, app, table) {
       && Number(bAddNoColClean.missing) === 0,
     bAddNoColClean);
 
+  // 65H planted: SELECT INTO table squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (real table p65_squat_x_idx).
+  await db.exec(`SELECT 1 AS x INTO public.p65_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p65_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bSelectIntoVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify select-into-squatted unique index stays clean',
+    Number(bSelectIntoVerify.extra) === 0
+      && Number(bSelectIntoVerify.missing) === 0,
+    bSelectIntoVerify);
+  const bSelectIntoPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight select-into-squatted unique index stays clean',
+    Number(bSelectIntoPre.unexpected_unique_constraints) === 0,
+    bSelectIntoPre);
+  await db.exec(`DROP TABLE public.p65_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p65_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bSelectIntoRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted select-into-name unique index fails',
+    Number(bSelectIntoRealVerify.extra) >= 1
+      && Number(bSelectIntoRealVerify.missing) === 0,
+    bSelectIntoRealVerify);
+  const bSelectIntoRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted select-into-name unique index blocks',
+    Number(bSelectIntoRealPre.unexpected_unique_constraints) === 1
+      && Number(bSelectIntoRealPre.blockers) >= 1,
+    bSelectIntoRealPre);
+  await db.exec('DROP INDEX public.p65_squat_x_idx');
+  const bSelectIntoClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after select-into-squat restore',
+    Number(bSelectIntoClean.extra) === 0
+      && Number(bSelectIntoClean.missing) === 0,
+    bSelectIntoClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -1942,6 +1982,37 @@ async function plantedBlockers(db, app, table) {
   ok('platform verify clean after add-no-column plant restore',
     Number(pAddNoColClean.extra) === 0,
     pAddNoColClean);
+
+  // 65H planted: SELECT INTO table squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (real table p65_squat_x_idx).
+  await db.exec(`SELECT 1 AS x INTO public.p65_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p65_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pSelectIntoVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify select-into-squatted unique index stays clean',
+    Number(pSelectIntoVerify.extra) === 0,
+    pSelectIntoVerify);
+  const pSelectIntoPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight select-into-squatted unique index stays clean',
+    Number(pSelectIntoPre.unexpected_unique_constraints) === 0,
+    pSelectIntoPre);
+  await db.exec(`DROP TABLE public.p65_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p65_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pSelectIntoRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted select-into-name unique index fails',
+    Number(pSelectIntoRealVerify.extra) >= 1,
+    pSelectIntoRealVerify);
+  const pSelectIntoRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted select-into-name unique index blocks',
+    Number(pSelectIntoRealPre.unexpected_unique_constraints) === 1
+      && Number(pSelectIntoRealPre.blockers) >= 1,
+    pSelectIntoRealPre);
+  await db.exec('DROP INDEX public.p65_squat_x_idx');
+  const pSelectIntoClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after select-into-squat restore',
+    Number(pSelectIntoClean.extra) === 0,
+    pSelectIntoClean);
   await db.close();
 }
 
@@ -2554,6 +2625,37 @@ async function plantedBlockers(db, app, table) {
   ok('auth verify clean after add-no-column plant restore',
     Number(aAddNoColClean.extra) === 0,
     aAddNoColClean);
+
+  // 65H planted: SELECT INTO table squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (real table p65_squat_x_idx).
+  await db.exec(`SELECT 1 AS x INTO public.p65_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p65_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aSelectIntoVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify select-into-squatted unique index stays clean',
+    Number(aSelectIntoVerify.extra) === 0,
+    aSelectIntoVerify);
+  const aSelectIntoPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight select-into-squatted unique index stays clean',
+    Number(aSelectIntoPre.unexpected_unique_constraints) === 0,
+    aSelectIntoPre);
+  await db.exec(`DROP TABLE public.p65_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p65_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aSelectIntoRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted select-into-name unique index fails',
+    Number(aSelectIntoRealVerify.extra) >= 1,
+    aSelectIntoRealVerify);
+  const aSelectIntoRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted select-into-name unique index blocks',
+    Number(aSelectIntoRealPre.unexpected_unique_constraints) === 1
+      && Number(aSelectIntoRealPre.blockers) >= 1,
+    aSelectIntoRealPre);
+  await db.exec('DROP INDEX public.p65_squat_x_idx');
+  const aSelectIntoClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after select-into-squat restore',
+    Number(aSelectIntoClean.extra) === 0,
+    aSelectIntoClean);
   await db.close();
 }
 

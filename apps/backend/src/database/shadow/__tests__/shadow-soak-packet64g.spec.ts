@@ -108,8 +108,8 @@ describe('packet64-G companions (OFF, +18 surfaces appended)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(170);
-    expect(allShadowCompanionEnvNames()).toHaveLength(510);
+    expect(SHADOW_COMPANIONS).toHaveLength(176);
+    expect(allShadowCompanionEnvNames()).toHaveLength(528);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -132,7 +132,7 @@ describe('packet64-G companions (OFF, +18 surfaces appended)', () => {
     expect(shadowCompanionFor('settings.reads')).toBeUndefined();
   });
 
-  it('tranche +18 exact names; surfaces 510 appended OFF', () => {
+  it('tranche +18 exact names; surfaces 528 appended OFF', () => {
     const tranche = TRANCHE.flatMap((k) => shadowCompanionEnvNames(k));
     expect(tranche).toEqual([
       'DRIZZLE_SHADOW_CLOSURE_JOB_POSTINGS_UNIQUE_SLUG_PROBE',
@@ -154,8 +154,8 @@ describe('packet64-G companions (OFF, +18 surfaces appended)', () => {
       'DRIZZLE_SHADOW_CLOSURE_STORES_DISTRIBUTION_BULK_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_STORES_DISTRIBUTION_BULK_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(492)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(492)) {
+    expect(allShadowCompanionEnvNames().slice(492, 510)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(492, 510)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -167,7 +167,7 @@ describe('packet64-G companions (OFF, +18 surfaces appended)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(510);
+      expect(distinct.size).toBe(528);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

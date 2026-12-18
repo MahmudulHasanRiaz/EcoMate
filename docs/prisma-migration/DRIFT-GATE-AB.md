@@ -1295,3 +1295,60 @@ still exits **3 NOT-READY** (journal + drizzle-kit Boss-gated) —
 hardening is not adoption, no push in this batch. Cautions Packet63
 note appended (tracker ended at Packet62; sourced from
 PACKET-63-REPORT.md).
+
+## Packet 65 batch H — SELECT INTO table-creation closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
++59H-LIKE-copy+60H-unnamed-auto-name+61H-composite-type
++62H-ALTER-identity+63H-existing-column+64H-keyword-less-ADD/DROP
+correct: **`SELECT ... INTO` table creation was invisible to replay**.
+PostgreSQL `SELECT ... INTO [TEMP|UNLOGGED] [TABLE] x` creates a real
+table (relkind `r`, measured PG17.5) and squats a later
+`CREATE INDEX/TABLE IF NOT EXISTS x` exactly like `CREATE TABLE`
+(NOTICE no-op, no index/constraint created), yet the create-relation
+scans matched only `CREATE <relation>` forms: the squatted index
+registered live and the declared index passed, and auto-names did
+not dedup around the SELECT INTO table (measured: `ADD UNIQUE (x)`
+after `SELECT ... INTO m_x_key` lands as `m_x_key1`). A SELECT INTO
+scan now registers the table as a relation (bare / `TABLE` /
+`UNLOGGED` / quoted / CTE / INTO-before-FROM forms; TEMP lands in
+`pg_temp`, away-schema squats only its schema), reusing the existing
+drop-table / rename-table / set-schema / drop-schema lifecycle, so
+dropping, renaming or moving the squatter heals the identical
+`IF NOT EXISTS` creation. Non-creation INTO forms never match:
+`INSERT INTO ... SELECT` (no INTO after its SELECT), PL/pgSQL
+`SELECT INTO <variable>` (dollar-quoted, stripped 45H — the real
+history form), comment/string text, and a quoted `"into"` column /
+`AS into` alias (no phantom relation named after the following
+FROM). The SELECT INTO table's columns stay unproven (CTAS class,
+63H suppression only on proof). Residual: `CREATE RECURSIVE VIEW`
+squatter still untracked (measured relkind `v`, same squat).
+
+Trigger side, same form in real PostgreSQL: `SELECT 1 AS x INTO
+public.p65_squat_x_idx` squats `CREATE UNIQUE INDEX IF NOT EXISTS
+p65_squat_x_idx ON <expected> ("updatedAt", …)` planted per DB —
+verify/preflight must stay clean, and after dropping the table the
+identical statement must block exactly like the direct form.
+
+Proof: planted tests 100 → 103 (drift 84 + verifier 19); 2 of the 3
+new 65H tests failed before the fix (run against the Packet-64
+module; the non-creation-INTO test passed trivially before and now
+pins that registering SELECT INTO creates no phantom squats) and all
+pass after. Real-repo index-drift strict unchanged: backend
+765 declared/1017 live, platform 147/220, auth 24/35, same 3
+allowlisted, remaining 0 (no SELECT INTO table creation in real
+migration history; PL/pgSQL SELECT INTO forms stay stripped).
+Gate A full verify OK all three DBs on fresh scratch catalogs
+(PGlite PG17.5; rows backend 5,577 / platform 1,296 / auth 210):
+backend 242/242 tables, 3093/3093 cols, indexes 775/775, FKs
+298/298, CHECKs 6/6, policies 240/240, enums 88/88; platform
+65/65, 771/771, 155/155, 89/89, 3/3, 41/41; auth 12/12, 101/101,
+indexes 23/23, FKs 8/8, 9 exact intentional diffs. catalog
+self-diff OK. Trigger golden 384 → 399/399. `generate.py --check`
+OK (153/44/6), drizzle-drift-check OK (329+78). `generate-diff`
+still exits **3 NOT-READY** (journal + drizzle-kit Boss-gated) —
+hardening is not adoption, no push in this batch. Cautions Packet64
+note prep written to `CAUTIONS-APPEND-PACKET64-PREP.md` (tracker
+lives outside the repo and ends at the Packet63 note; coordinator
+appends at integration).

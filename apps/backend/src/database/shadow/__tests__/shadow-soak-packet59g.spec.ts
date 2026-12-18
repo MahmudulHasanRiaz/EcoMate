@@ -108,8 +108,8 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(170) // +6 packet61-G;;
-    expect(allShadowCompanionEnvNames()).toHaveLength(510) // +18 packet61-G, surfaces pending coordinator;;
+    expect(SHADOW_COMPANIONS).toHaveLength(176) // +6 packet61-G;;
+    expect(allShadowCompanionEnvNames()).toHaveLength(528) // +18 packet61-G, surfaces pending coordinator;;
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -121,7 +121,6 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
       'marketing.writes',
       'accounting.journal-posting',
       'stock.managed-operate',
-      'dispatch-cancel.confirm',
       'notifications.writes',
       'orders.create',
       'settings.reads',
@@ -168,7 +167,7 @@ describe('packet59-G companions (OFF, +18 appended all surfaces)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(510);
+      expect(distinct.size).toBe(528);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

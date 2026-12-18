@@ -33,7 +33,7 @@ func TestMemorySweepBound(t *testing.T) {
 	for _, tenant := range []string{"tenant-a", "tenant-b"} {
 		s.conversations["conv-"+tenant] = &domain.Conversation{
 			ID: "conv-" + tenant, TenantID: tenant,
-			Channel: domain.ChannelWhatsApp, ExternalThreadID: "thread-1",
+			Channel: domain.ChannelWhatsApp, ExternalThreadID: "thread-1", ConnectionID: "conn-1", // Packet65-D canonical fixture
 		}
 	}
 	ctx := context.Background()

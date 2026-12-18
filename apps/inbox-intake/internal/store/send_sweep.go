@@ -172,6 +172,24 @@ import (
 // held/deferred, still refused under a live claim.
 // Owner-fenced ledger unchanged.
 //
+// Packet65-D malformed-connectionId conversation
+// fence (Node identical, flag OFF, Go 0 live):
+// Packet61-64-D fenced channel/thread/content, but
+// connectionId is TEXT NOT NULL with no CHECK and an
+// id-only FK, so ''/whitespace/padded claimed
+// normally — the post-claim connection lookup by the
+// padded id missed (Node markFailed only after
+// claiming, Go Connection nil) and the sweep relayed
+// such rows every tick with both counts including
+// them. Canonical: connectionId non-empty with no
+// [:space:] anywhere (identical Go/Node/SQL) beside
+// the channel/thread checks in
+// validSendConversationSQL. Claim refuses
+// ClaimNotQueued, sweep/counts exclude,
+// MarkSendFailed flips FAILED even when
+// held/deferred, still refused under a live claim.
+// Owner-fenced ledger unchanged.
+//
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
 // only on createdAt < now-300s and cast
@@ -351,12 +369,14 @@ const liveClaimSQL = `(
 
 // validSendConversationSQL is Node
 // VALID_SEND_CONVERSATION verbatim (Packet61-D channel
-// + Packet62/63-D recipient shape, alias m): the
+// + Packet62/63-D recipient shape + Packet65-D
+// connection reference shape, alias m): the
 // message's conversation exists in its own tenant with
-// a canonical channel AND a whitespace-free
-// externalThreadId. NOT EXISTS = malformed channel,
-// empty/whitespace thread, cross-tenant
-// conversationId, or orphan.
+// a canonical channel AND whitespace-free
+// externalThreadId and connectionId. NOT EXISTS =
+// malformed channel, empty/whitespace thread or
+// connectionId, cross-tenant conversationId, or
+// orphan.
 const validSendConversationSQL = `EXISTS (
 	SELECT 1 FROM "InboxConversation" c
 	WHERE c.tenant_id = m.tenant_id
@@ -364,6 +384,7 @@ const validSendConversationSQL = `EXISTS (
 		AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
 			'TIKTOK', 'WEBSITE')
 		AND c."externalThreadId" ~ '^[^[:space:]]+$'
+		AND c."connectionId" ~ '^[^[:space:]]+$'
 )`
 
 // deliverableSendContentSQL is Node

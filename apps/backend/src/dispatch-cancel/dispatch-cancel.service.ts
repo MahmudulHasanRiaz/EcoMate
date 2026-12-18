@@ -455,21 +455,37 @@ export class DispatchCancelService {
    */
   async confirmManualPanelCancel(dispatchId: string, actor?: string) {
     const drizzle = selectDispatchCancelConfirm(this.flags, this.drizzleRepo);
+    // Packet65-G shadow (OFF): confirm-candidate row
+    // dual-read compare only (exact Prisma select
+    // unchanged); CAS claim + timeline append are
+    // never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    const prismaLeg = () =>
+      this.prisma.dispatch.findFirst({
+        where: { id: dispatchId },
+        select: {
+          id: true,
+          orderId: true,
+          courier: true,
+          status: true,
+          courierCancelMode: true,
+          courierCancelRef: true,
+          panelCancelConfirmedAt: true,
+          panelCancelConfirmedBy: true,
+        },
+      });
     const dispatch: any = drizzle
       ? await drizzle.repository.confirmCandidate(drizzle.tenantId, dispatchId)
-      : await this.prisma.dispatch.findFirst({
-          where: { id: dispatchId },
-          select: {
-            id: true,
-            orderId: true,
-            courier: true,
-            status: true,
-            courierCancelMode: true,
-            courierCancelRef: true,
-            panelCancelConfirmedAt: true,
-            panelCancelConfirmedBy: true,
-          },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'dispatch-cancel.confirm',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.confirmCandidate(tenantId, dispatchId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!dispatch) throw new NotFoundException('Dispatch not found');
     if (!dispatch.orderId) {
       // A panel-cancel confirmation presupposes a dispatched ORDER; an

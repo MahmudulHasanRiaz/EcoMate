@@ -107,7 +107,8 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		return SendContext{}, ClaimNotFound, nil
 	}
 	// Packet61-D malformed-channel + Packet62/63-D
-	// thread + Packet64-D content fence (PG/Node parity).
+	// thread + Packet65-D connectionId + Packet64-D
+	// content fence (PG/Node parity).
 	if !validSendConversation(conv) ||
 		!deliverableSendContent(m) {
 		return SendContext{}, ClaimNotQueued, nil

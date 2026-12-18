@@ -475,6 +475,35 @@ import {
  * be delivered). Content-bearing rows behave exactly
  * as before.
  *
+ * Packet65-D malformed-connectionId conversation fence
+ * (Node + standalone Go, flag OFF): Packet61-64-D fenced
+ * channel/thread/content, but claim/sweep/markFailed
+ * never checked the connection reference —
+ * InboxConversation.connectionId is TEXT NOT NULL with
+ * no CHECK (the FK is id-only, so a corrupt/imported
+ * connection row with an empty/whitespace/padded id, or
+ * a manual edit of both rows, leaves '' / ' conn-1 ' /
+ * 'conn 1'). No canonical connection id (uuid) contains
+ * whitespace. Claim won, then Node attemptSend looked
+ * the connection up by the padded id, missed (or read a
+ * corrupt row), and markFailed 'Channel is not
+ * connected' only after claiming; Go loaded Connection
+ * nil the same way. The sweep relayed such rows every
+ * tick (bounded-batch starvation) and both alert counts
+ * included them. Canonical both engines: connectionId
+ * is non-empty with NO POSIX [:space:] character
+ * anywhere — VALID_SEND_CONVERSATION carries it beside
+ * the Packet61-D channel and Packet63-D thread checks.
+ * Claim refuses 'not_queued' (no stamp, no attempt
+ * burn; conditional UPDATE carries the predicate),
+ * sweep relay + both counts exclude it, ownerless
+ * markFailed flips it FAILED even when held/deferred
+ * (no approval/retry path can repair the reference),
+ * still refused under a live claim. Owner-fenced ledger
+ * unchanged (parts may already be delivered).
+ * Whitespace-free connectionId rows behave exactly as
+ * before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -925,13 +954,15 @@ export const INBOX_SEND_CHANNELS = [
 /**
  * Packet61-D valid-channel conversation predicate (Go
  * validSendConversationSQL verbatim), extended
- * Packet62-D with the recipient shape and Packet63-D
- * to whitespace-free: the message's conversation exists
+ * Packet62-D with the recipient shape, Packet63-D to
+ * whitespace-free, and Packet65-D with the connection
+ * reference shape: the message's conversation exists
  * in its own tenant with a canonical channel AND an
- * externalThreadId with no whitespace anywhere (the
- * provider recipient / website visitorId; no canonical
- * id contains [:space:]). NOT EXISTS = malformed
- * channel, empty/whitespace thread, cross-tenant
+ * externalThreadId and connectionId with no whitespace
+ * anywhere (the provider recipient / website visitorId
+ * and the connection uuid; no canonical id contains
+ * [:space:]). NOT EXISTS = malformed channel,
+ * empty/whitespace thread or connectionId, cross-tenant
  * conversationId (FK is id-only), or orphan — terminal
  * for claim/sweep, markFailed-cleanable. [:space:] is
  * the exact JS/Go whitespace set checked at claim.
@@ -943,6 +974,7 @@ const VALID_SEND_CONVERSATION = `EXISTS (
     AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
       'TIKTOK', 'WEBSITE')
     AND c."externalThreadId" ~ '^[^[:space:]]+$'
+    AND c."connectionId" ~ '^[^[:space:]]+$'
 )`;
 /**
  * Packet64-D deliverable-content predicate (Go
@@ -1198,6 +1230,12 @@ export class InboxClaimOutboxDrizzleRepository {
           // VALID_SEND_CONVERSATION parity (not JS trim's
           // unicode superset).
           !/^[^ \t\n\v\f\r]+$/.test(conversation.externalThreadId) ||
+          // Packet65-D malformed-connectionId fence (Go
+          // ClaimSend parity): no usable connection
+          // reference — the post-claim connection lookup
+          // by a padded/empty id misses and markFails
+          // only after claiming. Terminal, never claimed.
+          !/^[^ \t\n\v\f\r]+$/.test(conversation.connectionId) ||
           // Packet64-D no-deliverable-content fence (Go
           // ClaimSend parity): empty/whitespace body
           // with no attachment/catalog/template/quick
@@ -1356,7 +1394,8 @@ export class InboxClaimOutboxDrizzleRepository {
    * only, refuses rows under a live claim, held for
    * approval, or deferred by a future nextAttemptAt
    * (Packet52-D); a soft-deleted, malformed-channel /
-   * empty/whitespace-thread / cross-tenant row flips
+   * empty/whitespace-thread-or-connectionId /
+   * cross-tenant row flips
    * regardless of held/deferred (Packet60/61/62-D
    * terminal cleanup).
    * Returns whether a row flipped.
@@ -1384,8 +1423,9 @@ export class InboxClaimOutboxDrizzleRepository {
           // when held/deferred (terminal cleanup; no
           // approval/retry path to protect), still
           // refused under a live claim (Go parity).
-          // Packet61/62/63-D: same for a malformed-channel
-          // / empty/whitespace-thread / cross-tenant row.
+          // Packet61/62/63/65-D: same for a malformed-channel
+          // / empty/whitespace-thread-or-connectionId /
+          // cross-tenant row.
           // Packet64-D: same for no-deliverable-content.
           `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
           `AND (m."deletedAt" IS NOT NULL OR ` +

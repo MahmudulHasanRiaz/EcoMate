@@ -34,9 +34,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
   it('defaults off with no env at all', () => {
     const { service } = makeService({});
     expect(service.isClosureEnabled('departments.reads')).toBe(false);
-    expect(service.isClosureEnabled('departments.reads', TENANT_A)).toBe(
-      false,
-    );
+    expect(service.isClosureEnabled('departments.reads', TENANT_A)).toBe(false);
     expect(service.snapshot()).toEqual(
       [
         'departments.reads',
@@ -321,23 +319,23 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'tracking.eligibility-gate',
         'pos.customer-lookup-create',
         'business-analytics.rollup-coverage',
-      'gateways.credential-merge',
-      'tracking.settings-read',
-      'marketing.connection-secret',
-      'size-charts.product-resolution',
-      'system-settings.secret-presence',
-      'system-settings.secret-write',
-      'hr-shifts.rotation-resolution',
-      'hr-leave.balances-calendar',
-      'system-settings.tracking-destination-secret',
-      'hr-attendance.daily-overview',
-      'courier-manager.legacy-credential-secret',
-      'hr-attendance.report',
-      'storage.config-presence',
-      'hr-attendance.history',
-      'courier-manager.webhook-status-presence',
+        'gateways.credential-merge',
+        'tracking.settings-read',
+        'marketing.connection-secret',
+        'size-charts.product-resolution',
+        'system-settings.secret-presence',
+        'system-settings.secret-write',
+        'hr-shifts.rotation-resolution',
+        'hr-leave.balances-calendar',
+        'system-settings.tracking-destination-secret',
+        'hr-attendance.daily-overview',
+        'courier-manager.legacy-credential-secret',
+        'hr-attendance.report',
+        'storage.config-presence',
+        'hr-attendance.history',
+        'courier-manager.webhook-status-presence',
         'customers.order-money-summary',
-          'gateways.payment-form-presence',
+        'gateways.payment-form-presence',
         'notifications.send-log',
         'attendance-devices.credential-presence',
         'hr-attendance.settings-mode',
@@ -368,6 +366,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'marketing.disconnect-connection-presence',
         'gateways.public-list-presence',
         'attributes.create-name-existence',
+        'attributes.update-existence',
+        'smtp-settings.public-presence',
       ].map((key) => ({
         key,
         configuredEnabled: false,
@@ -505,9 +505,9 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
 
     it('unknown key checked in code throws in dev/test', () => {
       const { service } = makeService({ ...ON });
-      expect(() =>
-        service.isClosureEnabled('nope.nope' as ClosureKey),
-      ).toThrow(UnknownClosureError);
+      expect(() => service.isClosureEnabled('nope.nope' as ClosureKey)).toThrow(
+        UnknownClosureError,
+      );
     });
 
     it('unknown key checked in code warns once + off in production', () => {
@@ -518,9 +518,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       const unknown = 'nope.nope' as ClosureKey;
       expect(service.isClosureEnabled(unknown)).toBe(false);
       expect(service.isClosureEnabled(unknown)).toBe(false);
-      expect(warnings.filter((w) => w.includes('nope.nope'))).toHaveLength(
-        1,
-      );
+      expect(warnings.filter((w) => w.includes('nope.nope'))).toHaveLength(1);
     });
   });
 
@@ -530,7 +528,7 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
       DRIZZLE_CLOSURES: 'departments.reads',
       DRIZZLE_CLOSURE_DEPARTMENTS_READS_TENANTS: TENANT_A,
     });
-    expect(audit).toHaveLength(329);
+    expect(audit).toHaveLength(331);
     expect(JSON.parse(audit[0])).toEqual({
       event: 'drizzle.closure_flag',
       key: 'departments.reads',
@@ -823,21 +821,21 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'tracking.eligibility-gate',
         'pos.customer-lookup-create',
         'business-analytics.rollup-coverage',
-      'gateways.credential-merge',
-      'tracking.settings-read',
-      'marketing.connection-secret',
-      'size-charts.product-resolution',
-      'system-settings.secret-presence',
-      'system-settings.secret-write',
-      'hr-shifts.rotation-resolution',
-      'hr-leave.balances-calendar',
-      'system-settings.tracking-destination-secret',
-      'hr-attendance.daily-overview',
-      'courier-manager.legacy-credential-secret',
-      'hr-attendance.report',
-      'storage.config-presence',
-      'hr-attendance.history',
-      'courier-manager.webhook-status-presence',
+        'gateways.credential-merge',
+        'tracking.settings-read',
+        'marketing.connection-secret',
+        'size-charts.product-resolution',
+        'system-settings.secret-presence',
+        'system-settings.secret-write',
+        'hr-shifts.rotation-resolution',
+        'hr-leave.balances-calendar',
+        'system-settings.tracking-destination-secret',
+        'hr-attendance.daily-overview',
+        'courier-manager.legacy-credential-secret',
+        'hr-attendance.report',
+        'storage.config-presence',
+        'hr-attendance.history',
+        'courier-manager.webhook-status-presence',
         'customers.order-money-summary',
         'gateways.payment-form-presence',
         'notifications.send-log',
@@ -870,6 +868,8 @@ describe('ClosureFlagsService (PLAN-v3 §9.8, fail-to-Prisma)', () => {
         'marketing.disconnect-connection-presence',
         'gateways.public-list-presence',
         'attributes.create-name-existence',
+        'attributes.update-existence',
+        'smtp-settings.public-presence',
       ].map((key) => ({
         event: 'drizzle.closure_flag',
         key,

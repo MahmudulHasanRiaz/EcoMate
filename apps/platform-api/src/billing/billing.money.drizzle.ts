@@ -86,8 +86,10 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   with exact amountText row=audit + currency (tenant read
  *   stays unlocked: locking tenant before invoice would invert
  *   approveProof's invoice->tenant lock order).
- * - BillingModeService.enableTrusted / monthEndTopUp whole-ops
- *   (P6; atomicity/audit gains noted at flip, see git history).
+ * - BillingModeService.enableTrusted whole-op (P6;
+ *   Packet65-E deepens it into a grant FOR UPDATE whole-op
+ *   with exact initialDeposit/depositDue texts row=audit,
+ *   mirror of Packet63/64-E) / monthEndTopUp whole-op (P6).
  * - P8-A paid-effects (33 of the census 40 billing sites):
  *   BillingService.approveProof (6), createInvoice operator
  *   whole-op (1 + numbering 2 + open-credit 4 + settle 2),
@@ -1034,7 +1036,48 @@ export interface EnableTrustedResult {
   missingGrantApplies: MissingGrantApply[];
 }
 
-export async function enableTrustedRow(
+export interface EnableTrustedWholeOpResult extends EnableTrustedResult {
+  /** Exact 2dp estimate bound as peak floor; audit reuses it. */
+  initialDepositText: string;
+  /** Exact 2dp due bound into the deposit invoice; audit reuses it. */
+  depositDueText: string;
+  /** Exact 2dp peak persisted on the grant row. */
+  peakMonthlyText: string;
+}
+
+/**
+ * Packet65-E: BillingModeService.enableTrusted whole-op deepen
+ * (mirror of Packet63-E open / Packet64-E applied credit-note
+ * mints). The existing '*' grant row is read FOR UPDATE inside
+ * the billing.money tx with narrowed columns only (id/held/peak
+ * as ::text — never grantedById/reason/revokedById; the Prisma
+ * leg's grantedById/reason fallbacks on reactivation are
+ * COALESCE in the UPDATE, so the pre-read never needs them),
+ * after the per-tenant advisory lock + paid-deposit self-heal
+ * sweep, so a concurrent revoke/disableTrusted/grant on the
+ * same row blocks on the lock and then re-evaluates instead of
+ * racing an unlocked read-modify-write — previously the grant
+ * was read unlocked full-width and only the advisory lock
+ * serialised enable-vs-enable/month-end. The tenant existence
+ * read stays unlocked narrowed (id only; locking tenant first
+ * would invert approveProof's invoice->tenant lock order).
+ * Exact bignumber texts rounded ONCE HALF_UP 2dp: the estimate
+ * text is the peak floor bound into the grant row, the due
+ * text (estimate - held - unpaid, clamped 0) is bound into
+ * the deposit invoice total/line, and both are returned for
+ * the caller's D1 audit descriptor in-tx fail-closed (row =
+ * audit) — previously the audit recomputed
+ * Number(moneyText(initialDeposit)) in the service and carried
+ * depositDue as a JS number. Return shape keeps Prisma's
+ * numbers (depositDue/invoice.total/status) after exact
+ * arithmetic. No idempotency invented: re-enable with the
+ * same estimate still invoices nothing (held/unpaid cover
+ * it), a higher estimate invoices only the difference.
+ * Existing billing.money closure/purpose only, flag OFF.
+ * Prisma leg byte-identical. Validation order/messages kept:
+ * estimate guard, then tenant 404 before lock/sweep.
+ */
+export async function enableTrustedWholeOpRow(
   tx: PlatformTx,
   input: {
     tenantId: string;
@@ -1042,7 +1085,12 @@ export async function enableTrustedRow(
     actorId?: string;
     reason?: string;
   },
-): Promise<EnableTrustedResult> {
+): Promise<EnableTrustedWholeOpResult> {
+  if (!Number.isFinite(input.initialDeposit) || input.initialDeposit < 0) {
+    throw new BadRequestException(
+      'Initial deposit must be a number of 0 or more',
+    );
+  }
   const estimateText = moneyText(input.initialDeposit);
   const tenants = await query(
     tx,
@@ -1054,40 +1102,47 @@ export async function enableTrustedRow(
   const missing: MissingGrantApply[] = [];
   await applyUnappliedPaidDepositsSql(tx, input.tenantId, missing);
 
-  const existing = await trustedGrantRow(tx, input.tenantId);
+  const existingRows = await query<{
+    id: string;
+    depositHeldAmount: string;
+    peakMonthlyAmount: string;
+  }>(
+    tx,
+    'SELECT id, "depositHeldAmount"::text AS "depositHeldAmount", ' +
+      '"peakMonthlyAmount"::text AS "peakMonthlyAmount" ' +
+      'FROM "PostpaidGrant" WHERE "tenantId" = $1 AND metric = $2 ' +
+      'LIMIT 1 FOR UPDATE',
+    [input.tenantId, '*'],
+  );
+  const existing = existingRows[0];
   const peakText = text2(
     BigNumber.maximum(
-      existing ? bn(String(existing.peakMonthlyAmount)) : bn('0'),
+      existing ? bn(existing.peakMonthlyAmount) : bn('0'),
       bn(estimateText),
     ),
   );
   const now = wallTime(new Date());
-  let grant: BillingRow;
+  let grant: { id: string; depositHeldAmount: string };
   if (existing) {
-    const rows = await query(
+    const rows = await query<{ id: string; depositHeldAmount: string }>(
       tx,
       'UPDATE "PostpaidGrant" SET "revokedAt" = NULL, "revokedById" = NULL, ' +
-        '"grantedById" = $1, reason = $2, "peakMonthlyAmount" = $3::numeric, ' +
-        `"updatedAt" = $4::timestamp WHERE id = $5 ` +
-        `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
-      [
-        input.actorId ?? existing.grantedById,
-        input.reason ?? existing.reason,
-        peakText,
-        now,
-        existing.id,
-      ],
+        '"grantedById" = COALESCE($1, "grantedById"), ' +
+        'reason = COALESCE($2, reason), "peakMonthlyAmount" = $3::numeric, ' +
+        '"updatedAt" = $4::timestamp WHERE id = $5 ' +
+        'RETURNING id, "depositHeldAmount"::text AS "depositHeldAmount"',
+      [input.actorId ?? null, input.reason ?? null, peakText, now, existing.id],
     );
-    grant = mapRow(POSTPAID_GRANT_COLS, rows[0]);
+    grant = rows[0];
   } else {
-    const rows = await query(
+    const rows = await query<{ id: string; depositHeldAmount: string }>(
       tx,
       'INSERT INTO "PostpaidGrant" ("id", "tenantId", "metric", ' +
         '"grantedById", "reason", "revokedAt", "revokedById", ' +
         '"depositHeldAmount", "peakMonthlyAmount", "createdAt", ' +
         '"updatedAt") VALUES ($1, $2, $3, $4, $5, NULL, NULL, 0, ' +
-        `$6::numeric, $7::timestamp, $7::timestamp) ` +
-        `RETURNING ${returning(POSTPAID_GRANT_COLS)}`,
+        '$6::numeric, $7::timestamp, $7::timestamp) ' +
+        'RETURNING id, "depositHeldAmount"::text AS "depositHeldAmount"',
       [
         randomUUID(),
         input.tenantId,
@@ -1098,10 +1153,10 @@ export async function enableTrustedRow(
         now,
       ],
     );
-    grant = mapRow(POSTPAID_GRANT_COLS, rows[0]);
+    grant = rows[0];
   }
 
-  const heldText = text2(bn(String(grant.depositHeldAmount)));
+  const heldText = text2(bn(grant.depositHeldAmount));
   const unpaidText = await unpaidDepositDueSql(tx, input.tenantId);
   const dueText = max0Text(
     bn(estimateText).minus(heldText).minus(unpaidText),
@@ -1136,7 +1191,29 @@ export async function enableTrustedRow(
     depositDue: Number(dueText),
     invoice,
     missingGrantApplies: missing,
+    initialDepositText: estimateText,
+    depositDueText: dueText,
+    peakMonthlyText: peakText,
   };
+}
+
+/** Legacy shape kept for existing golden/unit callers (P6-A). */
+export async function enableTrustedRow(
+  tx: PlatformTx,
+  input: {
+    tenantId: string;
+    initialDeposit: number;
+    actorId?: string;
+    reason?: string;
+  },
+): Promise<EnableTrustedResult> {
+  const {
+    initialDepositText: _initialDepositText,
+    depositDueText: _depositDueText,
+    peakMonthlyText: _peakMonthlyText,
+    ...result
+  } = await enableTrustedWholeOpRow(tx, input);
+  return result;
 }
 
 /** Sentinel: no active trusted grant — rollback, service returns null. */

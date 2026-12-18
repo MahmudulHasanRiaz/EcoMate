@@ -103,7 +103,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * probe/inbox.internal-start-connection-presence/
  * attributes.add-value-existence/marketing.disconnect-
  * connection-presence/stores.bridge-config-push/
- * stores.distribution-bulk).
+ * stores.distribution-bulk), packet65-G the probe/
+ * list/candidate/pre-read tranche (attributes.create-
+ * name-existence/gateways.public-list-presence/
+ * dispatch-cancel.confirm/warehouses.bin-manage/
+ * tasks.timer/import.ensure-statuses).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -257,6 +261,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'marketing.disconnect-connection-presence',
   'stores.bridge-config-push',
   'stores.distribution-bulk',
+  'attributes.create-name-existence',
+  'gateways.public-list-presence',
+  'dispatch-cancel.confirm',
+  'warehouses.bin-manage',
+  'tasks.timer',
+  'import.ensure-statuses',
 ];
 
 export interface PublicRouteClosure {

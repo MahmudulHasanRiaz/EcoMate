@@ -19,6 +19,10 @@ import {
   smtpSettingsSecret,
   type SmtpConfigRow,
 } from './smtp-settings-drizzle.repository';
+import {
+  SmtpPublicPresenceDrizzleRepository,
+  selectSmtpPublicPresence,
+} from './smtp-public-presence-drizzle.repository';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -126,9 +130,17 @@ export class SmtpSettingsService {
     this.drizzle = database
       ? new SmtpSettingsDrizzleRepository(database)
       : undefined;
+    this.presenceDrizzle = database
+      ? new SmtpPublicPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzle?: SmtpSettingsDrizzleRepository;
+
+  // Packet65-C dual-path ('smtp-settings.public-presence',
+  // flag OFF): getSettings public read, hasPassword
+  // presence boolean in SQL, ciphertext never selected.
+  private readonly presenceDrizzle?: SmtpPublicPresenceDrizzleRepository;
 
   private drizzleSecret(tenantId: string) {
     return smtpSettingsSecret(this.flags, this.drizzle, tenantId);
@@ -336,7 +348,24 @@ export class SmtpSettingsService {
 
   /** Settings + balance summary for the tenant admin SMTP page. The balance is proxied best-effort: a platform outage shows a warning, never a broken page. */
   async getSettings(tenantId: string) {
-    const config = await this.resolve(tenantId);
+    // Packet65-C: steady-state public read only — row
+    // present + password present is exactly where
+    // resolve() has no side effect, so the presence
+    // projection is its public view. Missing row /
+    // absent password falls through to resolve()
+    // (create + lazy legacy migration unchanged).
+    const presence = selectSmtpPublicPresence(
+      this.presenceDrizzle,
+      this.flags,
+      tenantId,
+    );
+    const probe = presence
+      ? await presence.repository.findPublicPresence(presence.tenantId)
+      : null;
+    const pub: SmtpSettingsPublic =
+      probe && probe.hasPassword
+        ? probe
+        : this.toPublic(await this.resolve(tenantId));
     let balance: unknown = null;
     let balanceError: string | null = null;
     try {
@@ -349,7 +378,7 @@ export class SmtpSettingsService {
         `Email balance proxy failed for tenant ${tenantId}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    return { ...this.toPublic(config), balance, balanceError };
+    return { ...pub, balance, balanceError };
   }
 
   /**

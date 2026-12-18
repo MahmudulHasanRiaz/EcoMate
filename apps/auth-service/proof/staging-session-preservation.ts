@@ -142,7 +142,17 @@
 // expiresAt before user.createdAt — still passed; the
 // session row FK-references the user row, so no real pair
 // orders that way, and a user/session join or column
-// mapping mixing rows on the flip emits exactly it).
+// mapping mixing rows on the flip emits exactly it) +
+// packet 65 batch F (session lifetime-span coherence:
+// 64 F ordered the pair, but a session expiring more than
+// the 7d expiresIn after its own updatedAt still passed —
+// BA 1.7.30 creation and sliding refresh both compute
+// expiresAt = now + expiresIn before binding
+// updatedAt = now, and every other session update only
+// advances updatedAt, so no real row's span exceeds 7d on
+// either adapter; an over-long span is exactly what a
+// TZ-shifted updatedAt or a mixed-row expiresAt mapping
+// on the flip emits).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -540,6 +550,44 @@ function hasCoherentCrossDateOrder(
     if (!Number.isFinite(ms) || ms < userMs) return false;
   }
   return true;
+}
+
+/**
+ * 65 F: session lifetime-span coherence, the level 64 F
+ * left open. 63/64 F ordered every date against its
+ * neighbours, but the SPAN could still exceed the session
+ * policy: expiresAt more than the 7d expiresIn after the
+ * session's own updatedAt. No real row spans that way on
+ * either adapter — BA 1.7.30 createSession computes
+ * expiresAt = getDate(expiresIn) before binding
+ * createdAt/updatedAt = new Date(), the sliding-refresh
+ * updateSession likewise computes expiresAt before
+ * updatedAt = new Date(), and every other session update
+ * (setActiveOrganization, impersonation fields) only
+ * advances updatedAt against an unchanged expiresAt,
+ * shrinking the span. An over-long span is a proxy/
+ * wrong-app body — or exactly what a TZ-shifted updatedAt
+ * (Dhaka wall read as UTC, the OID-1114 divergence) or a
+ * mixed-row expiresAt mapping in the Drizzle schema would
+ * emit after the flip. Present fields only (60 F subsets
+ * stay allowed: no updatedAt, nothing to pin against;
+ * createdAt is deliberately unpinned — a refreshed
+ * session legitimately expires more than 7d after it was
+ * created). Callers run this after hasExactFieldTypes, so
+ * present dates are already canonical instants.
+ */
+function hasCoherentSessionLifetime(session: unknown): boolean {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    return false;
+  }
+  const row = session as Record<string, unknown>;
+  if (row.updatedAt === undefined || row.updatedAt === null) return true;
+  const updatedMs = parseIsoStrict(row.updatedAt);
+  const expiresMs = parseIsoStrict(row.expiresAt);
+  if (!Number.isFinite(updatedMs) || !Number.isFinite(expiresMs)) {
+    return false;
+  }
+  return expiresMs - updatedMs <= SESSION_EXPIRES_IN_MS;
 }
 
 /**
@@ -1574,13 +1622,17 @@ async function getSessionRaw(
   // expiresAt) are not a real row on either adapter (see
   // hasCoherentDateOrder). 64 F: cross-object too — a
   // session predating its own user is not a real pair
-  // either (see hasCoherentCrossDateOrder).
+  // either (see hasCoherentCrossDateOrder). 65 F: lifetime
+  // span too — expiring more than the 7d expiresIn after
+  // its own updatedAt is not a real row either (see
+  // hasCoherentSessionLifetime).
   if (
     !hasCoherentDateOrder(r.json.session, [
       'createdAt', 'updatedAt', 'expiresAt',
     ]) ||
     !hasCoherentDateOrder(r.json.user, ['createdAt', 'updatedAt']) ||
-    !hasCoherentCrossDateOrder(r.json.session, r.json.user)
+    !hasCoherentCrossDateOrder(r.json.session, r.json.user) ||
+    !hasCoherentSessionLifetime(r.json.session)
   ) {
     throw new Error(
       'get-session session/user carries incoherent date ordering outside the BA output shape; state kept',

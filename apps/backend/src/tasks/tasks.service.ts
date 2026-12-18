@@ -525,9 +525,28 @@ export class TasksService {
     // TaskTimeEntry_one_active_per_task_employee_idx is what actually enforces
     // the invariant, and the P2002 catch below turns a lost race into the same
     // clear error instead of a 500.
-    const existing = await this.prisma.taskTimeEntry.findFirst({
-      where: { taskId, employeeId: dto.employeeId, status: 'active' },
-    });
+    // Packet65-G shadow (OFF): active-entry id probe
+    // dual-read compare only (Prisma probe narrowed to
+    // the consumed id); timer create/assign are never
+    // dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    const prismaLeg = () =>
+      this.prisma.taskTimeEntry.findFirst({
+        where: { taskId, employeeId: dto.employeeId, status: 'active' },
+        select: { id: true },
+      });
+    const existing =
+      (await shadowReadOrNull(
+        this.shadow,
+        'tasks.timer',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () =>
+              repo.findActiveTimerEntryId(tenantId, taskId, dto.employeeId)
+          : null,
+      )) ?? (await prismaLeg());
     if (existing) {
       throw new BadRequestException('A timer is already running for this task. Pause or stop it first.');
     }

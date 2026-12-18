@@ -1717,7 +1717,8 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet36',
     description:
       'courier-settlement.cost-project dual-path (packet36, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the courier-settlement.cost-project Prisma path at L3.',
+    expiry:
+      'Remove with the courier-settlement.cost-project Prisma path at L3.',
   },
   'media.queue-scans': {
     owner: 'drizzle-migration',
@@ -1752,7 +1753,8 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet37',
     description:
       'scanner.linked-return-candidates dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the scanner.linked-return-candidates Prisma path at L3.',
+    expiry:
+      'Remove with the scanner.linked-return-candidates Prisma path at L3.',
   },
   'inventory.managed-ledger': {
     owner: 'drizzle-migration',
@@ -1780,7 +1782,8 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet37',
     description:
       'courier-manager.secret-accounts dual-path (packet37, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the courier-manager.secret-accounts Prisma path at L3.',
+    expiry:
+      'Remove with the courier-manager.secret-accounts Prisma path at L3.',
   },
   'marketing.allocation': {
     owner: 'drizzle-migration',
@@ -1801,7 +1804,8 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet38',
     description:
       'courier-manager.webhook-consumer dual-path (packet38, pure parameterized SQL withTenant explicit tenant_id, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the courier-manager.webhook-consumer Prisma path at L3.',
+    expiry:
+      'Remove with the courier-manager.webhook-consumer Prisma path at L3.',
   },
   'marketing.oauth-secret': {
     owner: 'drizzle-migration',
@@ -1879,15 +1883,15 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet43',
     description:
       'size-charts.product-resolution dual-path (packet43, pure parameterized SQL withTenant explicit tenant_id, whole findByProductSlug op in one read-only tx, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the size-charts.product-resolution Prisma path at L3.',
+    expiry: 'Remove with the size-charts.product-resolution Prisma path at L3.',
   },
   'system-settings.secret-presence': {
     owner: 'drizzle-migration',
     packetId: 'packet43',
     description:
       'system-settings.secret-presence dual-path (packet43, pure parameterized SQL withTenant explicit tenant_id, presence-only secret settings never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the system-settings.secret-presence Prisma path at L3.',
+    expiry:
+      'Remove with the system-settings.secret-presence Prisma path at L3.',
   },
   'system-settings.secret-write': {
     owner: 'drizzle-migration',
@@ -1967,8 +1971,7 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet49',
     description:
       'customers.order-money-summary dual-path (packet49, pure parameterized SQL withTenant explicit tenant_id, findOne/getOrderSummary aggregate + recent orders exact Decimal ::text in one read-only tx each, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the customers.order-money-summary Prisma path at L3.',
+    expiry: 'Remove with the customers.order-money-summary Prisma path at L3.',
   },
   'gateways.payment-form-presence': {
     owner: 'drizzle-migration',
@@ -1989,7 +1992,8 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet50',
     description:
       'attendance-devices.credential-presence dual-path (packet50, pure parameterized SQL withTenant explicit tenant_id, create/update/delete presence boolean in SQL ciphertext never selected, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the attendance-devices.credential-presence Prisma path at L3.',
+    expiry:
+      'Remove with the attendance-devices.credential-presence Prisma path at L3.',
   },
   'hr-attendance.settings-mode': {
     owner: 'drizzle-migration',
@@ -2003,7 +2007,8 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet51',
     description:
       'attendance-devices.sync-status-presence dual-path (packet51, pure parameterized SQL withTenant explicit tenant_id, testConnection/syncDevice presence boolean in SQL ciphertext never selected, TCP probe shared outside tx, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the attendance-devices.sync-status-presence Prisma path at L3.',
+    expiry:
+      'Remove with the attendance-devices.sync-status-presence Prisma path at L3.',
   },
   'hr-attendance.day-state': {
     owner: 'drizzle-migration',
@@ -2040,32 +2045,28 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet54',
     description:
       'employees.employee-existence dual-path (packet54, pure parameterized SQL withTenant explicit tenant_id, ensureEmployeeExists id-only lookup, 404 throw shared, bank-account legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the employees.employee-existence Prisma path at L3.',
+    expiry: 'Remove with the employees.employee-existence Prisma path at L3.',
   },
   'feed.regenerate-token-presence': {
     owner: 'drizzle-migration',
     packetId: 'packet54',
     description:
       'feed.regenerate-token-presence dual-path (packet54, pure parameterized SQL withTenant explicit tenant_id, regenerateToken existence gate presence boolean in SQL stored secureToken never selected, token generation/update legs stay Prisma write-only, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the feed.regenerate-token-presence Prisma path at L3.',
+    expiry: 'Remove with the feed.regenerate-token-presence Prisma path at L3.',
   },
   'hr-shifts.employee-existence': {
     owner: 'drizzle-migration',
     packetId: 'packet55',
     description:
       'hr-shifts.employee-existence dual-path (packet55, pure parameterized SQL withTenant explicit tenant_id, ensureEmployee id-only lookup, 404 throw shared, assignment/history legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the hr-shifts.employee-existence Prisma path at L3.',
+    expiry: 'Remove with the hr-shifts.employee-existence Prisma path at L3.',
   },
   'feed.update-config-presence': {
     owner: 'drizzle-migration',
     packetId: 'packet55',
     description:
       'feed.update-config-presence dual-path (packet55, pure parameterized SQL withTenant explicit tenant_id, updateConfig activation gate presence boolean in SQL stored secureToken never selected, update leg stays Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the feed.update-config-presence Prisma path at L3.',
+    expiry: 'Remove with the feed.update-config-presence Prisma path at L3.',
   },
   'hr-shifts.preset-assignment-gate': {
     owner: 'drizzle-migration',
@@ -2080,32 +2081,28 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet56',
     description:
       'feed.create-config-presence dual-path (packet56, pure parameterized SQL withTenant explicit tenant_id, createConfig duplicate probe presence boolean in SQL stored secureToken never selected, create leg stays Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the feed.create-config-presence Prisma path at L3.',
+    expiry: 'Remove with the feed.create-config-presence Prisma path at L3.',
   },
   'hr-schedule.employee-existence': {
     owner: 'drizzle-migration',
     packetId: 'packet57',
     description:
       'hr-schedule.employee-existence dual-path (packet57, pure parameterized SQL withTenant explicit tenant_id, ensureEmployee existence gate id-only sensitive columns never selected, schedule/history legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the hr-schedule.employee-existence Prisma path at L3.',
+    expiry: 'Remove with the hr-schedule.employee-existence Prisma path at L3.',
   },
   'gateways.bank-gateway-presence': {
     owner: 'drizzle-migration',
     packetId: 'packet57',
     description:
       'gateways.bank-gateway-presence dual-path (packet57, pure parameterized SQL withTenant explicit tenant_id, requireBankGateway probe id/code/hasCredentials presence boolean in SQL stored credentials never selected, bank-account legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the gateways.bank-gateway-presence Prisma path at L3.',
+    expiry: 'Remove with the gateways.bank-gateway-presence Prisma path at L3.',
   },
   'hr-ledgers.employee-existence': {
     owner: 'drizzle-migration',
     packetId: 'packet58',
     description:
       'hr-ledgers.employee-existence dual-path (packet58, pure parameterized SQL withTenant explicit tenant_id, ensureEmployee existence gate id-only sensitive columns never selected, earning/deduction money legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the hr-ledgers.employee-existence Prisma path at L3.',
+    expiry: 'Remove with the hr-ledgers.employee-existence Prisma path at L3.',
   },
   'marketing.remove-connection-presence': {
     owner: 'drizzle-migration',
@@ -2143,8 +2140,7 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet60',
     description:
       'inbox.link-connection-presence dual-path (packet60, pure parameterized SQL withTenant explicit tenant_id, linkConnectionEntity probe id/channel/status/metadata + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, entity-assert/clash/update/audit legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the inbox.link-connection-presence Prisma path at L3.',
+    expiry: 'Remove with the inbox.link-connection-presence Prisma path at L3.',
   },
   'employees.default-preset-resolution': {
     owner: 'drizzle-migration',
@@ -2159,8 +2155,7 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet61',
     description:
       'inbox.connect-intent-presence dual-path (packet61, pure parameterized SQL withTenant explicit tenant_id, connectIntent existing-accounts probe channelView fields + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, channel/feature/entity asserts + apps/OAuth legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry:
-      'Remove with the inbox.connect-intent-presence Prisma path at L3.',
+    expiry: 'Remove with the inbox.connect-intent-presence Prisma path at L3.',
   },
   'job-postings.unique-slug-probe': {
     owner: 'drizzle-migration',
@@ -2204,7 +2199,22 @@ export const CLOSURE_REGISTRY = {
     packetId: 'packet64',
     description:
       'attributes.create-name-existence dual-path (packet64, pure parameterized SQL withTenant explicit tenant_id, create name-existence 409 gate id-only name bound predicate only, create + nested values stay Prisma, attributes.writes keeps precedence, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
-    expiry: 'Remove with the attributes.create-name-existence Prisma path at L3.',
+    expiry:
+      'Remove with the attributes.create-name-existence Prisma path at L3.',
+  },
+  'attributes.update-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet65',
+    description:
+      'attributes.update-existence dual-path (packet65, pure parameterized SQL withTenant explicit tenant_id, update attribute 404 + updateValue value 404 gates id-only name/swatchFit/value/hexCode/image/sortOrder never selected, swatchFit validation + update legs stay Prisma, attributes.writes keeps precedence, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the attributes.update-existence Prisma path at L3.',
+  },
+  'smtp-settings.public-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet65',
+    description:
+      'smtp-settings.public-presence dual-path (packet65, pure parameterized SQL withTenant explicit tenant_id, getSettings public projection + hasPassword presence boolean in SQL passwordEncrypted ciphertext never selected, steady-state only missing-row/absent-password falls through to resolve create + legacy-migration legs, smtp-settings.secret precedence there unchanged, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the smtp-settings.public-presence Prisma path at L3.',
   },
 } as const satisfies Record<string, ClosureDefinition>;
 

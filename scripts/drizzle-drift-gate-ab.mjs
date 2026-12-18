@@ -65,6 +65,17 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 65 batch H: index-drift tracks SELECT INTO table
+ * creation -- SELECT ... INTO [TEMP|UNLOGGED] [TABLE] x creates
+ * a real table (relkind r, measured) and squats CREATE INDEX/
+ * TABLE IF NOT EXISTS exactly like CREATE TABLE, yet replay
+ * scanned only CREATE <relation> forms and registered the
+ * squatted creation live (false-pass); auto-names also dedup
+ * around it. INSERT INTO ... SELECT, PL/pgSQL SELECT INTO
+ * <variable> (dollar-quoted, stripped) and a quoted "into"
+ * column never match. Its columns stay unproven (CTAS class).
+ * Residual: CREATE RECURSIVE VIEW squatter still untracked.
+ * Adoption NOT-READY.
  * Packet 64 batch H: index-drift tracks ADD/DROP without the
  * optional COLUMN keyword -- PostgreSQL accepts ADD [COLUMN]
  * [IF NOT EXISTS] x ... and DROP [COLUMN] [IF EXISTS] x, yet
@@ -913,6 +924,18 @@ export function parseMigrationIndexes(sqlTexts) {
     // register (all measured). Marker group 1 = TYPE.
     scan(new RegExp(
       String.raw`CREATE\s+(TYPE)\s+${QUAL_IDENT}\s+AS\s*\(`, 'gi'),
+    'create-relation');
+    // 65H: SELECT ... INTO [TEMP|UNLOGGED] [TABLE] x creates a
+    // real table (relkind r, measured PG17.5) and squats CREATE
+    // INDEX/TABLE IF NOT EXISTS exactly like CREATE TABLE, yet
+    // replay scanned only CREATE <relation> forms. Marker group 1
+    // = TEMP (handler layout as above). INSERT INTO ... SELECT
+    // has no INTO after its SELECT; PL/pgSQL SELECT INTO
+    // <variable> is dollar-quoted and stripped (45H); a quoted
+    // "into" column / AS into alias must not register a phantom
+    // relation named after the following FROM keyword.
+    scan(new RegExp(
+      String.raw`\bSELECT\b[^;]*?(?<!")\bINTO\s+((?:TEMP(?:ORARY)?)\s+)?(?:UNLOGGED\s+)?(?:TABLE\s+)?(?!(?:FROM|WHERE|GROUP|ORDER|LIMIT|HAVING|WINDOW|UNION|INTERSECT|EXCEPT|JOIN|RETURNING)\b)${QUAL_IDENT}`, 'gi'),
     'create-relation');
     scan(new RegExp(
       String.raw`DROP\s+(?:VIEW|SEQUENCE|FOREIGN\s+TABLE|TYPE)\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),

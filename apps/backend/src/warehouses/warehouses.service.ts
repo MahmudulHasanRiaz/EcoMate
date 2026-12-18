@@ -429,9 +429,23 @@ export class WarehousesService {
         drizzle.tenantId, binId, dto,
       );
     }
-    const bin = await this.prisma.binLocation.findFirst({
-      where: { id: binId },
-    });
+    // Packet65-G shadow (OFF): bin-row probe dual-read
+    // compare only (exact Prisma probe unchanged); bin
+    // move/delete + stock guards never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const prismaLeg = () =>
+      this.prisma.binLocation.findFirst({
+        where: { id: binId },
+      });
+    const bin =
+      (await shadowReadOrNull(
+        this.shadow,
+        'warehouses.bin-manage',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.findBinById(tenantId, binId) : null,
+      )) ?? (await prismaLeg());
     if (!bin) throw new NotFoundException('Bin location not found');
 
     // Warehouse move (2026-11-03): the route stays nested under the CURRENT

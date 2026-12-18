@@ -147,6 +147,13 @@ const REGISTERED = {
     description: 'test registry entry (create-name-existence closure, off)',
     expiry: 'test',
   },
+  // packet65-B: known but never enabled here — the update/
+  // updateValue Prisma legs' existence gates stay Prisma.
+  'attributes.update-existence': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (update-existence closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

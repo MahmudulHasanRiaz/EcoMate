@@ -253,13 +253,37 @@ func validExternalThreadID(threadID string) bool {
 		!strings.ContainsAny(threadID, " \t\n\v\f\r")
 }
 
-// validSendConversation is the Packet61/62/63-D combined
-// conversation shape (channel canonical + recipient
-// present), memory-store form of
-// validSendConversationSQL.
+// validConnectionID is the Packet65-D
+// malformed-connectionId fence predicate (Node
+// claimSend parity, flag OFF, Go 0 live):
+// InboxConversation.connectionId is TEXT NOT NULL
+// with no CHECK and an id-only FK, so a corrupt/
+// imported connection row with an empty/whitespace/
+// padded id (or a manual edit of both rows) claimed
+// normally — the post-claim connection lookup by the
+// padded id missed (Node markFailed 'Channel is not
+// connected' only after claiming, Go loaded
+// Connection nil), and the sweep relayed such rows
+// every tick with both counts including them. No
+// canonical connection id (uuid) contains
+// whitespace. Canonical: non-empty with no POSIX
+// [:space:] anywhere, identical to the SQL predicate
+// and the Node claim check. Terminal: claim refuses
+// ClaimNotQueued, sweep/counts exclude,
+// MarkSendFailed cleans up even when held/deferred.
+func validConnectionID(connectionID string) bool {
+	return connectionID != "" &&
+		!strings.ContainsAny(connectionID, " \t\n\v\f\r")
+}
+
+// validSendConversation is the Packet61/62/63/65-D
+// combined conversation shape (channel canonical +
+// recipient + connection reference whitespace-free),
+// memory-store form of validSendConversationSQL.
 func validSendConversation(conv *domain.Conversation) bool {
 	return validSendChannel(conv.Channel) &&
-		validExternalThreadID(conv.ExternalThreadID)
+		validExternalThreadID(conv.ExternalThreadID) &&
+		validConnectionID(conv.ConnectionID)
 }
 
 // deliverableSendContent is the Packet64-D

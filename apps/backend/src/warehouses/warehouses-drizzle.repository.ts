@@ -1302,6 +1302,30 @@ export class WarehousesDrizzleRepository {
   // ── bin manage ('warehouses.bin-manage', packet35-B) ───────────
 
   /**
+   * Packet65-G shadow read leg only: updateBinLocation
+   * bin-row probe, read-only tx, exact Prisma
+   * BinLocation shape. Bin move/delete + stock guards
+   * are never dual-executed.
+   */
+  async findBinById(
+    tenantId: string,
+    binId: string,
+  ): Promise<BinLocationRow | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT ${BIN_LOCATION_COLUMNS} FROM "BinLocation" b ` +
+            `WHERE b.tenant_id = $1 AND b.id = $2 LIMIT 1`,
+          [tenantId, binId],
+        );
+        return rows[0] ? mapBinLocationRow(rows[0]) : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
+  /**
    * updateBinLocation whole op: bin FOR UPDATE -> move target ->
    * duplicate code in end warehouse -> hierarchy validation
    * (moving: DTO hierarchy must belong to target; staying:

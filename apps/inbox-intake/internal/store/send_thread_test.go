@@ -38,7 +38,7 @@ func TestMemoryEmptyThreadQueued(t *testing.T) {
 	conv := func(id, tenant, thread string) {
 		s.conversations[id] = &domain.Conversation{
 			ID: id, TenantID: tenant, Channel: domain.ChannelWhatsApp,
-			ExternalThreadID: thread,
+			ExternalThreadID: thread, ConnectionID: "conn-1", // Packet65-D canonical fixture
 		}
 	}
 	conv("conv-bad", "tenant-a", "")

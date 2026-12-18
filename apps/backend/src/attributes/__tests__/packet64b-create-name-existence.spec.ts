@@ -205,8 +205,11 @@ describe('packet64-B create gate parity', () => {
         service(off.prisma, undefined, false).create({ name: 'Color' }),
       ),
     ).rejects.toThrow('Attribute already exists');
+    // Packet65-G shadow compare shape: probe narrowed
+    // to the consumed id (existence only).
     expect(off.findFirst.mock.calls[0][0]).toEqual({
       where: { name: 'Color' },
+      select: { id: true },
     });
     expect(off.create).not.toHaveBeenCalled();
 

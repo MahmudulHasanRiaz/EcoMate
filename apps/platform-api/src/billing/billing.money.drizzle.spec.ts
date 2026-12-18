@@ -12,6 +12,7 @@ import {
   createAppliedCreditNoteWholeOpRow,
   createOpenCreditNoteWholeOpRow,
   enableTrustedRow,
+  enableTrustedWholeOpRow,
   monthEndTopUpRow,
   nextInvoiceNumberRow,
   runBillingMoney,
@@ -445,6 +446,68 @@ describe('enableTrustedRow', () => {
       enableTrustedRow(tx, { tenantId: 't-x', initialDeposit: 900 }),
     ).rejects.toThrow('Tenant not found');
     expect(calls).toHaveLength(1);
+  });
+  it('whole-op: grant FOR UPDATE narrowed, exact texts HALF_UP once (Packet65-E)', async () => {
+    const held = { ...GRANT, depositHeldAmount: '1000.00' };
+    const { tx, calls } = fakeTx([
+      [{ id: 't1' }], // tenant (unlocked, id only)
+      [], // advisory lock
+      [], // sweep
+      [{ id: 'grant-1', depositHeldAmount: '1000.00', peakMonthlyAmount: '900.00' }],
+      [{ id: 'grant-1', depositHeldAmount: '1000.00' }], // grant update
+      [], // unpaid
+      [held], // status grant
+      [], // status unpaid
+    ]);
+    const result = await enableTrustedWholeOpRow(tx, {
+      tenantId: 't1',
+      initialDeposit: 900.005,
+      actorId: 'op-1',
+    });
+    // 900.005 exact HALF_UP -> '900.01' (float round2 gave 900.00);
+    // held 1000 covers it, so due '0.00' and no invoice leg.
+    expect(result.initialDepositText).toBe('900.01');
+    expect(result.depositDueText).toBe('0.00');
+    expect(result.peakMonthlyText).toBe('900.01');
+    expect(result.depositDue).toBe(0);
+    expect(result.invoice).toBeNull();
+    const lock = calls[3];
+    expect(lock.text).toContain('FOR UPDATE');
+    expect(lock.text).toContain('"depositHeldAmount"::text');
+    expect(lock.text).not.toContain('grantedById');
+    expect(lock.text).not.toContain('reason');
+    expect(lock.text).not.toContain('revokedById');
+    const update = calls[4];
+    expect(update.text).toContain('COALESCE($1, "grantedById")');
+    expect(update.text).toContain('COALESCE($2, reason)');
+    expect(update.params[2]).toBe('900.01');
+    expect(calls.some((c) => c.text.includes('INSERT INTO "Invoice"'))).toBe(false);
+  });
+  it('whole-op: first enable inserts grant, zero estimate invoices nothing', async () => {
+    const fresh = {
+      ...GRANT, depositHeldAmount: '0.00', peakMonthlyAmount: '0.00',
+    };
+    const { tx, calls } = fakeTx([
+      [{ id: 't1' }], [], [], [],
+      [{ id: 'grant-1', depositHeldAmount: '0.00' }],
+      [], [fresh], [],
+    ]);
+    const result = await enableTrustedWholeOpRow(tx, {
+      tenantId: 't1', initialDeposit: 0, actorId: 'op-1', reason: 'seed',
+    });
+    expect(result).toMatchObject({
+      initialDepositText: '0.00', depositDueText: '0.00',
+      peakMonthlyText: '0.00', depositDue: 0, invoice: null,
+    });
+    expect(calls[4].text).toContain('INSERT INTO "PostpaidGrant"');
+    expect(calls[4].params[5]).toBe('0.00');
+  });
+  it('whole-op: negative estimate refused before any query', async () => {
+    const { tx, calls } = fakeTx([]);
+    await expect(
+      enableTrustedWholeOpRow(tx, { tenantId: 't1', initialDeposit: -1 }),
+    ).rejects.toThrow('Initial deposit must be a number of 0 or more');
+    expect(calls).toHaveLength(0);
   });
 });
 

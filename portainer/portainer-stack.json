@@ -7003,6 +7003,96 @@
       "name": "DRIZZLE_SHADOW_CLOSURE_STORES_DISTRIBUTION_BULK_SAMPLE_RATE"
     },
     {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE_TENANTS (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE_SAMPLE_RATE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE_TENANTS (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE_SAMPLE_RATE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_DISPATCH_CANCEL_CONFIRM (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_DISPATCH_CANCEL_CONFIRM"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_DISPATCH_CANCEL_CONFIRM_TENANTS (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_DISPATCH_CANCEL_CONFIRM_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_DISPATCH_CANCEL_CONFIRM_SAMPLE_RATE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_DISPATCH_CANCEL_CONFIRM_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_WAREHOUSES_BIN_MANAGE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_WAREHOUSES_BIN_MANAGE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_WAREHOUSES_BIN_MANAGE_TENANTS (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_WAREHOUSES_BIN_MANAGE_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_WAREHOUSES_BIN_MANAGE_SAMPLE_RATE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_WAREHOUSES_BIN_MANAGE_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TASKS_TIMER (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TASKS_TIMER"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TASKS_TIMER_TENANTS (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TASKS_TIMER_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_TASKS_TIMER_SAMPLE_RATE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_TASKS_TIMER_SAMPLE_RATE"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_IMPORT_ENSURE_STATUSES (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_IMPORT_ENSURE_STATUSES"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_IMPORT_ENSURE_STATUSES_TENANTS (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_IMPORT_ENSURE_STATUSES_TENANTS"
+    },
+    {
+      "default": "",
+      "label": "Shadow companion DRIZZLE_SHADOW_CLOSURE_IMPORT_ENSURE_STATUSES_SAMPLE_RATE (dual-read shadow, packet65)",
+      "name": "DRIZZLE_SHADOW_CLOSURE_IMPORT_ENSURE_STATUSES_SAMPLE_RATE"
+    },
+    {
       "name": "DRIZZLE_CLOSURE_GATEWAYS_PUBLIC_LIST_PRESENCE",
       "value": ""
     },
@@ -7016,6 +7106,19 @@
     },
     {
       "name": "DRIZZLE_CLOSURE_ATTRIBUTES_CREATE_NAME_EXISTENCE_TENANTS",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ATTRIBUTES_UPDATE_EXISTENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_ATTRIBUTES_UPDATE_EXISTENCE_TENANTS",
+      "name": "DRIZZLE_CLOSURE_SMTP_SETTINGS_PUBLIC_PRESENCE",
+      "value": ""
+    },
+    {
+      "name": "DRIZZLE_CLOSURE_SMTP_SETTINGS_PUBLIC_PRESENCE_TENANTS",
       "value": ""
     }
   ]

@@ -537,30 +537,67 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     const surfaceWhere = isPos
       ? { showOnPos: true }
       : { showOnStorefront: true };
-    // Packet64-C probe leg (flag OFF = exact Prisma findMany).
+    // Packet64-C probe leg (flag OFF = Prisma findMany).
     const presence = this.drizzlePublicListPresenceSelection();
+    // Packet65-G shadow (OFF): public-list projection
+    // dual-read compare only — Prisma rows are reduced
+    // to the presence projection (pipraPayConfigured
+    // boolean, credential values never compared/logged)
+    // before compare; context-less stays Prisma-only
+    // (no tenant, shadowReadOrNull null); gateway
+    // writes/credential reads never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzlePublicListPresence;
+    const prismaLeg = async (): Promise<any[]> => {
+      const rows = await this.prisma.paymentGateway.findMany({
+        where: {
+          enabled: true,
+          ...surfaceWhere,
+          // D7 (owner-locked 2026-10-24): PaymentOption.enabled is a
+          // STOREFRONT-ONLY flag — it narrows what website customers may
+          // pick at checkout and must never hide gateways from the POS.
+          ...(isPos ? {} : { paymentOption: { enabled: true } }),
+        },
+        orderBy: { sortOrder: 'asc' },
+        include: {
+          paymentOption: true,
+          // Customers must see the bank accounts at checkout, like a manual
+          // gateway's phoneNumber. Only active accounts are customer-facing.
+          bankAccounts: {
+            where: { isActive: true },
+            orderBy: { sortOrder: 'asc' },
+          },
+        },
+      });
+      return rows.map((g: any) => ({
+        id: g.id,
+        code: g.code,
+        name: g.name,
+        type: g.type,
+        paymentOptionType: g.paymentOptionType,
+        paymentOptionName: g.paymentOption?.name ?? g.paymentOptionName,
+        enabled: g.enabled,
+        mode: g.mode,
+        phoneNumber: g.phoneNumber ?? null,
+        logoUrl: g.logoUrl ?? null,
+        pipraPayConfigured:
+          typeof g.pipraPayConfigured === 'boolean'
+            ? g.pipraPayConfigured
+            : isPipraPayConfigured(g.credentials),
+        bankAccounts: (g.bankAccounts ?? []).map(toPublicBankAccount),
+      }));
+    };
     const gateways: any[] = presence
       ? await presence.repository.findAllPublic(presence.tenantId, isPos)
-      : await this.prisma.paymentGateway.findMany({
-      where: {
-        enabled: true,
-        ...surfaceWhere,
-        // D7 (owner-locked 2026-10-24): PaymentOption.enabled is a
-        // STOREFRONT-ONLY flag — it narrows what website customers may
-        // pick at checkout and must never hide gateways from the POS.
-        ...(isPos ? {} : { paymentOption: { enabled: true } }),
-      },
-      orderBy: { sortOrder: 'asc' },
-      include: {
-        paymentOption: true,
-        // Customers must see the bank accounts at checkout, like a manual
-        // gateway's phoneNumber. Only active accounts are customer-facing.
-        bankAccounts: {
-          where: { isActive: true },
-          orderBy: { sortOrder: 'asc' },
-        },
-      },
-    });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'gateways.public-list-presence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findAllPublic(tenantId, isPos)
+            : null,
+        )) ?? (await prismaLeg()));
     return gateways
       .filter((g) => this.gatewayVisible(g))
       .map((g) => ({

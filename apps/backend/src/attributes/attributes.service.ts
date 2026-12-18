@@ -30,6 +30,10 @@ import {
   selectAttributesCreateNameExistence,
 } from './attributes-create-name-existence-drizzle.repository';
 import {
+  AttributesUpdateExistenceDrizzleRepository,
+  selectAttributesUpdateExistence,
+} from './attributes-update-existence-drizzle.repository';
+import {
   CreateAttributeDto,
   UpdateAttributeDto,
   CreateAttributeValueDto,
@@ -105,6 +109,7 @@ export class AttributesService {
   private readonly drizzleReads?: AttributesDrizzleRepository;
   private readonly addValueExistenceRepo?: AttributesAddValueExistenceDrizzleRepository;
   private readonly createNameExistenceRepo?: AttributesCreateNameExistenceDrizzleRepository;
+  private readonly updateExistenceRepo?: AttributesUpdateExistenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -119,7 +124,8 @@ export class AttributesService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
-    @Optional() @Inject(SHADOW_COMPARE)
+    @Optional()
+    @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
@@ -130,6 +136,9 @@ export class AttributesService {
       : undefined;
     this.createNameExistenceRepo = database
       ? new AttributesCreateNameExistenceDrizzleRepository(database)
+      : undefined;
+    this.updateExistenceRepo = database
+      ? new AttributesUpdateExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -289,14 +298,31 @@ export class AttributesService {
         this.flags,
         this.createNameExistenceRepo,
       );
+      // Packet65-G shadow (OFF): 409 id-gate dual-read
+      // compare only (id-only compare shape; Prisma
+      // probe narrowed to the consumed id); the create
+      // + nested values are never dual-executed.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.createNameExistenceRepo;
+      const prismaLeg = () =>
+        this.prisma.attribute.findFirst({
+          where: { name: dto.name },
+          select: { id: true },
+        });
       const existing = existence
         ? await existence.repository.findAttributeIdByName(
             existence.tenantId,
             dto.name,
           )
-        : await this.prisma.attribute.findFirst({
-            where: { name: dto.name },
-          });
+        : ((await shadowReadOrNull(
+            this.shadow,
+            'attributes.create-name-existence',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? () => repo.findAttributeIdByName(tenantId, dto.name)
+              : null,
+          )) ?? (await prismaLeg()));
       if (existing) throw new ConflictException('Attribute already exists');
       return await this.prisma.attribute.create({
         data: {
@@ -321,7 +347,24 @@ export class AttributesService {
     if (drizzle) {
       return drizzle.repository.update(drizzle.tenantId, id, dto);
     }
-    const attr = await this.prisma.attribute.findFirst({ where: { id } });
+    // Packet65-B dual-path
+    // ('attributes.update-existence', flag OFF =
+    // exact Prisma probe below): the attribute 404
+    // existence gate only, standalone before the
+    // swatchFit validation + update it feeds (both
+    // stay Prisma / 'attributes.writes' on both
+    // paths; no transaction split). Probe narrows
+    // full row to id (existence only consumed;
+    // pinned read-width). Context-less stays Prisma;
+    // enabled-but-unwired throws before any probe.
+    // See attributes-update-existence-drizzle.repository.ts.
+    const existence = selectAttributesUpdateExistence(
+      this.flags,
+      this.updateExistenceRepo,
+    );
+    const attr = existence
+      ? await existence.repository.findAttributeId(existence.tenantId, id)
+      : await this.prisma.attribute.findFirst({ where: { id } });
     if (!attr) throw new NotFoundException('Attribute not found');
     if (
       dto.swatchFit !== undefined &&
@@ -450,9 +493,22 @@ export class AttributesService {
         ...(dto.image !== undefined ? { image: dto.image || null } : {}),
       });
     }
-    const existing = await this.prisma.attributeValue.findFirst({
-      where: { id: valueId },
-    });
+    // Packet65-B dual-path (same closure as update()
+    // above): the value 404 existence gate only,
+    // standalone before the value update it feeds
+    // (update stays Prisma / 'attributes.writes' on
+    // both paths). Probe narrows full row to id
+    // (pinned read-width). Context-less stays
+    // Prisma; enabled-but-unwired throws first.
+    const existence = selectAttributesUpdateExistence(
+      this.flags,
+      this.updateExistenceRepo,
+    );
+    const existing = existence
+      ? await existence.repository.findValueId(existence.tenantId, valueId)
+      : await this.prisma.attributeValue.findFirst({
+          where: { id: valueId },
+        });
     if (!existing) throw new NotFoundException('Attribute value not found');
     return this.prisma.attributeValue.update({
       where: { id: valueId },

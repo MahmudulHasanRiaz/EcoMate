@@ -2865,3 +2865,116 @@ test('64H planted: DROP without COLUMN keyword removes owned objects', () => {
       + ' ALTER TABLE public.m ALTER COLUMN x DROP NOT NULL;',
   ]), []);
 });
+
+test('65H planted: SELECT INTO table squats CREATE INDEX/TABLE IF NOT EXISTS', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // PostgreSQL: SELECT ... INTO [TEMP|UNLOGGED] [TABLE] name creates
+  // a real table (relkind r, measured PG17.5), so a later CREATE
+  // INDEX IF NOT EXISTS under that name is a NOTICE no-op. Replay
+  // scanned only CREATE <relation> forms, so the squatted index
+  // registered live and the declared index passed.
+  for (const into of [
+    'SELECT 1 AS x INTO public.m_x_idx;',
+    'SELECT 1 AS x INTO TABLE public.m_x_idx;',
+    'SELECT 1 AS x INTO UNLOGGED TABLE public.m_x_idx;',
+    'SELECT x INTO public.m_x_idx FROM public.m;',
+    'SELECT 1 AS x INTO "m_x_idx";',
+    'WITH q AS (SELECT 1 AS x) SELECT * INTO public.m_x_idx FROM q;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+      base + into + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);',
+    ]), ['m_x_idx'], into);
+  }
+  // Squatted CREATE TABLE IF NOT EXISTS: its inline unique never
+  // exists, exactly like a CREATE TABLE squatter (56H).
+  assert.deepEqual(miss(decl('unique', 'n_x_key', 'x', 'n'), [
+    base + ' SELECT 1 AS x INTO public.n;'
+      + ' CREATE TABLE IF NOT EXISTS public.n (x text UNIQUE);',
+  ]), ['n_x_key']);
+  // Auto-names dedup around the SELECT INTO table (measured:
+  // ADD UNIQUE (x) lands as m_x_key1, not m_x_key).
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' SELECT 1 AS x INTO public.m_x_key;'
+      + ' ALTER TABLE public.m ADD UNIQUE (x);',
+  ]), ['m_x_key']);
+  assert.deepEqual(miss(decl('unique', 'm_x_key1'), [
+    base + ' SELECT 1 AS x INTO public.m_x_key;'
+      + ' ALTER TABLE public.m ADD UNIQUE (x);',
+  ]), []);
+  // Away-schema and TEMP squatters do not block public creation.
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + ' SELECT 1 AS x INTO other.m_x_idx;'
+      + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + ' SELECT 1 AS x INTO TEMP TABLE m_x_idx;'
+      + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);',
+  ]), []);
+});
+
+test('65H planted: SELECT INTO lifecycle (drop/rename/set-schema) heals', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  const create = ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);';
+  // The SELECT INTO table is a plain table: dropping, renaming or
+  // moving it away heals the identical IF NOT EXISTS creation.
+  for (const heal of [
+    ' DROP TABLE public.m_x_idx;',
+    ' ALTER TABLE public.m_x_idx RENAME TO squat;',
+    ' ALTER TABLE public.m_x_idx SET SCHEMA other;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+      base + ' SELECT 1 AS x INTO public.m_x_idx;' + heal + create,
+    ]), [], heal);
+  }
+  // Renaming / moving a SELECT INTO table ONTO the index name
+  // squats it exactly like a direct creation.
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + ' SELECT 1 AS x INTO public.squat;'
+      + ' ALTER TABLE public.squat RENAME TO m_x_idx;' + create,
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + ' SELECT 1 AS x INTO other.m_x_idx;'
+      + ' ALTER TABLE other.m_x_idx SET SCHEMA public;' + create,
+  ]), ['m_x_idx']);
+});
+
+test('65H planted: non-creation INTO forms never squat', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  const create = ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);';
+  // INSERT INTO ... SELECT creates no relation; PL/pgSQL SELECT
+  // INTO <variable> lives in a dollar-quoted body (stripped, 45H);
+  // comment/string text is not DDL. None may squat the index name.
+  for (const noise of [
+    ' INSERT INTO public.m_x_idx SELECT 1;',
+    ' CREATE FUNCTION f() RETURNS void AS $$ BEGIN'
+      + ' SELECT x INTO m_x_idx FROM public.m; END $$ LANGUAGE plpgsql;',
+    ' -- SELECT 1 AS x INTO public.m_x_idx\n SELECT 1;',
+    " SELECT 'SELECT 1 AS x INTO public.m_x_idx';",
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+      base + noise + create,
+    ]), [], noise);
+  }
+  // A quoted "into" column / AS into alias is not the INTO clause:
+  // no phantom relation named after the following FROM keyword.
+  for (const noise of [
+    ' CREATE TABLE public.ti ("into" int); SELECT "into" FROM public.ti;',
+    ' SELECT 1 AS into FROM public.m;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'from'), [
+      base + noise + ' CREATE INDEX IF NOT EXISTS "from" ON public.m (x);',
+    ]), [], noise);
+  }
+});

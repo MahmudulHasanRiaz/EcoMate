@@ -3123,3 +3123,152 @@ test('64F cross-object date coherence refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('65F session lifetime-span coherence refused', async () => {
+  // 64 F ordered the session/user pair; the session SPAN
+  // could still exceed the 7d expiresIn policy beside the
+  // exact keys/types/spellings/orderings — expiresAt more
+  // than 7d after the session's own updatedAt. No real row
+  // spans that way on either adapter (BA creation and
+  // sliding refresh both compute expiresAt = now + 7d
+  // before binding updatedAt = now; every other session
+  // update only advances updatedAt, shrinking the span);
+  // a TZ-shifted updatedAt or mixed-row expiresAt mapping
+  // on the flip emits exactly this. Present fields only
+  // (60 F subsets stay allowed, createdAt unpinned — a
+  // refreshed session expires >7d after creation).
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  const expMs = NOW + 7 * 24 * 3600_000;
+  const session = {
+    token: 'token-1',
+    expiresAt: new Date(expMs).toISOString(),
+    userId: 'u1',
+  };
+  // Mint whose resolved session spans over 7d from its
+  // updatedAt (incl. by 1ms): refused, mint self-revoked,
+  // no state. Internal/cross ordering all coherent here,
+  // so only the span check can catch it.
+  for (const extra of [
+    { createdAt: bootAt(-1), updatedAt: bootAt(-1) },
+    { createdAt: bootAt(-86_400_000), updatedAt: bootAt(-86_400_000) },
+    {
+      createdAt: bootAt(-30 * 86_400_000),
+      updatedAt: bootAt(-30 * 86_400_000),
+    },
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    // First get-session only: the self-revocation pre-check
+    // must see the real body so revocation stays provable.
+    let getSessions = 0;
+    const mintFetch = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && ++getSessions === 1) {
+        return new Response(
+          JSON.stringify({ session: { ...session, ...extra }, user: goodUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        mintFetch,
+        m.io,
+        { nowMs: NOW },
+      ),
+      /get-session session\/user carries incoherent date ordering outside the BA output shape.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session over-long span at cleanup: state kept,
+  // nothing signed out behind the fake body.
+  for (const body of [
+    JSON.stringify({
+      session: { ...session, createdAt: bootAt(-1), updatedAt: bootAt(-1) },
+      user: goodUser,
+    }),
+    JSON.stringify({
+      session: {
+        ...session,
+        createdAt: bootAt(-86_400_000),
+        updatedAt: bootAt(-3_600_000),
+        expiresAt: new Date(expMs + 3_600_000).toISOString(),
+      },
+      user: { ...goodUser, createdAt: bootAt(-2 * 86_400_000), updatedAt: bootAt(-2 * 86_400_000) },
+    }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), rewrite(fetchFn, '/get-session', body), m.io, { nowMs: NOW }),
+      /get-session session\/user carries incoherent date ordering outside the BA output shape; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on over-long-span get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind a fake body');
+  }
+  // Positive controls: span exactly 7d (fresh mint), span
+  // under 7d (org-update advanced updatedAt), and a
+  // refreshed session created 30d ago whose span from
+  // updatedAt is exactly 7d (createdAt unpinned) — pass
+  // baseline + cleanup.
+  for (const fullSession of [
+    { ...session, id: 's1', createdAt: bootAt(0), updatedAt: bootAt(0) },
+    {
+      ...session,
+      id: 's1',
+      createdAt: bootAt(0),
+      updatedAt: bootAt(60_000),
+    },
+    {
+      ...session,
+      id: 's1',
+      createdAt: bootAt(-30 * 86_400_000),
+      updatedAt: bootAt(0),
+    },
+  ]) {
+    const fullUser = {
+      ...goodUser,
+      name: 'Proof',
+      emailVerified: true,
+      createdAt: bootAt(-31 * 86_400_000),
+      updatedAt: bootAt(-31 * 86_400_000),
+    };
+    const { fetchFn, sessions } = mockFetch();
+    const both = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-in/email')) {
+        return new Response(
+          JSON.stringify({ redirect: false, token: 'token-1', user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      if (String(input).includes('/get-session') && sessions.size > 0) {
+        return new Response(
+          JSON.stringify({ session: fullSession, user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      return res;
+    }) as typeof fetch;
+    const m = memIo();
+    const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), both, m.io, { nowMs: NOW });
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), both, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

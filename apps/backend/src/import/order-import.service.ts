@@ -9,6 +9,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   ImportDrizzleRepository,
   selectImportDrizzleRead,
   selectImportEnsureStatuses,
@@ -75,6 +81,12 @@ export class OrderImportService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    // Packet65-G shadow (OFF): ensure-statuses existing
+    // list dual-read compare; ImportModule already
+    // imports ShadowModule (import.reads).
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ImportDrizzleRepository(database)
@@ -843,9 +855,26 @@ export class OrderImportService {
         this.logger.log(`Created missing status: ${name}`);
       }
     } else {
-      const existing = await this.prisma.orderStatus.findMany({
-        select: { id: true, name: true },
-      });
+      // Packet65-G shadow (OFF): existing-status list
+      // dual-read compare only (id-sorted compare
+      // shape; map outcome unchanged); create-missing
+      // is never dual-executed.
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      const prismaLeg = async () => {
+        const rows = await this.prisma.orderStatus.findMany({
+          select: { id: true, name: true },
+        });
+        return [...rows].sort((a, b) => a.id.localeCompare(b.id));
+      };
+      const existing =
+        (await shadowReadOrNull(
+          this.shadow,
+          'import.ensure-statuses',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.existingStatuses(tenantId) : null,
+        )) ?? (await prismaLeg());
       nameToId = new Map(existing.map((s) => [s.name, s.id]));
 
       for (const wcStatus of Object.keys(STATUS_MAP)) {

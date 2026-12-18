@@ -39,7 +39,7 @@ func TestMemoryMalformedChannelQueued(t *testing.T) {
 	now := nowMS()
 	conv := func(id, tenant, channel string) {
 		s.conversations[id] = &domain.Conversation{
-			ID: id, TenantID: tenant, Channel: channel, ExternalThreadID: "thread-1", // Packet62-D recipient fixture
+			ID: id, TenantID: tenant, Channel: channel, ExternalThreadID: "thread-1", ConnectionID: "conn-1", // Packet62/65-D canonical fixture
 		}
 	}
 	conv("conv-bad", "tenant-a", "whatsapp")

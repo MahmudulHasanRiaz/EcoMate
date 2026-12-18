@@ -848,6 +848,31 @@ export class TasksDrizzleRepository {
   // the Prisma twin. No secret column selected (Employee salary/
   // bank/NID never touched; reports select display fields only).
 
+  /**
+   * Packet65-G shadow read leg only: startTimer
+   * active-entry probe, read-only tx, id only.
+   * Timer create/assign are never dual-executed.
+   */
+  async findActiveTimerEntryId(
+    tenantId: string,
+    taskId: string,
+    employeeId: string,
+  ): Promise<{ id: string } | null> {
+    return this.database.withTenant(
+      tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          `SELECT id FROM "TaskTimeEntry" WHERE tenant_id = $1 ` +
+            `AND "taskId" = $2 AND "employeeId" = $3 ` +
+            `AND status = 'active' LIMIT 1`,
+          [tenantId, taskId, employeeId],
+        );
+        return rows[0] ? { id: rows[0].id as string } : null;
+      },
+      READ_OPTIONS,
+    );
+  }
+
   async startTimer(
     tenantId: string,
     taskId: string,
