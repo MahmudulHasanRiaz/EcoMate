@@ -157,6 +157,13 @@ const REGISTERED = {
     description: 'packet44-B rotation-resolution closure (off in read tests).',
     expiry: 'Remove with the hr-shifts Prisma rotation path at L3.',
   },
+  // Packet55-B: ensureEmployee probes this closure (off here,
+  // so the Prisma-leg assertions below are unchanged).
+  'hr-shifts.employee-existence': {
+    owner: 'drizzle-migration',
+    description: 'packet55-B employee-existence closure (off in read tests).',
+    expiry: 'Remove with the hr-shifts Prisma ensureEmployee path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

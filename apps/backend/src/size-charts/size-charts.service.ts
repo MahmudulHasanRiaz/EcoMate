@@ -243,28 +243,48 @@ export class SizeChartsService {
       }
       return result.chart;
     }
-    const product = await this.prisma.product.findFirst({
-      where: { slug },
-      select: {
-        sizeChartId: true,
-        category: { select: { sizeChartId: true } },
-        productCategories: {
-          select: { category: { select: { sizeChartId: true } } },
+    // Packet55-G shadow (OFF): resolution shape dual-read
+    // compare; chart writes never dual-executed.
+    const prismaLeg = async () => {
+      const product = await this.prisma.product.findFirst({
+        where: { slug },
+        select: {
+          sizeChartId: true,
+          category: { select: { sizeChartId: true } },
+          productCategories: {
+            select: { category: { select: { sizeChartId: true } } },
+          },
         },
-      },
-    });
-    if (!product) throw new NotFoundException('Product not found');
-
-    const ids = [
-      product.sizeChartId,
-      product.category?.sizeChartId,
-      ...product.productCategories.map((pc) => pc.category.sizeChartId),
-    ].filter(Boolean) as string[];
-    for (const id of ids) {
-      const chart = await this.findOne(id).catch(() => null);
-      if (chart && chart.isActive !== false) return chart;
+      });
+      if (!product) return { productFound: false, chart: null };
+      const ids = [
+        product.sizeChartId,
+        product.category?.sizeChartId,
+        ...product.productCategories.map((pc) => pc.category.sizeChartId),
+      ].filter(Boolean) as string[];
+      for (const id of ids) {
+        const chart = await this.findOne(id).catch(() => null);
+        if (chart && chart.isActive !== false) {
+          return { productFound: true, chart };
+        }
+      }
+      return { productFound: true, chart: null };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.productResolutionRepo;
+    const result =
+      (await shadowReadOrNull(
+        this.shadow,
+        'size-charts.product-resolution',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.resolveByProductSlug(tenantId, slug)
+          : null,
+      )) ?? (await prismaLeg());
+    if (!result.productFound) {
+      throw new NotFoundException('Product not found');
     }
-
-    return null;
+    return result.chart;
   }
 }

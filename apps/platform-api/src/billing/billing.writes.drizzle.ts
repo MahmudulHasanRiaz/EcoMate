@@ -335,31 +335,94 @@ export async function updatePaymentMethod(
   return { row: mapRow(PAYMENT_METHOD_COLS, rows[0]), before };
 }
 
-export async function deletePaymentMethod(
+export interface DeletePaymentMethodWholeOpResult {
+  /** Locked snapshot, narrowed: no account/instruction secrets. */
+  before: {
+    id: string;
+    type: string;
+    name: string;
+    isActive: boolean;
+    visibility: string;
+    sortOrder: number;
+  };
+  /** Exact reference counts the delete decision was made on. */
+  referenceCounts: { proofs: number; payments: number; deposits: number };
+}
+
+/**
+ * Packet55-E: BillingService.deleteMethod whole-op deepen. The
+ * method row is read FOR UPDATE inside the billing.writes tx
+ * (serialising against requestDeposit's method lock, updateMethod
+ * and a concurrent delete; an FK KEY SHARE from a concurrent
+ * proof/payment/deposit insert likewise conflicts, so the counts
+ * below can no longer race a referencing insert into a raw FK
+ * failure). The reference counts now include PrepaidDeposit —
+ * previously uncounted, so a deposit-only method fell through to
+ * the Restrict FK and surfaced P2003-shaped instead of the 409.
+ * Only narrowed columns are selected (never accountName/
+ * accountNumber/instructions/qrMediaUrl); the locked snapshot +
+ * exact counts feed the caller's D1 audit descriptor in-tx
+ * fail-closed — previously the audit carried the full unlocked
+ * row including accountNumber. Existing billing.writes
+ * closure/purpose only, flag OFF. Prisma leg byte-identical
+ * (its message/counts unchanged; SQL 409 message now names
+ * deposits too).
+ */
+export async function deletePaymentMethodWholeOpRow(
   tx: PlatformTx,
   id: string,
-): Promise<{ before: BillingRow }> {
-  const before = await rowById(tx, 'PaymentMethod', PAYMENT_METHOD_COLS, id);
-  if (!before) throw new NotFoundException('Payment method not found');
-  const counts = await query<{ proofs: string; payments: string }>(
+): Promise<DeletePaymentMethodWholeOpResult> {
+  const rows = await query<DeletePaymentMethodWholeOpResult['before']>(
     tx,
-    'SELECT (SELECT count(*)::text FROM "PaymentProof" WHERE "methodId" = $1) AS proofs, ' +
-      '(SELECT count(*)::text FROM "Payment" WHERE "methodId" = $1) AS payments',
+    'SELECT id, type::text AS type, name, "isActive", ' +
+      'visibility::text AS visibility, "sortOrder" ' +
+      'FROM "PaymentMethod" WHERE id = $1 LIMIT 1 FOR UPDATE',
     [id],
   );
-  if (Number(counts[0].proofs) > 0 || Number(counts[0].payments) > 0) {
+  const before = rows[0];
+  if (!before) throw new NotFoundException('Payment method not found');
+  const counts = await query<{
+    proofs: string;
+    payments: string;
+    deposits: string;
+  }>(
+    tx,
+    'SELECT (SELECT count(*)::text FROM "PaymentProof" WHERE "methodId" = $1) AS proofs, ' +
+      '(SELECT count(*)::text FROM "Payment" WHERE "methodId" = $1) AS payments, ' +
+      '(SELECT count(*)::text FROM "PrepaidDeposit" WHERE "methodId" = $1) AS deposits',
+    [id],
+  );
+  const referenceCounts = {
+    proofs: Number(counts[0].proofs),
+    payments: Number(counts[0].payments),
+    deposits: Number(counts[0].deposits),
+  };
+  if (
+    referenceCounts.proofs > 0 ||
+    referenceCounts.payments > 0 ||
+    referenceCounts.deposits > 0
+  ) {
     throw new ConflictException(
-      'Payment method is referenced by payment proofs or payments; deactivate it instead of deleting',
+      'Payment method is referenced by payment proofs, payments or deposits; deactivate it instead of deleting',
     );
   }
-  const rows = await query(
+  const deleted = await query(
     tx,
     'DELETE FROM "PaymentMethod" WHERE id = $1 RETURNING id',
     [id],
   );
-  if (rows.length === 0) {
+  if (deleted.length === 0) {
     throw new NotFoundException('Payment method not found');
   }
+  return { before, referenceCounts };
+}
+
+/** Before-only shape kept for existing golden callers (P5-A). */
+export async function deletePaymentMethod(
+  tx: PlatformTx,
+  id: string,
+): Promise<{ before: DeletePaymentMethodWholeOpResult['before'] }> {
+  const { before } = await deletePaymentMethodWholeOpRow(tx, id);
   return { before };
 }
 

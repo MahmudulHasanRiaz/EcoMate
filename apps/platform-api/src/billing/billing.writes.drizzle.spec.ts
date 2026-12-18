@@ -3,6 +3,7 @@ import {
   billingWritesEnabled,
   createCouponRow,
   createCouponWholeOpRow,
+  deletePaymentMethodWholeOpRow,
   disableTrustedWholeOpRow,
   grantPostpaidRow,
   moneyText,
@@ -250,6 +251,52 @@ describe('updateCouponWholeOpRow (Packet54-E)', () => {
     await expect(
       updateCouponWholeOpRow(tx, 'coupon-x', { isActive: false }),
     ).rejects.toThrow('Coupon not found');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).toContain('FOR UPDATE');
+  });
+});
+
+describe('deletePaymentMethodWholeOpRow (Packet55-E)', () => {
+  const METHOD = {
+    id: 'm1', type: 'BKASH', name: 'bKash', isActive: true,
+    visibility: 'PUBLIC', sortOrder: 1,
+  };
+  it('method FOR UPDATE narrowed (no secrets), counts incl deposits, delete', async () => {
+    const { tx, calls } = fakeTx([
+      [METHOD],
+      [{ proofs: '0', payments: '0', deposits: '0' }],
+      [{ id: 'm1' }],
+    ]);
+    const result = await deletePaymentMethodWholeOpRow(tx, 'm1');
+    expect(calls[0].text).toContain('FROM "PaymentMethod"');
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).not.toContain('accountNumber');
+    expect(calls[0].text).not.toContain('accountName');
+    expect(calls[0].text).not.toContain('instructions');
+    expect(calls[1].text).toContain('"PrepaidDeposit"');
+    expect(calls[1].text).toContain('"PaymentProof"');
+    expect(calls[1].text).toContain('"Payment"');
+    expect(calls[2].text).toContain('DELETE FROM "PaymentMethod"');
+    expect(result.before).toEqual(METHOD);
+    expect(result.referenceCounts).toEqual({
+      proofs: 0, payments: 0, deposits: 0,
+    });
+  });
+  it('deposit-only reference is 409 (was FK P2003), no DELETE', async () => {
+    const { tx, calls } = fakeTx([
+      [METHOD],
+      [{ proofs: '0', payments: '0', deposits: '2' }],
+    ]);
+    await expect(deletePaymentMethodWholeOpRow(tx, 'm1')).rejects.toThrow(
+      'referenced by payment proofs, payments or deposits',
+    );
+    expect(calls).toHaveLength(2);
+  });
+  it('missing method is 404 under lock probe, no counts/delete', async () => {
+    const { tx, calls } = fakeTx([[]]);
+    await expect(deletePaymentMethodWholeOpRow(tx, 'm-x')).rejects.toThrow(
+      'Payment method not found',
+    );
     expect(calls).toHaveLength(1);
     expect(calls[0].text).toContain('FOR UPDATE');
   });

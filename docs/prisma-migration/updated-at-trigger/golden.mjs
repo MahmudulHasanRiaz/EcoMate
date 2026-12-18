@@ -25,6 +25,10 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 55H: unique constraint on the expected column created by
+// USING INDEX adoption (index renamed to the constraint) planted
+// per DB -- catalog counting must see it exactly once, like the
+// direct unique-index/constraint forms (52H/54H).
 // Packet 54H: expression EXCLUDE constraint on the expected column
 // (conkey {0}, backing index indisunique=false/indisexclusion=true)
 // escaped the 52H unique count -- identical stamps collide yet
@@ -965,11 +969,18 @@ async function plantedBlockers(db, app, table) {
   }
 
   // 54H planted: expression exclusion constraint on updatedAt.
+  // 55H planted: unique via USING INDEX adoption on updatedAt.
   const planted54 = [
     ['expression exclusion on updatedAt', 'unexpected_unique_constraints',
      `ALTER TABLE public."Department" ADD CONSTRAINT p54_excl
         EXCLUDE USING gist (tsrange("updatedAt", "updatedAt") WITH &&)`,
      'ALTER TABLE public."Department" DROP CONSTRAINT p54_excl'],
+    ['unique via USING INDEX adoption on updatedAt',
+     'unexpected_unique_constraints',
+     `CREATE UNIQUE INDEX p55_tmp ON public."Department" ("updatedAt", id);
+      ALTER TABLE public."Department" ADD CONSTRAINT p55_uq
+        UNIQUE USING INDEX p55_tmp`,
+     'ALTER TABLE public."Department" DROP CONSTRAINT p55_uq'],
   ];
   for (const [label, field, plant, cleanup] of planted54) {
     await db.exec(plant);
@@ -1296,6 +1307,24 @@ async function plantedBlockers(db, app, table) {
       && Number(pExPre.blockers) >= 1, pExPre);
   await db.exec(
     'ALTER TABLE public."PlatformSetting" DROP CONSTRAINT p54_excl');
+  // 55H planted: unique via USING INDEX adoption (post-rollback).
+  await db.exec(
+    `CREATE UNIQUE INDEX p55_tmp
+       ON public."PlatformSetting" ("updatedAt", key);
+     ALTER TABLE public."PlatformSetting" ADD CONSTRAINT p55_uq
+       UNIQUE USING INDEX p55_tmp`);
+  const pAdoptVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify planted unique via USING INDEX adoption fails',
+    Number(pAdoptVerify.extra) >= 1, pAdoptVerify);
+  const pAdoptPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight planted unique via USING INDEX adoption blocks',
+    Number(pAdoptPre.unexpected_unique_constraints) === 1
+      && Number(pAdoptPre.blockers) >= 1, pAdoptPre);
+  await db.exec(
+    'ALTER TABLE public."PlatformSetting" DROP CONSTRAINT p55_uq');
+  const pAdoptClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after USING INDEX adoption restore',
+    Number(pAdoptClean.extra) === 0, pAdoptClean);
   await db.close();
 }
 
@@ -1623,6 +1652,23 @@ async function plantedBlockers(db, app, table) {
     Number(aExPre.unexpected_unique_constraints) === 1
       && Number(aExPre.blockers) >= 1, aExPre);
   await db.exec('ALTER TABLE public.login_lockout DROP CONSTRAINT p54_excl');
+  // 55H planted: unique via USING INDEX adoption (post-rollback).
+  await db.exec(
+    `CREATE UNIQUE INDEX p55_tmp
+       ON public.login_lockout ("updatedAt", email);
+     ALTER TABLE public.login_lockout ADD CONSTRAINT p55_uq
+       UNIQUE USING INDEX p55_tmp`);
+  const aAdoptVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify planted unique via USING INDEX adoption fails',
+    Number(aAdoptVerify.extra) >= 1, aAdoptVerify);
+  const aAdoptPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight planted unique via USING INDEX adoption blocks',
+    Number(aAdoptPre.unexpected_unique_constraints) === 1
+      && Number(aAdoptPre.blockers) >= 1, aAdoptPre);
+  await db.exec('ALTER TABLE public.login_lockout DROP CONSTRAINT p55_uq');
+  const aAdoptClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after USING INDEX adoption restore',
+    Number(aAdoptClean.extra) === 0, aAdoptClean);
   await db.close();
 }
 

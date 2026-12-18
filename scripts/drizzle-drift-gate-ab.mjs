@@ -691,6 +691,24 @@ export function parseMigrationIndexes(sqlTexts) {
       String.raw`DROP MATERIALIZED VIEW\s+(?:IF EXISTS\s+)?${QUAL_IDENT}(?:\s*,\s*${QUAL_IDENT})*`, 'gi'),
     'drop-matview');
     scan(/\bDROP OWNED BY\b/gi, 'drop-owned-by');
+    // 55H: post-creation constraint mutation was invisible.
+    // ADD CONSTRAINT x UNIQUE/PRIMARY KEY USING INDEX y adopts the
+    // index: PG renames y to x and the constraint takes y's columns
+    // -- replay registered x with unknown columns (wrong-column y
+    // passed, the 54H documented residual) and kept y live (a
+    // declared index/unique named y passed after it ceased to
+    // exist). Constraint name is optional (defaults to index name).
+    scan(new RegExp(
+      String.raw`\bADD\s+(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY)\s+USING\s+INDEX\s+${QUAL_IDENT}`, 'gi'),
+    'add-constraint-using-index');
+    // 55H: ALTER CONSTRAINT x DEFERRABLE / INITIALLY DEFERRED turns
+    // an immediate unique deferrable after creation -- replay kept
+    // the creation-time immediate shape and passed. Bare form covers
+    // multi-action lists (alterContext names the table); the full
+    // ALTER TABLE form matches the same bare pattern.
+    scan(new RegExp(
+      String.raw`\bALTER\s+CONSTRAINT\s+${IDENT}\s+((?:NOT\s+)?DEFERRABLE|INITIALLY\s+(?:DEFERRED|IMMEDIATE))(?:\s+((?:NOT\s+)?DEFERRABLE|INITIALLY\s+(?:DEFERRED|IMMEDIATE)))?`, 'gi'),
+    'alter-constraint');
     events.sort((a, b) => a.at - b.at);
     // 47H statement context for bare ADD/DROP CONSTRAINT: the table
     // of the enclosing ALTER TABLE (no ';' between), schema included.
@@ -761,7 +779,81 @@ export function parseMigrationIndexes(sqlTexts) {
           owner.delete(name);
           dropped.add(name);
         }
+      } else if (kind === 'add-constraint-using-index') {
+        // 55H: adopt the target index's known shape under the
+        // constraint name and consume the target name (PG renames
+        // the index). Untracked target stays unknown-present
+        // (documented residual); a target owned by another table
+        // cannot be adopted in PG, so fail closed (no registration).
+        const ctx = alterContext(at);
+        const target = qualParts(m, 4);
+        const schema = ctx?.schema ?? target.schema ?? 'public';
+        const name = identAt(m, 1) ?? target.name;
+        const tail = clean.slice(at + m[0].length);
+        const stmtTail = tail.slice(0,
+          tail.indexOf(';') === -1 ? tail.length : tail.indexOf(';'));
+        const deferrable = /\bINITIALLY\s+DEFERRED\b/i.test(stmtTail)
+          || (/\bDEFERRABLE\b/i.test(stmtTail)
+            && !/\bNOT\s+DEFERRABLE\b/i.test(stmtTail));
+        const awayKey = `${schema}.${target.name}`;
+        const targetOwner = schema === 'public'
+          ? owner.get(target.name) : away.get(awayKey);
+        if (ctx && targetOwner != null
+            && targetOwner !== `${ctx.schema}.${ctx.table}`) {
+          continue;
+        }
+        const adopted = schema === 'public'
+          ? detail.get(target.name) : awayDetail.get(awayKey);
+        const shape = adopted
+          ? { ...adopted, unique: true, partial: false, deferrable }
+          : {
+              unique: true, columns: null, ordering: null,
+              opclasses: null, collations: null, partial: false,
+              method: 'btree', nullsNotDistinct: false, deferrable,
+            };
+        if (schema === 'public') {
+          live.delete(target.name); detail.delete(target.name);
+          owner.delete(target.name); dropped.add(target.name);
+          live.add(name); dropped.delete(name);
+          detail.set(name, shape);
+          if (ctx) owner.set(name, `public.${ctx.table}`);
+          else if (targetOwner) owner.set(name, targetOwner);
+        } else {
+          away.delete(awayKey); awayDetail.delete(awayKey);
+          away.set(`${schema}.${name}`,
+            ctx ? `${ctx.schema}.${ctx.table}` : (targetOwner ?? null));
+          awayDetail.set(`${schema}.${name}`, shape);
+        }
+      } else if (kind === 'alter-constraint') {
+        // 55H: mutate deferrability in place. INITIALLY DEFERRED
+        // implies DEFERRABLE; NOT DEFERRABLE heals to immediate;
+        // INITIALLY IMMEDIATE alone keeps a deferrable constraint
+        // deferrable (still not the declared immediate unique).
+        const ctx = alterContext(at);
+        const name = identAt(m, 1);
+        const clauses = [m[3], m[4]].filter(Boolean)
+          .map((c) => c.replace(/\s+/g, ' ').toUpperCase());
+        const schema = ctx?.schema ?? 'public';
+        const shape = schema === 'public'
+          ? detail.get(name) : awayDetail.get(`${schema}.${name}`);
+        if (!shape) continue;
+        const own = schema === 'public'
+          ? owner.get(name) : away.get(`${schema}.${name}`);
+        if (ctx && own != null && own !== `${ctx.schema}.${ctx.table}`) {
+          continue;
+        }
+        if (clauses.includes('NOT DEFERRABLE')) shape.deferrable = false;
+        else if (clauses.includes('DEFERRABLE')
+            || clauses.includes('INITIALLY DEFERRED')) {
+          shape.deferrable = true;
+        }
       } else if (kind === 'add-constraint' || kind === 'create-table-constraint') {
+        // 55H: UNIQUE USING INDEX is handled by its own event;
+        // the generic registration would overwrite the adopted
+        // shape with unknown columns.
+        if (kind === 'add-constraint'
+            && /^\s+USING\s+INDEX\b/i
+              .test(clean.slice(at + m[0].length))) continue;
         // 49H: create-table-constraint captures TEMP at group 1,
         // shifting table/name groups by one.
         const isTemp = kind === 'create-table-constraint' && Boolean(m[1]);
@@ -812,6 +904,9 @@ export function parseMigrationIndexes(sqlTexts) {
         detail.set(name, shape);
         owner.set(name, `public.${tbl.name}`);
       } else if (kind === 'add-constraint-bare') {
+        // 55H: see add-constraint -- USING INDEX has its own event.
+        if (/^\s+USING\s+INDEX\b/i
+            .test(clean.slice(at + m[0].length))) continue;
         const ctx = alterContext(at);
         const name = identAt(m, 1);
         const shape = {

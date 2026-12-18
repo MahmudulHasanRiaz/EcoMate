@@ -1814,3 +1814,114 @@ test('54F sign-in body exactness: garbage/token-less/mixed mint refused', async 
   );
   assert.match(out, /PASS baseline-prisma/);
 });
+
+test('55F counted-response body key exactness refused', async () => {
+  // 54 F pinned the sign-in body's required fields, but no counted
+  // response pinned its exact top-level key set: a proxy/wrong-app
+  // body carrying the checked fields PLUS smuggled extras passed
+  // every phase. Real shapes (BA 1.7.30 dist + src/server.ts;
+  // undefined fields drop out of JSON.stringify, harness sends no
+  // callbackURL and the proof account has no provider logout, and
+  // auth-options sets no deferSessionRefresh): /health exactly
+  // {status,db}, sign-in exactly {redirect,token,user} (url
+  // dropped), get-session exactly {session,user} (no
+  // needsRefresh; user object always present — a session.userId-
+  // only body used to resolve via the fallback), sign-out exactly
+  // {success} (url/redirect dropped). Inner session/user fields
+  // stay open (parseSessionOutput/parseUserOutput + plugins).
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  const session = {
+    token: 'token-1',
+    expiresAt: new Date(NOW + 7 * 24 * 3600_000).toISOString(),
+    userId: 'u1',
+  };
+  // /health with a smuggled adapter attestation: not the auth
+  // service, nothing minted behind it.
+  {
+    const { fetchFn, seen } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        rewrite(fetchFn, '/health', JSON.stringify({ status: 'ok', db: 'ok', adapter: 'drizzle' })),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /\/health body is not exactly \{status,db\}/,
+    );
+    assert.deepEqual(seen, ['/health'], 'no sign-in behind a fake health');
+    assert.equal(m.get(), null, 'no state written');
+  }
+  // Sign-in mint with url/session extras beside the exact fields:
+  // refused, mint self-revoked (54 F path).
+  for (const body of [
+    JSON.stringify({ redirect: false, token: 'token-1', user: goodUser, url: 'https://example.test/next' }),
+    JSON.stringify({ redirect: false, token: 'token-1', user: goodUser, session: { token: 'other' } }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await assert.rejects(
+      runPhase('baseline-prisma', baseEnv('prisma', -60_000), rewrite(fetchFn, '/sign-in/email', body), m.io, { nowMs: NOW }),
+      /sign-in body .*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Get-session resolving with a needsRefresh extra, or with no
+  // user object at all: cleanup keeps state, nothing signed out.
+  for (const body of [
+    JSON.stringify({ session, user: goodUser, needsRefresh: true }),
+    JSON.stringify({ session }),
+    JSON.stringify({ session, user: 'u1' }),
+  ]) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase('cleanup', baseEnv('prisma'), rewrite(fetchFn, '/get-session', body), m.io, { nowMs: NOW }),
+      /get-session body is not exactly \{session,user\}; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on non-exact get-session body');
+    assert.equal(sessions.size, 1, 'session not signed out behind a fake body');
+  }
+  // Sign-out provider-logout shape beside success:true: the proof
+  // account has no provider and no callbackURL was sent, so this
+  // is not BA sign-out proof; state kept for retry.
+  {
+    const { fetchFn } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(fetchFn, '/sign-out', JSON.stringify({ success: true, url: 'https://example.test/logout', redirect: true })),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /sign-out body is not exactly \{success:true\}; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on non-exact sign-out body');
+  }
+  // Positive control: exact top-level shapes (inner session/user
+  // fields open) still pass baseline + cleanup.
+  {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), fetchFn, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

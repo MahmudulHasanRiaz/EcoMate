@@ -10,6 +10,12 @@ import {
   ReconciliationDrizzleRepository,
   selectReconciliationReads,
 } from './reconciliation-drizzle.repository';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 /**
  * Stock-reconciliation FINDER (2026-10-30 directive §3/§4).
@@ -299,6 +305,9 @@ export class ReconciliationFinderService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new ReconciliationDrizzleRepository(database)
@@ -610,20 +619,43 @@ export class ReconciliationFinderService {
     const rows: ReconRow[] = [];
 
     // ── Received returns → R1 / R2 / R4(qty unknowable) ─────────────────
+    // Packet55-G shadow (OFF): received-returns leg dual-read
+    // compare, standalone report only — prismaPinned apply/
+    // fix-all decision pre-reads never shadow (no pool split
+    // in a write closure); stock writes never dual-executed.
+    const prismaReturns = () =>
+      this.prisma.return.findMany({
+        where: { status: { in: [...RECEIVED_RETURN_STATUSES] } },
+        select: {
+          id: true,
+          displayId: true,
+          orderId: true,
+          type: true,
+          status: true,
+          items: true,
+          stockReconciled: true,
+        },
+      });
+    const shadowTenantId =
+      opts.prismaPinned === true
+        ? undefined
+        : getTenantContext()?.tenantId;
+    const shadowRepo = this.drizzleReads;
     const returns = repo
       ? await repo.receivedReturns(tid, RECEIVED_RETURN_STATUSES)
-      : await this.prisma.return.findMany({
-          where: { status: { in: [...RECEIVED_RETURN_STATUSES] } },
-          select: {
-            id: true,
-            displayId: true,
-            orderId: true,
-            type: true,
-            status: true,
-            items: true,
-            stockReconciled: true,
-          },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'reconciliation.reads',
+          shadowTenantId,
+          prismaReturns,
+          shadowRepo && shadowTenantId
+            ? () =>
+                shadowRepo.receivedReturns(
+                  shadowTenantId,
+                  RECEIVED_RETURN_STATUSES,
+                )
+            : null,
+        )) ?? (await prismaReturns()));
     const returnIds = returns.map((r) => r.id);
     const orderIds = [...new Set(returns.map((r) => r.orderId))];
     const {

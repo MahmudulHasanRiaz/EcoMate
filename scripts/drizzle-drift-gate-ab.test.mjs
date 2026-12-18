@@ -1628,3 +1628,100 @@ test('54H planted: DEFERRABLE after index_parameters fails', () => {
   ]).missing[0];
   assert.equal(wrong.liveDeferrable, true);
 });
+
+test('55H planted: UNIQUE USING INDEX adopts the index shape', () => {
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(uniq, sql).missing.map((d) => d.name);
+  // Adoption registered unknown columns before 55H (54H residual):
+  // a unique index on x adopted as m_id_key passed declared id.
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX tmp_idx ON public.m (x);',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx;',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX tmp_idx ON public.m (id);',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx;',
+  ]), []);
+  // Deferrable adoption tail, wrong-table target (PG cannot adopt
+  // another table's index) and multi-action form.
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX tmp_idx ON public.m (id);',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx DEFERRABLE INITIALLY DEFERRED;',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX tmp_idx ON public.other (id);',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx;',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX tmp_idx ON public.m (x);',
+    'ALTER TABLE public.m ADD COLUMN y text, ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx;',
+  ]), ['m_id_key']);
+  // Unnamed adoption takes the index name; untracked target stays
+  // unknown-present (documented residual).
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX "m_id_key" ON public.m (id);',
+    'ALTER TABLE public.m ADD UNIQUE USING INDEX "m_id_key";',
+  ]), []);
+  assert.deepEqual(miss([
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX never_created;',
+  ]), []);
+  const wrong = indexDrift(uniq, [
+    'CREATE UNIQUE INDEX tmp_idx ON public.m (x);',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx;',
+  ]).missing[0];
+  assert.deepEqual(wrong.liveColumns, ['x']);
+});
+
+test('55H planted: USING INDEX adoption consumes the target name', () => {
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(uniq, sql).missing.map((d) => d.name);
+  // PG renames the adopted index to the constraint name; replay
+  // kept m_id_key live after adoption as other_key/m_pkey.
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX "m_id_key" ON public.m (id);',
+    'ALTER TABLE public.m ADD CONSTRAINT other_key UNIQUE USING INDEX "m_id_key";',
+  ]), ['m_id_key']);
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX "m_id_key" ON public.m (id);',
+    'ALTER TABLE public.m ADD CONSTRAINT m_pkey PRIMARY KEY USING INDEX "m_id_key";',
+  ]), ['m_id_key']);
+  // Dropping the adopting constraint drops the index with it.
+  assert.deepEqual(miss([
+    'CREATE UNIQUE INDEX tmp_idx ON public.m (id);',
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE USING INDEX tmp_idx;',
+    'ALTER TABLE public.m DROP CONSTRAINT "m_id_key";',
+  ]), ['m_id_key']);
+});
+
+test('55H planted: ALTER CONSTRAINT deferrable mutation', () => {
+  const uniq = 'model M {\n  id String @id\n  x String\n  @@unique([id])\n  @@map("m")\n}';
+  const miss = (sql) => indexDrift(uniq, sql).missing.map((d) => d.name);
+  const created = 'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id);';
+  // Immediate at creation, deferrable after: passed before 55H.
+  assert.deepEqual(miss([created,
+    'ALTER TABLE public.m ALTER CONSTRAINT "m_id_key" DEFERRABLE;']),
+  ['m_id_key']);
+  assert.deepEqual(miss([created,
+    'ALTER TABLE public.m ALTER CONSTRAINT "m_id_key" INITIALLY DEFERRED;']),
+  ['m_id_key']);
+  assert.deepEqual(miss([created,
+    'ALTER TABLE public.m ADD COLUMN y text, ALTER CONSTRAINT "m_id_key" DEFERRABLE INITIALLY DEFERRED;']),
+  ['m_id_key']);
+  // INITIALLY IMMEDIATE keeps a deferrable constraint deferrable;
+  // NOT DEFERRABLE heals; wrong-table alter does not mutate.
+  assert.deepEqual(miss([created,
+    'ALTER TABLE public.m ALTER CONSTRAINT "m_id_key" DEFERRABLE;',
+    'ALTER TABLE public.m ALTER CONSTRAINT "m_id_key" INITIALLY IMMEDIATE;']),
+  ['m_id_key']);
+  assert.deepEqual(miss([
+    'ALTER TABLE public.m ADD CONSTRAINT "m_id_key" UNIQUE (id) DEFERRABLE;',
+    'ALTER TABLE public.m ALTER CONSTRAINT "m_id_key" NOT DEFERRABLE;']),
+  []);
+  assert.deepEqual(miss([created,
+    'ALTER TABLE public.other ALTER CONSTRAINT "m_id_key" DEFERRABLE;']),
+  []);
+  const wrong = indexDrift(uniq, [created,
+    'ALTER TABLE public.m ALTER CONSTRAINT "m_id_key" DEFERRABLE;',
+  ]).missing[0];
+  assert.equal(wrong.liveDeferrable, true);
+});

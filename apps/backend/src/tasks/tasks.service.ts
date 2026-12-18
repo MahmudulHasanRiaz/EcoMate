@@ -714,27 +714,48 @@ export class TasksService {
       entries = result.entries;
       total = result.total;
     } else {
-    const task = await this.prisma.task.findFirst({ where: { id: taskId } });
-    if (!task) throw new NotFoundException('Task not found');
-
-    [entries, total] = await Promise.all([
-      this.prisma.taskTimeEntry.findMany({
-        where: { taskId },
-        orderBy: { startedAt: 'desc' },
-        skip: (page - 1) * perPage,
-        take: perPage,
-        include: {
-          employee: {
-            select: {
-              id: true,
-              employeeId: true,
-              betterAuthUserId: true,
+    // Packet55-G shadow (OFF): time-entries page dual-read
+    // compare (pre-identity); timer/writes never dual-executed.
+    const prismaLeg = async () => {
+      const task = await this.prisma.task.findFirst({
+        where: { id: taskId },
+      });
+      if (!task) return null;
+      const [pageEntries, pageTotal] = await Promise.all([
+        this.prisma.taskTimeEntry.findMany({
+          where: { taskId },
+          orderBy: { startedAt: 'desc' },
+          skip: (page - 1) * perPage,
+          take: perPage,
+          include: {
+            employee: {
+              select: {
+                id: true,
+                employeeId: true,
+                betterAuthUserId: true,
+              },
             },
           },
-        },
-      }),
-      this.prisma.taskTimeEntry.count({ where: { taskId } }),
-    ]);
+        }),
+        this.prisma.taskTimeEntry.count({ where: { taskId } }),
+      ]);
+      return { entries: pageEntries, total: pageTotal };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    const result =
+      (await shadowReadOrNull(
+        this.shadow,
+        'tasks.reports',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.timeEntriesPage(tenantId, taskId, page, perPage)
+          : null,
+      )) ?? (await prismaLeg());
+    if (!result) throw new NotFoundException('Task not found');
+    entries = result.entries;
+    total = result.total;
     }
 
     // Names live on UserProfile now (tenant BA row deleted).

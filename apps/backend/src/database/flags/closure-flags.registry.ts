@@ -2051,6 +2051,22 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the feed.regenerate-token-presence Prisma path at L3.',
   },
+  'hr-shifts.employee-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet55',
+    description:
+      'hr-shifts.employee-existence dual-path (packet55, pure parameterized SQL withTenant explicit tenant_id, ensureEmployee id-only lookup, 404 throw shared, assignment/history legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the hr-shifts.employee-existence Prisma path at L3.',
+  },
+  'feed.update-config-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet55',
+    description:
+      'feed.update-config-presence dual-path (packet55, pure parameterized SQL withTenant explicit tenant_id, updateConfig activation gate presence boolean in SQL stored secureToken never selected, update leg stays Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the feed.update-config-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

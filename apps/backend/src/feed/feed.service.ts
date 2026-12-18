@@ -35,6 +35,10 @@ import {
   FeedRegenerateTokenPresenceDrizzleRepository,
   selectFeedRegenerateTokenPresence,
 } from './feed-regenerate-token-presence-drizzle.repository';
+import {
+  FeedUpdateConfigPresenceDrizzleRepository,
+  selectFeedUpdateConfigPresence,
+} from './feed-update-config-presence-drizzle.repository';
 
 /** Per-platform product-feed micro add-on keys (packaging slice C).
  * Each key gates feed generation for that platform only (public
@@ -129,6 +133,7 @@ export class FeedService {
 
   private readonly drizzleReads?: FeedDrizzleRepository;
   private readonly drizzleRegenerateTokenPresence?: FeedRegenerateTokenPresenceDrizzleRepository;
+  private readonly drizzleUpdateConfigPresence?: FeedUpdateConfigPresenceDrizzleRepository;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -146,6 +151,9 @@ export class FeedService {
       : undefined;
     this.drizzleRegenerateTokenPresence = database
       ? new FeedRegenerateTokenPresenceDrizzleRepository(database)
+      : undefined;
+    this.drizzleUpdateConfigPresence = database
+      ? new FeedUpdateConfigPresenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -967,9 +975,22 @@ export class FeedService {
     // Activating a feed is generation enablement; deactivating and
     // plain setting edits stay allowed without the platform micro.
     if (dto.isActive === true) {
-      const config = await this.prisma.productFeedConfig.findFirst({
-        where: { id },
-      });
+      // Packet55-C 'feed.update-config-presence' (flag OFF):
+      // activation gate only — id/platform + hasSecureToken
+      // presence boolean in SQL, stored secureToken never
+      // selected. feed.writes above keeps precedence; the
+      // Prisma update leg below is unchanged; missing row
+      // falls through to it exactly as the Prisma gate did.
+      // Flag OFF / context-less = exact pre-packet findFirst.
+      const presence = selectFeedUpdateConfigPresence(
+        this.drizzleUpdateConfigPresence,
+        this.flags,
+      );
+      const config = presence
+        ? await presence.repository.findConfigExistence(presence.tenantId, id)
+        : await this.prisma.productFeedConfig.findFirst({
+            where: { id },
+          });
       if (config) this.assertFeedFeature(config.platform);
     }
     return this.prisma.productFeedConfig.update({

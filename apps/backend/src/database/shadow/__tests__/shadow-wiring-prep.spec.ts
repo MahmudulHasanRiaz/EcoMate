@@ -199,6 +199,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/products/products.service.ts',
       'apps/backend/src/purchases/purchases.module.ts',
       'apps/backend/src/purchases/purchases.service.ts',
+      'apps/backend/src/reconciliation/reconciliation-finder.service.ts',
       'apps/backend/src/referrals/referrals.module.ts',
       'apps/backend/src/referrals/referrals.service.ts',
       'apps/backend/src/refunds/refunds.module.ts',
@@ -293,7 +294,7 @@ describe('shadow env companions (OFF everywhere)', () => {
     }
   });
 
-  it('330 per-closure companions present OFF in surfaces (packet54-G +18 appended OFF)', () => {
+  it('348 per-closure companions present OFF in surfaces (packet55-G +18 appended OFF)', () => {
     // Cohort-scoped shadow (CUTOVER-GATES C-G1: one test tenant) is
     // now expressible: DRIZZLE_SHADOW_CLOSURE_<KEY>(+_TENANTS
     // +_SAMPLE_RATE) for the 31 manifest closures, empty = OFF.
@@ -306,7 +307,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(330);
+      expect(distinct.size).toBe(348);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

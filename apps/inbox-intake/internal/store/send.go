@@ -51,13 +51,18 @@ const DefaultClaimLease = 2 * time.Minute
 // still not a live lease.
 var errEmptyClaimOwner = errors.New("inbox claim owner must be a non-empty string")
 
-// effectiveLeaseUntil clamps a non-positive lease
-// duration to the D1 default (Packet54-D).
+// effectiveLeaseUntil stamps exactly the D1 lease
+// (Packet54-D non-positive clamp, Packet55-D bound): a
+// tiny positive duration expires before the provider
+// call so a parallel copy reclaims and double-sends, and
+// a huge duration wedges a crashed owner's row beyond
+// claim/sweep/markFailed recovery (all refuse a live
+// lease, sweep counts exclude it — silent QUEUED
+// forever). D1 fixed the lease at 120s extended per part
+// and no caller reads the exact lease back, so the
+// caller duration is ignored (Node parity).
 func effectiveLeaseUntil(now, leaseUntil time.Time) time.Time {
-	if !leaseUntil.After(now) {
-		return now.Add(DefaultClaimLease)
-	}
-	return leaseUntil
+	return now.Add(DefaultClaimLease)
 }
 
 // ClaimStamp is what the claiming worker stamps into metadata.send.

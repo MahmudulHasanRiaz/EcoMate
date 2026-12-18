@@ -51,7 +51,7 @@ import {
   billingWritesEnabled,
   createCouponWholeOpRow,
   createPaymentMethod,
-  deletePaymentMethod,
+  deletePaymentMethodWholeOpRow,
   rejectProofRow,
   runBillingWrite,
   submitProofRow,
@@ -1911,6 +1911,10 @@ export class BillingService {
 
   async deleteMethod(id: string, actorId?: string, actor?: BillingActor) {
     if (billingWritesEnabled(this.readDeps())) {
+      // Packet55-E whole-op: method FOR UPDATE, proof/payment/
+      // deposit reference counts, narrowed locked snapshot (no
+      // accountNumber) + exact counts in the D1 audit in one tx
+      // (fail-closed). Prisma leg below unchanged.
       await runBillingWrite(
         this.readDeps(),
         { actor },
@@ -1918,9 +1922,12 @@ export class BillingService {
           action: 'billing.method.delete',
           entity: 'PaymentMethod',
           entityId: id,
-          before: result.before as any,
+          before: {
+            ...result.before,
+            referenceCounts: result.referenceCounts,
+          } as any,
         }),
-        (tx) => deletePaymentMethod(tx, id),
+        (tx) => deletePaymentMethodWholeOpRow(tx, id),
       );
       return { id, deleted: true };
     }

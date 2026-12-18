@@ -808,3 +808,51 @@ diffs. catalog self-diff OK. Trigger golden 233 → 240/240.
 Boss-gated) — hardening is not adoption, no push in this batch.
 Cautions Packet53 note appended (tracker ended at Packet52;
 sourced from PACKET-53-REPORT.md).
+
+## Packet 55 batch H — post-creation constraint mutation closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity correct at creation: **constraint semantics mutated
+after creation were invisible.** (1) `ADD CONSTRAINT x UNIQUE USING
+INDEX y` adopts index y — PostgreSQL renames y to x and the
+constraint takes y's columns — but replay registered x with unknown
+columns (a unique index on the wrong column adopted as the declared
+unique passed; the 54H documented residual) and kept y live (a
+declared unique/index named y passed after adoption as another name
+made y cease to exist; same for `PRIMARY KEY USING INDEX`).
+Adoption now resolves the target's tracked shape under the
+constraint name (unnamed form takes the index name), consumes the
+target name, honours a DEFERRABLE/INITIALLY DEFERRED tail, and
+fails closed when the target is owned by another table (PostgreSQL
+cannot adopt it); an untracked target stays unknown-present,
+documented residual. A PRIMARY KEY adoption registers the adopted
+unique shape — uniqueness holds; PK-vs-unique type remains Gate A
+catalog territory. (2) `ALTER CONSTRAINT x DEFERRABLE` /
+`INITIALLY DEFERRED` turned an immediate unique deferrable after
+creation and replay kept the creation-time immediate shape.
+Deferrability now mutates in place (multi-action bare form too);
+`NOT DEFERRABLE` heals, `INITIALLY IMMEDIATE` alone keeps a
+deferrable constraint deferrable, and a wrong-table alter does not
+mutate.
+
+Trigger side, same adoption form: a unique constraint on
+`updatedAt` created by USING INDEX adoption is planted per DB —
+catalog counting (52H/54H) must see it exactly once, like the
+direct unique-index/constraint forms.
+
+Proof: planted tests 70 → 73 (drift 54 + verifier 19); the 3 new
+55H tests failed before the fix and pass after. Real-repo
+index-drift strict unchanged: backend 765 declared/775 live,
+platform 147/155, auth 24/23, same 3 allowlisted, remaining 0 (no
+USING INDEX / ALTER CONSTRAINT in migration history). Gate A full
+verify OK all three DBs on fresh scratch catalogs (PGlite PG17.5;
+rows backend 5,577 / platform 1,296 / auth 210): backend 242/242
+tables, 3093/3093 cols, indexes 775/775, FKs 298/298, CHECKs 6/6,
+policies 240/240, enums 88/88; platform 65/65, 771/771, 155/155,
+89/89, 3/3, 41/41; auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9
+exact intentional diffs. catalog self-diff OK. Trigger golden
+240 → 249/249. `generate.py --check` OK, drizzle-drift-check
+OK (309+78). `generate-diff` still exits **3 NOT-READY** (journal +
+drizzle-kit Boss-gated) — hardening is not adoption, no push in
+this batch. Cautions Packet54 note appended (tracker ended at
+Packet53; sourced from PACKET-54-REPORT.md).

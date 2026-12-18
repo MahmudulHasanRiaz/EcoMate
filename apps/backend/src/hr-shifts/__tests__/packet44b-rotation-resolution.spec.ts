@@ -14,6 +14,13 @@ const TENANT = '11111111-1111-4111-8111-111111111111';
 const KEY = 'hr-shifts.rotation-resolution';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },
+  // Packet55-B: ensureEmployee probes this closure (off here,
+  // so the Prisma-leg assertions below are unchanged).
+  'hr-shifts.employee-existence': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 const flags = (on: boolean) =>
   new ClosureFlagsService({

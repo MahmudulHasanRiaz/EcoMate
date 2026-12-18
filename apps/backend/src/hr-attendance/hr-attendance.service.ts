@@ -1314,6 +1314,9 @@ export class HrAttendanceService {
       );
       return { date, ...data };
     }
+    // Packet55-G shadow (OFF): assembled overview dual-read
+    // compare; punches/adjust/report never dual-executed.
+    const prismaLeg = async () => {
     const [rows, totals, activeSessions, missingCheckoutCount] =
       await Promise.all([
         this.prisma.attendanceDay.groupBy({
@@ -1372,6 +1375,27 @@ export class HrAttendanceService {
       overtimeMinutes: totals._sum.overtimeMinutes ?? 0,
       lateMinutes: totals._sum.lateMinutes ?? 0,
     };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.dailyOverviewRepo;
+    return (
+      (await shadowReadOrNull(
+        this.shadow,
+        'hr-attendance.daily-overview',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? async () => ({
+              date,
+              ...(await repo.dailyOverview(
+                tenantId,
+                date,
+                new Date(date.getTime() - 86400000),
+              )),
+            })
+          : null,
+      )) ?? (await prismaLeg())
+    );
   }
 
   async history(employeeId: string, from?: string, to?: string) {
@@ -1391,17 +1415,33 @@ export class HrAttendanceService {
         toDate,
       );
     } else {
-      const where: Prisma.AttendanceDayWhereInput = { employeeId };
-      if (fromDate || toDate) {
-        where.date = {};
-        if (fromDate) where.date.gte = fromDate;
-        if (toDate) where.date.lte = toDate;
-      }
-      rows = await this.prisma.attendanceDay.findMany({
-        where,
-        orderBy: { date: 'desc' },
-        include: { sessions: { include: { breaks: true } } },
-      });
+      // Packet55-G shadow (OFF): history rows dual-read
+      // compare; punches/adjust never dual-executed.
+      const prismaLeg = () => {
+        const where: Prisma.AttendanceDayWhereInput = { employeeId };
+        if (fromDate || toDate) {
+          where.date = {};
+          if (fromDate) where.date.gte = fromDate;
+          if (toDate) where.date.lte = toDate;
+        }
+        return this.prisma.attendanceDay.findMany({
+          where,
+          orderBy: { date: 'desc' },
+          include: { sessions: { include: { breaks: true } } },
+        });
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.historyRepo;
+      rows =
+        (await shadowReadOrNull(
+          this.shadow,
+          'hr-attendance.history',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.history(tenantId, employeeId, fromDate, toDate)
+            : null,
+        )) ?? (await prismaLeg());
     }
     return rows.map((row) => ({
       ...row,

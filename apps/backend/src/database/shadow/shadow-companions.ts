@@ -149,6 +149,20 @@ import {
  * availability inputs, funding summary id/name accounts,
  * unattributed order ids, import preload, settlement activity).
  * settings.reads stays deferred (write-in-read).
+ * Packet55-G adds the reconciliation/catalogue/HR/tasks/
+ * employees tranche (reconciliation.reads received-returns leg
+ * non-pinned only/size-charts.product-resolution/
+ * hr-attendance.history/hr-attendance.daily-overview/
+ * tasks.reports time-entries page/employees.employee-existence
+ * pure reads), same wiring — 116 companions / 348 env names,
+ * OFF, appended empty/OFF to all 4 surfaces in this batch.
+ * Their write/money/stock legs (reconciliation apply/fix-all/
+ * q8-settle stock writes + prismaPinned decision pre-read,
+ * size-chart writes, attendance punches/adjust/report,
+ * task timer/writes, employee/bank writes) are NOT
+ * shadowed/dual-executed; compare shapes are the assembled
+ * read legs only (existence is id-only).
+ * settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -480,6 +494,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'courier-settlement.reads',
     'invoice activity list (import/finalize/accounting excluded)',
+  ),
+  // Packet55-G tranche: reconciliation/catalogue/HR/tasks/
+  // employees pure reads (assembled shapes compared; write/
+  // money/stock legs excluded, see header).
+  dual(
+    'reconciliation.reads',
+    'received-returns report leg, non-pinned only (apply/stock excluded)',
+  ),
+  dual(
+    'size-charts.product-resolution',
+    'product slug chart resolution (chart writes excluded)',
+  ),
+  dual(
+    'hr-attendance.history',
+    'employee attendance history rows (punches/adjust excluded)',
+  ),
+  dual(
+    'hr-attendance.daily-overview',
+    'daily overview aggregates (punches/adjust/report excluded)',
+  ),
+  dual(
+    'tasks.reports',
+    'task time-entries page (timer/writes/identity excluded)',
+  ),
+  dual(
+    'employees.employee-existence',
+    'employee id existence gate (employee/bank writes excluded)',
   ),
 ];
 

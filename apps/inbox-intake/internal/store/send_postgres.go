@@ -94,18 +94,18 @@ func dbNowTx(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	return now.UTC().Truncate(time.Millisecond), nil
 }
 
-// leaseUntilDB converts a caller app-clock lease deadline to
-// the DB clock, preserving only the requested duration.
-// Packet54-D: a non-positive duration (past/zero
-// LeaseUntil) clamps to the D1 default instead of
-// stamping a born-expired lease liveClaimSQL cannot see
-// (claim + part-progress extension, Node parity).
+// leaseUntilDB stamps exactly the D1 lease on the DB
+// clock. Packet54-D: a non-positive duration (past/zero
+// LeaseUntil) clamped to the D1 default instead of a
+// born-expired lease liveClaimSQL cannot see. Packet55-D:
+// the duration is bounded to D1 exactly — a tiny lease
+// expires before the provider call (parallel copy
+// reclaims, double-send) and a huge lease wedges a
+// crashed owner's row beyond claim/sweep/markFailed
+// recovery. Caller duration ignored (claim + part-
+// progress extension, Node parity).
 func leaseUntilDB(dbNow, appLeaseUntil time.Time) time.Time {
-	d := appLeaseUntil.Sub(nowMS())
-	if d <= 0 {
-		d = DefaultClaimLease
-	}
-	return dbNow.Add(d)
+	return dbNow.Add(DefaultClaimLease)
 }
 
 // writeSendStamp merges metadata.send into the row's metadata jsonb

@@ -60,7 +60,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * system-settings/commissions), packet54-G the courier/store/
  * marketing/analytics/import/settlement tranche
  * (courier-manager/stores/marketing/business-analytics/import/
- * courier-settlement).
+ * courier-settlement), packet55-G the reconciliation/catalogue/
+ * HR/tasks/employees tranche (reconciliation.reads/
+ * size-charts.product-resolution/hr-attendance.history/
+ * hr-attendance.daily-overview/tasks.reports/
+ * employees.employee-existence).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -154,6 +158,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'business-analytics.reads',
   'import.reads',
   'courier-settlement.reads',
+  'reconciliation.reads',
+  'size-charts.product-resolution',
+  'hr-attendance.history',
+  'hr-attendance.daily-overview',
+  'tasks.reports',
+  'employees.employee-existence',
 ];
 
 export interface PublicRouteClosure {

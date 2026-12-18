@@ -104,8 +104,8 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(110);
-    expect(allShadowCompanionEnvNames()).toHaveLength(330);
+    expect(SHADOW_COMPANIONS).toHaveLength(116); // +6 packet55-G
+    expect(allShadowCompanionEnvNames()).toHaveLength(348); // +18 packet55-G
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -136,7 +136,7 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
     expect(shadowCompanionFor('settings.reads')).toBeUndefined();
   });
 
-  it('all 330 OFF verbatim on surfaces; tranche +18, none =true', () => {
+  it('all 348 OFF verbatim on surfaces; tranche +18, none =true', () => {
     expect(read('docker-compose.yml')).toContain(renderComposeCompanions());
     for (const rel of ['.env.example', 'apps/backend/.env.example']) {
       expect(read(rel)).toContain(renderEnvExampleCompanions());
@@ -170,8 +170,8 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
       'DRIZZLE_SHADOW_CLOSURE_COURIER_SETTLEMENT_READS_TENANTS',
       'DRIZZLE_SHADOW_CLOSURE_COURIER_SETTLEMENT_READS_SAMPLE_RATE',
     ]);
-    expect(allShadowCompanionEnvNames().slice(312)).toEqual(tranche);
-    for (const entry of renderPortainerCompanions().slice(312)) {
+    expect(allShadowCompanionEnvNames().slice(312, 330)).toEqual(tranche);
+    for (const entry of renderPortainerCompanions().slice(312, 330)) {
       expect(entry.default).toBe('');
     }
     for (const rel of [
@@ -183,7 +183,7 @@ describe('packet54-G companions + surfaces (OFF, +18 appended in batch)', () => 
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(330);
+      expect(distinct.size).toBe(348);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(COURIER_MANAGER|STORES|MARKETING|BUSINESS_ANALYTICS|IMPORT|COURIER_SETTLEMENT)_READS[=:] ?true/,
       );

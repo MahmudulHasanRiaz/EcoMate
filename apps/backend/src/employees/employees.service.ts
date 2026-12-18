@@ -665,12 +665,24 @@ export class EmployeesService {
       this.flags,
       this.employeeExistenceRepo,
     );
+    // Packet55-G shadow (OFF): id-only existence dual-read
+    // compare; employee/bank writes never dual-executed.
+    const prismaLeg = () =>
+      this.prisma.employee.findFirst({
+        where: { id },
+        select: { id: true },
+      });
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.employeeExistenceRepo;
     const employee = drizzle
       ? await drizzle.repository.findEmployeeId(drizzle.tenantId, id)
-      : await this.prisma.employee.findFirst({
-          where: { id },
-          select: { id: true },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'employees.employee-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findEmployeeId(tenantId, id) : null,
+        )) ?? (await prismaLeg()));
     if (!employee) throw new NotFoundException('Employee not found');
     return employee;
   }

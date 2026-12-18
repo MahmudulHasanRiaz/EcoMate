@@ -260,6 +260,21 @@ import {
  * claimOwner='' stamp stays claimable/sweepable exactly
  * as before — it is still not a live lease.
  *
+ * Packet55-D lease-duration bound fence (Node + standalone
+ * Go, flag OFF): Packet54-D clamped a non-positive lease,
+ * but a tiny positive lease (1ms) still stamped a fence
+ * that expired before the winner reached the provider —
+ * the next parallel copy reclaimed and both sent — and a
+ * huge lease (misconfigured ClaimLease/leaseSeconds)
+ * wedged a crashed owner's row beyond every recovery leg:
+ * claim/sweep/markFailed all refuse a live lease and the
+ * sweep counts exclude it too, so the row sat QUEUED
+ * silently forever. D1 fixed the lease at 120s extended
+ * per part and no caller reads the exact lease back, so
+ * the stamped duration is now exactly the D1 lease
+ * whatever duration the caller hands in (claim +
+ * part-progress extension, both engines).
+ *
  * Tenant isolation: withTenant GUC + FORCE RLS AND explicit
  * tenant_id = $1 on every statement; cross-tenant id claims
  * as not_found. SQL-first parameterized pure SQL on tx.query;
@@ -290,13 +305,16 @@ export const INBOX_SEND_MAX_ATTEMPTS = 5;
 /**
  * Packet54-D: a non-positive/non-finite lease is a caller
  * bug that would stamp a born-expired lease LIVE_CLAIM
- * cannot see; fall back to the D1 default (Go ClaimLease
- * withDefaults parity) instead of winning a dead claim.
+ * cannot see. Packet55-D: a tiny positive lease expires
+ * before the provider call (parallel copy reclaims and
+ * double-sends) and a huge lease wedges a crashed owner's
+ * row beyond claim/sweep/markFailed recovery. D1 fixed
+ * the lease at 120s, so the stamped duration is exactly
+ * that whatever the caller hands in (Go parity).
  */
 function effectiveLeaseSeconds(leaseSeconds: number): number {
-  return Number.isFinite(leaseSeconds) && leaseSeconds > 0
-    ? leaseSeconds
-    : INBOX_CLAIM_LEASE_SECONDS;
+  void leaseSeconds;
+  return INBOX_CLAIM_LEASE_SECONDS;
 }
 
 export interface InboxStuckQueuedRow {

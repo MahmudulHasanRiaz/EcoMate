@@ -70,7 +70,13 @@
 // must carry BA's exact session JSON {redirect:false, token,
 // user:{id,email}} matching the resolved session — garbage/null/
 // token-less/mixed-user/redirect/2FA-intercept bodies beside a
-// live cookie self-revoke instead of passing on cookie alone).
+// live cookie self-revoke instead of passing on cookie alone) +
+// packet 55 batch F (counted-response body key exactness: every
+// counted body must carry exactly its real top-level key set —
+// /health {status,db}, sign-in {redirect,token,user}, get-session
+// {session,user}, sign-out {success} — smuggled extras beside the
+// checked fields, or a get-session with no user object, refuse
+// proof / self-revoke the mint).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -241,6 +247,25 @@ function isCanonicalIso(value: unknown): boolean {
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) &&
     Number.isFinite(parseIsoStrict(value)) &&
     new Date(parseIsoStrict(value)).toISOString() === value
+  );
+}
+
+/**
+ * 55 F: exact top-level key set of a counted response body. The
+ * checked fields alone passing left room for smuggled extras
+ * beside them (a /health attesting an adapter, a sign-out
+ * provider-logout url/redirect, a get-session needsRefresh) —
+ * shapes the real emitters never send for this harness's
+ * requests. Inner session/user fields stay open
+ * (parseSessionOutput/parseUserOutput + plugin fields).
+ */
+function hasExactKeys(value: unknown, keys: string[]): boolean {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    JSON.stringify(Object.keys(value).sort()) ===
+      JSON.stringify([...keys].sort())
   );
 }
 
@@ -894,6 +919,12 @@ async function health(fetchFn: FetchFn, url: URL): Promise<void> {
   if (r.status !== 200 || r.json?.status !== 'ok' || r.json?.db !== 'ok') {
     throw new Error(`/health status ${r.status} db=${String(r.json?.db)}, expected 200 ok/ok`);
   }
+  // 55 F: src/server.ts sendJson(200, {status, db}) is the whole
+  // body; an extra field (e.g. a smuggled adapter attestation a
+  // proxy added) is not the real /health.
+  if (!hasExactKeys(r.json, ['status', 'db'])) {
+    throw new Error('/health body is not exactly {status,db}; wrong service/proxy, state kept');
+  }
 }
 
 interface ResolvedSession {
@@ -1023,6 +1054,22 @@ async function getSessionRaw(
   }
   const expMs = parseIsoStrict(expiresAt);
   if (!Number.isFinite(expMs)) throw new Error('get-session expiresAt unparseable');
+  // 55 F: a resolving body is exactly {session, user} objects
+  // (BA 1.7.30 session route; needsRefresh only under
+  // deferSessionRefresh, which auth-options never sets). Checked
+  // after the unresolved pin above so {} / {session:null,
+  // user:null} keep the 43 F message; a body resolving via
+  // session.userId with no user object, or carrying extras,
+  // fails closed here instead of passing verify/cleanup.
+  if (
+    !hasExactKeys(r.json, ['session', 'user']) ||
+    !r.json?.session || typeof r.json.session !== 'object' ||
+    Array.isArray(r.json.session) ||
+    !r.json?.user || typeof r.json.user !== 'object' ||
+    Array.isArray(r.json.user)
+  ) {
+    throw new Error('get-session body is not exactly {session,user}; state kept');
+  }
   return {
     token,
     expiresAt: new Date(expMs).toISOString(),
@@ -1094,6 +1141,17 @@ async function signOutAndProveRevoked(
   if (r.status !== 200 || !r.isJson || r.json?.success !== true) {
     throw new Error(
       `${label} sign-out status ${r.status}${r.isJson ? '' : ' non-JSON'} success=${String(r.json?.success)}, expected 200 JSON success=true; state kept for retry`,
+    );
+  }
+  // 55 F: BA signOutResponse is {success, url, redirect} with
+  // url/redirect undefined — dropped by JSON.stringify — unless
+  // a provider RP-logout URL exists. The harness sends no
+  // callbackURL and the proof account has no provider account,
+  // so the real body is exactly {success:true}; a url/redirect
+  // beside it is a mixed/proxy response, not sign-out proof.
+  if (!hasExactKeys(r.json, ['success'])) {
+    throw new Error(
+      `${label} sign-out body is not exactly {success:true}; state kept for retry`,
     );
   }
   // 48 F: sign-out success setting a LIVE session cookie (BA
@@ -1265,6 +1323,13 @@ async function validateMint(
   // allowed; id/email must match the resolved session.
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new Error('sign-in body is not the BA session JSON object; refusing proof');
+  }
+  // 55 F: exact top-level keys too — BA returns {redirect,
+  // token, url, user} with url undefined (dropped) when no
+  // callbackURL is sent, so a url/session/success extra beside
+  // the exact fields is not the BA mint body.
+  if (!hasExactKeys(body, ['redirect', 'token', 'user'])) {
+    throw new Error('sign-in body is not exactly {redirect,token,user}; refusing proof');
   }
   if (body.twoFactorRedirect !== undefined || body.redirect !== false) {
     throw new Error('sign-in body is not the BA session shape (redirect/two-factor); refusing proof');
