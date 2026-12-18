@@ -95,6 +95,13 @@ const REGISTRY = {
     description: 't',
     expiry: 't',
   },
+  // Packet63-C disconnect probe key (OFF in this harness;
+  // disconnect delegation keeps its Prisma leg here).
+  'marketing.disconnect-connection-presence': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 const flags = (on: boolean) =>
   new ClosureFlagsService({

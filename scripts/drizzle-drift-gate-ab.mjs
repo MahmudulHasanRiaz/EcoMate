@@ -65,6 +65,14 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 63 batch H: index-drift tracks proven column existence
+ * (CREATE TABLE body / LIKE copy / ADD COLUMN) so ADD COLUMN
+ * IF NOT EXISTS on an existing column -- a PostgreSQL NOTICE
+ * no-op -- no longer registers its UNIQUE/PK constraint or
+ * serial/identity sequence as created. Unknown columns (CTAS /
+ * PARTITION OF / INHERITS parent / ADD without COLUMN keyword /
+ * fragment with no CREATE TABLE) stay unproven and register as
+ * before. Adoption NOT-READY.
  * Packet 62 batch H: index-drift tracks ALTER TABLE ... ALTER
  * COLUMN x ADD GENERATED ... AS IDENTITY sequences -- 57H tracked
  * identity sequences from CREATE TABLE / ADD COLUMN only, yet the
@@ -674,6 +682,20 @@ export function parseMigrationIndexes(sqlTexts) {
   // DROP COLUMN / SET SCHEMA remove or move the sequence relation
   // with its owning column (explicit sequences need no owner).
   const seqOwner = new Map();
+  // 63H: proven column existence (`<schema>.<table>` -> Set of
+  // columns), from CREATE TABLE body / LIKE copy / ADD COLUMN.
+  // ADD COLUMN IF NOT EXISTS on a proven-existing column is a
+  // PostgreSQL NOTICE no-op -- its UNIQUE/PK/serial/identity
+  // objects never exist, yet replay registered them. Unknown
+  // columns (CTAS/PARTITION OF/INHERITS parent/ADD without the
+  // COLUMN keyword/no CREATE TABLE fragment) are unproven and
+  // register as before: suppression only on proof, never guess.
+  const tableColumns = new Map();
+  const moveColumns = (fromKey, toKey) => {
+    if (fromKey === toKey || !tableColumns.has(fromKey)) return;
+    tableColumns.set(toKey, tableColumns.get(fromKey));
+    tableColumns.delete(fromKey);
+  };
   const nameTaken = (schema, name) => relations.has(`${schema}.${name}`)
     || (schema === 'public' ? live.has(name) : away.has(`${schema}.${name}`));
   // PostgreSQL auto-name choice: plain 63-byte truncation, numeric
@@ -1353,6 +1375,11 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const seq of seqOwner.values()) {
           if (seq.table === `${schema}.${tbl.name}`) seq.table = `${schema}.${to}`;
         }
+        // 63H: proven columns follow the table rename.
+        const colSchema = !tbl.schema
+            && tableColumns.has(`pg_temp.${tbl.name}`)
+          ? 'pg_temp' : schema;
+        moveColumns(`${colSchema}.${tbl.name}`, `${colSchema}.${to}`);
       } else if (kind === 'rename-column') {
         // 54H: key columns follow the rename for every index/
         // constraint owned by the table (live and away). Unknown
@@ -1376,6 +1403,12 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const seq of seqOwner.values()) {
           if (seq.table === target && seq.column === from) seq.column = to;
         }
+        // 63H: proven column follows the rename (TEMP shadows).
+        const colTarget = !tbl.schema
+            && relations.has(`pg_temp.${tbl.name}`)
+          ? `pg_temp.${tbl.name}` : target;
+        const colSet = tableColumns.get(colTarget);
+        if (colSet?.has(from)) { colSet.delete(from); colSet.add(to); }
       } else if (kind === 'add-column-constraint') {
         // 54H: column unique constraint via ADD COLUMN. Require the
         // enclosing ALTER TABLE context (fail-closed: no context,
@@ -1383,6 +1416,19 @@ export function parseMigrationIndexes(sqlTexts) {
         const ctx = alterContext(at);
         if (!ctx) continue;
         const column = identAt(m, 1);
+        // 63H: IF NOT EXISTS on a proven-existing column no-ops.
+        // Effective schema: an unqualified TEMP table shadows
+        // public (same rule as 60H/62H). This handler only checks;
+        // add-column-auto (same offset, later scan) owns adding
+        // the column to the proven set, so a legit new column is
+        // not suppressed by its sibling event.
+        const effSchema = !ctx.qualified
+            && relations.has(`pg_temp.${ctx.table}`)
+          ? 'pg_temp' : ctx.schema;
+        if (/ADD COLUMN\s+IF NOT EXISTS/i.test(m[0])
+            && tableColumns.get(`${effSchema}.${ctx.table}`)?.has(column)) {
+          continue;
+        }
         const name = identAt(m, 3);
         const shape = {
           unique: true,
@@ -1415,6 +1461,12 @@ export function parseMigrationIndexes(sqlTexts) {
         if (m[2] && nameTaken(schema, tbl.name)) continue;
         const body = balancedArgs(clean, at + m[0].length - 1);
         const stmt = [];
+        // 63H: proven columns of this CREATE TABLE (installed
+        // below only when the name was not already taken -- a
+        // squatted plain CREATE TABLE errors in PostgreSQL and
+        // must not replace the existing table's column set).
+        const provenCols = new Set();
+        const nameWasTaken = nameTaken(schema, tbl.name);
         for (const element of splitTopLevel(body)) {
           const tableConstraint = element.match(new RegExp(
             String.raw`^(?:CONSTRAINT\s+${IDENT}\s+)?(UNIQUE|PRIMARY\s+KEY)\b`, 'i'));
@@ -1462,6 +1514,13 @@ export function parseMigrationIndexes(sqlTexts) {
             const srcParts = qualParts(like, 1);
             const srcSchema = srcParts.schema ?? 'public';
             const srcTable = `${srcSchema}.${srcParts.name}`;
+            // 63H: LIKE always copies column definitions (the
+            // INCLUDING options govern defaults/indexes/etc), so
+            // proven source columns are proven on the copy too.
+            const srcCols = tableColumns.get(srcTable)
+              ?? (!srcParts.schema
+                ? tableColumns.get(`pg_temp.${srcParts.name}`) : undefined);
+            if (srcCols) for (const c of srcCols) provenCols.add(c);
             if (copyIndexes) {
               const sources = srcSchema === 'public'
                 ? [...owner].filter(([, t]) => t === srcTable)
@@ -1499,17 +1558,32 @@ export function parseMigrationIndexes(sqlTexts) {
             continue;
           }
           const colMatch = element.match(new RegExp(String.raw`^${IDENT}`));
-          if (colMatch) columnAuto(schema, tbl.name, identAt(colMatch, 1), element, stmt);
+          if (colMatch) {
+            provenCols.add(identAt(colMatch, 1));
+            columnAuto(schema, tbl.name, identAt(colMatch, 1), element, stmt);
+          }
+        }
+        if (!nameWasTaken) {
+          tableColumns.set(`${schema}.${tbl.name}`, provenCols);
         }
       } else if (kind === 'add-column-auto') {
         // 57H: ADD COLUMN serial/identity sequence and unnamed or
-        // named-PK unique/PK constraint. ADD COLUMN IF NOT EXISTS
-        // on an existing column no-ops in PostgreSQL; column
-        // existence is not tracked, so that form stays a documented
-        // residual (unknown columns register, like unknown owner).
+        // named-PK unique/PK constraint. 63H: ADD COLUMN
+        // IF NOT EXISTS on a proven-existing column no-ops in
+        // PostgreSQL and registers nothing; a legit new column
+        // registers and becomes proven (so a duplicate
+        // IF NOT EXISTS action later in the same statement, or a
+        // later migration, no-ops exactly like PostgreSQL).
         const ctx = alterContext(at);
         if (!ctx) continue;
         const column = identAt(m, 1);
+        const effSchema = !ctx.qualified
+            && relations.has(`pg_temp.${ctx.table}`)
+          ? 'pg_temp' : ctx.schema;
+        if (/ADD COLUMN\s+IF NOT EXISTS/i.test(m[0])
+            && tableColumns.get(`${effSchema}.${ctx.table}`)?.has(column)) {
+          continue;
+        }
         let depth = 0;
         let end = at + m[0].length;
         while (end < clean.length) {
@@ -1521,6 +1595,9 @@ export function parseMigrationIndexes(sqlTexts) {
         }
         columnAuto(ctx.schema, ctx.table, column,
           `${column} ${clean.slice(at + m[0].length, end)}`, null);
+        const colKey = `${effSchema}.${ctx.table}`;
+        if (!tableColumns.has(colKey)) tableColumns.set(colKey, new Set());
+        tableColumns.get(colKey).add(column);
       } else if (kind === 'add-constraint-auto') {
         // 57H: ADD UNIQUE / ADD PRIMARY KEY unnamed (auto name) and
         // ADD CONSTRAINT x PRIMARY KEY (named PK index). Named
@@ -1568,6 +1645,12 @@ export function parseMigrationIndexes(sqlTexts) {
             relations.delete(key); seqOwner.delete(key);
           }
         }
+        // 63H: dropped column is no longer proven-existing, so a
+        // later ADD COLUMN IF NOT EXISTS re-creates it for real.
+        const colSchema = !ctx.qualified
+            && relations.has(`pg_temp.${ctx.table}`)
+          ? 'pg_temp' : ctx.schema;
+        tableColumns.get(`${colSchema}.${ctx.table}`)?.delete(column);
       } else if (kind === 'add-identity' || kind === 'drop-identity') {
         // 62H: identity sequence via ALTER COLUMN. An unqualified
         // table that exists only as TEMP lives in pg_temp, so its
@@ -1609,6 +1692,12 @@ export function parseMigrationIndexes(sqlTexts) {
           if (!name || name === 'cascade' || name === 'restrict') continue;
           relations.delete(`${schema ?? 'public'}.${name}`);
           seqOwner.delete(`${schema ?? 'public'}.${name}`);
+          // 63H: proven columns die with the relation (TEMP
+          // shadows public for an unqualified drop).
+          if (schema) tableColumns.delete(`${schema}.${name}`);
+          else if (tableColumns.has(`pg_temp.${name}`)) {
+            tableColumns.delete(`pg_temp.${name}`);
+          } else tableColumns.delete(`public.${name}`);
         }
       } else if (kind === 'rename-relation') {
         const from = qualParts(m, 1);
@@ -1633,6 +1722,7 @@ export function parseMigrationIndexes(sqlTexts) {
             { ...seqOwner.get(`${schema}.${from.name}`), name: to });
           seqOwner.delete(`${schema}.${from.name}`);
         }
+        moveColumns(`${schema}.${from.name}`, `${schema}.${to}`); // 63H
       } else if (kind === 'relation-set-schema') {
         const from = qualParts(m, 1);
         const fromSchema = from.schema ?? 'public';
@@ -1645,6 +1735,8 @@ export function parseMigrationIndexes(sqlTexts) {
             seqOwner.get(`${fromSchema}.${from.name}`));
           seqOwner.delete(`${fromSchema}.${from.name}`);
         }
+        moveColumns(`${fromSchema}.${from.name}`,
+          `${toSchema}.${from.name}`); // 63H
       } else if (kind === 'drop-table' || kind === 'drop-matview') {
         const list = m[0].replace(
           /^DROP (?:TABLE|MATERIALIZED VIEW)\s+(?:IF EXISTS\s+)?/i, '');
@@ -1652,6 +1744,16 @@ export function parseMigrationIndexes(sqlTexts) {
           .map((mm) => qualParts(mm, 1))
           .filter(({ name }) => name && name !== 'cascade' && name !== 'restrict')
           .map(({ schema, name }) => `${schema ?? 'public'}.${name}`);
+        // 63H: proven columns die with the table; an unqualified
+        // drop hits the TEMP table first when one shadows public.
+        for (const mm of list.matchAll(new RegExp(QUAL_IDENT, 'g'))) {
+          const { schema, name } = qualParts(mm, 1);
+          if (!name || name === 'cascade' || name === 'restrict') continue;
+          if (schema) tableColumns.delete(`${schema}.${name}`);
+          else if (relations.has(`pg_temp.${name}`)) {
+            tableColumns.delete(`pg_temp.${name}`);
+          } else tableColumns.delete(`public.${name}`);
+        }
         for (const [idx, table] of [...owner]) {
           if (tables.includes(table)) {
             live.delete(idx);
@@ -1710,6 +1812,7 @@ export function parseMigrationIndexes(sqlTexts) {
         const fromOwner = `${fromSchema}.${tbl.name}`;
         const toOwner = `${toSchema}.${tbl.name}`;
         if (relations.delete(fromOwner)) relations.add(toOwner);
+        moveColumns(fromOwner, toOwner); // 63H
         // 57H: owned auto sequences move with their table.
         for (const [key, seq] of [...seqOwner]) {
           if (seq.table !== fromOwner) continue;
@@ -1760,6 +1863,11 @@ export function parseMigrationIndexes(sqlTexts) {
             relations.add(`${to}.${key.slice(from.length + 1)}`);
           }
         }
+        for (const [key, cols] of [...tableColumns]) { // 63H
+          if (!key.startsWith(`${from}.`)) continue;
+          tableColumns.delete(key);
+          tableColumns.set(`${to}.${key.slice(from.length + 1)}`, cols);
+        }
         for (const [key, seq] of [...seqOwner]) {
           if (!key.startsWith(`${from}.`)) continue;
           seqOwner.delete(key);
@@ -1809,6 +1917,17 @@ export function parseMigrationIndexes(sqlTexts) {
           }
         }
       } else if (kind === 'drop-column-cascade') {
+        // 63H: the dropped column itself is no longer proven
+        // (sibling columns stay proven; drop-column also fires).
+        const cascadeCtx = alterContext(at);
+        if (cascadeCtx) {
+          const cascadeCol = identAt(m, 1);
+          const cascadeSchema = !cascadeCtx.qualified
+              && relations.has(`pg_temp.${cascadeCtx.table}`)
+            ? 'pg_temp' : cascadeCtx.schema;
+          tableColumns.get(`${cascadeSchema}.${cascadeCtx.table}`)
+            ?.delete(cascadeCol);
+        }
         // 49H: CASCADE drops indexes dependent on the column. Index
         // columns are not tracked here, so every index owned by the
         // table is removed -- fail-closed (false-missing is visible,
@@ -1841,7 +1960,7 @@ export function parseMigrationIndexes(sqlTexts) {
         for (const idx of live) dropped.add(idx);
         live.clear(); owner.clear(); away.clear();
         detail.clear(); awayDetail.clear(); relations.clear();
-        seqOwner.clear();
+        seqOwner.clear(); tableColumns.clear(); // 63H
       } else if (kind === 'drop-schema') {
         // 48H: DROP SCHEMA public CASCADE removed every live index
         // invisibly -- declared indexes stayed "created" forever.
@@ -1863,6 +1982,9 @@ export function parseMigrationIndexes(sqlTexts) {
           }
           for (const key of [...seqOwner.keys()]) {
             if (key.startsWith(`${name}.`)) seqOwner.delete(key);
+          }
+          for (const key of [...tableColumns.keys()]) { // 63H
+            if (key.startsWith(`${name}.`)) tableColumns.delete(key);
           }
         }
       }

@@ -67,7 +67,7 @@ import {
   billingMoneyEnabled,
   createAppliedCreditNoteRow,
   createInvoiceRow,
-  createOpenCreditNoteRow,
+  createOpenCreditNoteWholeOpRow,
   perOrderRateText,
   runBillingMoney,
   type ApplyOneTimePurchaseEffectWholeOpResult,
@@ -2107,24 +2107,29 @@ export class BillingService {
     // branch (P8-A: mint + settle + paid effects whole-op).
     if (billingMoneyEnabled(this.readDeps())) {
       if (!dto.appliedInvoiceId) {
-        return runBillingMoney(
+        // Packet63-E whole-op: tenant FOR UPDATE narrowed cols,
+        // exact amountText row=audit + currency in one tx
+        // (fail-closed). Prisma leg below unchanged.
+        const { note } = await runBillingMoney(
           this.readDeps(),
           { actor },
-          (note) => ({
+          (result) => ({
             tenantId: dto.tenantId,
             action: 'billing.credit_note.create',
             entity: 'CreditNote',
-            entityId: note.id,
+            entityId: result.note.id,
             after: {
-              amount: String(dto.amount),
+              amount: result.amountText,
+              currency: result.currency,
               appliedInvoiceId: null,
               purchaseApplied: null,
               zeroTotalActivated: false,
               reactivated: false,
             },
           }),
-          (tx) => createOpenCreditNoteRow(tx, dto),
+          (tx) => createOpenCreditNoteWholeOpRow(tx, dto),
         );
+        return note;
       }
       const appliedInvoiceId = dto.appliedInvoiceId;
       const result = await runBillingMoney(

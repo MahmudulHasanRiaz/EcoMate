@@ -24,6 +24,11 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { BlockedEntriesDrizzleRepository } from './blocked-entries-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { schedulersEnabled } from '../common/worker-mode';
 
@@ -48,6 +53,11 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet63-G shadow (OFF): list-leg dual-read compare
+    // only; BlockedEntriesModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleCrud = database
       ? new BlockedEntriesDrizzleRepository(database)
@@ -140,25 +150,55 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     }
 
     const drizzle = this.drizzle();
+    // Packet63-G shadow (OFF): findAll list dual-read compare
+    // only (blockedAt desc + id desc tiebreak both legs);
+    // create/unblock/expire writes are never dual-executed.
+    const byBlockedDesc = <T extends { id: string; blockedAt: Date }>(
+      rows: T[],
+    ): T[] =>
+      [...rows].sort(
+        (a, b) =>
+          b.blockedAt.getTime() - a.blockedAt.getTime() ||
+          b.id.localeCompare(a.id),
+      );
+    const prismaLeg = async () => {
+      const [ip, phone] = await Promise.all([
+        this.prisma.blockedIp.findMany({
+          where: ipWhere,
+          orderBy: { blockedAt: 'desc' },
+        }),
+        this.prisma.blockedPhone.findMany({
+          where: phoneWhere,
+          orderBy: { blockedAt: 'desc' },
+        }),
+      ]);
+      return {
+        ipBlocks: byBlockedDesc(ip),
+        phoneBlocks: byBlockedDesc(phone),
+      };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleCrud;
     const { ipBlocks, phoneBlocks } = drizzle
       ? await drizzle.repository.listEntries(
           drizzle.tenantId,
           ipWhere.id === undefined,
           phoneWhere.id === undefined,
         )
-      : await (async () => {
-          const [ip, phone] = await Promise.all([
-            this.prisma.blockedIp.findMany({
-              where: ipWhere,
-              orderBy: { blockedAt: 'desc' },
-            }),
-            this.prisma.blockedPhone.findMany({
-              where: phoneWhere,
-              orderBy: { blockedAt: 'desc' },
-            }),
-          ]);
-          return { ipBlocks: ip, phoneBlocks: phone };
-        })();
+      : await (shadowReadOrNull(
+          this.shadow,
+          'blocked-entries.crud',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () =>
+                repo.listEntries(
+                  tenantId,
+                  ipWhere.id === undefined,
+                  phoneWhere.id === undefined,
+                )
+            : null,
+        ) ?? prismaLeg());
 
     let entries = [
       ...ipBlocks.map((b) => ({

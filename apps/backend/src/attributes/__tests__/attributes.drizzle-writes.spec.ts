@@ -23,6 +23,13 @@ const REGISTRY = {
     description: 't',
     expiry: 't',
   },
+  // packet63-B: known but never enabled here — the addValue
+  // Prisma leg's existence gates stay Prisma.
+  'attributes.add-value-existence': {
+    owner: 'drizzle-migration',
+    description: 't',
+    expiry: 't',
+  },
 };
 const attrRow = {
   tenantId: TENANT_ID,

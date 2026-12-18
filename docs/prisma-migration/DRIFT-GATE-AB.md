@@ -1190,3 +1190,54 @@ drizzle-drift-check OK (323+78). `generate-diff` still exits
 not adoption, no push in this batch. Cautions Packet61 note
 appended (tracker ended at Packet60; sourced from
 PACKET-61-REPORT.md).
+
+## Packet 63 batch H — ADD COLUMN IF NOT EXISTS existing-column closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
++59H-LIKE-copy+60H-unnamed-auto-name+61H-composite-type
++62H-ALTER-identity correct: **`ADD COLUMN IF NOT EXISTS` on an
+existing column was replayed as creating its objects** (the residual
+documented since 57H). PostgreSQL makes it a NOTICE no-op — the
+UNIQUE/PK in the column definition never exists, and no
+serial/identity sequence is created — yet replay registered the
+named/unnamed unique and PK live (declared unique passed) and the
+phantom sequence squatted a later `CREATE INDEX IF NOT EXISTS`
+(false-missing). Proven column existence is now tracked
+(`<schema>.<table>` → column set) from CREATE TABLE body elements,
+LIKE copies (LIKE always copies column definitions) and ADD COLUMN
+actions; suppression only on proof — unknown columns (CTAS /
+PARTITION OF / INHERITS parent / `ADD` without the COLUMN keyword /
+fragment with no CREATE TABLE) register as before. Lifecycle:
+drop-column heals, rename column/table, SET SCHEMA, schema
+rename/drop, drop table/relation and DROP OWNED BY move or clear
+proof; a squatted CREATE TABLE IF NOT EXISTS body proves nothing;
+duplicate IF NOT EXISTS actions in one statement no-op after the
+first, exactly like PostgreSQL; an unqualified TEMP table shadows
+public for the check.
+
+Trigger side, same form in real PostgreSQL: `ADD COLUMN
+IF NOT EXISTS "updatedAt" timestamp(3) UNIQUE` on the existing
+expected column is planted per DB — verify/preflight must stay
+clean, and the direct `ADD CONSTRAINT ... UNIQUE ("updatedAt", …)`
+on the same columns must block exactly like the direct form (the
+identical ADD COLUMN form cannot be unsquatted without dropping
+the expected column itself).
+
+Proof: planted tests 94 → 97 (drift 78 + verifier 19); the 3 new
+63H tests failed before the fix (run against the Packet-62 module)
+and pass after. Real-repo index-drift strict unchanged: backend
+765 declared/1017 live, platform 147/220, auth 24/35, same 3
+allowlisted, remaining 0 (real `ADD COLUMN IF NOT EXISTS` uses add
+genuinely new columns). Gate A full verify OK all three DBs on
+fresh scratch catalogs (PGlite PG17.5; rows backend 5,577 /
+platform 1,296 / auth 210): backend 242/242 tables, 3093/3093
+cols, indexes 775/775, FKs 298/298, CHECKs 6/6, policies 240/240,
+enums 88/88; platform 65/65, 771/771, 155/155, 89/89, 3/3, 41/41;
+auth 12/12, 101/101, indexes 23/23, FKs 8/8, 9 exact intentional
+diffs. catalog self-diff OK. Trigger golden 354 → 369/369.
+`generate.py --check` OK (153/44/6), drizzle-drift-check OK
+(325+78). `generate-diff` still exits **3 NOT-READY** (journal +
+drizzle-kit Boss-gated) — hardening is not adoption, no push in
+this batch. Cautions Packet62 note appended (tracker ended at
+Packet61; sourced from PACKET-62-REPORT.md).

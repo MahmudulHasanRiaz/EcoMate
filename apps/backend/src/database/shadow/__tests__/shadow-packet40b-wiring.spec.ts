@@ -63,7 +63,7 @@ const databaseWith = (
   return { database: { withTenant } as never, withTenant };
 };
 
-describe('wiring census: all 137 dual-read closures, no money/stock site', () => {
+describe('wiring census: all 143 dual-read closures, no money/stock site', () => {
   const sites: Record<string, string[]> = {
     'departments.reads': ['departments/departments.service.ts'],
     'products.reads': ['products/products.service.ts'],
@@ -249,6 +249,16 @@ describe('wiring census: all 137 dual-read closures, no money/stock site', () =>
     ],
     'stores.sync-processor-reads': ['stores/sync/sync.processors.ts'],
     'media.queue-scans': ['media/media-queue/media-queue.service.ts'],
+    'scanner.linked-return-candidates': [
+      'scanner/purposes/linked-return-candidates.ts',
+    ],
+    'combos.stock-guard': ['combos/combos.service.ts'],
+    'stock.reconcile-scan': ['stock/stock-reconciliation.service.ts'],
+    'stock.costing-restorable': ['stock/costing-lot.service.ts'],
+    'media.queue-processor': [
+      'media/media-queue/media-queue.processor.ts',
+    ],
+    'blocked-entries.crud': ['blocked-entries/blocked-entries.service.ts'],
   };
 
   it('every dual-read companion key is wired at a call site', () => {
@@ -322,6 +332,9 @@ describe('wiring census: all 137 dual-read closures, no money/stock site', () =>
       'tracking/tracking.module.ts',
       'system-settings/system-settings.module.ts',
       'courier-settlement/courier-settlement.module.ts',
+      'blocked-entries/blocked-entries.module.ts',
+      'scanner/scanner.module.ts',
+      'media/media-queue/media-queue.module.ts',
     ]) {
       expect(read(mod)).toContain('ShadowModule');
     }

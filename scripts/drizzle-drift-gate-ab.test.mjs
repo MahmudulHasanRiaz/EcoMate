@@ -2588,3 +2588,152 @@ test('62H planted: identity sequence lifecycle (drop/rename/set-schema)', () => 
     add, 'ALTER SEQUENCE public.m_x_seq RENAME TO other_seq;', create,
   ]), []);
 });
+
+test('63H planted: ADD COLUMN IF NOT EXISTS on existing column is a no-op', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // PostgreSQL: ADD COLUMN IF NOT EXISTS on an existing column is
+  // a NOTICE no-op -- the UNIQUE/PK in the column definition never
+  // exists. Replay registered it live (column existence untracked,
+  // the residual documented since 57H) and the declared unique
+  // passed. Named, unnamed and PK forms all fail closed now.
+  for (const add of [
+    'ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text'
+      + ' CONSTRAINT m_x_key UNIQUE;',
+    'ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+    'ALTER TABLE public.m ADD COLUMN IF NOT EXISTS "x" text UNIQUE;',
+    'ALTER TABLE public.m ADD COLUMN y text,'
+      + ' ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]) {
+    assert.deepEqual(miss(decl('unique', 'm_x_key'), [base + add]),
+      ['m_x_key'], add);
+  }
+  assert.deepEqual(miss(decl('unique', 'm_pkey'), [
+    base + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text PRIMARY KEY;',
+  ]), ['m_pkey']);
+  assert.deepEqual(miss(decl('unique', 'm_pkey'), [
+    base + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text'
+      + ' CONSTRAINT m_pkey PRIMARY KEY;',
+  ]), ['m_pkey']);
+  // Duplicate IF NOT EXISTS in one statement: first adds the
+  // column, second no-ops exactly like PostgreSQL.
+  assert.deepEqual(miss(decl('unique', 'm_y_key', 'y'), [
+    base + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS y text,'
+      + ' ADD COLUMN IF NOT EXISTS y text UNIQUE;',
+  ]), ['m_y_key']);
+  // Legit new column (IF NOT EXISTS or plain) still registers --
+  // named and unnamed -- no false-missing.
+  assert.deepEqual(miss(decl('unique', 'm_y_key', 'y'), [
+    base + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS y text'
+      + ' CONSTRAINT m_y_key UNIQUE;',
+  ]), []);
+  assert.deepEqual(miss(decl('unique', 'm_y_key', 'y'), [
+    base + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS y text UNIQUE;',
+  ]), []);
+  // Unknown column (no CREATE TABLE in the fragment) is unproven
+  // and registers as before -- suppression only on proof.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), []);
+  // TEMP table shadows public: the no-op is on the temp column,
+  // so nothing registers as a public unique.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TEMP TABLE m (id text, x text);'
+    + ' ALTER TABLE m ADD COLUMN IF NOT EXISTS x text'
+    + ' CONSTRAINT m_x_key UNIQUE;',
+  ]), ['m_x_key']);
+});
+
+test('63H planted: phantom serial/identity sequence; LIKE copies columns', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // Serial/identity on an existing column creates no sequence, so
+  // it must not squat a later CREATE INDEX IF NOT EXISTS (the
+  // phantom sequence false-missinged the real index before).
+  for (const add of [
+    'ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x serial;',
+    'ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x int'
+      + ' GENERATED ALWAYS AS IDENTITY;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_seq', 'id'), [
+      base + add + ' CREATE INDEX IF NOT EXISTS m_x_seq ON public.m (id);',
+    ]), [], add);
+  }
+  // Legit new serial column: its sequence really squats.
+  assert.deepEqual(miss(decl('index', 'm_y_seq', 'id'), [
+    base + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS y serial;'
+    + ' CREATE INDEX IF NOT EXISTS m_y_seq ON public.m (id);',
+  ]), ['m_y_seq']);
+  // LIKE always copies column definitions, so a copied column is
+  // proven-existing on the new table.
+  assert.deepEqual(miss(decl('unique', 'dst_x_key', 'x', 'dst'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE TABLE public.dst (LIKE public.src);'
+    + ' ALTER TABLE public.dst ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), ['dst_x_key']);
+  assert.deepEqual(miss(decl('unique', 'dst_y_key', 'y', 'dst'), [
+    'CREATE TABLE public.src (id text, x text);'
+    + ' CREATE TABLE public.dst (LIKE public.src);'
+    + ' ALTER TABLE public.dst ADD COLUMN IF NOT EXISTS y text UNIQUE;',
+  ]), []);
+  // A squatted CREATE TABLE IF NOT EXISTS body proves nothing:
+  // its z column never existed, so adding z for real registers.
+  assert.deepEqual(miss(decl('unique', 'm_z_key', 'z'), [
+    base + ' CREATE TABLE IF NOT EXISTS public.m (id text, z text);'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS z text UNIQUE;',
+  ]), []);
+});
+
+test('63H planted: column existence lifecycle (drop/rename/set-schema)', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  // Plain ADD COLUMN proves existence for a later IF NOT EXISTS.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TABLE public.m (id text);'
+    + ' ALTER TABLE public.m ADD COLUMN x text;'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), ['m_x_key']);
+  // DROP COLUMN heals: re-adding the column creates the unique.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER TABLE public.m DROP COLUMN x;'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), []);
+  // RENAME COLUMN moves proof to the new name and frees the old.
+  assert.deepEqual(miss(decl('unique', 'm_y_key', 'y'), [
+    base + ' ALTER TABLE public.m RENAME COLUMN x TO y;'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS y text UNIQUE;',
+  ]), ['m_y_key']);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER TABLE public.m RENAME COLUMN x TO y;'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), []);
+  // RENAME TABLE / SET SCHEMA / schema rename carry proof along.
+  assert.deepEqual(miss(decl('unique', 'm2_x_key', 'x', 'm2'), [
+    base + ' ALTER TABLE public.m RENAME TO m2;'
+    + ' ALTER TABLE public.m2 ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), ['m2_x_key']);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    'CREATE TABLE other.m (id text, x text);'
+    + ' ALTER TABLE other.m SET SCHEMA public;'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), ['m_x_key']);
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' ALTER SCHEMA public RENAME TO other;'
+    + ' ALTER TABLE other.m ADD COLUMN IF NOT EXISTS x text UNIQUE;'
+    + ' ALTER SCHEMA other RENAME TO public;',
+  ]), ['m_x_key']);
+  // DROP TABLE + recreate without x: x is new again.
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + ' DROP TABLE public.m; CREATE TABLE public.m (id text);'
+    + ' ALTER TABLE public.m ADD COLUMN IF NOT EXISTS x text UNIQUE;',
+  ]), []);
+});

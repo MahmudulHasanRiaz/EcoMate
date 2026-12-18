@@ -92,6 +92,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/backup/backup.service.ts',
       'apps/backend/src/block-settings/block-settings.module.ts',
       'apps/backend/src/block-settings/block-settings.service.ts',
+      'apps/backend/src/blocked-entries/blocked-entries.module.ts',
+      'apps/backend/src/blocked-entries/blocked-entries.service.ts',
       'apps/backend/src/brands/brands.module.ts',
       'apps/backend/src/brands/brands.service.ts',
       'apps/backend/src/business-analytics/analytics-filter.service.ts',
@@ -187,6 +189,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/marketing/marketing-funding.service.ts',
       'apps/backend/src/marketing/marketing.module.ts',
       'apps/backend/src/media/media-queue/media-queue.module.ts',
+      'apps/backend/src/media/media-queue/media-queue.processor.ts',
       'apps/backend/src/media/media-queue/media-queue.service.ts',
       'apps/backend/src/media/media.module.ts',
       'apps/backend/src/media/media.service.ts',
@@ -228,6 +231,9 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/sales-channel/sales-channel.module.ts',
       'apps/backend/src/sales-channel/sales-channel.service.ts',
       'apps/backend/src/sales-channel/source-platforms.service.ts',
+      'apps/backend/src/scanner/purposes/linked-return-candidates.ts',
+      'apps/backend/src/scanner/purposes/return-receive.purpose.ts',
+      'apps/backend/src/scanner/purposes/return.purpose.ts',
       'apps/backend/src/scanner/scanner.module.ts',
       'apps/backend/src/scanner/scanner.service.ts',
       'apps/backend/src/search/search.module.ts',
@@ -242,6 +248,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/shipping/shipping.service.ts',
       'apps/backend/src/size-charts/size-charts.module.ts',
       'apps/backend/src/size-charts/size-charts.service.ts',
+      'apps/backend/src/stock/costing-lot.service.ts',
+      'apps/backend/src/stock/stock-reconciliation.service.ts',
       'apps/backend/src/stock/stock-router.service.ts',
       'apps/backend/src/stock/stock.module.ts',
       'apps/backend/src/stock/stock.service.ts',
@@ -327,7 +335,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(474);
+      expect(distinct.size).toBe(492);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

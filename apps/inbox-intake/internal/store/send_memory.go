@@ -107,7 +107,7 @@ func (s *MemoryStore) ClaimSend(_ context.Context, tenantID, messageID string, s
 		return SendContext{}, ClaimNotFound, nil
 	}
 	// Packet61-D malformed-channel + Packet62-D
-	// empty-thread fence (PG/Node parity).
+	// empty/whitespace-thread fence (PG/Node parity).
 	if !validSendConversation(conv) {
 		return SendContext{}, ClaimNotQueued, nil
 	}
@@ -426,7 +426,7 @@ func (s *MemoryStore) stuckLocked(tenantID string, olderThanSeconds int, class s
 			liveClaimed(m, now) {
 			continue
 		}
-		// Packet61/62-D malformed-channel/empty-thread
+		// Packet61/62/63-D malformed-channel/empty/whitespace-thread
 		// fence (PG/Node parity): conversation must
 		// exist in-tenant, canonical channel, recipient.
 		if conv := s.conversations[m.ConversationID]; conv == nil ||
@@ -527,7 +527,7 @@ func (s *MemoryStore) MarkSendFailed(_ context.Context, tenantID, messageID, rea
 	// Packet60-D: a soft-deleted row flips even when
 	// held/deferred (terminal cleanup), still refused
 	// under a live claim. Packet61/62-D: same for a
-	// malformed-channel / empty-thread / cross-tenant row.
+	// malformed-channel / empty/whitespace-thread / cross-tenant row.
 	conv := (*domain.Conversation)(nil)
 	if ok {
 		conv = s.conversations[m.ConversationID]

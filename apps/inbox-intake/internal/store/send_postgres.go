@@ -241,7 +241,7 @@ func (s *PostgresStore) ClaimSend(ctx context.Context, tenantID, messageID strin
 		return SendContext{}, "", fmt.Errorf("claim send conversation: %w", err)
 	}
 	if !validSendChannel(conv.Channel) ||
-		// Packet62-D empty-thread fence (Node parity):
+		// Packet62/63-D empty/whitespace-thread fence (Node parity):
 		// no recipient — RecipientID '' burns attempts,
 		// Node WEBSITE marks SENT to no visitor.
 		!validExternalThreadID(conv.ExternalThreadID) {

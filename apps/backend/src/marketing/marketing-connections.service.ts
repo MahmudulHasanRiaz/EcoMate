@@ -35,6 +35,10 @@ import {
   MarketingRemoveConnectionPresenceDrizzleRepository,
   selectMarketingRemoveConnectionPresence,
 } from './marketing-remove-connection-presence-drizzle.repository';
+import {
+  MarketingDisconnectConnectionPresenceDrizzleRepository,
+  selectMarketingDisconnectConnectionPresence,
+} from './marketing-disconnect-connection-presence-drizzle.repository';
 import { EncryptionService } from '../common/utils/encryption';
 import { MarketingPlatformsService } from './marketing-platforms.service';
 import { ProviderAdapterFactory } from './provider-factory';
@@ -98,12 +102,16 @@ export class MarketingConnectionsService {
     this.drizzleRemoveConnectionPresence = database
       ? new MarketingRemoveConnectionPresenceDrizzleRepository(database)
       : undefined;
+    this.drizzleDisconnectConnectionPresence = database
+      ? new MarketingDisconnectConnectionPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: MarketingDrizzleRepository;
   private readonly drizzleSend?: MarketingSendDrizzleRepository;
   private readonly drizzleConnectionSecretRepo?: MarketingConnectionSecretDrizzleRepository;
   private readonly drizzleRemoveConnectionPresence?: MarketingRemoveConnectionPresenceDrizzleRepository;
+  private readonly drizzleDisconnectConnectionPresence?: MarketingDisconnectConnectionPresenceDrizzleRepository;
 
   private drizzleRead() {
     return marketingDrizzleRead(this.flags, this.drizzleReads);
@@ -157,6 +165,27 @@ export class MarketingConnectionsService {
   private drizzleRemoveConnectionPresenceSelection() {
     return selectMarketingRemoveConnectionPresence(
       this.drizzleRemoveConnectionPresence,
+      this.flags,
+    );
+  }
+
+  /**
+   * Packet63-C 'marketing.disconnect-connection-presence'
+   * (flag OFF, fail-to-Prisma): disconnect() existence
+   * probe only — id/status/platformSlug +
+   * hasAccessToken/hasRefreshToken presence booleans in
+   * SQL, token ciphertext never selected. Provider
+   * revocation keeps an explicit Prisma secret select,
+   * reached only when it will actually revoke; the
+   * token-wipe update, ad-account deactivate and audit
+   * legs are unchanged. Context-less / flags-unwired
+   * stays Prisma; enabled-but-unwired throws (selector,
+   * on the probe leg only). See
+   * marketing-disconnect-connection-presence-drizzle.repository.ts.
+   */
+  private drizzleDisconnectConnectionPresenceSelection() {
+    return selectMarketingDisconnectConnectionPresence(
+      this.drizzleDisconnectConnectionPresence,
       this.flags,
     );
   }
@@ -371,30 +400,52 @@ export class MarketingConnectionsService {
   }
 
   async disconnect(id: string, userId?: string) {
-    const existing = await this.prisma.marketingConnection.findFirst({
-      where: { id },
-      include: { platform: true },
-    });
+    // Packet63-C probe leg (flag OFF = exact Prisma findFirst).
+    const presence = this.drizzleDisconnectConnectionPresenceSelection();
+    const probe = presence
+      ? await presence.repository.findConnectionExistence(
+          presence.tenantId,
+          id,
+        )
+      : null;
+    const existing = presence
+      ? probe
+      : await this.prisma.marketingConnection.findFirst({
+          where: { id },
+          include: { platform: true },
+        });
     if (!existing) throw new NotFoundException('Connection not found');
     // Best-effort provider-side revocation, then wipe stored tokens:
     // a disconnected connection must not retain usable credentials.
     // History (ad accounts, campaigns, funding) is preserved.
     let revoked = false;
-    const slug = (existing as any).platform?.slug ?? '';
-    if (
-      this.oauthApps &&
-      isMarketingOAuthProvider(slug) &&
-      existing.accessTokenEnc
-    ) {
+    const slug = presence
+      ? (probe?.platformSlug ?? '')
+      : ((existing as any).platform?.slug ?? '');
+    const hasStoredToken = presence
+      ? probe?.hasAccessToken === true
+      : Boolean((existing as any).accessTokenEnc);
+    if (this.oauthApps && isMarketingOAuthProvider(slug) && hasStoredToken) {
       try {
         const apps = await this.oauthApps.getApps();
         if (marketingProviderConfigured(apps, slug)) {
-          revoked = await revokeProviderToken(slug, apps, {
-            accessToken: this.encryption.decrypt(existing.accessTokenEnc),
-            refreshToken: existing.refreshTokenEnc
-              ? this.encryption.decrypt(existing.refreshTokenEnc)
-              : null,
-          });
+          // Presence path: ciphertext loads only here, on the
+          // explicit Prisma secret leg that actually revokes
+          // (probe/secret race pinned in the repository doc).
+          const secret = presence
+            ? await this.prisma.marketingConnection.findFirst({
+                where: { id },
+                select: { accessTokenEnc: true, refreshTokenEnc: true },
+              })
+            : (existing as any);
+          if (secret?.accessTokenEnc) {
+            revoked = await revokeProviderToken(slug, apps, {
+              accessToken: this.encryption.decrypt(secret.accessTokenEnc),
+              refreshToken: secret.refreshTokenEnc
+                ? this.encryption.decrypt(secret.refreshTokenEnc)
+                : null,
+            });
+          }
         }
       } catch (err) {
         this.logger.warn(

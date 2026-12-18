@@ -384,6 +384,33 @@ export class CombosService {
     if (drizzle) {
       return drizzle.repository.validateComboItems(drizzle.tenantId, items);
     }
+    // Packet63-G shadow (OFF): guard ok-projection dual-read
+    // compare only; combo create/update writes and every
+    // stock movement are never dual-executed. A Prisma guard
+    // throw propagates untouched and no shadow run starts.
+    const prismaLeg = async () => {
+      await this.validateComboItemsPrisma(items);
+      return { ok: true as const };
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    await (shadowReadOrNull(
+      this.shadow,
+      'combos.stock-guard',
+      tenantId,
+      prismaLeg,
+      repo && tenantId
+        ? async () => {
+            await repo.validateComboItems(tenantId, items);
+            return { ok: true as const };
+          }
+        : null,
+    ) ?? prismaLeg());
+  }
+
+  private async validateComboItemsPrisma(
+    items: { productId: string; variantId?: string; quantity: number }[],
+  ) {
     const productIds = [...new Set(items.map((i) => i.productId))];
     const products = await this.prisma.product.findMany({
       where: { id: { in: productIds } },

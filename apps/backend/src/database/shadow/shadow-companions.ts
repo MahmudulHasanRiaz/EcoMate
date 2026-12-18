@@ -284,6 +284,24 @@ import {
  * reported to the packet62 coordinator for the shared
  * surfaces (append empty/OFF); surfaces still carry 456
  * in this batch.
+ * Packet63-G adds the candidates/guard/scan/processor/list
+ * tranche (scanner.linked-return-candidates loadLinked leg
+ * only/combos.stock-guard ok-projection/stock.reconcile-
+ * scan dry-run scan bundle only/stock.costing-restorable
+ * no-tx quantity only/media.queue-processor load leg
+ * only/blocked-entries.crud findAll list leg only), same
+ * wiring — 164 companions / 492 env names, OFF, appended
+ * empty/OFF to all 4 surfaces in this batch. Their write/
+ * money/stock/secret/send legs (return receive/finalize,
+ * combo create/update + stock movement, heal/repair
+ * writes, FIFO/restore + caller-tx reads, media status
+ * writes + derivative generation, block create/unblock/
+ * expire) are NOT shadowed/dual-executed; compare shapes
+ * are the read legs only (candidate rows, guard ok,
+ * drift-scan bundle, restorable quantity, media load
+ * row, blocked list rows — diffs hashed, raw values
+ * never logged). settings.reads stays deferred
+ * (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -825,6 +843,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'media.queue-scans',
     'backfill UPLOADED id page leg only (enqueue/other scans excluded)',
+  ),
+  // Packet63-G tranche: candidates/guard/scan/processor/list
+  // pure reads (read legs only compared; write/money/stock/
+  // secret/send legs excluded, see header).
+  dual(
+    'scanner.linked-return-candidates',
+    'linked return candidate load leg only (receive/finalize excluded)',
+  ),
+  dual(
+    'combos.stock-guard',
+    'combo stock-guard ok projection only (combo writes/stock excluded)',
+  ),
+  dual(
+    'stock.reconcile-scan',
+    'dry-run drift-scan bundle only (heal/repair writes excluded)',
+  ),
+  dual(
+    'stock.costing-restorable',
+    'no-tx restorable quantity only (FIFO/restore/caller-tx excluded)',
+  ),
+  dual(
+    'media.queue-processor',
+    'processor media load leg only (status writes/derivatives excluded)',
+  ),
+  dual(
+    'blocked-entries.crud',
+    'blocked list leg only (create/unblock/expire excluded)',
   ),
 ];
 

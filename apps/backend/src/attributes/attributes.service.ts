@@ -22,6 +22,10 @@ import {
 } from '../database/shadow';
 import { AttributesDrizzleRepository } from './attributes-drizzle.repository';
 import {
+  AttributesAddValueExistenceDrizzleRepository,
+  selectAttributesAddValueExistence,
+} from './attributes-add-value-existence-drizzle.repository';
+import {
   CreateAttributeDto,
   UpdateAttributeDto,
   CreateAttributeValueDto,
@@ -95,6 +99,7 @@ function hslToHex(h: number, s: number, l: number): string {
 @Injectable()
 export class AttributesService {
   private readonly drizzleReads?: AttributesDrizzleRepository;
+  private readonly addValueExistenceRepo?: AttributesAddValueExistenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -114,6 +119,9 @@ export class AttributesService {
   ) {
     this.drizzleReads = database
       ? new AttributesDrizzleRepository(database)
+      : undefined;
+    this.addValueExistenceRepo = database
+      ? new AttributesAddValueExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -321,15 +329,41 @@ export class AttributesService {
           },
         );
       }
-      const attr = await this.prisma.attribute.findFirst({
-        where: { id: attributeId },
-        select: { id: true },
-      });
+      // Packet63-B dual-path ('attributes.add-value-existence',
+      // flag OFF = exact Prisma probes below): the attribute
+      // 404 + duplicate-value 409 existence gates only,
+      // standalone before the value create they feed (create
+      // stays Prisma / 'attributes.writes' on both paths; no
+      // transaction split — sequential standalone probes, one
+      // read-only tx each). Duplicate probe narrows full row
+      // to id (existence only consumed; pinned read-width).
+      // Context-less stays Prisma; enabled-but-unwired throws
+      // before any probe. See
+      // attributes-add-value-existence-drizzle.repository.ts.
+      const existence = selectAttributesAddValueExistence(
+        this.flags,
+        this.addValueExistenceRepo,
+      );
+      const attr = existence
+        ? await existence.repository.findAttributeId(
+            existence.tenantId,
+            attributeId,
+          )
+        : await this.prisma.attribute.findFirst({
+            where: { id: attributeId },
+            select: { id: true },
+          });
       if (!attr) throw new NotFoundException('Attribute not found');
 
-      const existing = await this.prisma.attributeValue.findFirst({
-        where: { attributeId, value: dto.value },
-      });
+      const existing = existence
+        ? await existence.repository.findValueId(
+            existence.tenantId,
+            attributeId,
+            dto.value,
+          )
+        : await this.prisma.attributeValue.findFirst({
+            where: { attributeId, value: dto.value },
+          });
       if (existing)
         throw new ConflictException('Value already exists for this attribute');
 

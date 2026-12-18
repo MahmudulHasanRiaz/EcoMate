@@ -94,7 +94,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * preset-resolution/inbox.connect-intent-presence/
  * tracking.eligibility-gate/business-analytics.rollup-
  * coverage/stores.sync-processor-reads/media.queue-
- * scans).
+ * scans), packet63-G the candidates/guard/scan/
+ * processor/list tranche (scanner.linked-return-
+ * candidates/combos.stock-guard/stock.reconcile-scan/
+ * stock.costing-restorable/media.queue-processor/
+ * blocked-entries.crud).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -236,6 +240,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'business-analytics.rollup-coverage',
   'stores.sync-processor-reads',
   'media.queue-scans',
+  'scanner.linked-return-candidates',
+  'combos.stock-guard',
+  'stock.reconcile-scan',
+  'stock.costing-restorable',
+  'media.queue-processor',
+  'blocked-entries.crud',
 ];
 
 export interface PublicRouteClosure {

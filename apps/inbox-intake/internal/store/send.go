@@ -228,25 +228,31 @@ type SendStore interface {
 // terminal in effect: claim refuses ClaimNotQueued,
 // sweep/counts exclude, MarkSendFailed cleans up.
 // validExternalThreadID is the Packet62-D empty-thread
-// fence predicate (Node claimSend parity, flag OFF, Go
+// fence predicate, tightened Packet63-D to
+// whitespace-free (Node claimSend parity, flag OFF, Go
 // 0 live): externalThreadId is TEXT NOT NULL with no
-// CHECK, so ”/whitespace-only (corrupt/import/manual
-// edit) claimed normally — the sender used it as the
-// provider RecipientID ” (error, attempts burned) and
-// Node WEBSITE marked the row SENT to no visitor. The
-// sweep relayed such rows every tick (bounded-batch
-// starvation) with both alert counts including them.
-// Canonical: a non-whitespace character must exist;
-// the whitespace set is POSIX [:space:], identical to
-// the SQL predicate and the Node claim check (not
-// strings.TrimSpace's unicode superset). Terminal:
-// claim refuses ClaimNotQueued, sweep/counts exclude,
-// MarkSendFailed cleans up even when held/deferred.
+// CHECK, so empty/whitespace-only claimed normally —
+// the sender used it as the provider RecipientID ”
+// (error, attempts burned) and Node WEBSITE marked the
+// row SENT to no visitor; a padded/internal-whitespace
+// id (' thread-1 ', 'thread 1') did the same, and no
+// canonical recipient (provider PSID/IGSID/WhatsApp/
+// TikTok id, website visitorId uuid) contains
+// whitespace. The sweep relayed such rows every tick
+// (bounded-batch starvation) with both alert counts
+// including them. Canonical: non-empty with no
+// whitespace anywhere; the whitespace set is POSIX
+// [:space:], identical to the SQL predicate and the
+// Node claim check (not strings.TrimSpace's unicode
+// superset). Terminal: claim refuses ClaimNotQueued,
+// sweep/counts exclude, MarkSendFailed cleans up even
+// when held/deferred.
 func validExternalThreadID(threadID string) bool {
-	return strings.Trim(threadID, " \t\n\v\f\r") != ""
+	return threadID != "" &&
+		!strings.ContainsAny(threadID, " \t\n\v\f\r")
 }
 
-// validSendConversation is the Packet61/62-D combined
+// validSendConversation is the Packet61/62/63-D combined
 // conversation shape (channel canonical + recipient
 // present), memory-store form of
 // validSendConversationSQL.

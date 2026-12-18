@@ -2177,6 +2177,21 @@ export const CLOSURE_REGISTRY = {
     expiry:
       'Remove with the inbox.internal-start-connection-presence Prisma path at L3.',
   },
+  'attributes.add-value-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet63',
+    description:
+      'attributes.add-value-existence dual-path (packet63, pure parameterized SQL withTenant explicit tenant_id, addValue attribute 404 + duplicate-value 409 gates id-only name/swatchFit/hexCode/image/sortOrder never selected, value create leg stays Prisma, attributes.writes keeps precedence, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the attributes.add-value-existence Prisma path at L3.',
+  },
+  'marketing.disconnect-connection-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet63',
+    description:
+      'marketing.disconnect-connection-presence dual-path (packet63, pure parameterized SQL withTenant explicit tenant_id, disconnect existence probe id/status/platformSlug + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, provider-revocation Prisma secret select only when actually revoking + token-wipe/deactivate/audit legs stay Prisma, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry:
+      'Remove with the marketing.disconnect-connection-presence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

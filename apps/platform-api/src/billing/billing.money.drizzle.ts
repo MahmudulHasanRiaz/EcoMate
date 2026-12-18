@@ -78,7 +78,9 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  *   exact amountText row=credit-note=audit before/after, mirror
  *   of Packet61-E approveDeposit / Packet58-E rejectRefund).
  * - BillingService.createCreditNote OPEN branch (no
- *   appliedInvoiceId): tenant check + open-credit mint.
+ *   appliedInvoiceId): tenant check + open-credit mint
+ *   (Packet63-E deepens it into a tenant FOR UPDATE whole-op
+ *   with exact amountText row=audit, mirror of Packet61/62-E).
  * - BillingModeService.enableTrusted / monthEndTopUp whole-ops
  *   (P6; atomicity/audit gains noted at flip, see git history).
  * - P8-A paid-effects (33 of the census 40 billing sites):
@@ -518,8 +520,71 @@ export async function approveRefundRow(
   return { request, creditNote };
 }
 
-// ── open credit note mint (applied branch pinned: paid effects) ─────
+// ── open credit note mint (applied branch: paid effects below) ──────
 
+export interface CreateOpenCreditNoteWholeOpResult {
+  note: BillingRow;
+  /** Exact 2dp text bound into the note row; audit reuses it. */
+  amountText: string;
+  currency: string;
+}
+
+/**
+ * Packet63-E: BillingService.createCreditNote OPEN branch
+ * (no appliedInvoiceId) whole-op deepen (mirror of
+ * Packet61-E approveDeposit / Packet62-E approveRefund, the
+ * other open-credit mints). The tenant row is read FOR UPDATE
+ * inside the billing.money tx with narrowed columns only
+ * (id/name/slug, the Prisma include shape; never status or
+ * any other tenant column), so a concurrent tenant lifecycle
+ * whole-op on the same row serialises against this mint
+ * instead of racing an unlocked existence check — previously
+ * an unlocked pre-read then insert. The DTO amount enters
+ * exact bignumber via moneyText, rounded ONCE HALF_UP 2dp;
+ * that same text is bound into the minted credit note and
+ * returned for the caller's D1 audit descriptor in-tx
+ * fail-closed (note row amount = audit amount, currency
+ * normalised once) — previously the audit carried
+ * String(dto.amount) (e.g. '10.5' for a '10.50' row, and the
+ * unrounded text for invalid >2dp input) with no currency.
+ * No idempotency is invented: two concurrent open mints both
+ * land, serialised by the tenant lock, exactly as Prisma
+ * minted both. Existing billing.money closure/purpose only,
+ * flag OFF. Prisma leg byte-identical. Validation
+ * order/messages kept: tenant 404 before insert.
+ */
+export async function createOpenCreditNoteWholeOpRow(
+  tx: PlatformTx,
+  dto: {
+    tenantId: string;
+    amount: number;
+    currency?: string;
+    reason: string;
+  },
+): Promise<CreateOpenCreditNoteWholeOpResult> {
+  const tenants = await query<{ id: string; name: string; slug: string }>(
+    tx,
+    'SELECT id, name, slug FROM "Tenant" WHERE id = $1 LIMIT 1 FOR UPDATE',
+    [dto.tenantId],
+  );
+  const tenant = tenants[0];
+  if (!tenant) throw new NotFoundException('Tenant not found');
+  const amountText = moneyText(dto.amount);
+  const currency = (dto.currency || 'BDT').toUpperCase();
+  const note = await insertCreditNote(tx, {
+    tenantId: dto.tenantId,
+    amountText,
+    currency,
+    reason: dto.reason.trim(),
+    appliedInvoiceId: null,
+  });
+  // Prisma include shape: tenant + appliedInvoice relations last.
+  note.tenant = tenant;
+  note.appliedInvoice = null;
+  return { note, amountText, currency };
+}
+
+/** Row-only shape kept for existing golden callers (P6-A). */
 export async function createOpenCreditNoteRow(
   tx: PlatformTx,
   dto: {
@@ -529,23 +594,7 @@ export async function createOpenCreditNoteRow(
     reason: string;
   },
 ): Promise<BillingRow> {
-  const tenants = await query<{ id: string; name: string; slug: string }>(
-    tx,
-    'SELECT id, name, slug FROM "Tenant" WHERE id = $1 LIMIT 1',
-    [dto.tenantId],
-  );
-  const tenant = tenants[0];
-  if (!tenant) throw new NotFoundException('Tenant not found');
-  const note = await insertCreditNote(tx, {
-    tenantId: dto.tenantId,
-    amountText: moneyText(dto.amount),
-    currency: (dto.currency || 'BDT').toUpperCase(),
-    reason: dto.reason.trim(),
-    appliedInvoiceId: null,
-  });
-  // Prisma include shape: tenant + appliedInvoice relations last.
-  note.tenant = tenant;
-  note.appliedInvoice = null;
+  const { note } = await createOpenCreditNoteWholeOpRow(tx, dto);
   return note;
 }
 

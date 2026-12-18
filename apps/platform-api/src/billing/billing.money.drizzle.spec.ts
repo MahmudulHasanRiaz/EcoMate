@@ -9,6 +9,7 @@ import {
   approveRefundWholeOpRow,
   billingMoneyEnabled,
   createOpenCreditNoteRow,
+  createOpenCreditNoteWholeOpRow,
   enableTrustedRow,
   monthEndTopUpRow,
   nextInvoiceNumberRow,
@@ -264,6 +265,42 @@ describe('createOpenCreditNoteRow', () => {
     expect(calls[1].params[4]).toBe('goodwill');
     expect(note.tenant).toEqual({ id: 't1', name: 'T', slug: 't' });
     expect(note.appliedInvoice).toBeNull();
+  });
+  it('whole-op: tenant FOR UPDATE narrowed, exact amountText shared note bind', async () => {
+    const { tx, calls } = fakeTx([
+      [{ id: 't1', name: 'T', slug: 't' }],
+      [{ ...NOTE, amount: '10.50' }],
+    ]);
+    const result = await createOpenCreditNoteWholeOpRow(tx, {
+      tenantId: 't1',
+      amount: 10.5,
+      currency: 'bdt',
+      reason: '  goodwill  ',
+    });
+    // Packet63-E: locked narrowed tenant read, never status.
+    expect(calls[0].text).toContain('FOR UPDATE');
+    expect(calls[0].text).toContain('id, name, slug');
+    expect(calls[0].text).not.toContain('status');
+    // '10.50' exact text (audit reuses it), not String(10.5)='10.5'.
+    expect(result.amountText).toBe('10.50');
+    expect(result.currency).toBe('BDT');
+    expect(calls[1].params[2]).toBe('10.50');
+    expect(calls[1].params[3]).toBe('BDT');
+    expect(calls[1].params[4]).toBe('goodwill');
+    expect(result.note.tenant).toEqual({ id: 't1', name: 'T', slug: 't' });
+    expect(result.note.appliedInvoice).toBeNull();
+  });
+  it('whole-op: missing tenant 404s on locked read, no mint', async () => {
+    const { tx, calls } = fakeTx([[]]);
+    await expect(
+      createOpenCreditNoteWholeOpRow(tx, {
+        tenantId: 't-x',
+        amount: 10,
+        reason: 'goodwill',
+      }),
+    ).rejects.toThrow('Tenant not found');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].text).toContain('FOR UPDATE');
   });
 });
 

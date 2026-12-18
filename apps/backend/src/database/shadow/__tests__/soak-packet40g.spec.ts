@@ -253,9 +253,9 @@ describe('per-closure soak checklist generation', () => {
     expect(new Set(all.map((c) => c.key)).size).toBe(all.length);
     expect(buildAllSoakChecklists()).toEqual(all);
     const byMode = (mode: string) => all.filter((c) => c.mode === mode);
-    expect(byMode('dual-read')).toHaveLength(137) // +6 packet61-G; // +6 packet59-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet49-G
+    expect(byMode('dual-read')).toHaveLength(143) // +6 packet61-G; // +6 packet59-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet49-G
     expect(byMode('readback-only')).toHaveLength(21); // +pos-write packet41-G
-    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 158); // packet49-G
+    expect(byMode('cohort-flip-sampled').length).toBe(all.length - 164); // packet49-G
   });
 
   it('departments.reads: wired dual-read, exact env names, golden render', () => {
@@ -333,7 +333,10 @@ describe('per-closure soak checklist generation', () => {
           entry.name.endsWith('.controller.ts') ||
           // packet62-G: wired sites outside service/controller naming.
           entry.name === 'sync.processors.ts' ||
-          entry.name === 'tracking-eligibility-gate.ts'
+          entry.name === 'tracking-eligibility-gate.ts' ||
+          // packet63-G: wired sites outside service/controller naming.
+          entry.name === 'linked-return-candidates.ts' ||
+          entry.name === 'media-queue.processor.ts'
         ) {
           const text = fs.readFileSync(full, 'utf8');
           for (const m of text.matchAll(
@@ -348,7 +351,7 @@ describe('per-closure soak checklist generation', () => {
     };
     walk(src);
     expect([...wired].sort()).toEqual([...WIRED_DUAL_READ_KEYS].sort());
-    expect(WIRED_DUAL_READ_KEYS).toHaveLength(137) // +6 packet61-G; // +6 packet59-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet49-G
+    expect(WIRED_DUAL_READ_KEYS).toHaveLength(143) // +6 packet61-G; // +6 packet59-G; // +6 packet57-G; // +6 packet56-G // +6 packet55-G // +6 packet54-G // +6 packet53-G // +6 packet51-G // +6 packet49-G
   });
 });
 

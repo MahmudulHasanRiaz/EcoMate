@@ -24,6 +24,12 @@ import {
   selectCancelReturnStock,
 } from './cancel-return-stock-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 export type InventoryVerifyScope = 'MANAGED' | 'WAREHOUSE' | 'BIN';
 
@@ -142,6 +148,11 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     // the SQL heal closure (global CacheModule; optional so
     // manual constructions stay Prisma).
     @Optional() private readonly cache?: CacheService,
+    // Packet63-G shadow (OFF): dry-run scan dual-read compare
+    // only; StockModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new StockDrizzleRepository(database)
@@ -210,7 +221,7 @@ export class StockReconciliationService implements OnApplicationBootstrap {
   async scanDriftedOrders(): Promise<
     { id: string; displayId: string; statusName: string; reasons: string[] }[]
   > {
-    return this.findOrdersWithActiveStock();
+    return this.findOrdersWithActiveStock(true);
   }
 
   /**
@@ -677,7 +688,9 @@ export class StockReconciliationService implements OnApplicationBootstrap {
    * order whose physical reservation was never fulfilled would otherwise be skipped
    * and its `reservedQuantity` would stay stuck.
    */
-  private async findOrdersWithActiveStock(): Promise<
+  private async findOrdersWithActiveStock(
+    shadowScan = false,
+  ): Promise<
     { id: string; displayId: string; statusName: string; reasons: string[] }[]
   > {
     // 'Damaged' deliberately absent (owner Q7, 2026-10-23): heal never
@@ -688,9 +701,12 @@ export class StockReconciliationService implements OnApplicationBootstrap {
     const scanned = scan
       ? await scan.repository.reconcileScan(scan.tenantId)
       : null;
-    const [orders, activePhysical, activeCombo] = scanned
-      ? [scanned.orders, scanned.activePhysical, scanned.activeCombo]
-      : await Promise.all([
+    // Packet63-G shadow (OFF): dry-run scanDriftedOrders bundle
+    // dual-read compare only (normalised order both legs);
+    // healAll's scan and every heal/repair write are never
+    // dual-executed.
+    const prismaLeg = async () => {
+      const [o, p, c] = await Promise.all([
           this.prisma.order.findMany({
             where: {
               trashedAt: null,
@@ -723,6 +739,35 @@ export class StockReconciliationService implements OnApplicationBootstrap {
             select: { orderId: true },
           }),
         ]);
+      return normalizeReconcileBundle({
+        orders: o,
+        activePhysical: p,
+        activeCombo: c,
+      });
+    };
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleReads;
+    const bundle = scanned
+      ? normalizeReconcileBundle(scanned)
+      : shadowScan
+        ? await (shadowReadOrNull(
+            this.shadow,
+            'stock.reconcile-scan',
+            tenantId,
+            prismaLeg,
+            repo && tenantId
+              ? async () =>
+                  normalizeReconcileBundle(
+                    await repo.reconcileScan(tenantId),
+                  )
+              : null,
+          ) ?? prismaLeg())
+        : await prismaLeg();
+    const [orders, activePhysical, activeCombo] = [
+      bundle.orders,
+      bundle.activePhysical,
+      bundle.activeCombo,
+    ];
 
     const physicalDirty = new Set<string>();
     for (const r of activePhysical) physicalDirty.add(r.orderId);
@@ -1299,4 +1344,58 @@ export class StockReconciliationService implements OnApplicationBootstrap {
       perProduct: [...perProduct.values()],
     };
   }
+}
+
+/**
+ * Packet63-G: deterministic bundle order for the shadow
+ * compare (Prisma scan order is unspecified; the Drizzle
+ * scan orders by createdAt/id). Sorts copies by id/orderId
+ * and unit flags; drift semantics below are order-free.
+ */
+function normalizeReconcileBundle(bundle: {
+  orders: Array<{
+    id: string;
+    displayId: string;
+    status: { name: string } | null;
+    items: Array<{
+      managedStockReserved: boolean | null;
+      managedStockDeducted: boolean | null;
+      comboComponents: Array<{
+        managedStockReserved: boolean | null;
+        managedStockDeducted: boolean | null;
+      }>;
+    }>;
+  }>;
+  activePhysical: Array<{ orderId: string }>;
+  activeCombo: Array<{ orderId: string }>;
+}) {
+  const unitKey = (u: {
+    managedStockReserved: boolean | null;
+    managedStockDeducted: boolean | null;
+  }) => `${u.managedStockReserved ? 1 : 0}${u.managedStockDeducted ? 1 : 0}`;
+  return {
+    orders: [...bundle.orders]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((o) => ({
+        ...o,
+        items: [...o.items]
+          .map((i) => ({
+            ...i,
+            comboComponents: [...i.comboComponents].sort((a, b) =>
+              unitKey(a).localeCompare(unitKey(b)),
+            ),
+          }))
+          .sort((a, b) =>
+            `${unitKey(a)}:${a.comboComponents.map(unitKey).join(',')}`.localeCompare(
+              `${unitKey(b)}:${b.comboComponents.map(unitKey).join(',')}`,
+            ),
+          ),
+      })),
+    activePhysical: [...bundle.activePhysical].sort((a, b) =>
+      a.orderId.localeCompare(b.orderId),
+    ),
+    activeCombo: [...bundle.activeCombo].sort((a, b) =>
+      a.orderId.localeCompare(b.orderId),
+    ),
+  };
 }

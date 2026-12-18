@@ -18,6 +18,11 @@ import {
   selectStockWrite,
 } from './stock-write-drizzle.repository';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 
 /**
  * The costing lots at a location do not cover the requested movement.
@@ -84,6 +89,11 @@ export class CostingLotService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // Packet63-G shadow (OFF): restorable-quantity dual-read
+    // compare only; StockModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = database
       ? new StockDrizzleRepository(database)
@@ -421,6 +431,33 @@ export class CostingLotService {
       const read = selectStockCostingRestorable(this.flags, this.drizzleReads);
       if (read)
         return read.repository.restorableQuantity(read.tenantId, consumptionId);
+      // Packet63-G shadow (OFF): no-tx quantity dual-read
+      // compare only; FIFO/restore writes and the caller-tx
+      // form below are never dual-executed.
+      const prismaLeg = async () => {
+        const consumption =
+          await this.prisma.costingLotConsumption.findFirst({
+            where: { id: consumptionId },
+            include: { restorations: { select: { quantity: true } } },
+          });
+        if (!consumption) return 0;
+        const restored = consumption.restorations.reduce(
+          (sum, r) => sum + r.quantity,
+          0,
+        );
+        return consumption.quantity - restored;
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzleReads;
+      return shadowReadOrNull(
+        this.shadow,
+        'stock.costing-restorable',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.restorableQuantity(tenantId, consumptionId)
+          : null,
+      ) ?? prismaLeg();
     }
     const client = tx ?? this.prisma;
     const consumption = await client.costingLotConsumption.findFirst({

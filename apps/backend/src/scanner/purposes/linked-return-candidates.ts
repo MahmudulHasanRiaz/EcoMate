@@ -6,10 +6,21 @@ import type {
   LinkedBundle,
   LinkedReturnCandidatesDrizzleRepository,
 } from './linked-return-candidates-drizzle.repository';
+import { getTenantContext } from '../../tenancy/tenant-context';
+import {
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../../database/shadow';
 
 export interface LinkedDualPath {
   repository: LinkedReturnCandidatesDrizzleRepository;
   tenantId: string;
+}
+
+/** Packet63-G shadow (OFF) context: compare only, never live. */
+export interface LinkedShadowPath {
+  shadow?: ShadowCompareService;
+  repository?: LinkedReturnCandidatesDrizzleRepository;
 }
 
 /**
@@ -117,11 +128,16 @@ export async function loadLinkedReturnCandidates(
   prisma: PrismaService,
   orderId: string,
   dual?: LinkedDualPath | null,
+  shadowCtx?: LinkedShadowPath | null,
 ): Promise<ScanLinkedCandidate[]> {
   if (dual) {
     const bundle = await dual.repository.loadLinked(dual.tenantId, orderId);
     return shapeLinkedCandidates(bundle);
   }
+  // Packet63-G shadow (OFF): loadLinked candidate dual-read
+  // compare only; return receive/finalize writes are never
+  // dual-executed.
+  const prismaLeg = async (): Promise<ScanLinkedCandidate[]> => {
   const [returns, exchanges, order] = await Promise.all([
     prisma.return.findMany({
       where: { orderId, status: { not: 'CLOSED' } },
@@ -194,6 +210,19 @@ export async function loadLinkedReturnCandidates(
     products: [...products.values()],
     variants: [...variants.values()],
   });
+  };
+  const tenantId = getTenantContext()?.tenantId;
+  const repo = shadowCtx?.repository;
+  return shadowReadOrNull(
+    shadowCtx?.shadow,
+    'scanner.linked-return-candidates',
+    tenantId,
+    prismaLeg,
+    repo && tenantId
+      ? async () =>
+          shapeLinkedCandidates(await repo.loadLinked(tenantId, orderId))
+      : null,
+  ) ?? prismaLeg();
 }
 
 /**
@@ -342,6 +371,7 @@ export async function loadReturnCandidatesForScannedOrder(
   prisma: PrismaService,
   scannedOrderId: string,
   dual?: LinkedDualPath | null,
+  shadowCtx?: LinkedShadowPath | null,
 ): Promise<ScannedOrderReturnCandidates> {
   if (dual) {
     const bundle = await dual.repository.loadScanned(
@@ -391,7 +421,12 @@ export async function loadReturnCandidatesForScannedOrder(
       returnOfOrderId: true,
     },
   })) as any;
-  const direct = await loadLinkedReturnCandidates(prisma, scannedOrderId);
+  const direct = await loadLinkedReturnCandidates(
+    prisma,
+    scannedOrderId,
+    null,
+    shadowCtx,
+  );
   const exchangeDisplayIdsOf = (list: ScanLinkedCandidate[]) =>
     list.filter((c) => c.kind === 'exchange').map((c) => c.displayId);
   if (!scanned) {
@@ -417,7 +452,7 @@ export async function loadReturnCandidatesForScannedOrder(
       where: { id: parentOrderId },
       select: { displayId: true },
     }) as Promise<any>,
-    loadLinkedReturnCandidates(prisma, parentOrderId),
+    loadLinkedReturnCandidates(prisma, parentOrderId, null, shadowCtx),
   ]);
   // The scanned order's OWN return rows are its returns; its exchange
   // children are other orders and never this scan's returns.

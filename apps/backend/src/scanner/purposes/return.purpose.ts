@@ -26,7 +26,14 @@ import {
   loadLinkedReturnCandidates,
   loadReturnCandidatesForScannedOrder,
 } from './linked-return-candidates';
-import { scannerDrizzleLinkedReturnCandidates } from './linked-return-candidates-drizzle.repository';
+import {
+  LinkedReturnCandidatesDrizzleRepository,
+  scannerDrizzleLinkedReturnCandidates,
+} from './linked-return-candidates-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  type ShadowCompareService,
+} from '../../database/shadow';
 
 // Aligned with scanner-resolver's ORDER_NUMBER: exchange orders scan as
 // `Ex-…` too, and a return scan may name ANY of the three order kinds.
@@ -87,12 +94,24 @@ export class ReturnPurpose implements ScanPurposeHandler {
     // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
+    // Packet63-G shadow (OFF): linked-candidates dual-read
+    // compare only; ScannerModule imports ShadowModule.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
   ) {
     this.drizzleReads = this.database
       ? new ScannerDrizzleRepository(this.database)
       : undefined;
+    this.linkedShadowRepo = this.database
+      ? new LinkedReturnCandidatesDrizzleRepository(this.database)
+      : undefined;
   }
   private readonly drizzleReads?: ScannerDrizzleRepository;
+  private readonly linkedShadowRepo?: LinkedReturnCandidatesDrizzleRepository;
+  private linkedShadow() {
+    return { shadow: this.shadow, repository: this.linkedShadowRepo };
+  }
   private drizzleRead() {
     return selectScannerReads(this.flags, this.drizzleReads);
   }
@@ -136,6 +155,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
           this.prisma,
           scannedOrderId,
           scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
+          this.linkedShadow(),
         )
       : null;
     // Owner rule (2026-11-04, GENERAL — every order, not just exchanges):
@@ -236,6 +256,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
         this.prisma,
         ret.orderId,
         scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
+        this.linkedShadow(),
       );
     const candidate = linked.find(
       (c: ScanLinkedCandidate) => c.kind === 'return' && c.id === ret.id,

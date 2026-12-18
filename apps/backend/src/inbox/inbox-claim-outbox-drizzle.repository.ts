@@ -419,6 +419,31 @@ import {
  * already be delivered). Non-empty-thread rows behave
  * exactly as before.
  *
+ * Packet63-D whitespace-thread conversation fence (Node +
+ * standalone Go, flag OFF): Packet62-D required a
+ * non-whitespace character in externalThreadId, but a
+ * padded/internal-whitespace id (' thread-1 ',
+ * 'thread 1', corrupt/import/manual edit) still claimed
+ * — no canonical recipient contains whitespace (provider
+ * PSID/IGSID/WhatsApp/TikTok ids, website visitorId
+ * uuid), so the provider rejected the padded recipient
+ * (attempts burned to FAILED) and WEBSITE published to a
+ * visitor id that matches nobody, silently SENT. The
+ * sweep relayed such rows every tick (bounded-batch
+ * starvation) and both alert counts included them.
+ * Canonical both engines: externalThreadId is non-empty
+ * with NO POSIX [:space:] character anywhere — the
+ * VALID_SEND_CONVERSATION predicate tightens to
+ * ^[^[:space:]]+$ beside the Packet61-D channel check.
+ * Claim refuses 'not_queued' (no stamp, no attempt burn;
+ * conditional UPDATE carries the predicate), sweep relay
+ * + both counts exclude it, ownerless markFailed flips
+ * it FAILED even when held/deferred (no approval/retry
+ * path can repair the recipient), still refused under a
+ * live claim. Owner-fenced ledger unchanged (parts may
+ * already be delivered). Whitespace-free thread rows
+ * behave exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -869,11 +894,13 @@ export const INBOX_SEND_CHANNELS = [
 /**
  * Packet61-D valid-channel conversation predicate (Go
  * validSendConversationSQL verbatim), extended
- * Packet62-D with the recipient shape: the message's
- * conversation exists in its own tenant with a canonical
- * channel AND a non-whitespace externalThreadId (the
- * provider recipient / website visitorId). NOT EXISTS =
- * malformed channel, empty thread, cross-tenant
+ * Packet62-D with the recipient shape and Packet63-D
+ * to whitespace-free: the message's conversation exists
+ * in its own tenant with a canonical channel AND an
+ * externalThreadId with no whitespace anywhere (the
+ * provider recipient / website visitorId; no canonical
+ * id contains [:space:]). NOT EXISTS = malformed
+ * channel, empty/whitespace thread, cross-tenant
  * conversationId (FK is id-only), or orphan — terminal
  * for claim/sweep, markFailed-cleanable. [:space:] is
  * the exact JS/Go whitespace set checked at claim.
@@ -884,7 +911,7 @@ const VALID_SEND_CONVERSATION = `EXISTS (
     AND c.id = m."conversationId"
     AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
       'TIKTOK', 'WEBSITE')
-    AND c."externalThreadId" ~ '[^[:space:]]'
+    AND c."externalThreadId" ~ '^[^[:space:]]+$'
 )`;
 const METADATA_BASE = `(CASE WHEN jsonb_typeof(m.metadata) = 'object'
   THEN m.metadata ELSE '{}'::jsonb END)`;
@@ -1037,13 +1064,15 @@ export class InboxClaimOutboxDrizzleRepository {
           !(INBOX_SEND_CHANNELS as readonly string[]).includes(
             conversation.channel,
           ) ||
-          // Packet62-D empty-thread fence (Go ClaimSend
-          // parity): no recipient — provider send to ''
-          // burns attempts, WEBSITE marks SENT to no
-          // visitor. Terminal, never claimed. Whitespace
-          // set is POSIX [:space:], VALID_SEND_CONVERSATION
-          // parity (not JS trim's unicode superset).
-          !/[^ \t\n\v\f\r]/.test(conversation.externalThreadId)
+          // Packet62-D empty-thread fence, Packet63-D
+          // whitespace-thread fence (Go ClaimSend parity):
+          // no usable recipient — provider send to '' or a
+          // padded id burns attempts, WEBSITE marks SENT
+          // to no visitor. Terminal, never claimed.
+          // Whitespace set is POSIX [:space:],
+          // VALID_SEND_CONVERSATION parity (not JS trim's
+          // unicode superset).
+          !/^[^ \t\n\v\f\r]+$/.test(conversation.externalThreadId)
         ) {
           return { outcome: 'not_queued' as const };
         }
@@ -1195,7 +1224,7 @@ export class InboxClaimOutboxDrizzleRepository {
    * only, refuses rows under a live claim, held for
    * approval, or deferred by a future nextAttemptAt
    * (Packet52-D); a soft-deleted, malformed-channel /
-   * empty-thread / cross-tenant-conversation row flips
+   * empty/whitespace-thread / cross-tenant row flips
    * regardless of held/deferred (Packet60/61/62-D
    * terminal cleanup).
    * Returns whether a row flipped.
@@ -1223,8 +1252,8 @@ export class InboxClaimOutboxDrizzleRepository {
           // when held/deferred (terminal cleanup; no
           // approval/retry path to protect), still
           // refused under a live claim (Go parity).
-          // Packet61/62-D: same for a malformed-channel /
-          // empty-thread / cross-tenant-conversation row.
+          // Packet61/62/63-D: same for a malformed-channel
+          // / empty/whitespace-thread / cross-tenant row.
           `m.direction = 'OUTBOUND' AND NOT ${LIVE_CLAIM} ` +
           `AND (m."deletedAt" IS NOT NULL OR ` +
           `NOT ${VALID_SEND_CONVERSATION} OR ` +

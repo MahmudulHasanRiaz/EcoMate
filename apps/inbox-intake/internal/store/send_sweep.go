@@ -134,23 +134,26 @@ import (
 // unchanged. Canonical-channel rows behave as before.
 //
 // Packet62-D empty-thread conversation fence (Node
-// identical, flag OFF, Go 0 live): Packet61-D fenced
+// identical, flag OFF, Go 0 live), tightened
+// Packet63-D to whitespace-free: Packet61-D fenced
 // the channel shape, but claim/sweep/markFailed still
 // never checked the recipient — externalThreadId is
 // TEXT NOT NULL with no CHECK, so ''/whitespace-only
 // claimed normally and the sender used RecipientID ''
 // (provider error, attempts burned; Node WEBSITE
-// marked SENT to no visitor), while the sweep relayed
-// such rows every tick with both counts including
-// them. Canonical: externalThreadId must carry a
-// non-whitespace character ([:space:] set, identical
+// marked SENT to no visitor), and a padded/internal-
+// whitespace id (' thread-1 ') did the same — no
+// canonical recipient contains whitespace — while the
+// sweep relayed such rows every tick with both counts
+// including them. Canonical: externalThreadId is
+// non-empty with no [:space:] anywhere (identical
 // Go/Node/SQL) beside the Packet61-D channel check in
 // validSendConversationSQL. Claim refuses
 // ClaimNotQueued (no stamp, no attempt burn), sweep
 // relay + both counts exclude it, MarkSendFailed
 // flips it FAILED even when held/deferred, still
 // refused under a live claim. Owner-fenced ledger
-// unchanged. Non-empty-thread rows behave as before.
+// unchanged. Whitespace-free rows behave as before.
 //
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
@@ -331,18 +334,19 @@ const liveClaimSQL = `(
 
 // validSendConversationSQL is Node
 // VALID_SEND_CONVERSATION verbatim (Packet61-D channel
-// + Packet62-D recipient shape, alias m): the message's
-// conversation exists in its own tenant with a
-// canonical channel AND a non-whitespace
+// + Packet62/63-D recipient shape, alias m): the
+// message's conversation exists in its own tenant with
+// a canonical channel AND a whitespace-free
 // externalThreadId. NOT EXISTS = malformed channel,
-// empty thread, cross-tenant conversationId, or orphan.
+// empty/whitespace thread, cross-tenant
+// conversationId, or orphan.
 const validSendConversationSQL = `EXISTS (
 	SELECT 1 FROM "InboxConversation" c
 	WHERE c.tenant_id = m.tenant_id
 		AND c.id = m."conversationId"
 		AND c.channel IN ('MESSENGER', 'INSTAGRAM', 'WHATSAPP',
 			'TIKTOK', 'WEBSITE')
-		AND c."externalThreadId" ~ '[^[:space:]]'
+		AND c."externalThreadId" ~ '^[^[:space:]]+$'
 )`
 
 // Packet48-D merge bases (Node METADATA_BASE/SEND_BASE

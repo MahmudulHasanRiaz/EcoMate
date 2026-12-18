@@ -122,7 +122,20 @@
 // passed — readers disagreeing on truthiness/type attest a
 // different user/session than the proof; the prisma
 // User/Session column types are exact, dates serialize as
-// ISO instants, null only where the column is nullable).
+// ISO instants, null only where the column is nullable) +
+// packet 62 batch F (inner date-string canonical spelling:
+// parseIsoStrict also accepts offset / no-millis /
+// µs-fraction spellings of the same instant, which neither
+// adapter emits — Prisma Date and Drizzle timestamp(3)
+// date-mode both reach JSON.stringify as a JS Date, whose
+// only spelling is canonical toISOString()) + packet 63
+// batch F (inner date-order coherence: canonical-spelled
+// dates in an impossible order — session updatedAt before
+// createdAt or after expiresAt, user updatedAt before
+// createdAt — still passed; no real row orders that way
+// (@default(now) / @updatedAt, expiresIn after creation),
+// and a swapped created/updated column mapping on the
+// adapter flip is exactly the divergence that produces it).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -434,6 +447,47 @@ function hasExactFieldTypes(
       return typeof v === field[0];
     },
   );
+}
+
+/**
+ * 63 F: inner date-ORDER coherence, the level 62 F left
+ * open. 62 F pinned each date field's spelling, but the
+ * instants could still order impossibly beside the exact
+ * keys/types/spellings: session createdAt after expiresAt,
+ * session/user updatedAt before createdAt, session
+ * updatedAt after expiresAt. No real row orders that way
+ * on either adapter — BA creates the row with
+ * createdAt = updatedAt = now (@default(now) / @updatedAt;
+ * Drizzle schema declares no timestamp default, BA binds
+ * the same explicit Dates), updates only advance updatedAt
+ * (sliding refresh extends expiresAt with it), and
+ * expiresAt is creation + expiresIn. An impossible order
+ * is a proxy/wrong-app body — or exactly what a swapped
+ * createdAt/updatedAt column mapping in the Drizzle schema
+ * would emit after the flip for any row updated since
+ * creation, which preservation must not attest as the same
+ * session/user. Present fields only (60 F subsets stay
+ * allowed; banExpires is deliberately unpinned — a lapsed
+ * ban legitimately retains a past banExpires). Callers run
+ * this after hasExactFieldTypes, so present dates are
+ * already canonical instants.
+ */
+function hasCoherentDateOrder(
+  value: unknown,
+  chain: string[],
+): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const row = value as Record<string, unknown>;
+  let prev = -Infinity;
+  for (const k of chain) {
+    if (row[k] === undefined || row[k] === null) continue;
+    const ms = parseIsoStrict(row[k]);
+    if (!Number.isFinite(ms) || ms < prev) return false;
+    prev = ms;
+  }
+  return true;
 }
 
 /**
@@ -1457,6 +1511,20 @@ async function getSessionRaw(
       'get-session session/user carries field types outside the BA output shape; state kept',
     );
   }
+  // 63 F: date order too — canonical dates ordering
+  // impossibly (updatedAt before createdAt, createdAt after
+  // expiresAt) are not a real row on either adapter (see
+  // hasCoherentDateOrder).
+  if (
+    !hasCoherentDateOrder(r.json.session, [
+      'createdAt', 'updatedAt', 'expiresAt',
+    ]) ||
+    !hasCoherentDateOrder(r.json.user, ['createdAt', 'updatedAt'])
+  ) {
+    throw new Error(
+      'get-session session/user carries incoherent date ordering outside the BA output shape; state kept',
+    );
+  }
   return {
     token,
     expiresAt: new Date(expMs).toISOString(),
@@ -1769,6 +1837,14 @@ async function validateMint(
   if (!hasExactFieldTypes(body.user, USER_FIELD_TYPES)) {
     throw new Error(
       'sign-in body user carries field types outside the BA output shape; refusing proof',
+    );
+  }
+  // 63 F: date order too — a mint user updated before it was
+  // created is not a real row on either adapter (see
+  // hasCoherentDateOrder); mint self-revokes via 44 F path.
+  if (!hasCoherentDateOrder(body.user, ['createdAt', 'updatedAt'])) {
+    throw new Error(
+      'sign-in body user carries incoherent date ordering outside the BA output shape; refusing proof',
     );
   }
   if (!s.email || s.email.toLowerCase() !== email.toLowerCase()) {
