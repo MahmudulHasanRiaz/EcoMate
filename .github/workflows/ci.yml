@@ -413,8 +413,16 @@ jobs:
           npx tsc -p ../../packages/shared-types/tsconfig.json
           npx tsc -p ../../packages/feature-flags/tsconfig.json
           npx nest build
-          # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules
-          NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage --testPathIgnorePatterns "integration" "tenant-runtime-isolation"
+          # Nest 12 ships ESM-only, so Jest needs --experimental-vm-modules.
+          # Memory caps (Build #451: 3 suites SIGKILL/OOM, 12,447 tests
+          # passed, 0 failures): default workers (cores-1) with ts-jest
+          # each grow unbounded across ~700 suites and the runner OOM-kills
+          # workers. Cap parallelism at 2, recycle a worker whose idle heap
+          # passes 2GB so accumulation cannot build up, and bound each
+          # process heap at 4GB (2 workers + main stays inside the 16GB
+          # runner). CI-step only: local jest config/defaults unchanged,
+          # no test skipped or weakened.
+          NODE_OPTIONS="--experimental-vm-modules --max-old-space-size=4096" npx jest --no-coverage --maxWorkers=2 --workerIdleMemoryLimit=2GB --testPathIgnorePatterns "integration" "tenant-runtime-isolation"
 
       - name: Platform API unit tests
         if: inputs.all == true || inputs.platform-api == true
