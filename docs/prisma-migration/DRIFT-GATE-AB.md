@@ -1352,3 +1352,59 @@ hardening is not adoption, no push in this batch. Cautions Packet64
 note prep written to `CAUTIONS-APPEND-PACKET64-PREP.md` (tracker
 lives outside the repo and ends at the Packet63 note; coordinator
 appends at integration).
+
+## Packet 66 batch H — CREATE RECURSIVE VIEW closure (still NOT-READY)
+
+One false-pass class, name+owner+51H-shape+52H-semantics+53H-opclass
++54H-identity+55H-mutation+56H-squatting+57H-auto-named+58H-exclusion
++59H-LIKE-copy+60H-unnamed-auto-name+61H-composite-type
++62H-ALTER-identity+63H-existing-column+64H-keyword-less-ADD/DROP
++65H-SELECT-INTO correct: **`CREATE RECURSIVE VIEW` was invisible
+to replay** (the Packet-65 documented residual). PostgreSQL
+`CREATE [OR REPLACE] [TEMP] RECURSIVE VIEW x` creates a real view
+(relkind `v`, measured PG17.5) and squats a later
+`CREATE INDEX/TABLE IF NOT EXISTS x` exactly like `CREATE VIEW`
+(NOTICE no-op, no index/constraint created), yet the create-relation
+scan required `VIEW` immediately after `CREATE`/`OR REPLACE`/`TEMP`:
+the squatted index registered live and the declared index passed,
+auto-names did not dedup around the recursive view (measured:
+`ADD UNIQUE (x)` after `CREATE RECURSIVE VIEW m_x_key` lands as
+`m_x_key1`), and the adoption inventory under-counted views. The
+view scan now accepts the optional `RECURSIVE` keyword in its
+PostgreSQL position (bare / `OR REPLACE` / quoted / column-list
+forms; TEMP lands in `pg_temp`, away-schema squats only its schema),
+reusing the existing drop-view / rename-view / set-schema /
+drop-schema lifecycle, so dropping, renaming or moving the squatter
+heals the identical `IF NOT EXISTS` creation. Non-creation
+RECURSIVE forms never match: `WITH RECURSIVE` queries (including
+inside a plain view body), a quoted `"recursive"` view name (only
+that name registers), and comment/string text. Residual:
+`CREATE TABLE ... PARTITION OF` column proof still untracked
+(CTAS class, 63H suppression only on proof).
+
+Trigger side, same form in real PostgreSQL:
+`CREATE RECURSIVE VIEW public.p66_squat_x_idx (x) AS SELECT 1
+UNION ALL ...` squats `CREATE UNIQUE INDEX IF NOT EXISTS
+p66_squat_x_idx ON <expected> ("updatedAt", …)` planted per DB —
+verify/preflight must stay clean, and after dropping the view the
+identical statement must block exactly like the direct form.
+
+Proof: planted tests 103 → 106 (drift 87 + verifier 19); 2 of the 3
+new 66H tests failed before the fix (run against the Packet-65
+module; the non-creation-RECURSIVE test passed trivially before and
+now pins that registering RECURSIVE VIEW creates no phantom squats)
+and all pass after. Real-repo index-drift strict unchanged: backend
+765 declared/1017 live, platform 147/220, auth 24/35, same 3
+allowlisted, remaining 0 (no CREATE RECURSIVE VIEW in real
+migration history). Gate A full verify OK all three DBs on fresh
+scratch catalogs (PGlite PG17.5; rows backend 5,577 / platform
+1,296 / auth 210): backend 242/242 tables, 3093/3093 cols, indexes
+775/775, FKs 298/298, CHECKs 6/6, policies 240/240, enums 88/88;
+platform 65/65, 771/771, 155/155, 89/89, 3/3, 41/41; auth 12/12,
+101/101, indexes 23/23, FKs 8/8, 9 exact intentional diffs. catalog
+self-diff OK. Trigger golden 399 → 414/414. `generate.py --check`
+OK (153/44/6), drizzle-drift-check OK (331+78). `generate-diff`
+still exits **3 NOT-READY** (journal + drizzle-kit Boss-gated) —
+hardening is not adoption, no push in this batch. Cautions Packet65
+note appended to `CAUTIONS-TRACKER.md` in the review folder
+(sourced from PACKET-65-REPORT.md; that file only there).

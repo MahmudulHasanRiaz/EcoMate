@@ -86,6 +86,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/attendance-devices/attendance-devices.service.ts',
       'apps/backend/src/attributes/attributes.module.ts',
       'apps/backend/src/attributes/attributes.service.ts',
+      'apps/backend/src/auth-settings/auth-settings.module.ts',
+      'apps/backend/src/auth-settings/auth-settings.service.ts',
       'apps/backend/src/auth/auth.module.ts',
       'apps/backend/src/auth/auth.service.ts',
       'apps/backend/src/backup/backup.module.ts',
@@ -117,6 +119,7 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/combos/combos.service.ts',
       'apps/backend/src/commissions/commission-rules.service.ts',
       'apps/backend/src/commissions/commissions.module.ts',
+      'apps/backend/src/commissions/commissions.service.ts',
       'apps/backend/src/coupons/coupons.module.ts',
       'apps/backend/src/coupons/coupons.service.ts',
       'apps/backend/src/courier-manager/courier-manager.controller.ts',
@@ -250,6 +253,8 @@ describe('shadow harness wiring scope (packet40-B)', () => {
       'apps/backend/src/shipping/shipping.service.ts',
       'apps/backend/src/size-charts/size-charts.module.ts',
       'apps/backend/src/size-charts/size-charts.service.ts',
+      'apps/backend/src/smtp-settings/smtp-settings.module.ts',
+      'apps/backend/src/smtp-settings/smtp-settings.service.ts',
       'apps/backend/src/stock/costing-lot.service.ts',
       'apps/backend/src/stock/stock-reconciliation.service.ts',
       'apps/backend/src/stock/stock-router.service.ts',
@@ -338,7 +343,7 @@ describe('shadow env companions (OFF everywhere)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(528);
+      expect(distinct.size).toBe(546);
     }
     expect(read('docker-compose.yml')).toContain(
       'DRIZZLE_SHADOW_CLOSURE_DEPARTMENTS_READS_TENANTS: ' +

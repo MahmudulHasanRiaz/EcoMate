@@ -39,7 +39,7 @@ import {
   applyUnappliedPaidDepositsRow,
   billingMoneyEnabled,
   enableTrustedWholeOpRow,
-  monthEndTopUpRow,
+  monthEndTopUpWholeOpRow,
   runBillingMoney,
   type ApplyPaidDepositWholeOpResult,
   type BillingMoneyIdentity,
@@ -817,9 +817,12 @@ export class BillingModeService {
    * never raise the peak without an invoice behind it.
    */
   async monthEndTopUp(tenantId: string, monthBill: number) {
-    // Whole op in one tx — billing.money dual-path (P6-A), system
+    // Packet66-E whole-op: grant FOR UPDATE narrowed after the
+    // paid-deposit sweep, exact amount texts shared by the peak
+    // row and the D1 audit in one tx (fail-closed), system
     // identity (billing-jobs caller). No active grant rolls back
     // via sentinel and returns null with no audit row, as Prisma.
+    // Prisma leg below unchanged.
     if (billingMoneyEnabled(this.readDeps())) {
       try {
         const result = await runBillingMoney(
@@ -831,19 +834,28 @@ export class BillingModeService {
             entity: 'PostpaidGrant',
             entityId: result.grantId,
             after: {
-              monthBill,
-              requiredDeposit: result.requiredDeposit,
-              depositTopUpDue: result.depositTopUpDue,
-              newPeak: result.newPeak,
-              depositHeld: result.depositHeld,
-              unpaidDepositDue: result.unpaidDepositDue,
+              monthBill: result.monthBillText,
+              requiredDeposit: result.requiredDepositText,
+              depositTopUpDue: result.depositTopUpDueText,
+              newPeak: result.requiredDepositText,
+              depositHeld: result.depositHeldText,
+              unpaidDepositDue: result.unpaidDepositDueText,
             },
           }),
-          (tx) => monthEndTopUpRow(tx, tenantId, monthBill),
+          (tx) => monthEndTopUpWholeOpRow(tx, tenantId, monthBill),
         );
         this.logMissingGrantApplies(result.missingGrantApplies);
-        const { grantId: _grantId, missingGrantApplies: _missing, ...calc } =
-          result;
+        const {
+          grantId: _grantId,
+          missingGrantApplies: _missing,
+          monthBillText: _monthBillText,
+          requiredDepositText: _requiredDepositText,
+          depositTopUpDueText: _depositTopUpDueText,
+          totalDueText: _totalDueText,
+          depositHeldText: _depositHeldText,
+          unpaidDepositDueText: _unpaidDepositDueText,
+          ...calc
+        } = result;
         return calc;
       } catch (err) {
         if (err instanceof TrustedNotEnabledError) return null;

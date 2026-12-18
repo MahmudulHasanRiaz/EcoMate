@@ -14,6 +14,7 @@ import {
   enableTrustedRow,
   enableTrustedWholeOpRow,
   monthEndTopUpRow,
+  monthEndTopUpWholeOpRow,
   nextInvoiceNumberRow,
   runBillingMoney,
 } from './billing.money.drizzle';
@@ -374,18 +375,29 @@ describe('createAppliedCreditNoteWholeOpRow (Packet64-E)', () => {
 });
 
 describe('monthEndTopUpRow', () => {
-  it('no active grant throws sentinel (rollback, null, no audit)', async () => {
-    const { tx } = fakeTx([[], [{ ...GRANT, revokedAt: NOW }]]);
-    await expect(monthEndTopUpRow(tx, 't1', 1200)).rejects.toBeInstanceOf(
+  const PROBE = [{ id: 'grant-1', revokedAt: null }];
+  const LOCKED = [{
+    id: 'grant-1', revokedAt: null,
+    depositHeldAmount: '900.00', peakMonthlyAmount: '900.00',
+  }];
+  it('no active grant throws sentinel before sweep (rollback, null, no audit)', async () => {
+    const revoked = fakeTx([[], [{ id: 'grant-1', revokedAt: NOW }]]);
+    await expect(monthEndTopUpRow(revoked.tx, 't1', 1200)).rejects.toBeInstanceOf(
       TrustedNotEnabledError,
     );
+    expect(revoked.calls).toHaveLength(2);
+    const missing = fakeTx([[], []]);
+    await expect(monthEndTopUpRow(missing.tx, 't1', 1200)).rejects.toBeInstanceOf(
+      TrustedNotEnabledError,
+    );
+    expect(missing.calls).toHaveLength(2);
   });
   it('exact calc: bill 1200, held/peak 900 -> top-up 300, peak persists conditionally', async () => {
     const { tx, calls } = fakeTx([
       [], // advisory lock
-      [GRANT],
+      PROBE,
       [], // sweep: no paid-unapplied
-      [GRANT], // fresh grant
+      LOCKED,
       [], // unpaid due
       [{ id: 'grant-1' }], // peak update
     ]);
@@ -402,11 +414,60 @@ describe('monthEndTopUpRow', () => {
     expect(calls[5].params[0]).toBe('1200.00');
   });
   it('bill below peak: no top-up, no peak write', async () => {
-    const { tx, calls } = fakeTx([[], [GRANT], [], [GRANT], []]);
+    const { tx, calls } = fakeTx([[], PROBE, [], LOCKED, []]);
     const result = await monthEndTopUpRow(tx, 't1', 800);
     expect(result.depositTopUpDue).toBe(0);
     expect(result.totalDue).toBe(800);
     expect(calls).toHaveLength(5);
+  });
+  it('whole-op: grant FOR UPDATE narrowed, exact texts HALF_UP once (Packet66-E)', async () => {
+    const { tx, calls } = fakeTx([
+      [], PROBE, [], LOCKED, [], [{ id: 'grant-1' }],
+    ]);
+    const result = await monthEndTopUpWholeOpRow(tx, 't1', 1200.005);
+    // 1200.005 exact HALF_UP -> '1200.01' (float round2 gave 1200.00).
+    expect(result).toMatchObject({
+      monthBillText: '1200.01',
+      requiredDepositText: '1200.01',
+      depositTopUpDueText: '300.01',
+      totalDueText: '1500.02',
+      depositHeldText: '900.00',
+      unpaidDepositDueText: '0.00',
+      depositTopUpDue: 300.01,
+      newPeak: 1200.01,
+    });
+    const probe = calls[1];
+    expect(probe.text).not.toContain('FOR UPDATE');
+    expect(probe.text).not.toContain('grantedById');
+    const lock = calls[3];
+    expect(lock.text).toContain('FOR UPDATE');
+    expect(lock.text).toContain('"depositHeldAmount"::text');
+    expect(lock.text).toContain('"peakMonthlyAmount"::text');
+    expect(lock.text).not.toContain('grantedById');
+    expect(lock.text).not.toContain('reason');
+    expect(lock.text).not.toContain('revokedById');
+    expect(calls[5].params[0]).toBe('1200.01');
+  });
+  it('whole-op: revoked during sweep re-checked under lock, sentinel', async () => {
+    const { tx, calls } = fakeTx([
+      [], PROBE, [],
+      [{ id: 'grant-1', revokedAt: NOW, depositHeldAmount: '900.00', peakMonthlyAmount: '900.00' }],
+    ]);
+    await expect(
+      monthEndTopUpWholeOpRow(tx, 't1', 1200),
+    ).rejects.toBeInstanceOf(TrustedNotEnabledError);
+    expect(calls).toHaveLength(4);
+  });
+  it('whole-op: peak claim 0 rows under lock fails closed; non-finite pre-query', async () => {
+    const { tx } = fakeTx([[], PROBE, [], LOCKED, [], []]);
+    await expect(monthEndTopUpWholeOpRow(tx, 't1', 1200)).rejects.toThrow(
+      'peak changed during month-end',
+    );
+    const bad = fakeTx([]);
+    await expect(monthEndTopUpWholeOpRow(bad.tx, 't1', NaN)).rejects.toThrow(
+      'Amount must be a finite number',
+    );
+    expect(bad.calls).toHaveLength(0);
   });
 });
 

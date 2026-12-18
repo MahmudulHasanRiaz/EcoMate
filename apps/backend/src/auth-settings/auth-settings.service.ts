@@ -1,4 +1,12 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+import {
+  getTenantContext,
+  tenantCompound,
+} from '../tenancy/tenant-context';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -27,6 +35,10 @@ export class AuthSettingsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    // Packet66-G shadow (OFF): presence-list dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzle = database
       ? new AuthSettingsDrizzleRepository(database)
@@ -37,6 +49,42 @@ export class AuthSettingsService {
 
   async findAll() {
     const drizzle = authSettingsSecret(this.flags, this.drizzle);
+    if (!drizzle) {
+      // Packet66-G shadow (OFF): presence-list dual-read
+      // compare only. Prisma leg projects ciphertext to
+      // presence booleans before compare (values
+      // discarded, never compared/logged), sorted to
+      // the SQL order; the decrypted live list below
+      // runs exactly once and decrypt/upsert are never
+      // dual-executed. OFF = no probe query.
+      const prismaLeg = async () => {
+        const rows = await this.prisma.authSettings.findMany({
+          select: {
+            providerName: true,
+            isEnabled: true,
+            clientId: true,
+            clientSecret: true,
+          },
+        });
+        return rows
+          .map((r) => ({
+            providerName: r.providerName,
+            isEnabled: r.isEnabled,
+            hasClientId: Boolean(r.clientId),
+            hasClientSecret: Boolean(r.clientSecret),
+          }))
+          .sort((a, b) => a.providerName.localeCompare(b.providerName));
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzle;
+      await shadowReadOrNull(
+        this.shadow,
+        'auth-settings.secret',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.listPresence(tenantId) : null,
+      );
+    }
     const settings = drizzle
       ? await drizzle.repository.listSettings(drizzle.tenantId)
       : await this.prisma.authSettings.findMany();

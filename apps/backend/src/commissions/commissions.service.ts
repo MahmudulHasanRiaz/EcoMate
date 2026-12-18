@@ -13,10 +13,17 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  CommissionsDrizzleRepository,
   commissionsDrizzleDeleteRule,
   commissionsDrizzleRead,
   commissionsDrizzleWrite,
 } from './commissions-drizzle.repository';
+import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
 import { commissionsEngineDrizzle } from './commission-engine-drizzle.repository';
 
 import { CompensationExpenseService } from '../expenses/compensation-expense.service';
@@ -34,7 +41,17 @@ export class CommissionsService {
     private readonly compensation: CompensationExpenseService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
-  ) {}
+    // Packet66-G shadow (OFF): delete-rule id-gate dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private shadow?: ShadowCompareService,
+  ) {
+    this.drizzleRepo = database
+      ? new CommissionsDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly drizzleRepo?: CommissionsDrizzleRepository;
 
   // Resolve the default 'Confirmed' OrderStatus id at runtime. The Commission
   // model has no statusKey field, so match by name (case-insensitive) per the
@@ -152,9 +169,25 @@ export class CommissionsService {
     if (drizzle) {
       return drizzle.repository.deleteLegacyRule(drizzle.tenantId, id);
     }
-    const existing = await this.prisma.commissionRule.findFirst({
-      where: { id },
-    });
+    // Packet66-G shadow (OFF): id-gate dual-read
+    // compare only (Prisma probe narrowed to the
+    // consumed id); delete + FK cascade of earning
+    // money rows never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.drizzleRepo;
+    const prismaLeg = () =>
+      this.prisma.commissionRule.findFirst({
+        where: { id },
+        select: { id: true },
+      });
+    const existing =
+      (await shadowReadOrNull(
+        this.shadow,
+        'commissions.delete-rule',
+        tenantId,
+        prismaLeg,
+        repo && tenantId ? () => repo.findLegacyRuleId(tenantId, id) : null,
+      )) ?? (await prismaLeg());
     if (!existing) throw new NotFoundException('Commission rule not found');
     await this.prisma.commissionRule.delete({ where: { id } });
     return { success: true, id };

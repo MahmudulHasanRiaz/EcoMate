@@ -98,6 +98,40 @@ export class AuthSettingsDrizzleRepository {
     );
   }
 
+  /**
+   * Packet66-G shadow probe (OFF): presence list only
+   * — provider/isEnabled + credential presence
+   * booleans computed in SQL; clientId/clientSecret
+   * ciphertext never selected. Decrypt/upsert legs
+   * are never dual-executed.
+   */
+  async listPresence(tenantId: string): Promise<
+    Array<{
+      providerName: string;
+      isEnabled: boolean;
+      hasClientId: boolean;
+      hasClientSecret: boolean;
+    }>
+  > {
+    return this.database.withTenant(
+      tenantId,
+      async (tx: Tx) => {
+        const rows = await tx.query(
+          `SELECT "providerName", "isEnabled", ` +
+            `("clientId" IS NOT NULL AND "clientId" <> '') ` +
+            `AS "hasClientId", ` +
+            `("clientSecret" IS NOT NULL AND "clientSecret" <> '') ` +
+            `AS "hasClientSecret" ` +
+            `FROM "auth_settings" WHERE tenant_id = $1 ` +
+            `ORDER BY "providerName" ASC, id ASC`,
+          [tenantId],
+        );
+        return rows as never;
+      },
+      READ_OPTIONS,
+    );
+  }
+
   async upsertSetting(
     tenantId: string,
     providerName: string,

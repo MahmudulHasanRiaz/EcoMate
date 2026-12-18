@@ -18,6 +18,12 @@ const REGISTRY = {
     description: 't',
     expiry: 't',
   },
+  // packet66-B: known but never enabled here — slug gates stay Prisma.
+  'brands.slug-existence': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (slug-existence closure, off)',
+    expiry: 'test',
+  },
 };
 const rawRow = {
   tenantId: TENANT_ID,

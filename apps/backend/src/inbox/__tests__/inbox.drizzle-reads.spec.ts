@@ -183,6 +183,14 @@ const REGISTERED = {
       'Inbox module read closures served by Drizzle instead of Prisma.',
     expiry: 'Remove with the inbox Prisma read path at L3.',
   },
+  // packet66-C: listChannels consults the presence
+  // selection; never enabled in this spec (inbox.reads
+  // ON alone must keep listChannels on Prisma).
+  'inbox.list-channels-presence': {
+    owner: 'drizzle-migration',
+    description: 'Inbox listChannels presence view (packet66).',
+    expiry: 'Remove with the inbox Prisma list path at L3.',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

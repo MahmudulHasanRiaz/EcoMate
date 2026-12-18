@@ -2978,3 +2978,123 @@ test('65H planted: non-creation INTO forms never squat', () => {
     ]), [], noise);
   }
 });
+
+test('66H planted: RECURSIVE VIEW squats CREATE INDEX/TABLE IF NOT EXISTS', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  const rec = (name) => ` CREATE RECURSIVE VIEW ${name} (x) AS`
+    + ` SELECT 1 UNION ALL SELECT x + 1 FROM ${name.split('.').pop()} WHERE x < 3;`;
+  // PostgreSQL: CREATE [OR REPLACE] [TEMP] RECURSIVE VIEW x creates
+  // a real view (relkind v, measured PG17.5), so a later CREATE
+  // INDEX IF NOT EXISTS under that name is a NOTICE no-op. Replay
+  // required VIEW immediately after CREATE/OR REPLACE/TEMP, so the
+  // squatted index registered live and the declared index passed.
+  for (const view of [
+    rec('public.m_x_idx'),
+    ' CREATE OR REPLACE RECURSIVE VIEW public.m_x_idx (x) AS'
+      + ' SELECT 1 UNION ALL SELECT x + 1 FROM m_x_idx WHERE x < 3;',
+    ' CREATE RECURSIVE VIEW "m_x_idx" (x) AS'
+      + ' SELECT 1 UNION ALL SELECT x + 1 FROM "m_x_idx" WHERE x < 3;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+      base + view + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);',
+    ]), ['m_x_idx'], view);
+  }
+  // Squatted CREATE TABLE IF NOT EXISTS: its inline unique never
+  // exists, exactly like a plain VIEW squatter (56H).
+  assert.deepEqual(miss(decl('unique', 'n_x_key', 'x', 'n'), [
+    base + rec('public.n')
+      + ' CREATE TABLE IF NOT EXISTS public.n (x text UNIQUE);',
+  ]), ['n_x_key']);
+  // Auto-names dedup around the recursive view (measured:
+  // ADD UNIQUE (x) lands as m_x_key1, not m_x_key).
+  assert.deepEqual(miss(decl('unique', 'm_x_key'), [
+    base + rec('public.m_x_key')
+      + ' ALTER TABLE public.m ADD UNIQUE (x);',
+  ]), ['m_x_key']);
+  assert.deepEqual(miss(decl('unique', 'm_x_key1'), [
+    base + rec('public.m_x_key')
+      + ' ALTER TABLE public.m ADD UNIQUE (x);',
+  ]), []);
+  // Adoption inventory counts recursive views as views (66H).
+  assert.equal(customSqlInventory([
+    'CREATE RECURSIVE VIEW v1 (x) AS SELECT 1;'
+      + ' CREATE TEMP RECURSIVE VIEW v2 (x) AS SELECT 1;'
+      + ' WITH RECURSIVE q(x) AS (SELECT 1) SELECT * FROM q;',
+  ]).views, 2);
+  // Away-schema and TEMP recursive views do not block public creation.
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + rec('other.m_x_idx')
+      + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);',
+  ]), []);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + ' CREATE TEMP RECURSIVE VIEW m_x_idx (x) AS'
+      + ' SELECT 1 UNION ALL SELECT x + 1 FROM m_x_idx WHERE x < 3;'
+      + ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);',
+  ]), []);
+});
+
+test('66H planted: RECURSIVE VIEW lifecycle (drop/rename/set-schema) heals', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  const create = ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);';
+  const rec = (name) => ` CREATE RECURSIVE VIEW ${name} (x) AS`
+    + ` SELECT 1 UNION ALL SELECT x + 1 FROM ${name.split('.').pop()} WHERE x < 3;`;
+  // A recursive view is a plain view: dropping, renaming or moving
+  // it away heals the identical IF NOT EXISTS creation.
+  for (const heal of [
+    ' DROP VIEW public.m_x_idx;',
+    ' ALTER VIEW public.m_x_idx RENAME TO squat;',
+    ' ALTER VIEW public.m_x_idx SET SCHEMA other;',
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+      base + rec('public.m_x_idx') + heal + create,
+    ]), [], heal);
+  }
+  // Renaming / moving a recursive view ONTO the index name squats
+  // it exactly like a direct creation.
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + rec('public.squat')
+      + ' ALTER VIEW public.squat RENAME TO m_x_idx;' + create,
+  ]), ['m_x_idx']);
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + rec('other.m_x_idx')
+      + ' ALTER VIEW other.m_x_idx SET SCHEMA public;' + create,
+  ]), ['m_x_idx']);
+});
+
+test('66H planted: non-creation RECURSIVE forms never squat', () => {
+  const decl = (kind, name, cols = 'x', tbl = 'm') => 'model M {\n'
+    + '  id String @id\n  x String\n  y String\n  z String\n'
+    + `  @@${kind}([${cols}], map: "${name}")\n  @@map("${tbl}")\n}`;
+  const miss = (schema, sql) => indexDrift(schema, sql).missing.map((d) => d.name);
+  const base = 'CREATE TABLE public.m (id text, x text);';
+  const create = ' CREATE INDEX IF NOT EXISTS m_x_idx ON public.m (x);';
+  // WITH RECURSIVE is a query, not a relation; a quoted "recursive"
+  // view name is the relation itself (tracked as a plain view, and
+  // only under that name); comment/string text is not DDL. None may
+  // squat the index name.
+  for (const noise of [
+    ' WITH RECURSIVE q(x) AS (SELECT 1 UNION ALL'
+      + ' SELECT x + 1 FROM q WHERE x < 3) SELECT * FROM q;',
+    ' CREATE VIEW public.m_x_idx AS WITH RECURSIVE q(x) AS'
+      + ' (SELECT 1) SELECT * FROM q; DROP VIEW public.m_x_idx;',
+    ' -- CREATE RECURSIVE VIEW public.m_x_idx (x) AS SELECT 1\n SELECT 1;',
+    " SELECT 'CREATE RECURSIVE VIEW public.m_x_idx (x) AS SELECT 1';",
+  ]) {
+    assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+      base + noise + create,
+    ]), [], noise);
+  }
+  // CREATE VIEW "recursive" registers only the name recursive:
+  // no phantom squat on the following index name.
+  assert.deepEqual(miss(decl('index', 'm_x_idx'), [
+    base + ' CREATE VIEW public."recursive" AS SELECT 1 AS x;' + create,
+  ]), []);
+});

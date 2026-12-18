@@ -20,12 +20,17 @@ import {
   type ShadowCompareService,
 } from '../database/shadow';
 import { BrandsDrizzleRepository } from './brands-drizzle.repository';
+import {
+  BrandsSlugExistenceDrizzleRepository,
+  selectBrandsSlugExistence,
+} from './brands-slug-existence-drizzle.repository';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UpdateBrandDto } from './dto/update-brand.dto';
 
 @Injectable()
 export class BrandsService {
   private readonly drizzleReads?: BrandsDrizzleRepository;
+  private readonly slugExistenceRepo?: BrandsSlugExistenceDrizzleRepository;
 
   /**
    * DatabaseService and ClosureFlagsService are optional so existing
@@ -45,6 +50,9 @@ export class BrandsService {
   ) {
     this.drizzleReads = database
       ? new BrandsDrizzleRepository(database)
+      : undefined;
+    this.slugExistenceRepo = database
+      ? new BrandsSlugExistenceDrizzleRepository(database)
       : undefined;
   }
 
@@ -123,9 +131,28 @@ export class BrandsService {
     if (drizzle) {
       return drizzle.repository.create(drizzle.tenantId, createBrandDto);
     }
-    const existing = await this.prisma.brand.findFirst({
-      where: { slug: createBrandDto.slug },
-    });
+    // Packet66-B dual-path ('brands.slug-existence',
+    // flag OFF = exact Prisma probe below): the slug
+    // 409 existence gate only, standalone before the
+    // create it feeds (create stays Prisma /
+    // 'brands.writes' on both paths; no transaction
+    // split). Probe narrows full row to id (existence
+    // only consumed; pinned read-width). Context-less
+    // stays Prisma; enabled-but-unwired throws before
+    // any probe. See
+    // brands-slug-existence-drizzle.repository.ts.
+    const existence = selectBrandsSlugExistence(
+      this.flags,
+      this.slugExistenceRepo,
+    );
+    const existing = existence
+      ? await existence.repository.findBrandIdBySlug(
+          existence.tenantId,
+          createBrandDto.slug,
+        )
+      : await this.prisma.brand.findFirst({
+          where: { slug: createBrandDto.slug },
+        });
     if (existing) {
       throw new ConflictException('Brand with this slug already exists');
     }
@@ -211,9 +238,27 @@ export class BrandsService {
     }
     await this.findOne(id);
     if (updateBrandDto.slug) {
-      const existing = await this.prisma.brand.findFirst({
-        where: { slug: updateBrandDto.slug },
-      });
+      // Packet66-B dual-path (same closure as create()
+      // above): the slug 409 existence gate only,
+      // standalone after the findOne 404 gate and
+      // before the update it feeds (both stay Prisma /
+      // 'brands.reads'/'brands.writes' on both paths).
+      // Probe narrows full row to id (existence +
+      // self-id check only consumed; pinned
+      // read-width). Context-less stays Prisma;
+      // enabled-but-unwired throws first.
+      const existence = selectBrandsSlugExistence(
+        this.flags,
+        this.slugExistenceRepo,
+      );
+      const existing = existence
+        ? await existence.repository.findBrandIdBySlug(
+            existence.tenantId,
+            updateBrandDto.slug,
+          )
+        : await this.prisma.brand.findFirst({
+            where: { slug: updateBrandDto.slug },
+          });
       if (existing && existing.id !== id) {
         throw new ConflictException('Brand with this slug already exists');
       }

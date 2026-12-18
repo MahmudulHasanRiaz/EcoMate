@@ -89,7 +89,10 @@ import type { SaasSmsSettings } from '../sms-balance/sms-balance.utils';
  * - BillingModeService.enableTrusted whole-op (P6;
  *   Packet65-E deepens it into a grant FOR UPDATE whole-op
  *   with exact initialDeposit/depositDue texts row=audit,
- *   mirror of Packet63/64-E) / monthEndTopUp whole-op (P6).
+ *   mirror of Packet63/64-E) / monthEndTopUp whole-op (P6;
+ *   Packet66-E deepens it likewise: grant FOR UPDATE narrowed
+ *   after the paid-deposit sweep, exact monthBill/required/
+ *   top-up/held/unpaid texts row=audit).
  * - P8-A paid-effects (33 of the census 40 billing sites):
  *   BillingService.approveProof (6), createInvoice operator
  *   whole-op (1 + numbering 2 + open-credit 4 + settle 2),
@@ -1235,22 +1238,81 @@ export interface MonthEndTopUpResult {
   missingGrantApplies: MissingGrantApply[];
 }
 
-export async function monthEndTopUpRow(
+export interface MonthEndTopUpWholeOpResult extends MonthEndTopUpResult {
+  /** Exact 2dp texts bound into the peak row; audit reuses them. */
+  monthBillText: string;
+  requiredDepositText: string;
+  depositTopUpDueText: string;
+  totalDueText: string;
+  depositHeldText: string;
+  unpaidDepositDueText: string;
+}
+
+/**
+ * Packet66-E: BillingModeService.monthEndTopUp whole-op deepen
+ * (mirror of Packet65-E enableTrusted, its pair). Previously
+ * the '*' grant was read unlocked full-width twice
+ * (grantedById/reason/revokedById selected, never used) and
+ * the D1 audit carried raw monthBill + JS-number amounts.
+ * Now: narrowed existence probe (id/revokedAt only) so the
+ * not-enabled sentinel still fires before any sweep side
+ * effect, paid-deposit self-heal sweep next (invoice FOR
+ * UPDATE -> grant held increment: locking the grant first
+ * would invert approveProof's invoice->grant lock order),
+ * then the grant row FOR UPDATE narrowed (id/held/peak
+ * ::text + revokedAt) with revoked re-checked under the lock
+ * — a concurrent disableTrusted committing during the sweep
+ * rolls the whole op back via the sentinel instead of
+ * raising the peak on a revoked grant. Exact bignumber
+ * texts rounded ONCE HALF_UP 2dp (computeTrustedMonthEnd
+ * clamp-at-0 parity): requiredText is bound into the peak
+ * row (conditional peak < required claim kept, 0 rows under
+ * the lock fails closed) and every audit amount reuses the
+ * same texts (row = audit) in-tx fail-closed. Return shape
+ * keeps Prisma's numbers after exact arithmetic. No
+ * idempotency invented: a recomputed month-end returns the
+ * same top-up (caller's invoice-existence guard owns
+ * exactly-once invoicing, as Prisma). Existing billing.money
+ * closure/purpose only, flag OFF. Prisma leg byte-identical.
+ */
+export async function monthEndTopUpWholeOpRow(
   tx: PlatformTx,
   tenantId: string,
   monthBill: number,
-): Promise<MonthEndTopUpResult> {
+): Promise<MonthEndTopUpWholeOpResult> {
   if (typeof monthBill !== 'number' || !Number.isFinite(monthBill)) {
     throw new BadRequestException('Amount must be a finite number');
   }
   await lockTrustedTenant(tx, tenantId);
-  const grant = await trustedGrantRow(tx, tenantId);
-  if (!grant || grant.revokedAt) throw new TrustedNotEnabledError();
+  const probe = await query<{ id: string; revokedAt: string | null }>(
+    tx,
+    'SELECT id, "revokedAt" FROM "PostpaidGrant" ' +
+      'WHERE "tenantId" = $1 AND metric = $2 LIMIT 1',
+    [tenantId, '*'],
+  );
+  if (probe.length === 0 || probe[0].revokedAt) {
+    throw new TrustedNotEnabledError();
+  }
   const missing: MissingGrantApply[] = [];
   await applyUnappliedPaidDepositsSql(tx, tenantId, missing);
-  const fresh = await trustedGrantRow(tx, tenantId);
-  const heldText = max0Text(bn(String(fresh?.depositHeldAmount ?? '0')));
-  const peakText = max0Text(bn(String(fresh?.peakMonthlyAmount ?? '0')));
+  const locked = await query<{
+    id: string;
+    revokedAt: string | null;
+    depositHeldAmount: string;
+    peakMonthlyAmount: string;
+  }>(
+    tx,
+    'SELECT id, "revokedAt", ' +
+      '"depositHeldAmount"::text AS "depositHeldAmount", ' +
+      '"peakMonthlyAmount"::text AS "peakMonthlyAmount" ' +
+      'FROM "PostpaidGrant" WHERE "tenantId" = $1 AND metric = $2 ' +
+      'LIMIT 1 FOR UPDATE',
+    [tenantId, '*'],
+  );
+  const grant = locked[0];
+  if (!grant || grant.revokedAt) throw new TrustedNotEnabledError();
+  const heldText = max0Text(bn(grant.depositHeldAmount));
+  const peakText = max0Text(bn(grant.peakMonthlyAmount));
   const unpaidText = await unpaidDepositDueSql(tx, tenantId);
 
   // computeTrustedMonthEnd, exact: clamp inputs at 0, round once.
@@ -1259,25 +1321,55 @@ export async function monthEndTopUpRow(
   const topUpText = max0Text(
     bn(requiredText).minus(heldText).minus(unpaidText),
   );
+  const totalDueText = text2(bn(billText).plus(topUpText));
   if (bn(requiredText).isGreaterThan(peakText)) {
-    await query(
+    const updated = await query(
       tx,
       'UPDATE "PostpaidGrant" SET "peakMonthlyAmount" = $1::numeric, ' +
         '"updatedAt" = $2::timestamp WHERE id = $3 ' +
         'AND "peakMonthlyAmount" < $1::numeric RETURNING id',
       [requiredText, wallTime(new Date()), grant.id],
     );
+    if (updated.length === 0) {
+      throw new ConflictException(
+        'Trusted postpaid peak changed during month-end top-up',
+      );
+    }
   }
   return {
     grantId: grant.id,
     requiredDeposit: Number(requiredText),
     depositTopUpDue: Number(topUpText),
-    totalDue: Number(text2(bn(billText).plus(topUpText))),
+    totalDue: Number(totalDueText),
     newPeak: Number(requiredText),
     depositHeld: Number(heldText),
     unpaidDepositDue: Number(unpaidText),
     missingGrantApplies: missing,
+    monthBillText: billText,
+    requiredDepositText: requiredText,
+    depositTopUpDueText: topUpText,
+    totalDueText,
+    depositHeldText: heldText,
+    unpaidDepositDueText: unpaidText,
   };
+}
+
+/** Legacy shape kept for existing golden/unit callers (P6-A). */
+export async function monthEndTopUpRow(
+  tx: PlatformTx,
+  tenantId: string,
+  monthBill: number,
+): Promise<MonthEndTopUpResult> {
+  const {
+    monthBillText: _monthBillText,
+    requiredDepositText: _requiredDepositText,
+    depositTopUpDueText: _depositTopUpDueText,
+    totalDueText: _totalDueText,
+    depositHeldText: _depositHeldText,
+    unpaidDepositDueText: _unpaidDepositDueText,
+    ...result
+  } = await monthEndTopUpWholeOpRow(tx, tenantId, monthBill);
+  return result;
 }
 
 // ── paid-invoice effects (P8-A: whole-op entry points below) ────────

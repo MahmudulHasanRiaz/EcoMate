@@ -57,8 +57,10 @@ import type { ResponseTimeStats } from './response-time-stats';
  *   webhook-heal + profile-picture backfill, which consume the
  *   encrypted provider token. This repository NEVER selects
  *   credentialRef / accessTokenEnc / refreshTokenEnc / scopes,
- *   so those reads cannot flip without splitting that
- *   internal contract. (websiteChatEnabled flipped packet14
+ *   so those reads cannot flip here; they flipped only as
+ *   presence probes (connectIntent packet61-C, listChannels
+ *   view packet66-C) with heal/backfill secret legs staying
+ *   Prisma. (websiteChatEnabled flipped packet14
  *   selecting status ONLY.)
  * - resolveCustomerProfile's collect caller stays Prisma
  *   (packet14 flips the same 3 profile queries only inside

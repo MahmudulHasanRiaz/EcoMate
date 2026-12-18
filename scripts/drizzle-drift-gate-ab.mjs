@@ -65,6 +65,17 @@
  * ECOMATE_DRIZZLE_KIT_ADOPTION=<app>), carry no dbCredentials, and
  * are wired into no CI/staging/main job. Adoption still NOT-READY
  * exit 3 everywhere: journal + drizzle-kit@0.31.11 remain Boss-gated.
+ * Packet 66 batch H: index-drift tracks CREATE RECURSIVE VIEW
+ * -- CREATE [OR REPLACE] [TEMP] RECURSIVE VIEW x creates a real
+ * view (relkind v, measured) and squats CREATE INDEX/TABLE
+ * IF NOT EXISTS exactly like CREATE VIEW, yet replay required
+ * VIEW immediately after CREATE/OR REPLACE/TEMP and registered
+ * the squatted creation live (false-pass); auto-names also dedup
+ * around it. WITH RECURSIVE queries and a quoted "recursive"
+ * view name never match as the keyword. Drop/rename/set-schema
+ * reuse the plain-view lifecycle. Residual: CREATE TABLE ...
+ * PARTITION OF column proof still untracked (CTAS class).
+ * Adoption NOT-READY.
  * Packet 65 batch H: index-drift tracks SELECT INTO table
  * creation -- SELECT ... INTO [TEMP|UNLOGGED] [TABLE] x creates
  * a real table (relkind r, measured) and squats CREATE INDEX/
@@ -74,7 +85,7 @@
  * around it. INSERT INTO ... SELECT, PL/pgSQL SELECT INTO
  * <variable> (dollar-quoted, stripped) and a quoted "into"
  * column never match. Its columns stay unproven (CTAS class).
- * Residual: CREATE RECURSIVE VIEW squatter still untracked.
+ * Residual closed in Packet 66 (CREATE RECURSIVE VIEW).
  * Adoption NOT-READY.
  * Packet 64 batch H: index-drift tracks ADD/DROP without the
  * optional COLUMN keyword -- PostgreSQL accepts ADD [COLUMN]
@@ -907,8 +918,13 @@ export function parseMigrationIndexes(sqlTexts) {
     scan(new RegExp(
       String.raw`CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMP(?:ORARY)?)\s+|UNLOGGED\s+)?TABLE\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
     'create-relation');
+    // 66H: RECURSIVE sits between TEMP and VIEW in PostgreSQL
+    // syntax (CREATE [OR REPLACE] [TEMP] [RECURSIVE] VIEW x,
+    // relkind v measured PG17.5); without it the view was
+    // invisible and a squatted IF NOT EXISTS registered live.
+    // WITH RECURSIVE (query) and quoted "recursive" never match.
     scan(new RegExp(
-      String.raw`CREATE\s+(?:OR REPLACE\s+)?(?:(TEMP(?:ORARY)?)\s+)?VIEW\s+${QUAL_IDENT}`, 'gi'),
+      String.raw`CREATE\s+(?:OR REPLACE\s+)?(?:(TEMP(?:ORARY)?)\s+)?(?:RECURSIVE\s+)?VIEW\s+${QUAL_IDENT}`, 'gi'),
     'create-relation');
     scan(new RegExp(
       String.raw`CREATE\s+(MATERIALIZED)\s+VIEW\s+(?:IF NOT EXISTS\s+)?${QUAL_IDENT}`, 'gi'),
@@ -3293,7 +3309,7 @@ export function customSqlInventory(sqlTexts) {
     ).length,
     extensions: distinct(/CREATE EXTENSION(?:\s+IF NOT EXISTS)?\s+"?([\w]+)"?/gi),
     grants: count(/\bGRANT\s+(?:SELECT|INSERT|UPDATE|DELETE|ALL|USAGE|EXECUTE)\b/gi),
-    views: count(/CREATE (?:OR REPLACE )?VIEW/gi),
+    views: count(/CREATE (?:OR REPLACE )?(?:TEMP(?:ORARY)? )?(?:RECURSIVE )?VIEW/gi), // 66H
   };
 }
 

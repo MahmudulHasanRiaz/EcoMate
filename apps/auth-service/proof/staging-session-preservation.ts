@@ -152,7 +152,16 @@
 // advances updatedAt, so no real row's span exceeds 7d on
 // either adapter; an over-long span is exactly what a
 // TZ-shifted updatedAt or a mixed-row expiresAt mapping
-// on the flip emits).
+// on the flip emits) + packet 66 batch F (identity-string
+// exactness: 61 F pinned the inner values to the column
+// types, but session.id:"" / activeOrganizationId:"" /
+// impersonatedBy:"admin-1 " / a padded user.id or
+// session.userId beside a subset missing the other still
+// passed; BA generateId and
+// referenced user/org row ids are non-empty and unpadded,
+// the nullable pair null-or-a-real-id never "", and a
+// column mapping defaulting a missing join value to ""
+// instead of null on the flip emits exactly it).
 // Runbook:
 // docs/STAGING-SESSION-PRESERVATION-RUNBOOK.md.
 //
@@ -588,6 +597,57 @@ function hasCoherentSessionLifetime(session: unknown): boolean {
     return false;
   }
   return expiresMs - updatedMs <= SESSION_EXPIRES_IN_MS;
+}
+
+/**
+ * 66 F: identity-string exactness, the level 65 F left
+ * open. 61 F pinned the inner values to the column types,
+ * but an identity field could still be a string no row
+ * holds beside the exact keys/types/spellings/orderings/
+ * span: session.id:"", activeOrganizationId:"",
+ * impersonatedBy:"  " / "admin-1 ", or a whitespace-
+ * padded user.id/session.userId beside a subset missing
+ * the other (empty user.id already refuses as unresolved
+ * and a padded user.id beside session.userId as 45 F
+ * mixed identity, both earlier). No real row carries those
+ * on either adapter — BA generateId ids and the user/org
+ * row ids activeOrganizationId/impersonatedBy reference
+ * are non-empty and unpadded, and the nullable pair is
+ * null-or-a-real-id, never "". An empty/padded identity
+ * is a proxy/wrong-app body — or exactly what a column
+ * mapping defaulting a missing join value to "" (instead
+ * of null) in the Drizzle schema would emit after the
+ * flip, which preservation must not attest as the same
+ * session/user. Present fields only (60 F subsets stay
+ * allowed: absent id pins nothing; token/userId are
+ * already required non-empty by the resolution pin).
+ * Callers run this after hasExactFieldTypes, so present
+ * identity fields are already strings or null.
+ */
+function hasExactIdentityStrings(
+  session: unknown,
+  user: unknown,
+): boolean {
+  if (
+    !session || typeof session !== 'object' || Array.isArray(session) ||
+    !user || typeof user !== 'object' || Array.isArray(user)
+  ) {
+    return false;
+  }
+  const pairs: Array<[Record<string, unknown>, string[]]> = [
+    [
+      session as Record<string, unknown>,
+      ['id', 'userId', 'activeOrganizationId', 'impersonatedBy'],
+    ],
+    [user as Record<string, unknown>, ['id']],
+  ];
+  return pairs.every(([row, fields]) =>
+    fields.every((k) => {
+      const v = row[k];
+      if (v === undefined || v === null) return true;
+      return typeof v === 'string' && v.length > 0 && v === v.trim();
+    }),
+  );
 }
 
 /**
@@ -1625,14 +1685,18 @@ async function getSessionRaw(
   // either (see hasCoherentCrossDateOrder). 65 F: lifetime
   // span too — expiring more than the 7d expiresIn after
   // its own updatedAt is not a real row either (see
-  // hasCoherentSessionLifetime).
+  // hasCoherentSessionLifetime). 66 F: identity strings
+  // too — an empty/whitespace-padded session/user/org/
+  // impersonator id is not a real row either (see
+  // hasExactIdentityStrings).
   if (
     !hasCoherentDateOrder(r.json.session, [
       'createdAt', 'updatedAt', 'expiresAt',
     ]) ||
     !hasCoherentDateOrder(r.json.user, ['createdAt', 'updatedAt']) ||
     !hasCoherentCrossDateOrder(r.json.session, r.json.user) ||
-    !hasCoherentSessionLifetime(r.json.session)
+    !hasCoherentSessionLifetime(r.json.session) ||
+    !hasExactIdentityStrings(r.json.session, r.json.user)
   ) {
     throw new Error(
       'get-session session/user carries incoherent date ordering outside the BA output shape; state kept',

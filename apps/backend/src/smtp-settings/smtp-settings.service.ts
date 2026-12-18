@@ -15,6 +15,12 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
+  SHADOW_COMPARE,
+  shadowReadOrNull,
+  type ShadowCompareService,
+} from '../database/shadow';
+import { getTenantContext } from '../tenancy/tenant-context';
+import {
   SmtpSettingsDrizzleRepository,
   smtpSettingsSecret,
   type SmtpConfigRow,
@@ -126,6 +132,10 @@ export class SmtpSettingsService {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
+    // Packet66-G shadow (OFF): public-presence dual-read.
+    @Optional()
+    @Inject(SHADOW_COMPARE)
+    private readonly shadow?: ShadowCompareService,
   ) {
     this.drizzle = database
       ? new SmtpSettingsDrizzleRepository(database)
@@ -359,9 +369,48 @@ export class SmtpSettingsService {
       this.flags,
       tenantId,
     );
+    // Packet66-G shadow (OFF): steady-state presence
+    // dual-read compare only. Prisma leg projects to
+    // the public shape + hasPassword boolean before
+    // compare (ciphertext discarded, never compared/
+    // logged); missing row / absent password still
+    // falls through to resolve() below, whose create
+    // + legacy-migration legs are never dual-run.
+    // OFF = no probe query, exact resolve() leg.
+    const prismaLeg = async () => {
+      const row = await this.prisma.smtpConfig.findUnique({
+        where: { tenantId },
+        select: {
+          mode: true,
+          enabled: true,
+          host: true,
+          port: true,
+          username: true,
+          passwordEncrypted: true,
+          encryption: true,
+          fromEmail: true,
+          fromName: true,
+        },
+      });
+      if (!row) return null;
+      const { passwordEncrypted, ...pub } = row;
+      return { ...pub, hasPassword: Boolean(passwordEncrypted) };
+    };
+    const ctxTenantId = getTenantContext()?.tenantId;
+    const shadowTenantId =
+      ctxTenantId === tenantId ? ctxTenantId : undefined;
+    const repo = this.presenceDrizzle;
     const probe = presence
       ? await presence.repository.findPublicPresence(presence.tenantId)
-      : null;
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'smtp-settings.public-presence',
+          shadowTenantId,
+          prismaLeg,
+          repo && shadowTenantId
+            ? () => repo.findPublicPresence(shadowTenantId)
+            : null,
+        )) ?? null);
     const pub: SmtpSettingsPublic =
       probe && probe.hasPassword
         ? probe

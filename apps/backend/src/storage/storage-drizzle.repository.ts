@@ -104,6 +104,35 @@ export class StorageDrizzleRepository {
     return this.read(tenantId, (tx) => this.configRowsTx(tx, tenantId, keys));
   }
 
+  /**
+   * Packet66-G shadow probe (OFF): masked config rows
+   * only — access/secret values never selected
+   * (presence boolean in SQL), other values as-is,
+   * key order pinned. Deletes/writes/file ops are
+   * never dual-executed.
+   */
+  async configRowsPresence(
+    tenantId: string,
+    keys: readonly string[],
+  ): Promise<
+    Array<{ key: string; value: string | null; hasValue: boolean }>
+  > {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT key, ` +
+          `CASE WHEN key IN ('storage_r2_access_key', ` +
+          `'storage_r2_secret_key') THEN NULL ELSE value END ` +
+          `AS value, ` +
+          `(value IS NOT NULL AND value <> '') AS "hasValue" ` +
+          `FROM "SystemSetting" ` +
+          `WHERE tenant_id = $1 AND key = ANY($2::text[]) ` +
+          `ORDER BY key ASC`,
+        [tenantId, [...keys]],
+      );
+      return rows as never;
+    });
+  }
+
   /** legacyBackupProviders inputs: provider value + config rows, one snapshot. */
   async legacyBackupInputs(
     tenantId: string,

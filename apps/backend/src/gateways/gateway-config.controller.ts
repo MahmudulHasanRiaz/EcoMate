@@ -53,10 +53,12 @@ import { FeatureFlagsService, RequiresFeature } from '@ecomate/feature-flags';
 import { normalizePhone } from '../common/utils/phone-utils';
 import {
   ensureGatewaySettlementAccount,
+  gatewaySettlementAccountSpec,
   normalizeAccountId,
 } from '../payments/payment-account';
 import {
   ensureGatewaySettlementAccountSql,
+  findSettlementAccountProbeSql,
   selectPaymentsSettlementAccount,
 } from '../payments/payment-account-drizzle';
 import {
@@ -263,6 +265,37 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         gateway,
       );
     }
+    // Packet66-G shadow (OFF): existing-account probe
+    // dual-read compare only (id/code/type/flags;
+    // credentials never selected); ensure create +
+    // gateway mapping below run exactly once on
+    // Prisma and are never dual-executed. OFF = no
+    // probe query. Context-less boot seed never
+    // shadows (tenant requirement).
+    const tenantId = getTenantContext()?.tenantId;
+    const database = this.drizzleDatabase;
+    const spec = gatewaySettlementAccountSpec(gateway);
+    const prismaLeg = () =>
+      this.prisma.account.findFirst({
+        where: { code: spec.code },
+        select: {
+          id: true,
+          code: true,
+          type: true,
+          isActive: true,
+          isGroup: true,
+          isSystem: true,
+        },
+      });
+    await shadowReadOrNull(
+      this.shadow,
+      'payments.settlement-account',
+      tenantId,
+      prismaLeg,
+      database && tenantId
+        ? () => findSettlementAccountProbeSql(database, tenantId, gateway)
+        : null,
+    );
     return ensureGatewaySettlementAccount(this.prisma, gateway);
   }
 

@@ -1,7 +1,7 @@
 # Staging session-preservation / rollback proof — operator runbook
 
 Packet 40 batch F executable prep. Harness:
-`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F + 59 F + 60 F + 61 F + 62 F + 63 F + 64 F + 65 F).
+`proof/staging-session-preservation.ts` (37 F, hardened 39 E + 40 F + 42 F + 43 F + 44 F + 45 F + 46 F + 47 F + 48 F + 49 F + 50 F + 51 F + 52 F + 53 F + 54 F + 55 F + 56 F + 57 F + 58 F + 59 F + 60 F + 61 F + 62 F + 63 F + 64 F + 65 F + 66 F).
 **This runbook flips nothing itself.** The operator flips staging env +
 restarts auth BETWEEN phases; the harness only attests + asserts.
 Production is never a target (prod-shaped host refused even if
@@ -227,7 +227,15 @@ session's own `updatedAt`, present fields only;
 than 7d after creation) — an over-long span (proxy/
 wrong app, or a TZ-shifted `updatedAt` / mixed-row
 `expiresAt` mapping on the flip) refuses proof the same
-way.
+way; 66 F: identity strings are exact too (present
+session/user `id`, session `userId`/
+`activeOrganizationId`/`impersonatedBy` non-empty and
+unpadded, subsets allowed) — an empty/padded identity
+(`session.id:""`, `activeOrganizationId:""`,
+`impersonatedBy:"admin-1 "`, a padded `user.id`/
+`session.userId` beside a subset missing the other; proxy/wrong app, or a column
+mapping defaulting a missing join value to `""` instead
+of null on the flip) refuses proof the same way.
 State and evidence paths must be
 different files. If an evidence-append failure
 ever prints `do NOT re-run this phase`, the phase work already
@@ -266,7 +274,7 @@ PASS line manually; re-running is out-of-order by design.
 | any FAIL (non-canonical JSON string escapes) | counted body, boot-log line, state file, or a prior evidence line spells a string with an escape `JSON.stringify` never emits (`\u0061`-style, `\/`, uppercase hex, escaped surrogate pair; proxy/WAF re-encoding, wrong app, or hand-edited artifact): the proof would attest a string raw-text readers never see, NOT proven | mint self-revoked / state kept as the message says; investigate staging routing/app, paste the untouched full logger line, or start a fresh evidence file; an escaped-spelling state is never edited back — revoke the proof account's sessions via internal ops, then remove state and re-run from baseline |
 | any FAIL (evidence line is not a harness evidence record) | a prior evidence line is parseable JSON but not exactly the record shape the harness writes (missing/extra keys, `FAIL`/scalar line, phase/adapter/boot/token/expiry cross-fields no phase constructs; hand-edited/corrupted packet): the filed evidence is NOT proven harness proof | nothing minted/signed out behind it; start a fresh evidence file and re-run the sequence — never edit the line back into shape |
 | any FAIL (fields outside the BA output shape) | get-session/sign-in inner session/user object carries a key outside the BA row shape (`session.adapter`, `user.isAdmin`, `user.password`; proxy/WAF rewriting or wrong app): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
-| any FAIL (field types outside the BA output shape) | inner session/user values are not the BA column types (`emailVerified:"true"`, `banned:"false"`, `createdAt:123`), a date field is not canonical `toISOString()` spelling (offset `+06:00`/no-millis/µs form of the same instant; proxy/WAF re-encoding or wrong app), or the date instants order impossibly (`updatedAt` before `createdAt`, session `createdAt` after `expiresAt`, session predating its own user, session expiring more than the 7d `expiresIn` after its own `updatedAt`; wrong app or swapped created/updated / mixed-row / TZ-shifted column mapping): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
+| any FAIL (field types outside the BA output shape) | inner session/user values are not the BA column types (`emailVerified:"true"`, `banned:"false"`, `createdAt:123`), a date field is not canonical `toISOString()` spelling (offset `+06:00`/no-millis/µs form of the same instant; proxy/WAF re-encoding or wrong app), or the date instants order impossibly (`updatedAt` before `createdAt`, session `createdAt` after `expiresAt`, session predating its own user, session expiring more than the 7d `expiresIn` after its own `updatedAt`, or an empty/whitespace-padded identity string (`session.id:""`, `activeOrganizationId:""`, `impersonatedBy:"admin-1 "`, padded `user.id`/`session.userId`); wrong app or swapped created/updated / mixed-row / TZ-shifted / empty-string-default column mapping): mint/preservation NOT proven as the real service's | mint self-revoked / state kept as the message says; investigate staging routing/app, re-run the same phase |
 | any FAIL (not private / group-world-accessible) | state/evidence dir not 0700 or file not 0600 | `chmod 700` dir / `chmod 600` file, re-run the same phase (nothing was minted) |
 
 Any FAIL: never weaken an assertion to pass, never edit the state file,

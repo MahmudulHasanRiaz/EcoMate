@@ -341,6 +341,44 @@ export function selectPaymentsSettlementAccount(
   return { database, tenantId };
 }
 
+export interface SettlementAccountProbe {
+  id: string;
+  code: string;
+  type: string;
+  isActive: boolean;
+  isGroup: boolean;
+  isSystem: boolean;
+}
+
+/**
+ * Packet66-G shadow probe (OFF): existing settlement
+ * account read leg only — NO insert, NO gateway
+ * mapping update. Ensure create/mapping are never
+ * dual-executed; credentials never selected.
+ */
+export async function findSettlementAccountProbeSql(
+  database: Pick<DatabaseService, 'withTenant'>,
+  tenantId: string,
+  gateway: { code: string; name: string },
+): Promise<SettlementAccountProbe | null> {
+  const spec = gatewaySettlementAccountSpec(gateway);
+  return database.withTenant(
+    tenantId,
+    async (tx) => {
+      const rows = await tx.query(
+        `SELECT id, code, type::text AS type, "isActive", ` +
+          `"isGroup", "isSystem" FROM "Account" ` +
+          `WHERE tenant_id = $1 AND code = $2 LIMIT 1`,
+        [tenantId, spec.code],
+      );
+      return rows[0]
+        ? (rows[0] as unknown as SettlementAccountProbe)
+        : null;
+    },
+    { accessMode: 'read-only', operationClass: 'read' } as const,
+  );
+}
+
 export async function ensureGatewaySettlementAccountSql(
   database: Pick<DatabaseService, 'withTenant'>,
   tenantId: string,

@@ -3272,3 +3272,155 @@ test('65F session lifetime-span coherence refused', async () => {
     assert.equal(sessions.size, 0);
   }
 });
+
+test('66F identity-string exactness refused', async () => {
+  // 61 F pinned the inner values to the column types; an
+  // identity field could still be a string no row holds
+  // beside the exact keys/types/spellings/orderings/span —
+  // session.id:"", user.id:" u1 " beside a userId-less
+  // session, activeOrganizationId:"",
+  // impersonatedBy:"  "/" u1 ". No real row carries those
+  // on either adapter (BA generateId and referenced
+  // user/org row ids are non-empty and unpadded; the
+  // nullable pair is null-or-a-real-id, never ""); a
+  // column mapping defaulting a missing join value to ""
+  // instead of null on the flip emits exactly this.
+  // Present fields only (60 F subsets stay allowed).
+  const rewrite = (fetchFn: typeof fetch, pathPart: string, body: string) =>
+    (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes(pathPart)) {
+        return new Response(body, { status: res.status, headers: res.headers });
+      }
+      return res;
+    }) as typeof fetch;
+  const goodUser = { id: 'u1', email: 'proof@example.test' };
+  const expMs = NOW + 7 * 24 * 3600_000;
+  const session = {
+    id: 's1',
+    token: 'token-1',
+    expiresAt: new Date(expMs).toISOString(),
+    createdAt: bootAt(0),
+    updatedAt: bootAt(0),
+    userId: 'u1',
+    activeOrganizationId: null,
+    impersonatedBy: null,
+  };
+  const badBodies = [
+    { session: { ...session, id: '' }, user: goodUser },
+    { session: { ...session, id: ' s1 ' }, user: goodUser },
+    // Padded user.id beside a userId-less session subset
+    // (empty user.id already refuses as unresolved, and a
+    // padded user.id beside session.userId as 45 F mixed).
+    {
+      session: { ...session, userId: undefined },
+      user: { ...goodUser, id: ' u1 ' },
+    },
+    // Padded session.userId beside an id-less user subset
+    // (a padded user.id beside session.userId already
+    // refuses as 45 F mixed identity, earlier).
+    {
+      session: { ...session, userId: ' u1 ' },
+      user: { email: 'proof@example.test' },
+    },
+    { session: { ...session, activeOrganizationId: '' }, user: goodUser },
+    { session: { ...session, impersonatedBy: '  ' }, user: goodUser },
+    { session: { ...session, impersonatedBy: 'admin-1 ' }, user: goodUser },
+  ];
+  // Mint whose resolved session/user carries an empty or
+  // padded identity: refused, mint self-revoked, no state.
+  // Keys/types/dates/span all coherent here, so only the
+  // identity-string check can catch it.
+  for (const bad of badBodies) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    // First get-session only: the self-revocation pre-check
+    // must see the real body so revocation stays provable.
+    let getSessions = 0;
+    const mintFetch = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/get-session') && ++getSessions === 1) {
+        return new Response(JSON.stringify(bad), {
+          status: res.status,
+          headers: res.headers,
+        });
+      }
+      return res;
+    }) as typeof fetch;
+    await assert.rejects(
+      runPhase(
+        'baseline-prisma',
+        baseEnv('prisma', -60_000),
+        mintFetch,
+        m.io,
+        { nowMs: NOW },
+      ),
+      /get-session session\/user carries incoherent date ordering outside the BA output shape.*minted session revoked/,
+    );
+    assert.equal(m.get(), null, 'no state written');
+    assert.equal(sessions.size, 0, 'mint self-revoked, no live residue');
+  }
+  // Empty/padded identity at cleanup: state kept, nothing
+  // signed out behind the fake body.
+  for (const bad of badBodies) {
+    const { fetchFn, sessions } = mockFetch();
+    const m = memIo();
+    await runPhase('baseline-prisma', baseEnv('prisma', -60_000), fetchFn, m.io, { nowMs: NOW });
+    await assert.rejects(
+      runPhase(
+        'cleanup',
+        baseEnv('prisma'),
+        rewrite(fetchFn, '/get-session', JSON.stringify(bad)),
+        m.io,
+        { nowMs: NOW },
+      ),
+      /get-session session\/user carries incoherent date ordering outside the BA output shape; state kept/,
+    );
+    assert.ok(m.get(), 'state kept on empty/padded-identity get-session');
+    assert.equal(sessions.size, 1, 'session not signed out behind a fake body');
+  }
+  // Positive controls: real ids with null org/impersonator,
+  // real org + impersonator ids, and an id-less subset
+  // session (60 F) — pass baseline + cleanup.
+  for (const fullSession of [
+    session,
+    { ...session, activeOrganizationId: 'org-1', impersonatedBy: 'admin-1' },
+    {
+      token: 'token-1',
+      expiresAt: new Date(expMs).toISOString(),
+      userId: 'u1',
+    },
+  ]) {
+    const fullUser = {
+      ...goodUser,
+      name: 'Proof',
+      emailVerified: true,
+      createdAt: bootAt(-86_400_000),
+      updatedAt: bootAt(-86_400_000),
+    };
+    const { fetchFn, sessions } = mockFetch();
+    const both = (async (input: string, init?: RequestInit) => {
+      const res = await fetchFn(input, init);
+      if (String(input).includes('/sign-in/email')) {
+        return new Response(
+          JSON.stringify({ redirect: false, token: 'token-1', user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      if (String(input).includes('/get-session') && sessions.size > 0) {
+        return new Response(
+          JSON.stringify({ session: fullSession, user: fullUser }),
+          { status: res.status, headers: res.headers },
+        );
+      }
+      return res;
+    }) as typeof fetch;
+    const m = memIo();
+    const out = await runPhase('baseline-prisma', baseEnv('prisma', -60_000), both, m.io, { nowMs: NOW });
+    assert.match(out, /PASS baseline-prisma/);
+    const cleaned = await runPhase('cleanup', baseEnv('prisma'), both, m.io, { nowMs: NOW });
+    assert.match(cleaned, /PASS cleanup.*revocation verified/);
+    assert.equal(m.get(), null);
+    assert.equal(sessions.size, 0);
+  }
+});

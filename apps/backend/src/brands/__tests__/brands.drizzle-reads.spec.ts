@@ -99,6 +99,12 @@ const REGISTERED = {
     description: 'test registry entry (writes closure, off)',
     expiry: 'test',
   },
+  // packet66-B: known but never enabled here — slug gates stay Prisma.
+  'brands.slug-existence': {
+    owner: 'drizzle-migration',
+    description: 'test registry entry (slug-existence closure, off)',
+    expiry: 'test',
+  },
 };
 
 function makeFlags(env: Record<string, string>): ClosureFlagsService {

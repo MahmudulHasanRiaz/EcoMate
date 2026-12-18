@@ -260,6 +260,43 @@ export class StorageService {
 
   async getConfig(): Promise<StorageConfig> {
     const drizzleCfg = this.drizzleExternal();
+    if (!drizzleCfg) {
+      // Packet66-G shadow (OFF): masked config-row
+      // dual-read compare only (access/secret values
+      // presence-only, discarded before compare on
+      // the Prisma leg and never selected on the SQL
+      // leg); the live config read below runs exactly
+      // once, deletes/writes/file ops never
+      // dual-executed. OFF = no probe query.
+      const prismaLeg = async () => {
+        const rows = await this.prisma.systemSetting.findMany({
+          where: { key: { in: [...CONFIG_KEYS] } },
+          select: { key: true, value: true },
+        });
+        return rows
+          .map((r) => ({
+            key: r.key,
+            value:
+              r.key === 'storage_r2_access_key' ||
+              r.key === 'storage_r2_secret_key'
+                ? null
+                : r.value,
+            hasValue: Boolean(r.value),
+          }))
+          .sort((a, b) => a.key.localeCompare(b.key));
+      };
+      const tenantId = getTenantContext()?.tenantId;
+      const repo = this.drizzle;
+      await shadowReadOrNull(
+        this.shadow,
+        'storage.external-config',
+        tenantId,
+        prismaLeg,
+        repo && tenantId
+          ? () => repo.configRowsPresence(tenantId, CONFIG_KEYS)
+          : null,
+      );
+    }
     const rows = drizzleCfg
       ? await drizzleCfg.repository.configRows(drizzleCfg.tenantId, CONFIG_KEYS)
       : await this.prisma.systemSetting.findMany({

@@ -256,7 +256,9 @@ describe('packet65-B update gate parity', () => {
       ),
     ).rejects.toThrow('Attribute not found');
     expect(off.attrFindFirst.mock.calls[0][0]).toEqual({
+      // packet66-G: probe narrowed to consumed id (shadow compare shape)
       where: { id: 'a-x' },
+      select: { id: true },
     });
     expect(off.attrUpdate).not.toHaveBeenCalled();
 
@@ -344,6 +346,7 @@ describe('packet65-B updateValue gate parity', () => {
     ).rejects.toThrow('Attribute value not found');
     expect(off.valueFindFirst.mock.calls[0][0]).toEqual({
       where: { id: 'v-x' },
+      select: { id: true },
     });
     expect(off.valueUpdate).not.toHaveBeenCalled();
 

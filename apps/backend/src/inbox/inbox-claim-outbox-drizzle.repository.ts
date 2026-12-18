@@ -504,6 +504,35 @@ import {
  * Whitespace-free connectionId rows behave exactly as
  * before.
  *
+ * Packet66-D blank/null deliverable-content fence
+ * (Node + standalone Go, flag OFF): Packet64-D counted
+ * a part source by mere presence — a whitespace-only
+ * attachment kind/type/url/link, template name, or
+ * quick-reply string, a JSON-null latitude/contact(s)
+ * key, or (SQL only) a non-string scalar such as
+ * kind=123 read as '123' via ->> all counted as
+ * deliverable on an empty-body QUEUED row (corrupt/
+ * import/manual edit, media expiry nulling fields).
+ * Claim won, then buildSendParts/Plan composed a
+ * blank template/attachment/chip the provider
+ * rejected (attempts burned) or WEBSITE marked SENT
+ * blank, and the sweep relayed such rows every tick
+ * (bounded-batch starvation) with both alert counts
+ * including them; SQL also disagreed with the JS/Go
+ * claim check on non-string scalars. Canonical both
+ * engines: a string part source counts only with a
+ * non-POSIX-whitespace character and JSON-string
+ * type, a structured latitude/contact(s) source only
+ * when present and non-null — DELIVERABLE_SEND_CONTENT
+ * tightened identically in JS/Go/SQL. Claim refuses
+ * 'not_queued' (no stamp, no attempt burn; conditional
+ * UPDATE carries the predicate), sweep relay + both
+ * counts exclude it, ownerless markFailed flips it
+ * FAILED even when held/deferred, still refused under
+ * a live claim. Owner-fenced ledger unchanged (parts
+ * may already be delivered). Non-blank content rows
+ * behave exactly as before.
+ *
  * Packet56-D sweep-parameter bound fence (Node + standalone
  * Go, flag OFF): the sweep legs took olderThanSeconds/limit
  * verbatim here while Go stuckDefaults mapped <=0 to the
@@ -983,6 +1012,10 @@ const VALID_SEND_CONVERSATION = `EXISTS (
  * compose from — non-whitespace body, attachment
  * kind/type/url/link/latitude/contact(s), catalog
  * products, template name, usable quick reply.
+ * Packet66-D: string sources must be JSON strings
+ * with a non-whitespace character and structured
+ * latitude/contact(s) present non-null — blank/null/
+ * non-string presence is not deliverable.
  * NOT deliverable = terminal for claim/sweep,
  * markFailed-cleanable.
  */
@@ -991,21 +1024,27 @@ const DELIVERABLE_SEND_CONTENT = `(
   OR (
     COALESCE(jsonb_typeof(m.metadata -> 'attachment') = 'object', false)
     AND (
-      COALESCE(m.metadata -> 'attachment' ->> 'kind', '') <> ''
-      OR COALESCE(m.metadata -> 'attachment' ->> 'type', '') <> ''
-      OR COALESCE(m.metadata -> 'attachment' ->> 'url', '') <> ''
-      OR COALESCE(m.metadata -> 'attachment' ->> 'link', '') <> ''
-      OR (m.metadata -> 'attachment' -> 'latitude') IS NOT NULL
-      OR (m.metadata -> 'attachment' -> 'contact') IS NOT NULL
-      OR (m.metadata -> 'attachment' -> 'contacts') IS NOT NULL
+      (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'kind') = 'string', false)
+        AND COALESCE(m.metadata -> 'attachment' ->> 'kind', '') ~ '[^[:space:]]')
+      OR (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'type') = 'string', false)
+        AND COALESCE(m.metadata -> 'attachment' ->> 'type', '') ~ '[^[:space:]]')
+      OR (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'url') = 'string', false)
+        AND COALESCE(m.metadata -> 'attachment' ->> 'url', '') ~ '[^[:space:]]')
+      OR (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'link') = 'string', false)
+        AND COALESCE(m.metadata -> 'attachment' ->> 'link', '') ~ '[^[:space:]]')
+      OR COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'latitude') <> 'null', false)
+      OR COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'contact') <> 'null', false)
+      OR COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'contacts') <> 'null', false)
     )
   )
   OR (
     COALESCE(jsonb_typeof(m.metadata -> 'catalog' -> 'products') = 'array', false)
     AND jsonb_array_length(m.metadata -> 'catalog' -> 'products') > 0
   )
-  OR COALESCE(m.metadata -> 'template' ->> 'name', '') <> ''
-  OR COALESCE(m.metadata -> 'whatsappTemplate' ->> 'name', '') <> ''
+  OR (COALESCE(jsonb_typeof(m.metadata -> 'template' -> 'name') = 'string', false)
+    AND COALESCE(m.metadata -> 'template' ->> 'name', '') ~ '[^[:space:]]')
+  OR (COALESCE(jsonb_typeof(m.metadata -> 'whatsappTemplate' -> 'name') = 'string', false)
+    AND COALESCE(m.metadata -> 'whatsappTemplate' ->> 'name', '') ~ '[^[:space:]]')
   OR EXISTS (
     SELECT 1
     FROM jsonb_array_elements(
@@ -1017,7 +1056,7 @@ const DELIVERABLE_SEND_CONTENT = `(
         ELSE '[]'::jsonb
       END
     ) AS q(elem)
-    WHERE (jsonb_typeof(q.elem) = 'string' AND q.elem #>> '{}' <> '')
+    WHERE (jsonb_typeof(q.elem) = 'string' AND q.elem #>> '{}' ~ '[^[:space:]]')
       OR (jsonb_typeof(q.elem) = 'object' AND COALESCE(
         q.elem ->> 'title', q.elem ->> 'label', q.elem ->> 'text', ''
       ) ~ '[^[:space:]]')
@@ -1033,7 +1072,8 @@ const MERGE_STAMP = `metadata = jsonb_set(
   '{send,updatedAt}', to_jsonb(now()))`;
 
 /**
- * Packet64-D JS form of DELIVERABLE_SEND_CONTENT (Go
+ * Packet64-D JS form of DELIVERABLE_SEND_CONTENT,
+ * tightened Packet66-D blank/null (Go
  * deliverableSendContent parity): same part sources,
  * same POSIX whitespace set for the body check.
  */
@@ -1047,15 +1087,22 @@ function hasDeliverableSendContent(
       ? (v as Record<string, unknown>)
       : {};
   const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  // Packet66-D blank/null fence (Go parity): a
+  // whitespace-only string source or a JSON-null
+  // structured key is presence without content.
+  const nonBlank = (v: unknown): boolean =>
+    /[^ \t\n\v\f\r]/.test(str(v));
+  const present = (v: unknown): boolean =>
+    v !== undefined && v !== null;
   const attachment = rec(metadata.attachment);
   if (
-    str(attachment.kind) ||
-    str(attachment.type) ||
-    str(attachment.url) ||
-    str(attachment.link) ||
-    attachment.latitude !== undefined ||
-    attachment.contact !== undefined ||
-    attachment.contacts !== undefined
+    nonBlank(attachment.kind) ||
+    nonBlank(attachment.type) ||
+    nonBlank(attachment.url) ||
+    nonBlank(attachment.link) ||
+    present(attachment.latitude) ||
+    present(attachment.contact) ||
+    present(attachment.contacts)
   ) {
     return true;
   }
@@ -1063,8 +1110,8 @@ function hasDeliverableSendContent(
   if (Array.isArray(catalog.products) && catalog.products.length > 0) {
     return true;
   }
-  if (str(rec(metadata.template).name)) return true;
-  if (str(rec(metadata.whatsappTemplate).name)) return true;
+  if (nonBlank(rec(metadata.template).name)) return true;
+  if (nonBlank(rec(metadata.whatsappTemplate).name)) return true;
   const quick = Array.isArray(metadata.quickReplies)
     ? metadata.quickReplies
     : Array.isArray(metadata.quick_replies)
@@ -1072,7 +1119,7 @@ function hasDeliverableSendContent(
       : [];
   return quick.some((item) =>
     typeof item === 'string'
-      ? item !== ''
+      ? nonBlank(item)
       : /[^ \t\n\v\f\r]/.test(
           str(rec(item).title) || str(rec(item).label) || str(rec(item).text),
         ),

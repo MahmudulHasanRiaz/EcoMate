@@ -107,7 +107,11 @@ export type SoakMode = 'dual-read' | 'readback-only' | 'cohort-flip-sampled';
  * list/candidate/pre-read tranche (attributes.create-
  * name-existence/gateways.public-list-presence/
  * dispatch-cancel.confirm/warehouses.bin-manage/
- * tasks.timer/import.ensure-statuses).
+ * tasks.timer/import.ensure-statuses), packet66-G
+ * the gate/presence/probe tranche (attributes.update-
+ * existence/smtp-settings.public-presence/commissions.
+ * delete-rule/payments.settlement-account/auth-
+ * settings.secret/storage.external-config).
  * Pinned by census test
  * against shadowReadOrNull/runRead keys in the source tree.
  */
@@ -267,6 +271,12 @@ export const WIRED_DUAL_READ_KEYS: readonly ClosureKey[] = [
   'warehouses.bin-manage',
   'tasks.timer',
   'import.ensure-statuses',
+  'attributes.update-existence',
+  'smtp-settings.public-presence',
+  'commissions.delete-rule',
+  'payments.settlement-account',
+  'auth-settings.secret',
+  'storage.external-config',
 ];
 
 export interface PublicRouteClosure {

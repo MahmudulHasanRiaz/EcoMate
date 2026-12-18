@@ -2216,6 +2216,20 @@ export const CLOSURE_REGISTRY = {
       'smtp-settings.public-presence dual-path (packet65, pure parameterized SQL withTenant explicit tenant_id, getSettings public projection + hasPassword presence boolean in SQL passwordEncrypted ciphertext never selected, steady-state only missing-row/absent-password falls through to resolve create + legacy-migration legs, smtp-settings.secret precedence there unchanged, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
     expiry: 'Remove with the smtp-settings.public-presence Prisma path at L3.',
   },
+  'inbox.list-channels-presence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet66',
+    description:
+      'inbox.list-channels-presence dual-path (packet66, pure parameterized SQL withTenant explicit tenant_id, listChannels channelView projection + hasAccessToken/hasRefreshToken presence booleans in SQL token ciphertext never selected, heal/backfill secret-use legs stay Prisma re-fetching ciphertext only for presence-eligible rows, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the inbox.list-channels-presence Prisma path at L3.',
+  },
+  'brands.slug-existence': {
+    owner: 'drizzle-migration',
+    packetId: 'packet66',
+    description:
+      'brands.slug-existence dual-path (packet66, pure parameterized SQL withTenant explicit tenant_id, create slug 409 + update slug 409 gates id-only name/logo/isActive/createdAt/updatedAt never selected slug bound predicate only, findOne 404 gate + create/update legs stay Prisma, brands.writes keeps precedence, flag OFF fail-to-Prisma) served by Drizzle instead of Prisma.',
+    expiry: 'Remove with the brands.slug-existence Prisma path at L3.',
+  },
 } as const satisfies Record<string, ClosureDefinition>;
 
 export type ClosureKey = keyof typeof CLOSURE_REGISTRY;

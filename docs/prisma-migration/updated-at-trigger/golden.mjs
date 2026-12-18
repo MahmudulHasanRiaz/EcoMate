@@ -25,6 +25,13 @@
 // wrong-body-function triggers must fail both (all passed before);
 // behaviour adds MERGE + UPSERT-explicit (backend), TZ/UPSERT/no-op
 // (platform), explicit/UPSERT (auth).
+// Packet 66H: same squat form with a CREATE RECURSIVE VIEW as
+// the squatter (CREATE RECURSIVE VIEW public.p66_squat_x_idx (x)
+// AS SELECT 1 UNION ALL ... creates a real view, relkind v):
+// CREATE UNIQUE INDEX IF NOT EXISTS under that name is a NOTICE
+// no-op -- verify/preflight must stay clean, and after dropping
+// the view the identical statement must block exactly like the
+// direct form. Planted per DB.
 // Packet 65H: same squat form with a SELECT INTO table as the
 // squatter (SELECT 1 AS x INTO public.p65_squat_x_idx creates a
 // real table): CREATE UNIQUE INDEX IF NOT EXISTS under that name
@@ -1385,6 +1392,41 @@ async function plantedBlockers(db, app, table) {
       && Number(bSelectIntoClean.missing) === 0,
     bSelectIntoClean);
 
+  // 66H planted: CREATE RECURSIVE VIEW squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (real view p66_squat_x_idx, relkind v).
+  await db.exec(`CREATE RECURSIVE VIEW public.p66_squat_x_idx (x) AS
+      SELECT 1 UNION ALL SELECT x + 1 FROM p66_squat_x_idx WHERE x < 3;
+    CREATE UNIQUE INDEX IF NOT EXISTS p66_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bRecViewVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify recursive-view-squatted unique index stays clean',
+    Number(bRecViewVerify.extra) === 0
+      && Number(bRecViewVerify.missing) === 0,
+    bRecViewVerify);
+  const bRecViewPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight recursive-view-squatted unique index stays clean',
+    Number(bRecViewPre.unexpected_unique_constraints) === 0,
+    bRecViewPre);
+  await db.exec(`DROP VIEW public.p66_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p66_squat_x_idx
+      ON public."Department" ("updatedAt", id)`);
+  const bRecViewRealVerify = await one(db, sql('verify-backend.sql'));
+  ok('backend verify unsquatted recursive-view-name unique index fails',
+    Number(bRecViewRealVerify.extra) >= 1
+      && Number(bRecViewRealVerify.missing) === 0,
+    bRecViewRealVerify);
+  const bRecViewRealPre = await one(db, sql('preflight-backend.sql'));
+  ok('backend preflight unsquatted recursive-view-name unique index blocks',
+    Number(bRecViewRealPre.unexpected_unique_constraints) === 1
+      && Number(bRecViewRealPre.blockers) >= 1,
+    bRecViewRealPre);
+  await db.exec('DROP INDEX public.p66_squat_x_idx');
+  const bRecViewClean = await one(db, sql('verify-backend.sql'));
+  ok('backend verify clean after recursive-view-squat restore',
+    Number(bRecViewClean.extra) === 0
+      && Number(bRecViewClean.missing) === 0,
+    bRecViewClean);
+
   await db.exec(sql('99-rollback-backend.sql'));
   const left = await one(db,
     `SELECT count(*)::int AS n FROM pg_trigger WHERE tgname LIKE '%\\_touch' AND NOT tgisinternal`);
@@ -2013,6 +2055,38 @@ async function plantedBlockers(db, app, table) {
   ok('platform verify clean after select-into-squat restore',
     Number(pSelectIntoClean.extra) === 0,
     pSelectIntoClean);
+
+  // 66H planted: CREATE RECURSIVE VIEW squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (real view p66_squat_x_idx, relkind v).
+  await db.exec(`CREATE RECURSIVE VIEW public.p66_squat_x_idx (x) AS
+      SELECT 1 UNION ALL SELECT x + 1 FROM p66_squat_x_idx WHERE x < 3;
+    CREATE UNIQUE INDEX IF NOT EXISTS p66_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pRecViewVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify recursive-view-squatted unique index stays clean',
+    Number(pRecViewVerify.extra) === 0,
+    pRecViewVerify);
+  const pRecViewPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight recursive-view-squatted unique index stays clean',
+    Number(pRecViewPre.unexpected_unique_constraints) === 0,
+    pRecViewPre);
+  await db.exec(`DROP VIEW public.p66_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p66_squat_x_idx
+      ON public."PlatformSetting" ("updatedAt", key)`);
+  const pRecViewRealVerify = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify unsquatted recursive-view-name unique index fails',
+    Number(pRecViewRealVerify.extra) >= 1,
+    pRecViewRealVerify);
+  const pRecViewRealPre = await one(db, sql('preflight-platform-api.sql'));
+  ok('platform preflight unsquatted recursive-view-name unique index blocks',
+    Number(pRecViewRealPre.unexpected_unique_constraints) === 1
+      && Number(pRecViewRealPre.blockers) >= 1,
+    pRecViewRealPre);
+  await db.exec('DROP INDEX public.p66_squat_x_idx');
+  const pRecViewClean = await one(db, sql('verify-platform-api.sql'));
+  ok('platform verify clean after recursive-view-squat restore',
+    Number(pRecViewClean.extra) === 0,
+    pRecViewClean);
   await db.close();
 }
 
@@ -2656,6 +2730,38 @@ async function plantedBlockers(db, app, table) {
   ok('auth verify clean after select-into-squat restore',
     Number(aSelectIntoClean.extra) === 0,
     aSelectIntoClean);
+
+  // 66H planted: CREATE RECURSIVE VIEW squats CREATE UNIQUE INDEX
+  // IF NOT EXISTS (real view p66_squat_x_idx, relkind v).
+  await db.exec(`CREATE RECURSIVE VIEW public.p66_squat_x_idx (x) AS
+      SELECT 1 UNION ALL SELECT x + 1 FROM p66_squat_x_idx WHERE x < 3;
+    CREATE UNIQUE INDEX IF NOT EXISTS p66_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aRecViewVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify recursive-view-squatted unique index stays clean',
+    Number(aRecViewVerify.extra) === 0,
+    aRecViewVerify);
+  const aRecViewPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight recursive-view-squatted unique index stays clean',
+    Number(aRecViewPre.unexpected_unique_constraints) === 0,
+    aRecViewPre);
+  await db.exec(`DROP VIEW public.p66_squat_x_idx;
+    CREATE UNIQUE INDEX IF NOT EXISTS p66_squat_x_idx
+      ON public.login_lockout ("updatedAt", email)`);
+  const aRecViewRealVerify = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify unsquatted recursive-view-name unique index fails',
+    Number(aRecViewRealVerify.extra) >= 1,
+    aRecViewRealVerify);
+  const aRecViewRealPre = await one(db, sql('preflight-auth-service.sql'));
+  ok('auth preflight unsquatted recursive-view-name unique index blocks',
+    Number(aRecViewRealPre.unexpected_unique_constraints) === 1
+      && Number(aRecViewRealPre.blockers) >= 1,
+    aRecViewRealPre);
+  await db.exec('DROP INDEX public.p66_squat_x_idx');
+  const aRecViewClean = await one(db, sql('verify-auth-service.sql'));
+  ok('auth verify clean after recursive-view-squat restore',
+    Number(aRecViewClean.extra) === 0,
+    aRecViewClean);
   await db.close();
 }
 

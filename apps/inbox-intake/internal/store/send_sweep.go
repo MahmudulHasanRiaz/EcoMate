@@ -190,6 +190,27 @@ import (
 // held/deferred, still refused under a live claim.
 // Owner-fenced ledger unchanged.
 //
+// Packet66-D blank/null deliverable-content fence
+// (Node identical, flag OFF, Go 0 live): Packet64-D
+// counted a part source by mere presence — a
+// whitespace-only attachment kind/type/url/link,
+// template name, or quick-reply string, a JSON-null
+// latitude/contact(s) key, or (SQL only) a
+// non-string scalar such as kind=123 via ->> counted
+// as deliverable on an empty-body QUEUED row. Claim
+// won, Plan/buildSendParts composed a blank part
+// the provider rejected (Node WEBSITE SENT blank),
+// and the sweep relayed such rows every tick with
+// both counts including them. Canonical: a string
+// source counts only as a JSON string with a
+// non-[:space:] character, structured
+// latitude/contact(s) only present non-null
+// (deliverableSendContentSQL tightened identically
+// Go/Node/SQL). Claim refuses ClaimNotQueued,
+// sweep/counts exclude, MarkSendFailed flips FAILED
+// even when held/deferred, still refused under a
+// live claim. Owner-fenced ledger unchanged.
+//
 // Packet59-D malformed-createdAt sweep fence (Node
 // identical, flag OFF, Go 0 live): the D4 sweep keyed
 // only on createdAt < now-300s and cast
@@ -389,6 +410,7 @@ const validSendConversationSQL = `EXISTS (
 
 // deliverableSendContentSQL is Node
 // DELIVERABLE_SEND_CONTENT verbatim (Packet64-D,
+// tightened Packet66-D blank/null/non-string,
 // alias m): non-whitespace body, attachment
 // kind/type/url/link/latitude/contact(s), catalog
 // products, template name, or usable quick reply —
@@ -398,21 +420,27 @@ const deliverableSendContentSQL = `(
 	OR (
 		COALESCE(jsonb_typeof(m.metadata -> 'attachment') = 'object', false)
 		AND (
-			COALESCE(m.metadata -> 'attachment' ->> 'kind', '') <> ''
-			OR COALESCE(m.metadata -> 'attachment' ->> 'type', '') <> ''
-			OR COALESCE(m.metadata -> 'attachment' ->> 'url', '') <> ''
-			OR COALESCE(m.metadata -> 'attachment' ->> 'link', '') <> ''
-			OR (m.metadata -> 'attachment' -> 'latitude') IS NOT NULL
-			OR (m.metadata -> 'attachment' -> 'contact') IS NOT NULL
-			OR (m.metadata -> 'attachment' -> 'contacts') IS NOT NULL
+			(COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'kind') = 'string', false)
+				AND COALESCE(m.metadata -> 'attachment' ->> 'kind', '') ~ '[^[:space:]]')
+			OR (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'type') = 'string', false)
+				AND COALESCE(m.metadata -> 'attachment' ->> 'type', '') ~ '[^[:space:]]')
+			OR (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'url') = 'string', false)
+				AND COALESCE(m.metadata -> 'attachment' ->> 'url', '') ~ '[^[:space:]]')
+			OR (COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'link') = 'string', false)
+				AND COALESCE(m.metadata -> 'attachment' ->> 'link', '') ~ '[^[:space:]]')
+			OR COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'latitude') <> 'null', false)
+			OR COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'contact') <> 'null', false)
+			OR COALESCE(jsonb_typeof(m.metadata -> 'attachment' -> 'contacts') <> 'null', false)
 		)
 	)
 	OR (
 		COALESCE(jsonb_typeof(m.metadata -> 'catalog' -> 'products') = 'array', false)
 		AND jsonb_array_length(m.metadata -> 'catalog' -> 'products') > 0
 	)
-	OR COALESCE(m.metadata -> 'template' ->> 'name', '') <> ''
-	OR COALESCE(m.metadata -> 'whatsappTemplate' ->> 'name', '') <> ''
+	OR (COALESCE(jsonb_typeof(m.metadata -> 'template' -> 'name') = 'string', false)
+		AND COALESCE(m.metadata -> 'template' ->> 'name', '') ~ '[^[:space:]]')
+	OR (COALESCE(jsonb_typeof(m.metadata -> 'whatsappTemplate' -> 'name') = 'string', false)
+		AND COALESCE(m.metadata -> 'whatsappTemplate' ->> 'name', '') ~ '[^[:space:]]')
 	OR EXISTS (
 		SELECT 1
 		FROM jsonb_array_elements(
@@ -424,7 +452,7 @@ const deliverableSendContentSQL = `(
 				ELSE '[]'::jsonb
 			END
 		) AS q(elem)
-		WHERE (jsonb_typeof(q.elem) = 'string' AND q.elem #>> '{}' <> '')
+		WHERE (jsonb_typeof(q.elem) = 'string' AND q.elem #>> '{}' ~ '[^[:space:]]')
 			OR (jsonb_typeof(q.elem) = 'object' AND COALESCE(
 				q.elem ->> 'title', q.elem ->> 'label', q.elem ->> 'text', ''
 			) ~ '[^[:space:]]')

@@ -362,9 +362,26 @@ export class AttributesService {
       this.flags,
       this.updateExistenceRepo,
     );
+    // Packet66-G shadow (OFF): 404 id-gate dual-read
+    // compare only (id-only shape; Prisma probe
+    // narrowed to the consumed id); swatchFit
+    // validation + update never dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.updateExistenceRepo;
+    const prismaLeg = () =>
+      this.prisma.attribute.findFirst({
+        where: { id },
+        select: { id: true },
+      });
     const attr = existence
       ? await existence.repository.findAttributeId(existence.tenantId, id)
-      : await this.prisma.attribute.findFirst({ where: { id } });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'attributes.update-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId ? () => repo.findAttributeId(tenantId, id) : null,
+        )) ?? (await prismaLeg()));
     if (!attr) throw new NotFoundException('Attribute not found');
     if (
       dto.swatchFit !== undefined &&
@@ -504,11 +521,27 @@ export class AttributesService {
       this.flags,
       this.updateExistenceRepo,
     );
+    // Packet66-G shadow (OFF): value 404 id-gate
+    // dual-read compare only; value update never
+    // dual-executed.
+    const tenantId = getTenantContext()?.tenantId;
+    const repo = this.updateExistenceRepo;
+    const prismaLeg = () =>
+      this.prisma.attributeValue.findFirst({
+        where: { id: valueId },
+        select: { id: true },
+      });
     const existing = existence
       ? await existence.repository.findValueId(existence.tenantId, valueId)
-      : await this.prisma.attributeValue.findFirst({
-          where: { id: valueId },
-        });
+      : ((await shadowReadOrNull(
+          this.shadow,
+          'attributes.update-existence',
+          tenantId,
+          prismaLeg,
+          repo && tenantId
+            ? () => repo.findValueId(tenantId, valueId)
+            : null,
+        )) ?? (await prismaLeg()));
     if (!existing) throw new NotFoundException('Attribute value not found');
     return this.prisma.attributeValue.update({
       where: { id: valueId },

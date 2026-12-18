@@ -36,8 +36,9 @@ import { getTenantContext } from '../tenancy/tenant-context';
  * OAuth URL/state legs stay on their existing
  * Prisma/service legs, exactly as separate as the Prisma
  * statement was (the probe was never in a tx with
- * them). PINNED remainder: listChannels (heal/backfill
- * decrypt the token), OAuth connect/reconnect,
+ * them). PINNED remainder: listChannels view flipped
+ * packet66-C (heal/backfill decrypt legs stay Prisma),
+ * OAuth connect/reconnect,
  * send/refresh/provider token legs stay Prisma; no
  * reveal path exists and none is widened here.
  *

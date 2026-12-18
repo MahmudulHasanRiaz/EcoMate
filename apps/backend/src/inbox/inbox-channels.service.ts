@@ -83,6 +83,11 @@ import {
   InboxConnectIntentPresenceDrizzleRepository,
   selectInboxConnectIntentPresence,
 } from './inbox-connect-intent-presence-drizzle.repository';
+import {
+  InboxListChannelsPresenceDrizzleRepository,
+  selectInboxListChannelsPresence,
+  type InboxListChannelsPresenceRow,
+} from './inbox-list-channels-presence-drizzle.repository';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -283,6 +288,7 @@ export class InboxChannelsService {
   private readonly drizzleDisconnectPresenceRepo?: InboxDisconnectPresenceDrizzleRepository;
   private readonly drizzleLinkConnectionPresenceRepo?: InboxLinkConnectionPresenceDrizzleRepository;
   private readonly drizzleConnectIntentPresenceRepo?: InboxConnectIntentPresenceDrizzleRepository;
+  private readonly drizzleListChannelsPresenceRepo?: InboxListChannelsPresenceDrizzleRepository;
   /** Next allowed webhook-resubscribe heal time per connection id
    * (in-process throttle; see healMetaWebhookSubscriptions). */
   private readonly webhookHealAttempts = new Map<string, number>();
@@ -346,6 +352,9 @@ export class InboxChannelsService {
     this.drizzleConnectIntentPresenceRepo = database
       ? new InboxConnectIntentPresenceDrizzleRepository(database)
       : undefined;
+    this.drizzleListChannelsPresenceRepo = database
+      ? new InboxListChannelsPresenceDrizzleRepository(database)
+      : undefined;
   }
 
   /**
@@ -356,9 +365,9 @@ export class InboxChannelsService {
    * display reads (assertEntityForChannel, messageReactions,
    * single-message sender names, websiteChatEnabled
    * status-only, visitorOwnMessage, lookupKnownVisitor).
-   * listChannels
-   * stays Prisma (heal/backfill consume the encrypted token;
-   * the repository never selects it) and every write/send/
+   * listChannels view read flips only under
+   * 'inbox.list-channels-presence' (packet66-C; heal/backfill
+   * secret legs stay Prisma) and every write/send/
    * webhook/OAuth read stays Prisma — see
    * inbox-drizzle.repository.ts header.
    */
@@ -502,6 +511,52 @@ export class InboxChannelsService {
     );
   }
 
+  /**
+   * Packet66-C 'inbox.list-channels-presence'
+   * (flag OFF, fail-to-Prisma): listChannels view read
+   * only — channelView fields + token-presence
+   * booleans in SQL, ciphertext never selected. The
+   * heal/backfill secret-use legs stay Prisma,
+   * re-fetching ciphertext only for presence-eligible
+   * rows. See
+   * inbox-list-channels-presence-drizzle.repository.ts.
+   */
+  private drizzleListChannelsPresence() {
+    return selectInboxListChannelsPresence(
+      this.drizzleListChannelsPresenceRepo,
+      this.flags,
+    );
+  }
+
+  /**
+   * Presence-row mirror of
+   * ChannelProfilePictureService.needsRefresh (token
+   * value replaced by its presence boolean): which
+   * rows the backfill leg would actually fetch a
+   * picture for. backfill() re-checks with the real
+   * token on the Prisma secret leg.
+   */
+  private pictureRefreshDue(row: InboxListChannelsPresenceRow): boolean {
+    if (
+      row.status !== 'CONNECTED' ||
+      !row.externalAccountId ||
+      !row.hasAccessToken ||
+      row.channel === 'WEBSITE'
+    ) {
+      return false;
+    }
+    if (!connectionProfilePicture(row.metadata)) return true;
+    const meta =
+      row.metadata && typeof row.metadata === 'object'
+        ? (row.metadata as Record<string, unknown>)
+        : {};
+    const fetchedAt = Date.parse(String(meta['profilePictureFetchedAt'] ?? ''));
+    return (
+      Number.isNaN(fetchedAt) ||
+      Date.now() - fetchedAt > 7 * 24 * 60 * 60 * 1000
+    );
+  }
+
   /** attachSenderNames on whichever path is selected. */
   private async namedRows<
     T extends {
@@ -632,19 +687,23 @@ export class InboxChannelsService {
 
   async listChannels() {
     const tenantId = requireTenantId();
+    // Packet66-C probe leg (flag OFF = exact Prisma findMany).
+    const presence = this.drizzleListChannelsPresence();
     const [connections, apps] = await Promise.all([
-      this.prisma.inboxChannelConnection.findMany({
-        where: { tenantId },
-        orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
-        include: {
-          salesChannelEntity: {
-            select: {
-              id: true, name: true, platform: true, username: true,
-              phone: true, link: true, isActive: true, logoUrl: true,
+      presence
+        ? presence.repository.findChannelConnections(presence.tenantId)
+        : this.prisma.inboxChannelConnection.findMany({
+            where: { tenantId },
+            orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
+            include: {
+              salesChannelEntity: {
+                select: {
+                  id: true, name: true, platform: true, username: true,
+                  phone: true, link: true, isActive: true, logoUrl: true,
+                },
+              },
             },
-          },
-        },
-      }),
+          }),
       this.apps.getApps(),
     ]);
     // Auto-heal: a CONNECTED Messenger/Instagram row whose webhook
@@ -652,11 +711,50 @@ export class InboxChannelsService {
     // `messaging_reactions` field rejected the whole call) gets
     // resubscribed with the current field list — no reconnect/OAuth
     // needed. Fire-and-forget + throttled so listing stays fast.
-    void this.healMetaWebhookSubscriptions(tenantId, connections, apps).catch(
-      (error) =>
-        this.logger.warn(
-          `Inbox webhook heal failed: ${error instanceof Error ? error.message : String(error)}`,
-        ),
+    // Packet66-C: heal is a secret-use leg and stays Prisma —
+    // flag ON re-fetches ciphertext only for presence-eligible
+    // candidates (heal re-checks every gate + throttle itself).
+    const healCandidates = presence
+      ? (connections as InboxListChannelsPresenceRow[]).filter(
+          (c) =>
+            c.status === 'CONNECTED' &&
+            (c.channel === 'MESSENGER' || c.channel === 'INSTAGRAM') &&
+            c.hasAccessToken &&
+            !!c.externalAccountId,
+        )
+      : null;
+    void (
+      healCandidates
+        ? healCandidates.length
+          ? this.prisma.inboxChannelConnection
+              .findMany({
+                where: {
+                  tenantId,
+                  id: { in: healCandidates.map((c) => c.id) },
+                },
+                orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
+                select: {
+                  id: true,
+                  channel: true,
+                  status: true,
+                  externalAccountId: true,
+                  accessTokenEnc: true,
+                  lastError: true,
+                },
+              })
+              .then((secretRows) =>
+                this.healMetaWebhookSubscriptions(tenantId, secretRows, apps),
+              )
+          : Promise.resolve(0)
+        : this.healMetaWebhookSubscriptions(
+            tenantId,
+            connections as never,
+            apps,
+          )
+    ).catch((error) =>
+      this.logger.warn(
+        `Inbox webhook heal failed: ${error instanceof Error ? error.message : String(error)}`,
+      ),
     );
     // Profile-picture backfill for already-connected accounts (Boss
     // 2026-12-16): awaited only for accounts missing/stale a picture
@@ -669,9 +767,45 @@ export class InboxChannelsService {
       // it finish in the background — it persists to the DB, so
       // the next list shows the picture (Boss 2026-12-16:
       // conversations kept loading after disconnect).
-      const backfill = this.profilePictures
-        .backfill(connections as never, apps, tenantId)
-        .catch(() => new Map<string, string>());
+      // Packet66-C: backfill is a secret-use leg and stays
+      // Prisma — flag ON re-fetches ciphertext only for
+      // picture-due rows (backfill re-checks needsRefresh
+      // with the real token); no due row = no Prisma query.
+      const pictureDue = presence
+        ? (connections as InboxListChannelsPresenceRow[]).filter((c) =>
+            this.pictureRefreshDue(c),
+          )
+        : null;
+      const backfill = (
+        pictureDue
+          ? pictureDue.length
+            ? this.prisma.inboxChannelConnection
+                .findMany({
+                  where: {
+                    tenantId,
+                    id: { in: pictureDue.map((c) => c.id) },
+                  },
+                  orderBy: [{ channel: 'asc' }, { createdAt: 'asc' }],
+                  select: {
+                    id: true,
+                    channel: true,
+                    status: true,
+                    externalAccountId: true,
+                    accessTokenEnc: true,
+                    salesChannelEntityId: true,
+                    metadata: true,
+                  },
+                })
+                .then((secretRows) =>
+                  this.profilePictures!.backfill(
+                    secretRows as never,
+                    apps,
+                    tenantId,
+                  ),
+                )
+            : Promise.resolve(new Map<string, string>())
+          : this.profilePictures.backfill(connections as never, apps, tenantId)
+      ).catch(() => new Map<string, string>());
       const pictures = await Promise.race([
         backfill,
         new Promise<Map<string, string>>((resolve) =>

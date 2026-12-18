@@ -112,8 +112,8 @@ describe('packet61-G companions (OFF, +18 coordinator surfaces appended)', () =>
         'Flag state today: OFF',
       );
     }
-    expect(SHADOW_COMPANIONS).toHaveLength(176);
-    expect(allShadowCompanionEnvNames()).toHaveLength(528);
+    expect(SHADOW_COMPANIONS).toHaveLength(182);
+    expect(allShadowCompanionEnvNames()).toHaveLength(546);
     for (const c of SHADOW_COMPANIONS.filter(
       (x) => x.mode === 'readback-only',
     )) {
@@ -173,7 +173,7 @@ describe('packet61-G companions (OFF, +18 coordinator surfaces appended)', () =>
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
       // Coordinator appends the +18 empty/OFF at integration.
-      expect(distinct.size).toBe(528);
+      expect(distinct.size).toBe(546);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

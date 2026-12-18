@@ -308,16 +308,35 @@ func validSendConversation(conv *domain.Conversation) bool {
 // products, template name, or a usable quick reply.
 // Terminal: claim refuses ClaimNotQueued, sweep/
 // counts exclude, MarkSendFailed cleans up even when
-// held/deferred.
-func deliverableSendContent(m *domain.Message) bool {
-	if strings.ContainsFunc(m.Body, func(r rune) bool {
+// held/deferred. Packet66-D blank/null tightening:
+// a whitespace-only attachment kind/url, template
+// name, or quick-reply string, a JSON-null
+// latitude/contact(s) key (raw form), or a
+// non-string scalar counted by SQL ->> alone is
+// presence without content, not deliverable —
+// claim won and Plan/buildSendParts composed a
+// blank part the provider rejected (WEBSITE SENT
+// blank), sweep relayed it every tick.
+
+// nonBlankSendString is the Packet66-D blank-source
+// check: a string part source counts only with a
+// non-POSIX-whitespace character (identical to the
+// SQL [^[:space:]] and Node checks).
+func nonBlankSendString(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
 		return !strings.ContainsRune(" \t\n\v\f\r", r)
-	}) {
+	})
+}
+
+// deliverableSendContent is the memory-store form
+// of deliverableSendContentSQL (Packet64/66-D).
+func deliverableSendContent(m *domain.Message) bool {
+	if nonBlankSendString(m.Body) {
 		return true
 	}
 	if a := m.Attachment; a != nil &&
-		(a.Kind != "" || a.URL != "" || a.Latitude != nil ||
-			a.Contact != nil) {
+		(nonBlankSendString(a.Kind) || nonBlankSendString(a.URL) ||
+			a.Latitude != nil || a.Contact != nil) {
 		return true
 	}
 	switch c := m.Catalog.(type) {
@@ -336,13 +355,14 @@ func deliverableSendContent(m *domain.Message) bool {
 		}
 	}
 	for _, q := range m.QuickReplies {
-		if q != "" {
+		if nonBlankSendString(q) {
 			return true
 		}
 	}
 	for _, key := range []string{"template", "whatsappTemplate"} {
 		if tpl, ok := m.ExtraMetadata[key].(map[string]any); ok {
-			if name, ok := tpl["name"].(string); ok && name != "" {
+			if name, ok := tpl["name"].(string); ok &&
+				nonBlankSendString(name) {
 				return true
 			}
 		}
@@ -354,7 +374,7 @@ func deliverableSendContent(m *domain.Message) bool {
 		for _, item := range raw {
 			switch v := item.(type) {
 			case string:
-				if v != "" {
+				if nonBlankSendString(v) {
 					return true
 				}
 			case map[string]any:
@@ -378,9 +398,7 @@ func deliverableSendContent(m *domain.Message) bool {
 // drops still count exactly like the SQL predicate
 // and Node (Packet64-D).
 func deliverableSendContentRaw(body string, raw []byte) bool {
-	if strings.ContainsFunc(body, func(r rune) bool {
-		return !strings.ContainsRune(" \t\n\v\f\r", r)
-	}) {
+	if nonBlankSendString(body) {
 		return true
 	}
 	var meta map[string]any
@@ -392,12 +410,17 @@ func deliverableSendContentRaw(body string, raw []byte) bool {
 		return s
 	}
 	if att, ok := meta["attachment"].(map[string]any); ok {
-		if str(att, "kind") != "" || str(att, "type") != "" ||
-			str(att, "url") != "" || str(att, "link") != "" {
+		// Packet66-D: blank/non-string string sources
+		// and JSON-null structured keys are presence
+		// without content (Node/SQL parity).
+		if nonBlankSendString(str(att, "kind")) ||
+			nonBlankSendString(str(att, "type")) ||
+			nonBlankSendString(str(att, "url")) ||
+			nonBlankSendString(str(att, "link")) {
 			return true
 		}
 		for _, k := range []string{"latitude", "contact", "contacts"} {
-			if _, present := att[k]; present {
+			if v, present := att[k]; present && v != nil {
 				return true
 			}
 		}
@@ -410,7 +433,7 @@ func deliverableSendContentRaw(body string, raw []byte) bool {
 	}
 	for _, key := range []string{"template", "whatsappTemplate"} {
 		if tpl, ok := meta[key].(map[string]any); ok &&
-			str(tpl, "name") != "" {
+			nonBlankSendString(str(tpl, "name")) {
 			return true
 		}
 	}
@@ -421,7 +444,7 @@ func deliverableSendContentRaw(body string, raw []byte) bool {
 	for _, item := range quick {
 		switch v := item.(type) {
 		case string:
-			if v != "" {
+			if nonBlankSendString(v) {
 				return true
 			}
 		case map[string]any:

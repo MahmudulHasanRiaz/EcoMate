@@ -345,6 +345,26 @@ import {
  * row, bin row, active-entry id, status id/name list
  * — diffs hashed, raw values never logged).
  * settings.reads stays deferred (write-in-read).
+ * Packet66-G adds the gate/presence/probe tranche
+ * (attributes.update-existence update/updateValue 404
+ * id gates only/smtp-settings.public-presence steady-
+ * state public projection + hasPassword boolean only,
+ * resolve create/migrate excluded/commissions.delete-
+ * rule rule id gate only, delete cascade excluded/
+ * payments.settlement-account existing-account probe
+ * only, ensure create/mapping excluded/auth-settings.
+ * secret presence list only, decrypt/upsert excluded/
+ * storage.external-config masked config rows only,
+ * secret/access values presence-only, deletes/writes
+ * excluded), same wiring — 182 companions / 546 env
+ * names, OFF, appended empty/OFF to all 4 surfaces in
+ * this batch. Their write/money/stock/secret/send legs
+ * are NOT shadowed/dual-executed; compare shapes are
+ * the read legs only (gate ids, public projection +
+ * hasPassword, rule id, account id/code/type/flags,
+ * provider/isEnabled + credential presence booleans,
+ * masked config rows — diffs hashed, raw values never
+ * logged). settings.reads stays deferred (write-in-read).
  * Remaining read
  * closures stay sampled cohort-flip until their tranche;
  * money/stock writes stay readback-only, never dual-executed.
@@ -967,6 +987,33 @@ export const SHADOW_COMPANIONS: readonly ShadowCompanion[] = [
   dual(
     'import.ensure-statuses',
     'existing status id/name list only (create-missing excluded)',
+  ),
+  // Packet66-G tranche: gate/presence/probe pure reads
+  // (read legs only compared; write/money/stock/secret/
+  // send legs excluded, see header).
+  dual(
+    'attributes.update-existence',
+    'update/updateValue 404 id gates only (update legs excluded)',
+  ),
+  dual(
+    'smtp-settings.public-presence',
+    'steady-state public projection only (resolve create/migrate excluded)',
+  ),
+  dual(
+    'commissions.delete-rule',
+    'rule id existence gate only (delete cascade excluded)',
+  ),
+  dual(
+    'payments.settlement-account',
+    'existing account probe only (ensure create/mapping excluded)',
+  ),
+  dual(
+    'auth-settings.secret',
+    'provider presence list only (decrypt/upsert excluded)',
+  ),
+  dual(
+    'storage.external-config',
+    'masked config rows only (secret values/deletes/writes excluded)',
   ),
 ];
 

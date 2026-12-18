@@ -794,6 +794,25 @@ export class CommissionsDrizzleRepository {
   // without excluding self (active-rule update conflicts on
   // both paths — pre-existing Prisma-path behaviour).
 
+  /**
+   * Packet66-G shadow probe (OFF): deleteRule guard
+   * read leg only — id existence, NO lock, NO delete.
+   * The delete + FK cascade are never dual-executed.
+   */
+  async findLegacyRuleId(
+    tenantId: string,
+    id: string,
+  ): Promise<{ id: string } | null> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT id FROM "CommissionRule" ` +
+          `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, id],
+      );
+      return rows[0] ? { id: rows[0].id as string } : null;
+    });
+  }
+
   /** deleteRule leg (packet28): guard + delete, one tx. */
   async deleteLegacyRule(tenantId: string, id: string) {
     return this.write(tenantId, async (tx) => {
