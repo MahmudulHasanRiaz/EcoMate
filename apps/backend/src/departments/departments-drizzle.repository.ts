@@ -138,7 +138,10 @@ export function mapDepartmentRow(
 
 export class DepartmentsDrizzleRepository {
   constructor(
-    private readonly database: Pick<DatabaseService, 'withTenant'>,
+    private readonly database: Pick<
+      DatabaseService,
+      'withTenant' | 'readTenantPipelined'
+    >,
   ) {}
 
   /**
@@ -202,18 +205,16 @@ export class DepartmentsDrizzleRepository {
     tenantId: string,
     id: string,
   ): Promise<DepartmentRow | null> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${DEPARTMENT_COLUMNS} FROM "Department" ` +
-            `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
-          [tenantId, id],
-        );
-        return rows.length > 0 ? mapDepartmentRow(rows[0]) : null;
-      },
-      READ_OPTIONS,
-    );
+    // Pipelined single-query read (findAll stays sequential: its
+    // empty-page count fallback depends on the first result).
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${DEPARTMENT_COLUMNS} FROM "Department" ` +
+        `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+      params: [tenantId, id],
+      preparedName: 'departments_find_one_v1',
+    });
+    return rows.length > 0 ? mapDepartmentRow(rows[0]) : null;
   }
 
   /** create leg: name pre-check + INSERT, one tx. */

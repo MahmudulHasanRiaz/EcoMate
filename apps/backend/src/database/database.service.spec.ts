@@ -13,6 +13,7 @@ const TENANT_B = '22222222-2222-4222-8222-222222222222';
 interface RecordedQuery {
   text: string;
   params?: readonly unknown[];
+  name?: string;
 }
 
 class FakeClient implements PgClientLike {
@@ -21,10 +22,18 @@ class FakeClient implements PgClientLike {
   failOn: string | undefined;
 
   async query(
-    text: string,
+    textOrConfig:
+      | string
+      | { name: string; text: string; values?: readonly unknown[] },
     params?: readonly unknown[],
   ): Promise<{ rows: Record<string, unknown>[] }> {
-    this.queries.push({ text, params });
+    const text =
+      typeof textOrConfig === 'string' ? textOrConfig : textOrConfig.text;
+    this.queries.push(
+      typeof textOrConfig === 'string'
+        ? { text, params }
+        : { text, params: textOrConfig.values, name: textOrConfig.name },
+    );
     if (this.failOn && text.startsWith(this.failOn)) {
       throw new Error(`fake failure on ${this.failOn}`);
     }
@@ -120,6 +129,11 @@ describe('DatabaseService.withTenant', () => {
       '5000ms',
       '60000ms',
     ]);
+    // Fixed-shape GUC statement is a named prepared statement.
+    expect(pool.client.queries[1].name).toBe(
+      'ecomate_tx_gucs_app_tenant_id_statement_timeout_lock_timeout_' +
+        'idle_in_transaction_session_timeout',
+    );
     expect(texts[2]).toBe('SELECT $1::int AS ok');
     expect(texts[3]).toBe('COMMIT');
     expect(pool.client.releasedWith).toBeUndefined();
@@ -411,5 +425,96 @@ describe('DatabaseService.onModuleInit pool pre-warm (G1/G2)', () => {
     };
     const { service } = makeService({ pool: failingPool });
     await expect(service.onModuleInit()).resolves.toBeUndefined();
+  });
+});
+
+describe('DatabaseService.readTenantPipelined', () => {
+  it('queues BEGIN/GUC/SELECT/COMMIT in order, GUC before SELECT', async () => {
+    const { service, pool } = makeService();
+    const rows = await service.readTenantPipelined(TENANT_A, {
+      text: 'SELECT $1::int AS ok',
+      params: [1],
+      preparedName: 'probe_v1',
+    });
+    expect(rows).toEqual([{ ok: 1 }]);
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts[0]).toBe(
+      'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY',
+    );
+    expect(texts[1]).toContain(`set_config('app.tenant_id', $1, true)`);
+    expect(pool.client.queries[1].params?.[0]).toBe(TENANT_A);
+    expect(texts[2]).toBe('SELECT $1::int AS ok');
+    expect(pool.client.queries[2].name).toBe('probe_v1');
+    expect(texts[3]).toBe('COMMIT');
+    expect(pool.client.releasedWith).toBeUndefined();
+  });
+
+  it('submits all four before any response (true pipelining)', async () => {
+    const { service, pool } = makeService();
+    let submitted = 0;
+    const original = pool.client.query.bind(pool.client);
+    pool.client.query = async (...args: never[]) => {
+      submitted += 1;
+      // Resolve only after a tick: sequential code would submit 1.
+      await new Promise((r) => setTimeout(r, 1));
+      return original(...args);
+    };
+    const pending = service.readTenantPipelined(TENANT_A, {
+      text: 'SELECT 1',
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(submitted).toBe(4);
+    await pending;
+  });
+
+  it('SELECT failure throws first error; COMMIT-of-aborted releases clean', async () => {
+    const { service, pool } = makeService();
+    pool.client.failOn = 'SELECT $1';
+    await expect(
+      service.readTenantPipelined(TENANT_A, {
+        text: 'SELECT $1::int AS ok',
+        params: [1],
+      }),
+    ).rejects.toThrow('fake failure');
+    // All four were still submitted and settled before release.
+    expect(pool.client.queries).toHaveLength(4);
+    expect(pool.client.releasedWith).toBeUndefined();
+  });
+
+  it('COMMIT failure destroys the client (unknown tx state)', async () => {
+    const { service, pool } = makeService();
+    pool.client.failOn = 'COMMIT';
+    await expect(
+      service.readTenantPipelined(TENANT_A, { text: 'SELECT 1' }),
+    ).rejects.toThrow('fake failure on COMMIT');
+    expect(pool.client.releasedWith).toBeInstanceOf(Error);
+  });
+
+  it.each([
+    'DELETE FROM "Designation"',
+    'SELECT 1; SELECT 2',
+    'UPDATE x SET y = 1',
+    '',
+  ])('rejects non-single-SELECT %j before checkout', async (text) => {
+    const { service, pool } = makeService();
+    await expect(
+      service.readTenantPipelined(TENANT_A, { text }),
+    ).rejects.toThrow(/one SELECT\/WITH/);
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('nested same-tenant degrades to tx.query, no second BEGIN', async () => {
+    const { service, pool } = makeService();
+    await service.withTenant(TENANT_A, async () => {
+      const rows = await service.readTenantPipelined(TENANT_A, {
+        text: 'SELECT $1::int AS ok',
+        params: [1],
+      });
+      expect(rows).toEqual([{ ok: 1 }]);
+    });
+    expect(pool.connectCount).toBe(1);
+    expect(
+      pool.client.queries.filter((q) => q.text.startsWith('BEGIN')),
+    ).toHaveLength(1);
   });
 });

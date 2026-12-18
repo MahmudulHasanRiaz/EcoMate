@@ -5,7 +5,7 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type PoolConfig } from 'pg';
 import {
   parseDatabaseConfig,
   type DatabaseConfig,
@@ -32,6 +32,8 @@ import {
   type IsolationLevel,
   type LookupTx,
   type OperationClass,
+  type PipelinedReadOptions,
+  type PipelinedReadQuery,
   type PlatformAuditMeta,
   type PlatformAuditSink,
   type PlatformTx,
@@ -94,6 +96,11 @@ export interface PgClientLike {
     text: string,
     params?: readonly unknown[],
   ): Promise<{ rows: Record<string, unknown>[] }>;
+  query(config: {
+    name: string;
+    text: string;
+    values?: readonly unknown[];
+  }): Promise<{ rows: Record<string, unknown>[] }>;
   release(err?: Error): void;
 }
 
@@ -220,6 +227,153 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       tenantId,
       fn as (tx: TxFacade) => Promise<T>,
     );
+  }
+
+  /**
+   * Pipelined single-query read-only tenant transaction (p95 cut).
+   *
+   * Safety argument (pg 8.23.1, `pipeline: true` on the pool):
+   * - The four statements are queued on ONE checked-out client in one
+   *   tick; pg sends them without waiting for responses and PostgreSQL
+   *   executes them strictly in submission order. So BEGIN READ ONLY
+   *   opens the tx, the tx-local set_config GUCs (app.tenant_id +
+   *   timeouts, is_local=true) land, and only then does the SELECT
+   *   execute — RLS sees the tenant GUC exactly as in #runTx. The GUC
+   *   still dies at COMMIT; nothing session-level is set.
+   * - Each statement carries its own Sync error boundary. If BEGIN,
+   *   the GUC statement, or the SELECT fails, the tx is aborted and
+   *   the already-queued COMMIT becomes a ROLLBACK on the server
+   *   (read-only: nothing to undo anyway); the first error in
+   *   submission order is thrown. If COMMIT itself fails, tx state is
+   *   unknown and the client is destroyed, never pooled. All four
+   *   promises are settled before release — no in-flight query can
+   *   leak onto the next borrower.
+   * - Only a single SELECT/WITH statement is accepted (no ';', so no
+   *   multi-statement smuggling through the simple protocol), inside
+   *   a READ ONLY tx, with parameter-bound values only.
+   * - Nested inside an active same-tenant context it degrades to a
+   *   plain tx.query on the open tx (no second BEGIN); a different
+   *   tenant/kind hard-throws, same as withTenant.
+   * Sequential awaited paths are unaffected by `pipeline: true`:
+   * pipelining only batches queries submitted before a response.
+   */
+  async readTenantPipelined<T extends Record<string, unknown>>(
+    tenantId: string,
+    query: PipelinedReadQuery,
+    options: PipelinedReadOptions = {},
+  ): Promise<T[]> {
+    this.#assertEnabled();
+    assertValidTenantId(tenantId);
+    assertImpersonation(options.impersonation, 'read');
+    const text = query.text?.trim() ?? '';
+    if (!/^(SELECT|WITH)\b/i.test(text) || text.includes(';')) {
+      throw new Error(
+        'readTenantPipelined accepts one SELECT/WITH statement only',
+      );
+    }
+    const active = this.#active.getStore();
+    if (active) {
+      if (active.kind !== 'tenant' || active.tenantId !== tenantId) {
+        throw new NestedContextError(
+          `readTenantPipelined(${tenantId}) nested inside ${active.kind} context`,
+        );
+      }
+      return active.facade.query<T>(text, query.params ?? [], {
+        preparedName: query.preparedName,
+      });
+    }
+    const statementTimeoutMs = this.#timeout(
+      options.statementTimeoutMs,
+      this.#config.statementTimeoutMs,
+    );
+    const lockTimeoutMs = this.#timeout(
+      options.lockTimeoutMs,
+      this.#config.lockTimeoutMs,
+    );
+    if (lockTimeoutMs >= statementTimeoutMs) {
+      throw new Error(
+        'lockTimeoutMs must be below statementTimeoutMs (§3.9 hierarchy)',
+      );
+    }
+    const client = await this.#getPool().connect();
+    let destroyClient = false;
+    try {
+      // Queue all four WITHOUT awaiting between them — this is the
+      // pipelining. Order on the wire = order below.
+      const settled = await Promise.allSettled([
+        client.query(
+          `BEGIN ISOLATION LEVEL ${ISOLATION_SQL[options.isolationLevel ?? 'read committed']} READ ONLY`,
+        ),
+        client.query(
+          this.#gucStatement(
+            [['app.tenant_id', tenantId]],
+            statementTimeoutMs,
+            lockTimeoutMs,
+          ),
+        ),
+        query.preparedName
+          ? client.query({
+              name: query.preparedName,
+              text,
+              values: query.params ?? [],
+            })
+          : client.query(text, query.params ?? []),
+        client.query('COMMIT'),
+      ]);
+      const commit = settled[3];
+      if (commit.status === 'rejected') {
+        // Tx state unknown (may or may not have ended): destroy.
+        destroyClient = true;
+        this.#logger.error(
+          `Pipelined COMMIT failed, destroying client: ${
+            commit.reason instanceof Error
+              ? commit.reason.message
+              : String(commit.reason)
+          }`,
+        );
+      }
+      for (const outcome of settled) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+      }
+      return (settled[2] as PromiseFulfilledResult<{ rows: T[] }>).value
+        .rows;
+    } finally {
+      client.release(
+        destroyClient ? new Error('transaction state unknown') : undefined,
+      );
+    }
+  }
+
+  /** One named statement setting identity GUCs + timeouts tx-locally. */
+  #gucStatement(
+    identityGucs: ReadonlyArray<readonly [string, string]>,
+    statementTimeoutMs: number,
+    lockTimeoutMs: number,
+  ): { name: string; text: string; values: string[] } {
+    const gucs: Array<readonly [string, string]> = [
+      ...identityGucs,
+      ['statement_timeout', `${statementTimeoutMs}ms`],
+      ['lock_timeout', `${lockTimeoutMs}ms`],
+      [
+        'idle_in_transaction_session_timeout',
+        `${this.#config.idleInTransactionTimeoutMs}ms`,
+      ],
+    ];
+    // Named prepared statement: fixed shape on every tx; parse/plan
+    // cached per pooled connection. Name encodes the GUC list so
+    // distinct shapes never collide. GUC names are internal
+    // constants, values parameter-bound.
+    return {
+      name:
+        'ecomate_tx_gucs_' +
+        gucs.map(([name]) => name.replace(/[^a-z0-9]+/gi, '_')).join('_'),
+      text:
+        `SELECT ` +
+        gucs
+          .map(([name], i) => `set_config('${name}', $${i + 1}, true)`)
+          .join(', '),
+      values: gucs.map(([, value]) => value),
+    };
   }
 
   /**
@@ -425,10 +579,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         keepAlive: this.#config.keepAlive ?? true,
         connectionTimeoutMillis: this.#config.connectionTimeoutMillis,
         application_name: this.#config.applicationName,
+        // pg >= 8.23 opt-in query pipelining: only batches queries
+        // submitted before a response arrives (readTenantPipelined).
+        // Every sequential awaited path behaves exactly as before.
+        pipeline: true,
         // Session TimeZone pinned UTC (§3.9). NOTE: no app.tenant_id
         // startup option here — that Prisma-era pattern is banned (§3.1).
         options: '-c TimeZone=UTC',
-      });
+        // Intersection: @types/pg may lag the pg 8.23 runtime option.
+      } as PoolConfig & { pipeline: boolean });
       pool.on('error', (err) => {
         this.#logger.error(`Idle pool client error: ${err.message}`);
       });
@@ -464,24 +623,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           (spec.accessMode === 'read-only' ? ' READ ONLY' : ''),
       );
       // One statement for identity GUCs + timeouts (G3: one fewer
-      // round trip). All tx-local (is_local=true), all parameter-bound;
-      // GUC names are internal constants, never caller input. Timeout
-      // GUCs set here govern subsequent statements, as before.
-      const gucs: Array<readonly [string, string]> = [
-        ...spec.gucs,
-        ['statement_timeout', `${spec.statementTimeoutMs}ms`],
-        ['lock_timeout', `${spec.lockTimeoutMs}ms`],
-        [
-          'idle_in_transaction_session_timeout',
-          `${this.#config.idleInTransactionTimeoutMs}ms`,
-        ],
-      ];
+      // round trip), shared with the pipelined read path.
       await client.query(
-        `SELECT ` +
-          gucs
-            .map(([name], i) => `set_config('${name}', $${i + 1}, true)`)
-            .join(', '),
-        gucs.map(([, value]) => value),
+        this.#gucStatement(
+          spec.gucs,
+          spec.statementTimeoutMs,
+          spec.lockTimeoutMs,
+        ),
       );
       const result = await this.#active.run(
         {
@@ -525,12 +673,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       if (!isAlive()) throw new StaleTxError();
     };
     const facade: TxFacade = {
-      async query(text, params = []) {
+      async query(text, params = [], options) {
         assertAlive();
         if (!text?.trim()) {
           throw new Error('tx.query requires non-empty SQL text');
         }
-        const result = await client.query(text, params);
+        const result = options?.preparedName
+          ? await client.query({
+              name: options.preparedName,
+              text,
+              values: params,
+            })
+          : await client.query(text, params);
         return result.rows as never;
       },
       execute: ((query: never) => {

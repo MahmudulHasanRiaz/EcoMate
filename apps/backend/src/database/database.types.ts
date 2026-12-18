@@ -48,6 +48,26 @@ export interface TenantTxOptions {
   operationClass?: OperationClass;
 }
 
+/**
+ * Single fixed-shape read for DatabaseService.readTenantPipelined:
+ * BEGIN/GUC/SELECT/COMMIT are queued in one tick and pipelined
+ * (pg >= 8.23 `pipeline: true`); the server still executes them in
+ * submission order, so the tx-local tenant GUC is set before the
+ * SELECT runs. Parameterized pure SQL only — no literal interpolation.
+ */
+export interface PipelinedReadQuery {
+  text: string;
+  params?: readonly unknown[];
+  preparedName?: string;
+}
+
+export interface PipelinedReadOptions {
+  isolationLevel?: IsolationLevel;
+  statementTimeoutMs?: number;
+  lockTimeoutMs?: number;
+  impersonation?: ImpersonationMeta;
+}
+
 export interface PlatformAuditMeta {
   operatorId: string;
   /** Purpose enum/string required for every cross-tenant operation (§3.11). */
@@ -103,6 +123,14 @@ export interface TxFacade {
   query<T extends Record<string, unknown> = Record<string, unknown>>(
     text: string,
     params?: readonly unknown[],
+    options?: {
+      /**
+       * Opt-in pg named prepared statement: parse/plan cached per
+       * pooled connection. Only for fixed-shape hot SQL; the name
+       * must be unique per distinct text (version it on change).
+       */
+      preparedName?: string;
+    },
   ): Promise<T[]>;
   execute: (query: SQL) => ReturnType<NodePgDatabase['execute']>;
   select: NodePgDatabase['select'];

@@ -59,7 +59,9 @@ function makePrisma() {
 
 /** Fake DatabaseService: records withTenant args, serves canned rows. */
 function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
-  const query = jest.fn(async (_text: string, _params?: unknown[]) => rows);
+  const query = jest.fn(
+    async (_text: string, _params?: unknown[], _options?: unknown) => rows,
+  );
   const withTenant = jest.fn(
     async (
       _tenantId: string,
@@ -67,7 +69,21 @@ function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  const readTenantPipelined = jest.fn(
+    async (
+      _tenantId: string,
+      q: { text: string; params?: unknown[]; preparedName?: string },
+    ) =>
+      (query as (...a: unknown[]) => Promise<unknown>)(q.text, q.params, {
+        preparedName: q.preparedName,
+      }),
+  );
+  return {
+    database: { withTenant, readTenantPipelined },
+    withTenant,
+    readTenantPipelined,
+    query,
+  };
 }
 
 /** Injected registry containing the key (also in the shipped registry). */
@@ -280,7 +296,8 @@ describe('DesignationsService closure-flag read selection', () => {
 
   it('list enable: findAll runs tenant-scoped pure SQL, bare array shape unchanged', async () => {
     const prisma = makePrisma();
-    const { database, withTenant, query } = makeDatabase([rawRow]);
+    const { database, withTenant, readTenantPipelined, query } =
+      makeDatabase([rawRow]);
     const service = new DesignationsService(
       prisma as never,
       database as never,
@@ -289,10 +306,9 @@ describe('DesignationsService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findAll());
 
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only',
-      operationClass: 'read',
-    });
+    expect(readTenantPipelined).toHaveBeenCalledTimes(1);
+    expect(readTenantPipelined.mock.calls[0][0]).toBe(TENANT_ID);
+    expect(withTenant).not.toHaveBeenCalled();
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('FROM "Designation" d');
@@ -302,6 +318,9 @@ describe('DesignationsService closure-flag read selection', () => {
     expect(sql).toContain('ORDER BY d.level ASC, d.id ASC');
     expect(sql).not.toContain('LIMIT');
     expect(params).toEqual([TENANT_ID]);
+    expect(query.mock.calls[0][2]).toEqual({
+      preparedName: 'designations_find_all_v1',
+    });
 
     // No pagination/meta is invented: the Prisma path returns the
     // bare array and so does the Drizzle path.
@@ -326,6 +345,9 @@ describe('DesignationsService closure-flag read selection', () => {
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('WHERE d.tenant_id = $1 AND d.id = $2 LIMIT 1');
     expect(params).toEqual([TENANT_ID, 'desig-1']);
+    expect(query.mock.calls[0][2]).toEqual({
+      preparedName: 'designations_find_one_v1',
+    });
     expect(result).toEqual(rawRow);
     expect(prisma.designation.findFirst).not.toHaveBeenCalled();
   });
@@ -350,7 +372,7 @@ describe('DesignationsService closure-flag read selection', () => {
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([rawRow]);
+    const { database, readTenantPipelined } = makeDatabase([rawRow]);
     const service = new DesignationsService(
       prisma as never,
       database as never,
@@ -363,7 +385,7 @@ describe('DesignationsService closure-flag read selection', () => {
     await expect(inTenant(() => service.findOne('desig-1'))).resolves.toEqual(
       rawRow,
     );
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(readTenantPipelined).toHaveBeenCalledTimes(1);
     expect(prisma.designation.findFirst).not.toHaveBeenCalled();
   });
 
@@ -476,7 +498,8 @@ describe('DesignationsService closure-flag read selection', () => {
   it('enabled: writes stay on Prisma; remove inherits only the flipped existence check', async () => {
     const prisma = makePrisma();
     prisma.designation.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([rawRow]);
+    const { database, withTenant, readTenantPipelined } =
+      makeDatabase([rawRow]);
     const service = new DesignationsService(
       prisma as never,
       database as never,
@@ -490,7 +513,7 @@ describe('DesignationsService closure-flag read selection', () => {
     await expect(inTenant(() => service.remove('desig-1'))).resolves.toEqual({
       message: 'Deleted',
     });
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(readTenantPipelined).toHaveBeenCalledTimes(1);
     expect(prisma.employee.count).toHaveBeenCalledWith({
       where: { designationId: 'desig-1' },
     });
@@ -540,7 +563,7 @@ describe('DesignationsService closure-flag read selection', () => {
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase([rawRow]);
+      const { database, readTenantPipelined } = makeDatabase([rawRow]);
       const moduleRef = await Test.createTestingModule({
         imports: [prismaStubModule(prisma), DesignationsModule],
       })
@@ -554,7 +577,7 @@ describe('DesignationsService closure-flag read selection', () => {
         await expect(
           inTenant(() => service.findOne('desig-1')),
         ).resolves.toEqual(rawRow);
-        expect(withTenant).toHaveBeenCalledTimes(1);
+        expect(readTenantPipelined).toHaveBeenCalledTimes(1);
         expect(prisma.designation.findFirst).not.toHaveBeenCalled();
       } finally {
         await moduleRef.close();
