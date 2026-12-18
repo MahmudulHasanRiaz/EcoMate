@@ -74,6 +74,6 @@ export const FIELD_SCHEMAS: Record<string, FieldSchema> = {
   delivery_info_enabled:        { label: 'Show Delivery Info Card', type: 'switch', hint: 'Show the delivery info card in the product buy box. Turn off to hide it.' },
   delivery_info_title:          { label: 'Delivery Info Title', type: 'text', placeholder: 'Delivery Info (optional)' },
   delivery_info_rows:            { label: 'Delivery Rows', type: 'array-delivery-rows' },
-  default_variant_selected:      { label: 'Default Variant Selection', type: 'switch', hint: 'When enabled, the first variant of a product is automatically selected by default on the storefront. When disabled, the user must explicitly select color/size/attributes.' },
+  default_variant_selected:      { label: 'Auto-select Variant', type: 'switch', hint: 'Tenant-wide for every visitor, including guests. When enabled, the first available variant is automatically selected on the product page. When disabled, every visitor must explicitly select color/size/attributes.' },
   show_reviews:                  { label: 'Show Product Reviews', type: 'switch', hint: 'Toggle product reviews on/off on the product details page.' },
 }

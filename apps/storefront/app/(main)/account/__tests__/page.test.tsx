@@ -65,7 +65,6 @@ vi.mock('../Sidebar', () => ({ Sidebar: () => null }));
 vi.mock('../sections/ProfileSection', () => ({ ProfileSection: () => null }));
 vi.mock('../sections/OrdersSection', () => ({ OrdersSection: () => null }));
 vi.mock('../sections/AddressesSection', () => ({ AddressesSection: () => null }));
-vi.mock('../sections/SettingsSection', () => ({ SettingsSection: () => null }));
 vi.mock('../sections/HrSection', () => ({ HrSection: () => null }));
 
 const BRANDING = {

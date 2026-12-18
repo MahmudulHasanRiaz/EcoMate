@@ -595,7 +595,7 @@ describe('SystemSettingsController', () => {
     });
   });
 
-  describe('POST :key payments.* admin-only guard', () => {
+  describe('POST :key admin-only guard (payments.* + default_variant_selected)', () => {
     function mockSetController() {
       const prisma = {
         systemSetting: {
@@ -623,7 +623,13 @@ describe('SystemSettingsController', () => {
       return { ctrl, prisma, cache };
     }
 
-    it.each(['payments.editAllowed', 'payments.staffAutoVerified'])(
+    it.each([
+      'payments.editAllowed',
+      'payments.staffAutoVerified',
+      // Tenant-wide storefront behaviour (every visitor incl. guests) —
+      // admin-only since auto-select variant fix (Boss 2026-12-18).
+      'default_variant_selected',
+    ])(
       'employee write to %s → 403',
       async (key) => {
         const { ctrl, prisma } = mockSetController();
@@ -660,7 +666,18 @@ describe('SystemSettingsController', () => {
       },
     );
 
-    it('employee write to a non-payments key → ok (authz unchanged)', async () => {
+    it('admin write to default_variant_selected → ok', async () => {
+      const { ctrl, prisma } = mockSetController();
+      const res = await ctrl.set(
+        'default_variant_selected',
+        { value: 'false' },
+        { role: 'admin' } as any,
+      );
+      expect(res).toEqual({ key: 'default_variant_selected', value: 'false' });
+      expect(prisma.systemSetting.upsert).toHaveBeenCalled();
+    });
+
+    it('employee write to an ordinary key → ok (authz unchanged)', async () => {
       const { ctrl, prisma } = mockSetController();
       const res = await ctrl.set(
         'store_name',

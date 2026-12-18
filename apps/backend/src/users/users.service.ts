@@ -10,7 +10,6 @@ import { Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
-import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { normalizePhone } from '../common/utils/phone-utils';
 import {
   CentralAuthClient,
@@ -823,23 +822,4 @@ export class UsersService {
     };
   }
 
-  async getSettings(userId: string) {
-    let settings = await this.prisma.userSettings.findFirst({
-      where: { userId },
-    });
-    if (!settings) {
-      settings = await this.prisma.userSettings.create({
-        data: { userId },
-      });
-    }
-    return settings;
-  }
-
-  async updateSettings(userId: string, dto: UpdateSettingsDto) {
-    return this.prisma.userSettings.upsert({
-      where: { userId },
-      create: { userId, ...dto },
-      update: dto,
-    });
-  }
 }
