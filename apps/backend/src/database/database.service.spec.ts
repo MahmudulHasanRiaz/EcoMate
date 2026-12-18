@@ -55,7 +55,9 @@ const enabledConfig: DatabaseConfig = {
   enabled: true,
   connectionString: 'postgresql://app:secret@localhost:5432/ecomate',
   poolMax: 5,
-  idleTimeoutMillis: 30_000,
+  poolPrewarm: 4,
+  idleTimeoutMillis: 600_000,
+  keepAlive: true,
   connectionTimeoutMillis: 10_000,
   statementTimeoutMs: 30_000,
   lockTimeoutMs: 5_000,
@@ -94,7 +96,7 @@ function makeService(
 }
 
 describe('DatabaseService.withTenant', () => {
-  it('BEGINs, sets app.tenant_id first (parameter-bound), then timeouts, commits, releases', async () => {
+  it('BEGINs, sets app.tenant_id + timeouts in ONE statement, commits, releases', async () => {
     const { service, pool } = makeService();
     const result = await service.withTenant(TENANT_A, async (tx) => {
       expect(tx.tenantId).toBe(TENANT_A);
@@ -106,12 +108,20 @@ describe('DatabaseService.withTenant', () => {
     expect(result).toBe('done');
     const texts = pool.client.queries.map((q) => q.text);
     expect(texts[0]).toBe('BEGIN ISOLATION LEVEL READ COMMITTED');
-    expect(texts[1]).toBe(`SELECT set_config('app.tenant_id', $1, true)`);
-    expect(pool.client.queries[1].params).toEqual([TENANT_A]);
-    expect(texts[2]).toContain(`set_config('statement_timeout', $1, true)`);
-    expect(pool.client.queries[2].params).toEqual(['30000ms', '5000ms', '60000ms']);
-    expect(texts[3]).toBe('SELECT $1::int AS ok');
-    expect(texts[4]).toBe('COMMIT');
+    expect(texts[1]).toBe(
+      `SELECT set_config('app.tenant_id', $1, true), ` +
+        `set_config('statement_timeout', $2, true), ` +
+        `set_config('lock_timeout', $3, true), ` +
+        `set_config('idle_in_transaction_session_timeout', $4, true)`,
+    );
+    expect(pool.client.queries[1].params).toEqual([
+      TENANT_A,
+      '30000ms',
+      '5000ms',
+      '60000ms',
+    ]);
+    expect(texts[2]).toBe('SELECT $1::int AS ok');
+    expect(texts[3]).toBe('COMMIT');
     expect(pool.client.releasedWith).toBeUndefined();
     // No session-level set, no startup-option tenant anywhere.
     expect(texts.join('\n')).not.toMatch(/SET app\.tenant_id|-c app\.tenant_id/);
@@ -369,5 +379,34 @@ describe('export surface (bare-db ban, PLAN-v3 §3.4)', () => {
     const own = Object.getOwnPropertyNames(service);
     expect(own).not.toContain('pool');
     expect(own).not.toContain('db');
+  });
+});
+
+describe('DatabaseService.onModuleInit pool pre-warm (G1/G2)', () => {
+  it('enabled: opens poolPrewarm clients, SELECT 1, releases all', async () => {
+    const { service, pool } = makeService();
+    await service.onModuleInit();
+    expect(pool.connectCount).toBe(4);
+    expect(
+      pool.client.queries.filter((q) => q.text === 'SELECT 1'),
+    ).toHaveLength(4);
+    expect(pool.client.releasedWith).toBeUndefined();
+  });
+
+  it('disabled: opens nothing', async () => {
+    const { service, pool } = makeService({
+      config: { ...enabledConfig, enabled: false },
+    });
+    await service.onModuleInit();
+    expect(pool.connectCount).toBe(0);
+  });
+
+  it('prewarm failure is non-fatal (boot continues lazy)', async () => {
+    const failingPool: PgPoolLike = {
+      connect: () => Promise.reject(new Error('connect refused')),
+      end: () => Promise.resolve(),
+    };
+    const { service } = makeService({ pool: failingPool });
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
   });
 });

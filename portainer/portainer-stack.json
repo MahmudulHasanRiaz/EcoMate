@@ -491,6 +491,21 @@
     },
     {
       "default": "",
+      "label": "Drizzle pool pre-warm clients at boot (empty = 4, max 4, 0 = lazy)",
+      "name": "TENANT_DB_POOL_PREWARM"
+    },
+    {
+      "default": "",
+      "label": "Drizzle pool idle timeout ms (empty = 600000)",
+      "name": "TENANT_DB_IDLE_TIMEOUT_MS"
+    },
+    {
+      "default": "",
+      "label": "Drizzle pool TCP keepAlive (empty = on, false = off)",
+      "name": "TENANT_DB_KEEP_ALIVE"
+    },
+    {
+      "default": "",
       "label": "Enabled Drizzle closure keys, comma-separated (e.g. departments.reads; empty = none, fail-to-Prisma)",
       "name": "DRIZZLE_CLOSURES"
     },
