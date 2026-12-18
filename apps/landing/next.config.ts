@@ -84,6 +84,20 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // The signup route is /signup, but /sign-in is hyphenated, so CMS
+  // CTA hrefs and external links keep guessing /sign-up (staging
+  // homepage free-trial CTA 404'd on it, 2026-12-18). Permanent
+  // redirect so every such link lands on the real wizard, query
+  // string preserved by Next.js.
+  async redirects() {
+    return [
+      {
+        source: '/sign-up',
+        destination: '/signup',
+        permanent: true,
+      },
+    ];
+  },
   async rewrites() {
     return [
       {
