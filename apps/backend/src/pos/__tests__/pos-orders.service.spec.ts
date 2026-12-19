@@ -1,5 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { PosOrdersService } from '../pos-orders.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StockService } from '../../stock/stock.service';
@@ -786,6 +790,74 @@ describe('PosOrdersService', () => {
         const result = await service.create(dto, 'session-1', 'cashier-1');
 
         expect(prisma.order.create).toHaveBeenCalled();
+        expect(result).toBeDefined();
+      });
+
+      it('rejects a 100% discount from a plain cashier (full-discount guard)', async () => {
+        setupSuccessMocks();
+        const dto = {
+          items: [{ productId: 'prod-1', quantity: 1, price: 1000 }],
+          discount: 100,
+          discountType: 'percentage' as const,
+          payments: [],
+        };
+        await expect(
+          service.create(dto, 'session-1', 'cashier-1', undefined, {
+            role: 'cashier',
+            permissions: ['manage_pos_sessions'],
+          }),
+        ).rejects.toThrow(ForbiddenException);
+      });
+
+      it('rejects a flat discount equal to the subtotal from a plain cashier', async () => {
+        setupSuccessMocks();
+        const dto = {
+          items: [{ productId: 'prod-1', quantity: 2, price: 1000 }],
+          discount: 2000,
+          discountType: 'flat' as const,
+          payments: [],
+        };
+        await expect(
+          service.create(dto, 'session-1', 'cashier-1', undefined, {
+            role: 'cashier',
+            permissions: ['manage_pos_sessions'],
+          }),
+        ).rejects.toThrow(ForbiddenException);
+      });
+
+      it('allows a 100% discount for an admin', async () => {
+        setupSuccessMocks();
+        const dto = {
+          items: [{ productId: 'prod-1', quantity: 1, price: 1000 }],
+          discount: 100,
+          discountType: 'percentage' as const,
+          payments: [],
+        };
+        const result = await service.create(
+          dto,
+          'session-1',
+          'cashier-1',
+          undefined,
+          { role: 'admin', permissions: [] },
+        );
+        expect(result).toBeDefined();
+      });
+
+      it('allows a 100% discount with the apply_discounts grant', async () => {
+        setupSuccessMocks();
+        const dto = {
+          items: [{ productId: 'prod-1', quantity: 1, price: 1000 }],
+          discount: 100,
+          discountType: 'percentage' as const,
+          payments: [],
+        };
+        const result = await service.create(
+          dto,
+          'session-1',
+          'cashier-1',
+          undefined,
+          { role: 'employee', permissions: ['manage_pos_sessions', 'apply_discounts'] },
+        );
         expect(result).toBeDefined();
       });
 

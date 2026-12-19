@@ -54,10 +54,16 @@ class EnStrings extends AppStrings {
       };
 
   @override
-  String get comingSoon => 'Coming soon.';
+  String moduleNotAvailable(String module) =>
+      '$module is not available in this app yet. '
+      'Use the web admin for $module until the app module is released.';
   @override
-  String get placeholderScreen =>
-      'This screen lands with the packing feature slice.';
+  String get pageNotFound => 'Page not found';
+  @override
+  String get pageNotFoundMessage =>
+      'This link does not open anything in the app.';
+  @override
+  String get goToApp => 'Go to the app';
   @override
   String get noAccess => 'No access';
   @override

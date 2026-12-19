@@ -8,6 +8,13 @@ interface SessionState {
   showroomName: string | null;
   cashierName: string | null;
   openedAt: string | null;  // ISO timestamp when session was opened
+  // UI-only mirror of the /auth/me gate result (role + effective
+  // permissions) for affordances like the full-discount guard. The
+  // backend re-checks every request; this never grants anything.
+  role: string | null;
+  permissions: string[];
+  setAccess: (access: { role: string | null; permissions: string[] }) => void;
+  clearAccess: () => void;
   setSession: (session: { id: string; showroomId: string; showroomName: string; cashierName: string; openedAt?: string }) => void;
   clearSession: () => void;
 }
@@ -20,6 +27,10 @@ export const useSessionStore = create<SessionState>()(
       showroomName: null,
       cashierName: null,
       openedAt: null,
+      role: null,
+      permissions: [],
+      setAccess: (access) => set({ role: access.role, permissions: access.permissions }),
+      clearAccess: () => set({ role: null, permissions: [] }),
       setSession: (session) => {
         // A different session (or a fresh open) must never inherit the
         // previous cashier's cart, customer, discount or notes. Reload

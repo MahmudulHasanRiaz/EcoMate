@@ -6,6 +6,7 @@ import { createPosOrder, getPaymentGateways } from '../api/client'
 import { buildPosReceipt } from '../api/client'
 import { ReceiptData } from '../lib/receipt'
 import { toast } from 'sonner'
+import { formatTaka, fromPaisa, parseMoneyInput } from '../lib/money'
 import { CreditCard, X, Plus, Trash2, CheckCircle2, AlertCircle, ChevronDown, Loader2, Banknote, Smartphone, Building2 } from 'lucide-react'
 
 interface Props {
@@ -35,9 +36,11 @@ const GATEWAY_ICONS: Record<string, React.ReactNode> = {
 }
 
 export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
-  const { items, orderDiscount, orderDiscountType, customerId, guestName, guestPhone, salesChannel, deliveryMethod, notes, clearCart, total } = useCartStore()
+  const { items, orderDiscount, orderDiscountType, customerId, guestName, guestPhone, salesChannel, deliveryMethod, notes, clearCart, totalPaisa } = useCartStore()
   const { showroomName, cashierName } = useSessionStore()
-  const cartTotal = total()
+  // Integer paisa end-to-end: splits must match the total EXACTLY.
+  const cartTotalPaisa = totalPaisa()
+  const cartTotal = fromPaisa(cartTotalPaisa)
 
   const [gateways, setGateways] = useState<Gateway[]>([])
   const [gatewaysLoading, setGatewaysLoading] = useState(true)
@@ -98,9 +101,16 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
 
   const removeSplit = (i: number) => setSplits(splits.filter((_, idx) => idx !== i))
 
-  const splitTotal = splits.reduce((s, sp) => s + (parseFloat(sp.amount) || 0), 0)
-  const difference = cartTotal - splitTotal
-  const isValid = Math.abs(difference) < 0.01 && splits.every((sp) => parseFloat(sp.amount) > 0)
+  const splitPaisa = splits.map((sp) => parseMoneyInput(sp.amount))
+  const splitTotalPaisa = splitPaisa.reduce<number>((s, v) => s + (v ?? 0), 0)
+  const differencePaisa = cartTotalPaisa - splitTotalPaisa
+  // A zero total (authorized full discount) settles with no payment
+  // rows; otherwise every split must be a positive exact amount.
+  const isValid =
+    differencePaisa === 0 &&
+    (cartTotalPaisa === 0
+      ? splitPaisa.every((v) => v === null || v === 0)
+      : splitPaisa.every((v) => v !== null && v > 0))
 
   const handleQuickCash = (amount: number) => {
     if (splits.length > 0) {
@@ -120,10 +130,13 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
           quantity: i.quantity,
           price: i.price,
         })),
-        payments: splits.map((sp) => ({
-          method: sp.method,
-          amount: parseFloat(sp.amount),
-        })),
+        payments:
+          cartTotalPaisa === 0
+            ? []
+            : splits.map((sp, i) => ({
+                method: sp.method,
+                amount: fromPaisa(splitPaisa[i] ?? 0),
+              })),
         discount: orderDiscount || undefined,
         discountType: orderDiscountType,
         customerId: customerId || undefined,
@@ -256,10 +269,10 @@ export function PaymentModal({ open, onOpenChange, onSuccess }: Props) {
               </button>
 
               {/* Status Verification Bar */}
-              {Math.abs(difference) > 0.01 ? (
+              {differencePaisa !== 0 ? (
                 <div className="flex items-center gap-1 text-[11px] font-bold text-orange-500">
                   <AlertCircle size={12} />
-                  <span>Remaining: ৳{difference.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                  <span>Remaining: ৳{formatTaka(differencePaisa)}</span>
                 </div>
               ) : (
                 <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-600">

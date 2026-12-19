@@ -95,31 +95,26 @@ class AppRouter {
         );
       default:
         if (path.startsWith('/packing/')) {
-          // Feature-slice routes (order detail, help, printers) — the
-          // packing feature slice owns the real pages; until they are
-          // wired in, guarded placeholders keep the routes valid.
-          final title = _titleForPackingSubroute(path);
-          return _guarded(ModulePlaceholderPage(title: title), settings);
+          // Packing sub-screens (order detail, help, printers) are
+          // reached by imperative pushes inside the shell; a deep
+          // link to one lands in the real guarded app instead of a
+          // placeholder trap.
+          return _guarded(
+            _ModuleAccessGate(
+              flavor: flavor,
+              moduleAccessApi: moduleAccessApi,
+              authRepository: authRepository,
+            ),
+            settings,
+          );
         }
+        // Unknown route: say so honestly instead of silently
+        // rendering the login page.
         return MaterialPageRoute(
-          builder: (_) => LoginPage(
-            authRepository: authRepository,
-            tenantApi: tenantApi,
-            socialAuthService: socialAuthService,
-          ),
+          builder: (_) => const _NotFoundPage(),
           settings: settings,
         );
     }
-  }
-
-  static String _titleForPackingSubroute(String path) {
-    final strings = LocaleController.instance.strings;
-    if (path == '/packing/help') return strings.help;
-    if (path == '/packing/printers') return strings.printerSettings;
-    if (path.startsWith('/packing/order/')) {
-      return strings.moduleTitle('orders', 'Orders');
-    }
-    return strings.packing;
   }
 
   Route<dynamic> _guarded(Widget child, RouteSettings settings) {
@@ -331,9 +326,12 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate> {
           denial.module.id,
           denial.module.title,
         );
-        // Both missing: package first (nothing to permit until the
-        // module is in the package); the diagnostic names both keys.
-        message = denial.featureMissing
+        // Unimplemented module first: no package/permission change
+        // can open a feature UI that does not exist in this build.
+        // Then package before permission; diagnostic names all keys.
+        message = denial.notImplemented
+            ? strings.moduleNotAvailable(title)
+            : denial.featureMissing
             ? strings.accessNoModuleFeature(title)
             : strings.accessNoPermission(title);
       } else {
@@ -356,6 +354,39 @@ class _ModuleAccessGateState extends State<_ModuleAccessGate> {
       appName: widget.flavor.displayName,
       modules: modules,
       authRepository: widget.authRepository,
+    );
+  }
+}
+
+/// Unknown deep link: honest not-found with a way back into the app.
+class _NotFoundPage extends StatelessWidget {
+  const _NotFoundPage();
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = LocaleController.instance.strings;
+    return Scaffold(
+      appBar: AppBar(title: Text(strings.pageNotFound)),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                strings.pageNotFoundMessage,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(context).pushReplacementNamed('/app'),
+                child: Text(strings.goToApp),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

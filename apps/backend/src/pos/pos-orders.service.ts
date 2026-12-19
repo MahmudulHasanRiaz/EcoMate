@@ -2,6 +2,7 @@ import { tenantCompound } from '../tenancy/tenant-context';
 import {
   Injectable,
   BadRequestException,
+  ForbiddenException,
   Logger,
   Inject,
   NotFoundException,
@@ -57,6 +58,24 @@ import {
   type ShadowCompareService,
 } from '../database/shadow';
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+
+export interface PosActor {
+  role?: string | null;
+  permissions?: string[] | null;
+}
+
+/**
+ * A whole-cart discount (100% / flat = subtotal / item discounts
+ * summing to the subtotal) makes the sale free. Only
+ * admin/superadmin or an explicit `apply_discounts` grant may do
+ * that; a plain cashier/employee POS session may not.
+ */
+export function canGiveFullDiscount(actor?: PosActor | null): boolean {
+  if (!actor) return false;
+  if (actor.role === 'admin' || actor.role === 'superadmin') return true;
+  return Array.isArray(actor.permissions) &&
+    actor.permissions.includes('apply_discounts');
+}
 
 @Injectable()
 export class PosOrdersService {
@@ -893,7 +912,20 @@ export class PosOrdersService {
     sessionId: string,
     cashierId: string,
     idempotencyKey?: string,
+    actor?: PosActor,
   ) {
+    // Full-discount guard, percentage form — knowable before pricing,
+    // so it runs before every sale path. The flat/item forms need the
+    // authoritative subtotal and are checked after recalculation.
+    if (
+      dto.discountType === 'percentage' &&
+      (dto.discount ?? 0) === 100 &&
+      !canGiveFullDiscount(actor)
+    ) {
+      throw new ForbiddenException(
+        'A full discount needs an admin or the Apply Discounts permission',
+      );
+    }
     // Packet24-C owning closure (flag OFF = Prisma below, untouched):
     // whole sale in one withTenant tx; see pos-sale-drizzle.repository.
     const sale = selectPosSaleCreate(this.flags, this.drizzleSale);
@@ -1020,6 +1052,14 @@ export class PosOrdersService {
         dto.discount || 0,
         dto.discountType || 'flat',
       );
+
+      // Full-discount guard, flat/item forms: a zero total on a
+      // non-empty subtotal is a free sale, whoever shaped it.
+      if (subtotal > 0 && total <= 0 && !canGiveFullDiscount(actor)) {
+        throw new ForbiddenException(
+          'A full discount needs an admin or the Apply Discounts permission',
+        );
+      }
 
       // Exact payment split reconciliation (POS always sets PAID status)
       this.validatePaymentsExact(dto.payments, total);

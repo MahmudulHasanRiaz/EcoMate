@@ -1,6 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react'
 import { authClient } from '../lib/better-auth-client'
-import api from '../api/client'
+import { checkPosAccess } from '../lib/pos-access'
 import {
   DEFAULT_CENTRAL_AUTH_HOST,
   SOCIAL_PROVIDERS,
@@ -17,7 +17,7 @@ import { SafeImage } from '../components/safe-image'
 import { EcoMateLoader } from '../components/ecomate-loader'
 import { apiUrl } from '../lib/api-base'
 
-interface Props { onSuccess: () => void }
+interface Props { onSuccess: () => void; initialError?: string }
 
 /* Provider marks — same SVGs as the tenant admin login. */
 function GoogleMark() {
@@ -51,19 +51,18 @@ const PROVIDER_MARKS: Record<SocialProviderId, () => React.ReactNode> = {
 }
 
 
-/** Roles allowed on a POS terminal (client-side gate, kept from the JWT login). */
-const POS_ROLES = ['cashier', 'admin', 'superadmin']
-
 /**
  * POS sign-in — Phase 3 central Better Auth cutover.
  *
  * Email sign-in goes through `authClient.signIn.email()` (same-origin
  * `/api/better-auth/*` proxy → central service). There is no access token
  * to store: the BA session cookie is the credential. The tenant profile
- * (role) is read from the backend `GET /auth/me` — the central session
- * user carries no tenant role — and only cashier/admin/superadmin may
- * use POS (`employee`, `packing_assistant` and `customer` are refused
- * exactly as before).
+ * (role + effective permissions) is read from the backend
+ * `GET /auth/me` — the central session user carries no tenant role —
+ * and the gate mirrors the backend exactly: cashier/employee/admin/
+ * superadmin WITH `manage_pos_sessions` (see lib/pos-access). The App
+ * gate re-runs the same check for social/restored sessions, which
+ * never pass through this page.
  *
  * A TOTP-enabled user gets FORBIDDEN { code: "TWO_FACTOR_REQUIRED" } with
  * no session (Phase 1 Q11) — the form switches to the challenge screen
@@ -75,10 +74,10 @@ const POS_ROLES = ['cashier', 'admin', 'superadmin']
  * per-tenant configuration. Only the providers actually configured on
  * the central service render (from `GET /system-settings/branding`).
  */
-export function LoginPage({ onSuccess }: Props) {
+export function LoginPage({ onSuccess, initialError = '' }: Props) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError)
   const [loading, setLoading] = useState(false)
   const [storeLogo, setStoreLogo] = useState<string | null>(null)
   const [stage, setStage] = useState<'password' | 'challenge' | 'otp-email' | 'otp-code'>('password')
@@ -134,22 +133,17 @@ export function LoginPage({ onSuccess }: Props) {
    * AND after a successful TOTP challenge.
    */
   async function completeSignIn() {
-    let me: { role?: string }
-    try {
-      const res = await api.get('/auth/me')
-      me = res.data?.user || res.data
-      if (!me || !me.role) throw new Error('empty profile')
-    } catch {
+    const access = await checkPosAccess()
+    if (access.status === 'error') {
       // Fail closed: a session whose tenant profile cannot be read must
       // never enter the terminal.
       await authClient.signOut().catch(() => {})
       setError('Could not load your account. Please try again.')
       return
     }
-
-    if (!POS_ROLES.includes(me.role!)) {
+    if (access.status === 'denied') {
       await authClient.signOut().catch(() => {})
-      setError('Access denied. Cashier or admin role required.')
+      setError('Access denied. This account does not have POS permission.')
       setStage('password')
       return
     }

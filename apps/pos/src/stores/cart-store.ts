@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { MediaSource } from '../lib/media';
+import { fromPaisa, percentDiscountPaisa, toPaisa } from '../lib/money';
 
 interface CartItem {
   productId?: string;
@@ -34,6 +35,11 @@ interface CartState {
   setDeliveryMethod: (method: string) => void;
   setNotes: (notes: string) => void;
   clearCart: () => void;
+  /** Integer-paisa totals — the only arithmetic the money path uses. */
+  subtotalPaisa: () => number;
+  totalDiscountPaisa: () => number;
+  totalPaisa: () => number;
+  /** Taka views of the paisa totals, for display/payload edges only. */
   subtotal: () => number;
   totalDiscount: () => number;
   total: () => number;
@@ -93,23 +99,29 @@ export const useCartStore = create<CartState>()(
         salesChannel: 'POS', deliveryMethod: 'Counter Sale', notes: '',
       }),
 
-      subtotal: () => get().items.reduce((s, i) => s + i.price * i.quantity, 0),
+      subtotalPaisa: () =>
+        get().items.reduce((sum, i) => sum + toPaisa(i.price) * i.quantity, 0),
 
-      totalDiscount: () => {
+      totalDiscountPaisa: () => {
         const state = get();
-        const subtotal = state.items.reduce((s, i) => s + i.price * i.quantity, 0);
+        if (!state.orderDiscount) return 0;
+        const subtotal = state.subtotalPaisa();
         // Order-level discount only. (Per-line discount fields were removed:
         // no UI ever set them, and the backend prices + validates the same
         // order-level rule — a second discount path could only disagree.)
-        return state.orderDiscount
-          ? (state.orderDiscountType === 'percentage' ? (subtotal * state.orderDiscount) / 100 : state.orderDiscount)
-          : 0;
+        const discount =
+          state.orderDiscountType === 'percentage'
+            ? percentDiscountPaisa(subtotal, state.orderDiscount)
+            : toPaisa(state.orderDiscount);
+        // Never discount below zero, whatever a restored cart holds.
+        return Math.min(Math.max(discount, 0), subtotal);
       },
 
-      total: () => {
-        const state = get();
-        return state.subtotal() - state.totalDiscount();
-      },
+      totalPaisa: () => get().subtotalPaisa() - get().totalDiscountPaisa(),
+
+      subtotal: () => fromPaisa(get().subtotalPaisa()),
+      totalDiscount: () => fromPaisa(get().totalDiscountPaisa()),
+      total: () => fromPaisa(get().totalPaisa()),
     }),
     {
       name: 'pos-cart',

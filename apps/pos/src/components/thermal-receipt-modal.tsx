@@ -83,7 +83,7 @@ export function ThermalReceiptModal({ open, onOpenChange, receipt }: Props) {
       {open && receipt &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div id="thermal-receipt-print">
+          <div id="thermal-receipt-print" data-no-translate>
             <ReceiptPaper receipt={receipt} />
           </div>,
           document.body,

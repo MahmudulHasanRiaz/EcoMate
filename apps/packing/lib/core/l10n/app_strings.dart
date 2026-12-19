@@ -86,8 +86,10 @@ abstract class AppStrings {
   // ---- Shell / modules / sections -----------------------------------
   String moduleTitle(String moduleId, String fallback);
   String sectionTitle(String sectionId, String fallback);
-  String get comingSoon;
-  String get placeholderScreen;
+  String moduleNotAvailable(String module);
+  String get pageNotFound;
+  String get pageNotFoundMessage;
+  String get goToApp;
   String get noAccess;
   String get noAccessMessage;
   String get couldNotVerifyAccess;

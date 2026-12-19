@@ -252,7 +252,7 @@ void main() {
     expect(
       allowedModules(flavor: AppFlavor.ecomate, access: access)
           .map((m) => m.id),
-      containsAll(<String>['packing', 'pos']),
+      <String>['packing'],
     );
   });
 

@@ -22,11 +22,12 @@ import '../features/packing/presentation/queue_page.dart';
 import '../shared/widgets/brand_mark.dart';
 import 'module_registry.dart';
 
-/// Placeholder body for a module whose feature screen has not landed
-/// yet. Future modules use this until their feature slice wires its
-/// page in; the shell itself is complete and module-driven.
-class ModulePlaceholderPage extends StatelessWidget {
-  const ModulePlaceholderPage({super.key, required this.title, this.message});
+/// Honest body for a module whose feature UI does not exist in this
+/// build. Unimplemented modules are filtered out by the access gate
+/// (see module_registry), so this is defence-in-depth only — it must
+/// never read as a "Coming soon" promise inside a shipped app.
+class ModuleNotAvailablePage extends StatelessWidget {
+  const ModuleNotAvailablePage({super.key, required this.title, this.message});
 
   final String title;
   final String? message;
@@ -51,7 +52,7 @@ class ModulePlaceholderPage extends StatelessWidget {
               Text(title, style: theme.textTheme.titleMedium),
               const SizedBox(height: 6),
               Text(
-                message ?? context.strings.placeholderScreen,
+                message ?? context.strings.moduleNotAvailable(title),
                 style: theme.textTheme.bodySmall,
                 textAlign: TextAlign.center,
               ),
@@ -830,9 +831,10 @@ class _ModuleBody extends StatelessWidget {
     if (module.pageBuilder != null) {
       return Builder(builder: module.pageBuilder!);
     }
-    return ModulePlaceholderPage(
-      title: context.strings.moduleTitle(module.id, module.title),
-      message: context.strings.comingSoon,
+    final title = context.strings.moduleTitle(module.id, module.title);
+    return ModuleNotAvailablePage(
+      title: title,
+      message: context.strings.moduleNotAvailable(title),
     );
   }
 }

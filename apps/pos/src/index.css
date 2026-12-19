@@ -1,8 +1,23 @@
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap');
+@import "./styles/fonts.css";
 @import "tailwindcss";
 
 @theme {
-  --font-sans: 'Outfit', sans-serif;
+  /* Anek Bangla everywhere (self-hosted, same files as tenant admin):
+     one family for English + Bangla, no third-party font fetch. */
+  --font-sans: 'Anek Bangla', ui-sans-serif, system-ui, sans-serif;
+  /* Boss radius rule: 4px max, dialogs 6px, pills/dots 999px.
+     Tailwind radius utilities resolve through these variables, so
+     remapping the scale caps every rounded-* class in the terminal
+     (rounded-lg/xl/2xl included) without touching each component. */
+  --radius: 4px;
+  --radius-xs: 2px;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 6px;
+  --radius-3xl: 6px;
+  --radius-4xl: 6px;
   --color-primary-50: #f0fdf4;
   --color-primary-100: #dcfce7;
   --color-primary-500: #10b981;
@@ -19,7 +34,7 @@ body,
 
 body {
   overflow-x: hidden;
-  font-family: 'Outfit', sans-serif;
+  font-family: 'Anek Bangla', ui-sans-serif, system-ui, sans-serif;
   background-color: #f8fafc;
   color: #0f172a;
   -webkit-font-smoothing: antialiased;

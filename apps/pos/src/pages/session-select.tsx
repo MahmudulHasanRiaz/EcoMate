@@ -10,18 +10,22 @@ export function SessionSelectPage({ onSelected }: Props) {
   const [showrooms, setShowrooms] = useState<any[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
+    setLoading(true)
+    setLoadError(false)
     getShowrooms()
       .then((res) => {
-        console.log('POS: Showrooms fetched:', res.data)
         setShowrooms(res.data || [])
       })
-      .catch((err) => {
-        console.error('POS: Error fetching showrooms:', err?.response?.data || err?.message || err)
+      .catch(() => {
+        // A failed fetch is NOT "no showrooms" — say so and offer retry.
+        setLoadError(true)
       })
       .finally(() => setLoading(false))
-  }, [])
+  }, [reloadKey])
 
   const selectShowroom = (showroom: any) => {
     useSessionStore.getState().setSession({
@@ -91,7 +95,21 @@ export function SessionSelectPage({ onSelected }: Props) {
         )}
 
         <div className="max-h-[50vh] space-y-3.5 overflow-y-auto pr-1">
-          {filteredShowrooms.length === 0 ? (
+          {loadError ? (
+            <div className="glass-dark rounded-2xl p-10 text-center border border-slate-800" role="alert">
+              <Building2 size={40} className="mx-auto mb-3.5 text-rose-400" />
+              <p className="text-sm text-slate-300 max-w-xs mx-auto">
+                Could not load showrooms. Check the connection and try again.
+              </p>
+              <button
+                type="button"
+                onClick={() => setReloadKey((k) => k + 1)}
+                className="mt-4 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : filteredShowrooms.length === 0 ? (
             <div className="glass-dark rounded-2xl p-10 text-center border border-slate-800">
               <Building2 size={40} className="mx-auto mb-3.5 text-slate-600" />
               <h3 className="text-base font-semibold text-slate-300">No Showrooms Found</h3>

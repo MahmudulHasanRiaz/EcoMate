@@ -57,9 +57,15 @@ class BnStrings extends AppStrings {
       };
 
   @override
-  String get comingSoon => 'শীঘ্রই আসছে।';
+  String moduleNotAvailable(String module) =>
+      '$module এখনো এই অ্যাপে নেই। '
+      'অ্যাপ মডিউলটা আসার আগে $module-এর জন্য ওয়েব অ্যাডমিন ব্যবহার করুন।';
   @override
-  String get placeholderScreen => 'এই স্ক্রিনটি প্যাকিং ফিচারের সাথে আসবে।';
+  String get pageNotFound => 'পেজটা পাওয়া যায়নি';
+  @override
+  String get pageNotFoundMessage => 'এই লিংক দিয়ে অ্যাপে কিছু খোলে না।';
+  @override
+  String get goToApp => 'অ্যাপে যান';
   @override
   String get noAccess => 'অ্যাক্সেস নেই';
   @override

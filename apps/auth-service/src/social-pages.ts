@@ -39,7 +39,7 @@ const PAGE_CSS = `
     background-image:
       radial-gradient(640px 320px at 50% -60px, rgba(20,70,203,.20), transparent 70%),
       radial-gradient(520px 280px at 50% 112%, rgba(231,114,80,.14), transparent 70%);
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    font-family: "Anek Bangla", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   @media (prefers-color-scheme: dark) {
     body { background-color: #04060f; color: #e2e8f0;
       background-image:
@@ -98,6 +98,10 @@ const PAGE_CSS = `
     color: #0078b5; background: none; border: 0; cursor: pointer; padding: 0; }
   .error { color: #dc2626; font-size: 13px; margin: 0 0 12px; min-height: 18px; }
   .foot { margin-top: 24px; font-size: 12px; color: #94a3b8; }
+  .lang-switch { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: 12px; }
+  .lang-switch button { width: auto; height: 28px; padding: 0 10px; font-size: 12px;
+    background: transparent; color: #64748b; border: 1px solid #cbd5e1; box-shadow: none; }
+  .lang-switch button[aria-pressed="true"] { background: #1446cb; color: #fff; border-color: #1446cb; }
 `;
 
 /**
@@ -109,7 +113,111 @@ const PAGE_CSS = `
  * the EXACT script served to browsers (see tests/social-pages.test.ts).
  */
 
+const PAGE_STRINGS = {
+  en: {
+    redirecting: 'Redirecting to {provider}',
+    hint: 'Connecting securely — choose your account on the next screen and you will come right back.',
+    tryAgain: 'Try again',
+    cancel: 'Cancel — back to sign in',
+    secured: 'Secured by EcoMate',
+    twoFactorTitle: 'Two-factor authentication — EcoMate',
+    enterCode: 'Enter the 6-digit code from your authenticator app.',
+    verifyContinue: 'Verify and continue',
+    useBackup: 'Use a backup code instead',
+    useAuthenticator: 'Use authenticator code instead',
+    backupPlaceholder: 'Backup code',
+    verifyBackup: 'Verify backup code',
+    sessionExpired: 'Your sign-in session expired. Please sign in again.',
+    twoFactorRequired: 'Two-factor authentication is required. Sign in with email and password.',
+    invalidCode: 'Invalid code. Please check and try again.',
+    locked: 'Too many attempts. Please wait a while and try again.',
+    signInFailed: 'Sign-in failed. Please try again in a moment.',
+    signInUnavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
+    couldNotStart: 'Could not start sign-in. Please try again.',
+    verifyFailed: 'Verification failed. Please try again in a moment.',
+    verifyUnavailable: 'Verification is temporarily unavailable. Please try again in a moment.',
+    timeout: 'This is taking too long. Check your connection and try again.',
+    offline: 'You appear to be offline. Check your connection and try again.',
+  },
+  bn: {
+    redirecting: '{provider}-এ রিডাইরেক্ট হচ্ছে',
+    hint: 'নিরাপদে কানেক্ট হচ্ছে — পরের স্ক্রিনে আপনার অ্যাকাউন্টটা সিলেক্ট করুন, তারপর এখানেই ফিরে আসবেন।',
+    tryAgain: 'আবার চেষ্টা করুন',
+    cancel: 'বাতিল — সাইন ইনে ফিরুন',
+    secured: 'EcoMate দিয়ে সুরক্ষিত',
+    twoFactorTitle: 'টু-ফ্যাক্টর অথেনটিকেশন — EcoMate',
+    enterCode: 'অথেনটিকেটর অ্যাপের ৬ ডিজিটের কোডটা দিন।',
+    verifyContinue: 'ভেরিফাই করে এগিয়ে যান',
+    useBackup: 'ব্যাকআপ কোড ব্যবহার করুন',
+    useAuthenticator: 'অথেনটিকেটর কোড ব্যবহার করুন',
+    backupPlaceholder: 'ব্যাকআপ কোড',
+    verifyBackup: 'ব্যাকআপ কোড ভেরিফাই করুন',
+    sessionExpired: 'আপনার সাইন ইন সেশনের মেয়াদ শেষ। আবার সাইন ইন করুন।',
+    twoFactorRequired: 'টু-ফ্যাক্টর অথেনটিকেশন লাগবে। ইমেইল আর পাসওয়ার্ড দিয়ে সাইন ইন করুন।',
+    invalidCode: 'কোডটা ঠিক না। দেখে আবার চেষ্টা করুন।',
+    locked: 'অনেকবার চেষ্টা হয়েছে। একটু অপেক্ষা করে আবার চেষ্টা করুন।',
+    signInFailed: 'সাইন ইন হয়নি। একটু পরে আবার চেষ্টা করুন।',
+    signInUnavailable: 'সাইন ইন এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।',
+    couldNotStart: 'সাইন ইন শুরু করা যায়নি। আবার চেষ্টা করুন।',
+    verifyFailed: 'ভেরিফাই হয়নি। একটু পরে আবার চেষ্টা করুন।',
+    verifyUnavailable: 'ভেরিফাই এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।',
+    timeout: 'অনেক সময় লাগছে। কানেকশন দেখে আবার চেষ্টা করুন।',
+    offline: 'মনে হচ্ছে আপনি অফলাইন। কানেকশন দেখে আবার চেষ্টা করুন।',
+  },
+} as const;
+
+type PageLang = keyof typeof PAGE_STRINGS;
+type PageStringKey = keyof (typeof PAGE_STRINGS)['en'];
+
+/** Language switch markup shared by both pages (one language at a time). */
+const LANG_SWITCH_HTML = `<div class="lang-switch" role="group" aria-label="Language / ভাষা">
+<button type="button" id="lang-en" aria-pressed="true">English</button>
+<button type="button" id="lang-bn" aria-pressed="false">বাংলা</button>
+</div>`;
+
 const PARSE_RESPONSE_FN = `
+  var STRINGS = __STRINGS__;
+  var lang = 'en';
+  try {
+    var saved = window.localStorage && window.localStorage.getItem('ecomate-auth-language');
+    if (saved === 'bn' || saved === 'en') lang = saved;
+    else if (window.navigator && /^bn/i.test(window.navigator.language || '')) lang = 'bn';
+  } catch (e) { /* private mode */ }
+  function t(key) { return (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.en[key] || key; }
+  function applyLang() {
+    if (document.documentElement) document.documentElement.lang = lang;
+    if (document.querySelectorAll) {
+      var nodes = document.querySelectorAll('[data-i18n]');
+      for (var i = 0; i < nodes.length; i++) {
+        var key = nodes[i].getAttribute('data-i18n');
+        var text = t(key);
+        var provider = nodes[i].getAttribute('data-provider');
+        if (provider) text = text.replace('{provider}', provider);
+        nodes[i].textContent = text;
+      }
+      var ph = document.querySelectorAll('[data-i18n-placeholder]');
+      for (var j = 0; j < ph.length; j++) {
+        ph[j].setAttribute('placeholder', t(ph[j].getAttribute('data-i18n-placeholder')));
+      }
+    }
+    var enBtn = document.getElementById('lang-en');
+    var bnBtn = document.getElementById('lang-bn');
+    if (enBtn && enBtn.setAttribute) enBtn.setAttribute('aria-pressed', lang === 'en' ? 'true' : 'false');
+    if (bnBtn && bnBtn.setAttribute) bnBtn.setAttribute('aria-pressed', lang === 'bn' ? 'true' : 'false');
+    if (document.title !== undefined && document.getElementById('page-title')) {
+      document.title = t(document.getElementById('page-title').getAttribute('data-i18n'));
+    }
+  }
+  function setLang(next) {
+    lang = next;
+    try { window.localStorage.setItem('ecomate-auth-language', next); } catch (e) {}
+    applyLang();
+  }
+  var langEnBtn = document.getElementById('lang-en');
+  var langBnBtn = document.getElementById('lang-bn');
+  if (langEnBtn) langEnBtn.addEventListener('click', function () { setLang('en'); });
+  if (langBnBtn) langBnBtn.addEventListener('click', function () { setLang('bn'); });
+  applyLang();
   function parseResponse(res) {
     return res.text().then(function (text) {
       var data = null;
@@ -119,17 +227,33 @@ const PARSE_RESPONSE_FN = `
       return { res: res, data: data && typeof data === 'object' ? data : null };
     });
   }
+  // Raw server messages never reach the user: known codes map to our
+  // own copy (both languages), everything else is the page fallback.
   function friendlyError(data, fallback, unavailable) {
-    // An expired/consumed challenge cookie is NOT a wrong code —
-    // saying 'Invalid two factor cookie' (or collapsing it into the
-    // code message) sends the user re-typing codes that can never
-    // pass. Name the real recovery: sign in again.
-    if (data && data.code === 'INVALID_TWO_FACTOR_COOKIE') {
-      return 'Your sign-in session expired. Please sign in again.';
-    }
-    if (data && typeof data.message === 'string' && data.message) return data.message;
+    if (data && data.code === 'INVALID_TWO_FACTOR_COOKIE') return t('sessionExpired');
+    if (data && data.code === 'TWO_FACTOR_REQUIRED') return t('twoFactorRequired');
+    if (data && data.code === 'INVALID_CODE') return t('invalidCode');
+    if (data && (data.code === 'ACCOUNT_LOCKED' || data.code === 'TOO_MANY_REQUESTS')) return t('locked');
     if (data && data.error === 'auth_handler_error') return unavailable;
     return fallback;
+  }
+  // Every fetch is time-boxed: a hung request must end in a retryable
+  // error state, never an eternal "Redirecting…".
+  function fetchWithTimeout(url, init) {
+    if (typeof AbortController === 'undefined') return fetch(url, init);
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 15000);
+    init = init || {};
+    init.signal = controller.signal;
+    return fetch(url, init).then(
+      function (res) { clearTimeout(timer); return res; },
+      function (err) { clearTimeout(timer); throw err; }
+    );
+  }
+  function networkErrorMessage(err, fallback) {
+    if (err && err.name === 'AbortError') return t('timeout');
+    if (err && err.name === 'TypeError') return t('offline');
+    return (err && err.message) || fallback;
   }
 `;
 
@@ -145,7 +269,7 @@ export const SOCIAL_START_PAGE_SCRIPT = `(function () {
   function start() {
     errorEl.textContent = '';
     retryBtn.style.display = 'none';
-    fetch('/api/better-auth/sign-in/social', {
+    fetchWithTimeout('/api/better-auth/sign-in/social', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
@@ -156,14 +280,10 @@ export const SOCIAL_START_PAGE_SCRIPT = `(function () {
           window.location.href = out.data.url;
           return;
         }
-        throw new Error(friendlyError(
-          out.data,
-          'Sign-in failed. Please try again in a moment.',
-          'Sign-in is temporarily unavailable. Please try again in a moment.'
-        ));
+        throw new Error(friendlyError(out.data, t('signInFailed'), t('signInUnavailable')));
       })
       .catch(function (err) {
-        errorEl.textContent = (err && err.message) || 'Could not start sign-in. Please try again.';
+        errorEl.textContent = networkErrorMessage(err, t('couldNotStart'));
         retryBtn.style.display = '';
       });
   }
@@ -176,11 +296,16 @@ export const TWO_FACTOR_PAGE_SCRIPT = `(function () {
   var landing = '/api/better-auth/social/landing?rt=' + encodeURIComponent(returnTo);
   var errorEl = document.getElementById('error');
   var submitBtn = document.getElementById('submit');
+  var backupSubmitBtn = document.getElementById('backup-submit');
+  function setBusy(busy) {
+    submitBtn.disabled = busy;
+    if (backupSubmitBtn) backupSubmitBtn.disabled = busy;
+  }
   ${PARSE_RESPONSE_FN}
   function verify(path, code) {
     errorEl.textContent = '';
-    submitBtn.disabled = true;
-    fetch(path, {
+    setBusy(true);
+    fetchWithTimeout(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code: code })
@@ -191,15 +316,11 @@ export const TWO_FACTOR_PAGE_SCRIPT = `(function () {
           window.location.href = landing;
           return;
         }
-        throw new Error(friendlyError(
-          out.data,
-          'Verification failed. Please try again in a moment.',
-          'Verification is temporarily unavailable. Please try again in a moment.'
-        ));
+        throw new Error(friendlyError(out.data, t('verifyFailed'), t('verifyUnavailable')));
       })
       .catch(function (err) {
-        errorEl.textContent = (err && err.message) || 'Verification failed. Please try again.';
-        submitBtn.disabled = false;
+        errorEl.textContent = networkErrorMessage(err, t('verifyFailed'));
+        setBusy(false);
       });
   }
   document.getElementById('totp-form').addEventListener('submit', function (e) {
@@ -215,7 +336,11 @@ export const TWO_FACTOR_PAGE_SCRIPT = `(function () {
     var show = f.style.display === 'none';
     f.style.display = show ? '' : 'none';
     document.getElementById('totp-form').style.display = show ? 'none' : '';
-    this.textContent = show ? 'Use authenticator code instead' : 'Use a backup code instead';
+    errorEl.textContent = '';
+    document.getElementById('code').value = '';
+    document.getElementById('backup-code').value = '';
+    this.setAttribute('data-i18n', show ? 'useAuthenticator' : 'useBackup');
+    this.textContent = t(show ? 'useAuthenticator' : 'useBackup');
   });
 })();`;
 
@@ -256,6 +381,7 @@ export function renderSocialStartPage(opts: {
 }): string {
   const { provider, providerLabel, callbackURL, errorCallbackURL, returnTo } = opts;
   const script = fillScript(SOCIAL_START_PAGE_SCRIPT, {
+    __STRINGS__: JSON.stringify(PAGE_STRINGS).replace(/</g, '\\u003c'),
     __PROVIDER__: jsString(provider),
     __CALLBACK_URL__: jsString(callbackURL),
     __ERROR_CALLBACK_URL__: jsString(errorCallbackURL),
@@ -266,15 +392,16 @@ export function renderSocialStartPage(opts: {
 <title>Sign in with ${escapeHtml(providerLabel)} — EcoMate</title>
 <style>${PAGE_CSS}</style></head>
 <body><main class="card">
+${LANG_SWITCH_HTML}
 <p class="logo">EcoMate</p>
 <div class="mark" aria-hidden="true">${PROVIDER_MARKS[provider] ?? ''}</div>
-<p class="muted" role="status">Redirecting to ${escapeHtml(providerLabel)}<span class="dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></p>
+<p class="muted" role="status"><span data-i18n="redirecting" data-provider="${escapeHtml(providerLabel)}">Redirecting to ${escapeHtml(providerLabel)}</span><span class="dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></p>
 <div class="progress" aria-hidden="true"><i></i></div>
-<p class="hint">Connecting securely — choose your account on the next screen and you will come right back.</p>
+<p class="hint" data-i18n="hint">Connecting securely — choose your account on the next screen and you will come right back.</p>
 <p class="error" id="error" role="alert"></p>
-<button id="retry" type="button" style="display:none">Try again</button>
-<p><a class="link" href="${escapeHtml(returnTo)}">Cancel — back to sign in</a></p>
-<p class="foot">Secured by EcoMate</p>
+<button id="retry" type="button" style="display:none" data-i18n="tryAgain">Try again</button>
+<p><a class="link" href="${escapeHtml(returnTo)}" data-i18n="cancel">Cancel — back to sign in</a></p>
+<p class="foot" data-i18n="secured">Secured by EcoMate</p>
 </main>
 <script>${script}</script></body></html>`;
 }
@@ -289,30 +416,32 @@ export function renderSocialStartPage(opts: {
 export function renderTwoFactorPage(opts: { returnTo: string }): string {
   const { returnTo } = opts;
   const script = fillScript(TWO_FACTOR_PAGE_SCRIPT, {
+    __STRINGS__: JSON.stringify(PAGE_STRINGS).replace(/</g, '\\u003c'),
     __RETURN_TO__: jsString(returnTo),
   });
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Two-factor authentication — EcoMate</title>
+<title id="page-title" data-i18n="twoFactorTitle">Two-factor authentication — EcoMate</title>
 <style>${PAGE_CSS}</style></head>
 <body><main class="card">
+${LANG_SWITCH_HTML}
 <p class="logo">EcoMate</p>
-<p class="muted">Enter the 6-digit code from your authenticator app.</p>
+<p class="muted" data-i18n="enterCode">Enter the 6-digit code from your authenticator app.</p>
 <p class="error" id="error" role="alert"></p>
 <form id="totp-form">
 <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code"
   maxlength="6" pattern="[0-9]{6}" placeholder="••••••" required autofocus>
-<button id="submit" type="submit">Verify and continue</button>
+<button id="submit" type="submit" data-i18n="verifyContinue">Verify and continue</button>
 </form>
-<button class="link" id="backup-toggle" type="button">Use a backup code instead</button>
+<button class="link" id="backup-toggle" type="button" data-i18n="useBackup">Use a backup code instead</button>
 <form id="backup-form" style="display:none">
 <input id="backup-code" name="code" autocomplete="off"
-  placeholder="Backup code" required>
-<button type="submit">Verify backup code</button>
+  placeholder="Backup code" data-i18n-placeholder="backupPlaceholder" required>
+<button id="backup-submit" type="submit" data-i18n="verifyBackup">Verify backup code</button>
 </form>
-<p><a class="link" href="${escapeHtml(returnTo)}">Cancel — back to sign in</a></p>
-<p class="foot">Secured by EcoMate</p>
+<p><a class="link" href="${escapeHtml(returnTo)}" data-i18n="cancel">Cancel — back to sign in</a></p>
+<p class="foot" data-i18n="secured">Secured by EcoMate</p>
 </main>
 <script>${script}</script></body></html>`;
 }
