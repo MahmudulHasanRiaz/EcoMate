@@ -6,7 +6,7 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../../generated/prisma/client';
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { ServerResponse } from 'node:http';
 import { captureError } from '../../observability/sentry';
@@ -127,14 +127,17 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
         `Unhandled Exception at ${request.method} ${request.url.split('?')[0]}`,
-        exception instanceof Error ? exception.stack : exception,
+        exception instanceof Error ? exception.stack : String(exception),
       );
       // Phase 8 Stage 2 item 20: report 500s to Sentry when enabled; a
       // no-op without a real SENTRY_DSN.
       captureError(exception);
     }
 
-    const payload = typeof message === 'string' ? { message } : message;
+    const payload: Record<string, unknown> =
+      typeof message === 'string'
+        ? { message }
+        : (message as Record<string, unknown>);
     const body = {
       ...payload,
       timestamp: new Date().toISOString(),
