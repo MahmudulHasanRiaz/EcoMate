@@ -64,6 +64,7 @@ describe('MimsmsProvider', () => {
     expect(JSON.parse(calls[0].body)).toEqual({
       apiKey: 'test-key',
       userName: 'owner@example.com',
+      campaignName: 'EcoMate',
       senderName: '8809611111111',
       transactionType: 'T',
       mobileNumber: '8801712345678',
@@ -82,6 +83,73 @@ describe('MimsmsProvider', () => {
       MIMSMS_CONFIG,
     );
     expect(result.messageId).toBe('TRX123');
+  });
+
+  it('reads docs success shape: success_Data trackingId', async () => {
+    const { fetchFn } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({
+        statusCode: '200',
+        status: 'Success',
+        responseResult: 'SMS Send Successfuly',
+        trxnId: 'BS8GLB0SEII1P2Z',
+        numberQty: '1',
+        success_Data: [
+          { mobNumber: '8801712345678', trackingId: 'TRK1', sms_Count: 1, lang_Type: 'Text' },
+        ],
+        error_Data: [],
+      }),
+    }));
+    const result = await new MimsmsProvider(fetchFn).send(
+      { to: '8801712345678', message: 'hi' },
+      MIMSMS_CONFIG,
+    );
+    expect(result.messageId).toBe('TRK1');
+  });
+
+  it('surfaces docs rejection detail from responseResult/error_Data', async () => {
+    const { fetchFn } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({
+        statusCode: '206',
+        status: 'Failed',
+        trxnId: 'A8XCTVMJPEGDI30',
+        responseResult: 'Invalid Mobile Number',
+        numberQty: '',
+        success_Data: null,
+        error_Data: [
+          { res_Code: '206', error: 'Invalid Mobile Number', failedNumbers: '', errorParm: '8801712345678' },
+        ],
+      }),
+    }));
+    await expect(
+      new MimsmsProvider(fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        MIMSMS_CONFIG,
+      ),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('Invalid Mobile Number'),
+    });
+  });
+
+  it('reads balance from docs responseResult on statusCode 200', async () => {
+    const { fetchFn, calls } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({
+        statusCode: '200',
+        status: 'Ok',
+        trxnId: 'P6BKLTRMA8ZB75T',
+        responseResult: '51',
+      }),
+    }));
+    await expect(
+      new MimsmsProvider(fetchFn).getBalance(MIMSMS_CONFIG),
+    ).resolves.toEqual({ balance: 51, unit: 'sms' });
+    expect(calls[0].url).toBe('https://api.mimsms.com/api/V2/BalanceCheck');
+    expect(JSON.parse(calls[0].body)).toEqual({
+      apiKey: 'test-key',
+      userName: 'owner@example.com',
+    });
   });
 
   it('surfaces provider message on rejection (e.g. IP not whitelisted)', async () => {

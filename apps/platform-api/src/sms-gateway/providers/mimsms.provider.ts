@@ -16,8 +16,13 @@ import { postWithTimeout } from './http';
  * Docs: https://v2.smsapi.bd/ and https://apidoc.mimsms.com.
  * Base: https://api.mimsms.com
  * Send: POST /api/V2/SMS, JSON body
- *   { apiKey, userName, senderName, transactionType: "T",
- *     mobileNumber: "8801XXXXXXXXX", message }
+ *   { apiKey, userName, campaignName, senderName,
+ *     transactionType: "T", mobileNumber: "8801XXXXXXXXX", message }
+ * campaignName is marked optional in the docs table but REQUIRED
+ * (campaignName*) in the SendSMSTRequest schema/example, so it is
+ * always sent. Response detail lives in responseResult /
+ * error_Data[0].error; the accepted id in success_Data[0].trackingId
+ * (trxnId at top level).
  * Auth: userName (panel login email) + apiKey in the body (key from the
  * panel Utility → Developer, must be activated). transactionType "T" =
  * transactional (no DND restriction) — the OTP use-case.
@@ -29,7 +34,9 @@ import { postWithTimeout } from './http';
  * refunds) rather than claiming a send that may never have happened.
  * Unicode: the message travels as JSON UTF-8; the API auto-detects
  * Unicode content (no separate unicode flag in the V2 docs).
- * Balance: POST /api/V2/BalanceCheck (best-effort). Delivery report:
+ * Balance: POST /api/V2/BalanceCheck (best-effort); the balance is
+ * the numeric string in responseResult on statusCode 200, there is
+ * no balance field. Delivery report:
  * POST /api/V2/DlrApi (not polled in this round).
  *
  * GOTCHA: MiMSMS requires static-IP + domain whitelisting — the
@@ -48,8 +55,9 @@ export class MimsmsProvider implements SmsProvider {
   ): Promise<SmsSendResult> {
     const senderName = config.senderId.trim();
     const body = JSON.stringify({
-      apiKey: config.apiKey,
+      apiKey: config.apiKey.trim(),
       userName: config.username?.trim(),
+      campaignName: 'EcoMate',
       senderName,
       transactionType: 'T',
       mobileNumber: input.to,
@@ -96,12 +104,21 @@ export class MimsmsProvider implements SmsProvider {
     try {
       const res = await this.post(
         '/api/V2/BalanceCheck',
-        JSON.stringify({ apiKey: config.apiKey, userName: config.username }),
+        JSON.stringify({
+          apiKey: config.apiKey.trim(),
+          userName: config.username?.trim(),
+        }),
       );
       if (!res.ok) return { balance: null, unit: null };
       const parsed = safeJson(res.text);
-      const balance =
-        typeof parsed?.balance === 'number'
+      const code = numericCode(parsed, res.text);
+      const fromResult =
+        code === 200 && typeof parsed?.responseResult === 'string'
+          ? Number(parsed.responseResult.trim())
+          : NaN;
+      const balance = Number.isFinite(fromResult)
+        ? fromResult
+        : typeof parsed?.balance === 'number'
           ? parsed.balance
           : typeof parsed?.Balance === 'number'
             ? parsed.Balance
@@ -192,9 +209,15 @@ function nested(
 /** Provider's own message/status text, surfaced so a rejection (IP not
  * whitelisted, sender inactive, …) is diagnosable instead of generic. */
 function providerDetail(parsed: Record<string, unknown> | null): string | null {
+  const errorData = parsed?.['error_Data'];
+  if (Array.isArray(errorData)) {
+    const first = errorData[0] as Record<string, unknown> | undefined;
+    const err = first?.['error'];
+    if (typeof err === 'string' && err.trim()) return err.trim().slice(0, 200);
+  }
   for (const scope of [parsed, nested(parsed, 'data'), nested(parsed, 'result')]) {
     if (!scope) continue;
-    for (const key of ['message', 'Message', 'statusMessage', 'description', 'error', 'Error']) {
+    for (const key of ['responseResult', 'message', 'Message', 'statusMessage', 'description', 'error', 'Error']) {
       const value = scope[key];
       if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 200);
     }
@@ -206,6 +229,13 @@ function providerDetail(parsed: Record<string, unknown> | null): string | null {
 }
 
 function messageIdOf(parsed: Record<string, unknown> | null): string | undefined {
+  const successData = parsed?.['success_Data'];
+  if (Array.isArray(successData)) {
+    const first = successData[0] as Record<string, unknown> | undefined;
+    const tid = first?.['trackingId'];
+    if (typeof tid === 'string' && tid) return tid;
+    if (typeof tid === 'number') return String(tid);
+  }
   for (const scope of [parsed, nested(parsed, 'data'), nested(parsed, 'result')]) {
     if (!scope) continue;
     for (const key of ['trackingId', 'trxnId', 'messageId', 'id']) {
