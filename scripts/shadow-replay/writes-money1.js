@@ -267,11 +267,15 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     state.done=true;
   },
   'financial-periods.writes': async(c,svc,state)=>{
-    const created=await inCtx(c.key+' create',()=>svc.create({name:'Synth 2099 '+S,
-      startDate:new Date('2099-01-01T00:00:00.000Z'),endDate:new Date('2099-12-31T00:00:00.000Z')}));
+    // Pre-clean prior synthetic 2095 period (run60: leftover 2099
+    // synthetic overlapped create). Synthetic name prefix only.
+    await inCtx(c.key+' preclean',()=>prisma.financialPeriod.deleteMany(
+      {where:{OR:[{name:{startsWith:'Synth 2095'}},{name:{startsWith:'Synth 2099'}}]}}));
+    const created=await inCtx(c.key+' create',()=>svc.create({name:'Synth 2095 '+S,
+      startDate:new Date('2095-01-01T00:00:00.000Z'),endDate:new Date('2095-12-31T00:00:00.000Z')}));
     state.id=created.id; assert(state.id,'no period id');
     await mustThrow(c,'overlap-create',()=>svc.create({name:'Synth overlap '+S,
-      startDate:new Date('2099-06-01T00:00:00.000Z'),endDate:new Date('2099-06-30T00:00:00.000Z')}));
+      startDate:new Date('2095-06-01T00:00:00.000Z'),endDate:new Date('2095-06-30T00:00:00.000Z')}));
     await mustThrow(c,'close-no-journal',()=>svc.closePeriod(state.id));
     await wrongMustThrow(c,'closePeriod',()=>svc.closePeriod(state.id));
     await wrongMustThrow(c,'openPeriod',()=>svc.openPeriod(state.id));
@@ -357,7 +361,12 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       await cleanupPrisma(c,'customerProfile',seed.customerId); });
     const grant=await inCtx(c.key+' seed-grant',()=>prisma.customerCreditEntry.create({data:{
       tenantId:TENANT,customerId:seed.customerId,amount:300.50,reason:'synthetic-grant-'+S},select:{id:true}}));
-    await inCtx(c.key+' applyCredit',()=>svc.applyCredit(seed.orderId,'120.25','synthetic-probe'));
+    // Payment.verifiedBy FK -> UserProfile (run60 P2003 with
+    // 'synthetic-probe'); pass a real tenant profile id.
+    const prof=await inCtx(c.key+' seed-profile',()=>prisma.userProfile.findFirst(
+      {orderBy:{createdAt:'asc'},select:{id:true}}));
+    assert(prof?.id,'no UserProfile in test tenant for verifiedBy FK');
+    await inCtx(c.key+' applyCredit',()=>svc.applyCredit(seed.orderId,'120.25',prof.id));
     const entries=await inCtx(c.key+' entries',()=>prisma.customerCreditEntry.findMany(
       {where:{customerId:seed.customerId},select:{amount:true}}));
     const sum=entries.reduce((a,e)=>a+Number(e.amount),0);
@@ -365,7 +374,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const pays=await inCtx(c.key+' payments',()=>prisma.payment.findMany(
       {where:{orderId:seed.orderId},select:{amount:true,status:true}}));
     assert(pays.some(p=>dec(p.amount)==='120.25'),'credit payment missing '+JSON.stringify(pays));
-    await wrongMustThrow(c,'applyCredit',()=>svc.applyCredit(seed.orderId,'1.00','synthetic-probe'));
+    await wrongMustThrow(c,'applyCredit',()=>svc.applyCredit(seed.orderId,'1.00',prof.id));
     await cleanupPrisma(c,'order',seed.orderId); // cascades entries/payments
     await inCtx(c.key+' cleanup-entries',()=>prisma.customerCreditEntry.deleteMany({where:{customerId:seed.customerId}}));
     await cleanupPrisma(c,'customerProfile',seed.customerId);
