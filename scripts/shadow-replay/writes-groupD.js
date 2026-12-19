@@ -36,6 +36,10 @@ const { TenantEntitlementsService } = require('./dist/src/tenancy/tenant-entitle
 // Real Security/Stock (batch B/C + writes-synthetic pattern).
 const { SecurityModule } = require('./dist/src/security/security.module');
 const { StockModule } = require('./dist/src/stock/stock.module');
+// DatabaseService/ClosureFlags are Symbol-token providers (not class
+// tokens, not @Global): import modules explicitly + get via token.
+const { DatabaseModule, DATABASE_SERVICE } = require('./dist/src/database/database.module');
+const { ClosureFlagsModule, CLOSURE_FLAGS } = require('./dist/src/database/flags/closure-flags.module');
 const { runWithTenant } = require('./dist/src/tenancy/tenant-context');
 const { randomUUID } = require('crypto');
 const load = (p) => require(`./dist/src/${p}`);
@@ -153,7 +157,7 @@ const bullRootModule = BullModule.forRootAsync({
   },
 });
 class EvidenceModule {}
-Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule,MediaQueueStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,...C.map(c=>c.mod)] })(EvidenceModule);
+Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule,MediaQueueStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,DatabaseModule,ClosureFlagsModule,...C.map(c=>c.mod)] })(EvidenceModule);
 (async()=>{
   const out=(l,v)=>console.log('EVIDENCE',l,JSON.stringify(v));
   if(process.env.DRIZZLE_DATABASE_ENABLED!=='true')
@@ -266,7 +270,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     });
   };
 
-  const database=app.get(load('database/database.service').DatabaseService,{strict:false});
+  const database=app.get(DATABASE_SERVICE,{strict:false});
   const repo=(p,n)=>new (load(p)[n])(database);
   const seed=async(c,model,data)=>inCtx(c.key+' seed-'+model,()=>prisma[model].create({data:{tenantId:TENANT,...data},select:{id:true}}));
   const count=async(c,model,where,ctxFn=inCtx)=>ctxFn(c.key+' count-'+model,()=>prisma[model].count({where}));
@@ -648,7 +652,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const assign=await seed(c,'productStoreAssignment',{productId:product.id,storeId:store.id});
     state.cleanupFns.push(async()=>{await cleanupPrisma(c,'productStoreAssignment',assign.id);await cleanupPrisma(c,'product',product.id);await cleanupPrisma(c,'store',store.id);});
     const { sweepProductIds }=load('stores/sync/sync.processors');
-    const flags=app.get(load('database/flags/closure-flags.service').ClosureFlagsService,{strict:false});
+    const flags=app.get(CLOSURE_FLAGS,{strict:false});
     const { storesDrizzleSyncProcessorReads }=load('stores/sync/sync-processor-reads-drizzle.repository');
     const ids=await inCtx(c.key+' sweep',()=>sweepProductIds(prisma,undefined,store.id,10,storesDrizzleSyncProcessorReads(database,flags)));
     out(c.key+'-sweep',{count:Array.isArray(ids)?ids.length:null});
