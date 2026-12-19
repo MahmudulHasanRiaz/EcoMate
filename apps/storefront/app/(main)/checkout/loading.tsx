@@ -34,7 +34,7 @@ export default function CheckoutLoading() {
             ))}
             <div className="h-4 w-full bg-gray-100 rounded" />
             <div className="h-4 w-2/3 bg-gray-100 rounded" />
-            <div className="h-12 w-full bg-gray-200 rounded-[6px] mt-2" />
+            <div className="h-12 w-full bg-gray-200 rounded-[4px] mt-2" />
           </div>
         </div>
       </div>

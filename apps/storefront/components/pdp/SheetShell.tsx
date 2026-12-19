@@ -79,7 +79,7 @@ export function SheetShell({ title, onClose, children }: Props) {
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`relative w-full max-w-[560px] max-h-[92vh] overflow-y-auto bg-white rounded-t-[6px] min-[901px]:rounded-[4px] transition-[transform,opacity] duration-[var(--duration-drawer)] ease-out will-change-transform ${visible ? 'translate-y-0 min-[901px]:translate-y-0 opacity-100' : 'translate-y-full min-[901px]:translate-y-8 opacity-0 pointer-events-none'}`}
+        className={`relative w-full max-w-[560px] max-h-[92vh] overflow-y-auto bg-white rounded-t-[4px] min-[901px]:rounded-[4px] transition-[transform,opacity] duration-[var(--duration-drawer)] ease-out will-change-transform ${visible ? 'translate-y-0 min-[901px]:translate-y-0 opacity-100' : 'translate-y-full min-[901px]:translate-y-8 opacity-0 pointer-events-none'}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sticky top-0 flex items-center justify-between bg-white px-[18px] py-3 border-b border-brand-border">

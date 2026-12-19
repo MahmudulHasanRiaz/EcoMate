@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
 import { serverFetch } from "@/lib/api-server";
 import LandingTemplateRenderer from "@/components/landing/TemplateRenderer";
@@ -23,16 +24,17 @@ interface LandingData {
   trackingJson: Record<string, any>;
 }
 
-async function getLanding(slug: string, preview?: boolean): Promise<LandingData | null> {
+const getLanding = cache(async (slug: string, preview?: boolean): Promise<LandingData | null> => {
   try {
     const endpoint = preview
       ? `/landing-pages/preview/${encodeURIComponent(slug)}`
       : `/landing-pages/published/${encodeURIComponent(slug)}`;
     return await serverFetch(endpoint);
-  } catch {
+  } catch (err) {
+    console.error(`Failed to fetch landing page ${slug}:`, err);
     return null;
   }
-}
+});
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
@@ -96,7 +98,9 @@ export default async function LandingPage(props: {
     try {
       const res = await serverFetch(`/products?ids=${uniqueIds.join(",")}&isActive=true&perPage=12`);
       products = (res as any)?.data || [];
-    } catch {}
+    } catch (err) {
+      console.error(`Failed to fetch landing products for ${slug}:`, err);
+    }
   }
 
   // PRIMARY assigned products — the Landing Page Builder page is the DEDICATED

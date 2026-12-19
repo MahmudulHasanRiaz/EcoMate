@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import Script from 'next/script';
+import { cookies } from 'next/headers';
 import {
   Hind_Siliguri,
   Instrument_Serif,
@@ -73,6 +74,7 @@ const jakarta = Plus_Jakarta_Sans({
 });
 const serif = Instrument_Serif({
   subsets: ['latin'],
+  preload: false,
   weight: '400',
   style: ['normal', 'italic'],
   display: 'swap',
@@ -86,6 +88,7 @@ const bangla = Hind_Siliguri({
 });
 const mono = JetBrains_Mono({
   subsets: ['latin'],
+  preload: false,
   weight: ['400', '500', '600'],
   display: 'swap',
   variable: '--font-jetbrains-mono',
@@ -146,7 +149,7 @@ export async function generateMetadata(): Promise<Metadata> {
       description,
       siteName: 'EcoMate',
       type: 'website',
-      locale: 'en_US',
+      locale: settings.defaultLocale === 'bn' ? 'bn_BD' : 'en_US',
       // Image comes from app/opengraph-image.tsx (V2 mark + tagline);
       // Next.js discovers that route automatically.
     },
@@ -167,18 +170,26 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: ReactNode;
 }) {
+  // Server-rendered lang from the visitor's saved locale (cookie) or
+  // the console default — not hardcoded English patched post-hydration.
+  const [jar, settings] = await Promise.all([
+    cookies(),
+    withMetadataBudget(fetchLandingSettings(), METADATA_BUDGET_MS, DEFAULT_LANDING_SETTINGS),
+  ]);
+  const saved = jar.get('ecomate-locale')?.value;
+  const lang = saved === 'bn' || saved === 'en' ? saved : settings.defaultLocale;
   return (
     // `lang` is `en` here — the root layout is shared by both locales and
     // the locale toggle is client state; `document.lang` syncs in the
     // provider post-hydration. `suppressHydrationWarning` absorbs the
     // resulting `lang` + dark-class mismatches without console noise.
     <html
-      lang="en"
+      lang={lang}
       suppressHydrationWarning
       className={`${inter.variable} ${jakarta.variable} ${serif.variable} ${bangla.variable} ${mono.variable}`}
     >

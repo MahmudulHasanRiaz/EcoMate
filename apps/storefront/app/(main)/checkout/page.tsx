@@ -327,9 +327,16 @@ export default function CheckoutPage() {
   const { config } = useStorefrontConfig();
   const router = useRouter();
 
+  // Guest PII (name/phone/email/address/notes) lives in sessionStorage
+  // only — tab-scoped, gone when the tab closes, never persisted on a
+  // shared device. Legacy localStorage copies are purged on mount.
+  const PII_KEYS = ['checkout_guestName', 'checkout_guestPhone', 'checkout_guestEmail', 'checkout_address', 'checkout_notes'];
   const readStorage = (key: string, fallback: string) => {
     if (typeof window === 'undefined') return fallback;
-    try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+    try {
+      const store = PII_KEYS.includes(key) ? sessionStorage : localStorage;
+      return store.getItem(key) || fallback;
+    } catch { return fallback; }
   };
 
   const [mounted, setMounted] = useState(false);
@@ -373,6 +380,10 @@ export default function CheckoutPage() {
   }, []);
 
   useEffect(() => {
+    try {
+      ['checkout_guestName', 'checkout_guestPhone', 'checkout_guestEmail', 'checkout_address', 'checkout_notes']
+        .forEach((k) => localStorage.removeItem(k));
+    } catch { /* storage unavailable */ }
     const notes = readStorage('checkout_notes', '');
     setDistrict(readStorage('checkout_district', ''));
     setThana(readStorage('checkout_thana', ''));
@@ -391,9 +402,16 @@ export default function CheckoutPage() {
   const checkoutCfg = config.checkout;
 
   const [gateways, setGateways] = useState<any[]>([]);
+  const [loadErrors, setLoadErrors] = useState<Record<string, boolean>>({});
+  const [loadRetryNonce, setLoadRetryNonce] = useState(0);
   useEffect(() => {
-    getGateways().then(list => setGateways(list)).catch(() => {});
-  }, []);
+    getGateways()
+      .then(list => { setGateways(list); setLoadErrors(e => ({ ...e, gateways: false })); })
+      .catch((err) => {
+        console.error('Failed to load payment gateways:', err);
+        setLoadErrors(e => ({ ...e, gateways: true }));
+      });
+  }, [loadRetryNonce]);
   const hasCodGateway = gateways.some(g => g.code === 'cash' && g.enabled) && (checkoutCfg?.paymentOptions?.CASH_ON_DELIVERY !== false);
   const hasFullPayment = (checkoutCfg?.paymentOptions?.FULL_PAYMENT !== false) && gateways.some(g => g.code !== 'cash' && g.enabled);
   const hasPartialPayment = (checkoutCfg?.paymentOptions?.PARTIAL_PAYMENT !== false) && gateways.some(g => g.code !== 'cash' && g.enabled);
@@ -432,8 +450,13 @@ export default function CheckoutPage() {
   const totalWithDelivery = coTotal + deliveryCharge - effAutoDiscount - discountAmount;
 
   useEffect(() => {
-    getDistricts().then(setDistricts).catch(() => {});
-  }, []);
+    getDistricts()
+      .then(d => { setDistricts(d); setLoadErrors(e => ({ ...e, districts: false })); })
+      .catch((err) => {
+        console.error('Failed to load districts:', err);
+        setLoadErrors(e => ({ ...e, districts: true }));
+      });
+  }, [loadRetryNonce]);
 
   useEffect(() => {
     if (config.shippingMode === 'options' && config.shippingOptions?.length > 0 && !selectedShippingOptionId) {
@@ -444,24 +467,30 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     if (district) {
-      getThanas(district).then(setThanas).catch(() => setThanas([]));
+      getThanas(district)
+        .then(t => { setThanas(t); setLoadErrors(e => ({ ...e, thanas: false })); })
+        .catch((err) => {
+          console.error('Failed to load thanas:', err);
+          setThanas([]);
+          setLoadErrors(e => ({ ...e, thanas: true }));
+        });
     } else {
       setThanas([]);
     }
-  }, [district]);
+  }, [district, loadRetryNonce]);
 
   const validPhone = !user ? normalizePhone(guestPhone) : true;
   const showPhoneError = !user && guestPhone.length > 0 && !validPhone;
   const phoneOk = !user ? (guestPhone.length === 0 || validPhone) : true;
   const canSubmit = coItems.length > 0 && !submitting && (user || (guestName.length > 0 && phoneOk)) && !noDeliveryError && Object.keys(fieldErrors).length === 0;
 
-  useEffect(() => { localStorage.setItem('checkout_guestName', guestName); }, [guestName]);
-  useEffect(() => { localStorage.setItem('checkout_guestPhone', guestPhone); }, [guestPhone]);
-  useEffect(() => { localStorage.setItem('checkout_guestEmail', guestEmail); }, [guestEmail]);
+  useEffect(() => { try { sessionStorage.setItem('checkout_guestName', guestName); } catch {} }, [guestName]);
+  useEffect(() => { try { sessionStorage.setItem('checkout_guestPhone', guestPhone); } catch {} }, [guestPhone]);
+  useEffect(() => { try { sessionStorage.setItem('checkout_guestEmail', guestEmail); } catch {} }, [guestEmail]);
   useEffect(() => { localStorage.setItem('checkout_district', district); }, [district]);
   useEffect(() => { localStorage.setItem('checkout_thana', thana); }, [thana]);
-  useEffect(() => { localStorage.setItem('checkout_address', addressLine); }, [addressLine]);
-  useEffect(() => { localStorage.setItem('checkout_notes', customerNotes); }, [customerNotes]);
+  useEffect(() => { try { sessionStorage.setItem('checkout_address', addressLine); } catch {} }, [addressLine]);
+  useEffect(() => { try { sessionStorage.setItem('checkout_notes', customerNotes); } catch {} }, [customerNotes]);
   useEffect(() => { localStorage.setItem('checkout_paymentOptionType', paymentOptionType); }, [paymentOptionType]);
 
   useEffect(() => {
@@ -836,8 +865,8 @@ export default function CheckoutPage() {
           coClear();
           try {
             ['checkout_guestName','checkout_guestPhone','checkout_guestEmail','checkout_district','checkout_thana',
-             'checkout_address','checkout_notes','checkout_paymentOptionType'].forEach(k => localStorage.removeItem(k));
-          } catch {}
+             'checkout_address','checkout_notes','checkout_paymentOptionType'].forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
+          } catch (err) { console.error('Failed to clear checkout storage:', err); }
           router.push(`/checkout/thank-you?orderId=${order.id}&t=${order.viewToken || ''}&pending=true${isBuyNow ? '&mode=buynow' : ''}`);
         };
         // The modal's pay-now amount: for PARTIAL it is the deposit the
@@ -852,8 +881,8 @@ export default function CheckoutPage() {
         coClear();
         try {
           ['checkout_guestName','checkout_guestPhone','checkout_guestEmail','checkout_district','checkout_thana',
-           'checkout_address','checkout_notes','checkout_paymentOptionType'].forEach(k => localStorage.removeItem(k));
-        } catch {}
+           'checkout_address','checkout_notes','checkout_paymentOptionType'].forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem(k); });
+        } catch (err) { console.error('Failed to clear checkout storage:', err); }
         router.push(`/checkout/thank-you?orderId=${order.id}&t=${order.viewToken || ''}${isBuyNow ? '&mode=buynow' : ''}`);
       }
     } catch (err: any) {
@@ -1168,6 +1197,20 @@ export default function CheckoutPage() {
 
   return (
     <div className="min-h-screen bg-white font-sans text-gray-700 antialiased">
+      {(loadErrors.gateways || loadErrors.districts || loadErrors.thanas) && (
+        <div role="alert" className="bg-amber-50 border-b border-amber-200 px-4 py-3 text-center text-sm text-amber-800">
+          {loadErrors.gateways
+            ? 'Payment options couldn\'t be loaded. '
+            : 'Delivery areas couldn\'t be loaded. '}
+          <button
+            type="button"
+            onClick={() => setLoadRetryNonce(n => n + 1)}
+            className="font-bold underline"
+          >
+            Try again
+          </button>
+        </div>
+      )}
       {/* Mobile Header (Logo & Back link) */}
       <div className="bg-white border-b border-gray-100 py-3 lg:hidden">
         <div className="max-w-screen-xl mx-auto px-4 flex justify-between items-center">

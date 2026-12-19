@@ -147,7 +147,7 @@ export default function AboutTemplate({
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function ValueCard({ icon, title, description }: { icon: any, title: string, description: string }) {
   return (
-    <div className="bg-white p-10 rounded-[32px] border border-gray-100 shadow-sm hover:shadow-xl transition-all group">
+    <div className="bg-white p-10 rounded-[4px] border border-gray-100 shadow-sm hover:shadow-xl transition-all group">
       <div className="w-16 h-16 bg-gray-50 rounded-2xl flex items-center justify-center mb-8 group-hover:bg-brand-blue/10 transition-colors">
         {icon}
       </div>

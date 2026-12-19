@@ -138,13 +138,13 @@ export default function CompanyTemplate({
              {(vision || impact) && (
                <div className="lg:col-span-7 grid grid-cols-2 gap-4">
                   {vision && (
-                    <div className="bg-gray-900 rounded-[32px] p-8 text-white h-64 flex flex-col justify-end">
+                    <div className="bg-gray-900 rounded-[4px] p-8 text-white h-64 flex flex-col justify-end">
                        <p className="text-xs uppercase tracking-widest text-brand-blue mb-2">Vision</p>
                        <h3 className="text-xl font-bold">{vision}</h3>
                     </div>
                   )}
                   {impact && (
-                    <div className="bg-brand-coral rounded-[32px] p-8 text-white h-64 flex flex-col justify-end">
+                    <div className="bg-brand-coral rounded-[4px] p-8 text-white h-64 flex flex-col justify-end">
                        <p className="text-xs uppercase tracking-widest opacity-60 mb-2">Impact</p>
                        <h3 className="text-xl font-bold">{impact}</h3>
                     </div>

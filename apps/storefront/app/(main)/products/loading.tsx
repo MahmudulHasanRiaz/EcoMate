@@ -21,7 +21,7 @@ export default function ProductsLoading() {
         <div className="flex flex-col lg:flex-row gap-6 md:gap-8">
           {/* Sidebar Skeletons */}
           <aside className="hidden lg:block w-64 lg:w-[280px] space-y-6">
-            <div className="bg-white border border-gray-100 rounded-[12px] p-5 space-y-6 shadow-[0_2px_12px_-4px_rgba(0,0,0,0.02)]">
+            <div className="bg-white border border-gray-100 rounded-[4px] p-5 space-y-6 shadow-[0_2px_12px_-4px_rgba(0,0,0,0.02)]">
               {/* Search Skeleton */}
               <div className="space-y-2">
                 <div className="h-4 w-16 bg-gray-200 rounded" />

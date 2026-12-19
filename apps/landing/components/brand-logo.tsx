@@ -12,13 +12,23 @@ import { BrandWordmark, EcoMateLockup, EcoMateMark } from './brand-mark';
  * costs nothing per page.
  */
 export async function BrandLogo() {
-  const { platformName, logoUrl } = await fetchBranding();
+  const { platformName, logoUrl, logoDarkUrl } = await fetchBranding();
   const hasCustomLogo = Boolean(logoUrl);
   return (
     <Link className="mk-logo" href="/" aria-label={platformName}>
       {hasCustomLogo ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img className="mk-logo-img-wide" src={logoUrl} alt={platformName} />
+        logoDarkUrl ? (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className="mk-logo-img-wide logo-light-only" src={logoUrl} alt={platformName} />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className="mk-logo-img-wide logo-dark-only" src={logoDarkUrl} alt="" aria-hidden />
+          </>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="mk-logo-img-wide" src={logoUrl} alt={platformName} />
+        )
       ) : platformName.toLowerCase() === 'ecomate' ? (
         <EcoMateLockup />
       ) : (

@@ -129,7 +129,7 @@ const isVar = product.type === 'variable' && (
   // Priority budget: at most the first row (4) by default — was 6, and
   // homepage sections each granted their own 6, flooding the hero's
   // bandwidth with competing high-priority images.
-  const isPriority = priority ?? index < 4;
+  const isPriority = priority ?? index < 2;
 
   const [variantPickerOpen, setVariantPickerOpen] = React.useState(false);
   const [variantPickerEverOpened, setVariantPickerEverOpened] = React.useState(false);
@@ -159,7 +159,7 @@ const isVar = product.type === 'variable' && (
           setVariantPickerEverOpened(true);
           setVariantPickerOpen(true);
         })
-        .catch(() => {})
+        .catch((err) => { console.error('Request failed:', err); })
         .finally(() => { pickerLoadingRef.current = false; });
       return;
     }

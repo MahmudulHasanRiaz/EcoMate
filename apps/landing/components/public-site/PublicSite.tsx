@@ -4,7 +4,7 @@ import {
   fetchManagedLegal,
 } from '@/lib/landing-content';
 import { fetchLandingSettings } from '@/lib/landing-settings';
-import { fetchPublicAddOns, fetchPublicPlans, MODULE_DEFS, moduleMonthlyPrice } from '@/lib/plans';
+import { fetchPublicAddOns, fetchPublicPlans, MODULE_DEFS, moduleMonthlyPrice, trialDaysForPlans } from '@/lib/plans';
 import { EMPTY_BLOG_LIST, fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
 import { buildHttpUrl, buildWhatsAppUrl } from '@/lib/contact';
 import { fetchBranding } from '@/lib/branding';
@@ -100,6 +100,132 @@ export async function resolveLocale(): Promise<Locale> {
   return settings.defaultLocale;
 }
 
+
+/**
+ * Ship only the requested view. The preview markup contains all 12
+ * views; sending the other 11 hidden on every page cost ~70KB of HTML
+ * and exposed duplicate hidden content to crawlers/screen readers.
+ * Views are sibling <div class="wrap view" id="view-*"> blocks inside
+ * <main>; remove every non-active one by balanced-div scan.
+ */
+function stripInactiveViews(html: string, view: PublicView): string {
+  const startRe = /<div class="wrap view" id="view-([a-z]+)"(?: hidden)?>/g;
+  let out = '';
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = startRe.exec(html)) !== null) {
+    if (m[1] === view) continue;
+    // Balanced scan for this view's closing </div>.
+    const tagRe = /<div(?:\s[^>]*)?>|<\/div>/g;
+    tagRe.lastIndex = m.index;
+    let depth = 0;
+    let t: RegExpExecArray | null;
+    let end = -1;
+    while ((t = tagRe.exec(html)) !== null) {
+      depth += t[0].startsWith('</') ? -1 : 1;
+      if (depth === 0) { end = tagRe.lastIndex; break; }
+    }
+    if (end === -1) break;
+    out += html.slice(last, m.index);
+    last = end;
+    startRe.lastIndex = end;
+  }
+  return out + html.slice(last);
+}
+
+/**
+ * The preview JS wires every view's widgets at load. With inactive
+ * views stripped, getElementById for their elements must return an
+ * inert dummy instead of null (the script dereferences results
+ * unguarded). __psEl is substituted for document.getElementById in
+ * the preview script only; real elements pass through untouched.
+ */
+const PS_EL_SHIM = `
+var __psDummyCache = {};
+function __psDummy(){
+  var d = {
+    innerHTML:'', textContent:'', value:'0', min:'0', max:'100',
+    hidden:true, checked:false, disabled:false, className:'',
+    style:{ setProperty:function(){}, removeProperty:function(){} },
+    classList:{ add:function(){}, remove:function(){},
+      toggle:function(){ return false; }, contains:function(){ return false; } },
+    dataset:{}, children:[], firstElementChild:null,
+    nextElementSibling:null, previousElementSibling:null,
+    offsetWidth:0, offsetHeight:0, scrollHeight:0,
+    addEventListener:function(){}, removeEventListener:function(){},
+    querySelector:function(){ return __psDummy(); },
+    querySelectorAll:function(){ return []; },
+    closest:function(){ return null; },
+    appendChild:function(c){ return c; }, insertBefore:function(c){ return c; },
+    insertAdjacentHTML:function(){}, remove:function(){},
+    setAttribute:function(){}, getAttribute:function(){ return null; },
+    removeAttribute:function(){}, hasAttribute:function(){ return false; },
+    scrollIntoView:function(){}, focus:function(){}, click:function(){},
+    getBoundingClientRect:function(){ return {top:0,left:0,right:0,bottom:0,width:0,height:0}; }
+  };
+  d.parentNode = d; d.parentElement = d;
+  return d;
+}
+function __psEl(id){
+  var el = document.getElementById(id);
+  if (el) return el;
+  if (!__psDummyCache[id]) __psDummyCache[id] = __psDummy();
+  return __psDummyCache[id];
+}
+`;
+
+/**
+ * Offer truth: trial length and from-price in the approved copy are
+ * placeholders for console values. Rewrite them from live plans, or
+ * drop the number entirely when no plan source knows it — never
+ * advertise an invented 14 days / ৳999.
+ */
+function applyOfferTruth(
+  text: string,
+  locale: Locale,
+  trialDays: number | null,
+  fromPrice: number | null,
+): string {
+  let out = text;
+  if (trialDays) {
+    out = out
+      .split('১৪ দিন').join(`${toBnDigits(String(trialDays))} দিন`)
+      .split('14-day').join(`${trialDays}-day`)
+      .split('14 days').join(`${trialDays} days`);
+  } else {
+    out = out
+      .split('ফ্রি trial শুরু করুন — ১৪ দিন').join('ফ্রি trial শুরু করুন')
+      .split('১৪ দিন ফ্রি trial').join('ফ্রি trial')
+      .split('১৪ দিন ফ্রি ট্রায়াল').join('ফ্রি ট্রায়াল')
+      .split('১৪ দিন ফ্রি').join('ফ্রি')
+      .split('১৪ দিন ধরে').join('trial চলাকালীন')
+      .split('১৪ দিন').join('')
+      .split('Start free trial — 14 days').join('Start free trial')
+      .split('Start your 14-day free trial').join('Start your free trial')
+      .split('14-day free trial').join('free trial')
+      .split('14-day').join('')
+      .split('14 days').join('');
+  }
+  if (fromPrice !== null) {
+    const bn = `৳${toBnDigits(fromPrice.toLocaleString('en-US'))}/মাস থেকে`;
+    const en = `from ৳${fromPrice.toLocaleString('en-US')}/month`;
+    out = out.replace(/দাম দেখুন — ৳[০-৯,]+\/মাস থেকে/g, `দাম দেখুন — ${bn}`)
+             .replace(/See pricing — from ৳[0-9,]+\/month/g, `See pricing — ${en}`);
+  } else {
+    out = out.replace(/দাম দেখুন — ৳[০-৯,]+\/মাস থেকে/g, 'দাম দেখুন')
+             .replace(/See pricing — from ৳[0-9,]+\/month/g, 'See pricing');
+  }
+  // Qualify the same-features claim: core features are equal; modules
+  // are separately charged and must not read as included.
+  out = out
+    .split('সব plan-এ সমান feature').join('সব plan-এ সমান core feature')
+    .split('প্রতিটি plan-এ সমান feature').join('প্রতিটি plan-এ সমান core feature')
+    .split('Same features in every plan').join('Same core features in every plan')
+    .split('Same features on every plan').join('Same core features on every plan');
+  void locale;
+  return out;
+}
+
 export async function PublicSite({
   view,
   postSlug,
@@ -108,14 +234,14 @@ export async function PublicSite({
   postSlug?: string;
 }) {
   const locale = await resolveLocale();
-  const needsPlans = view === 'home' || view === 'pricing' || view === 'features';
+  const needsPlans = true; // trial/from-price truth appears in header+hero copy
   const needsBlog = view === 'home' || view === 'blog' || view === 'post';
   const [managed, branding, plans, addOns, blog, categories, legalPrivacy, legalTerms, downloads] =
     await Promise.all([
       fetchManagedLandingContent(),
       fetchBranding(),
       needsPlans ? fetchPublicPlans() : Promise.resolve([]),
-      needsPlans ? fetchPublicAddOns() : Promise.resolve([]),
+      view === 'home' || view === 'pricing' || view === 'features' ? fetchPublicAddOns() : Promise.resolve([]),
       needsBlog ? fetchBlogPosts({ limit: 50 }) : Promise.resolve(EMPTY_BLOG_LIST),
       needsBlog ? fetchBlogCategories() : Promise.resolve([]),
       view === 'legal' ? fetchManagedLegal('privacy', locale) : null,
@@ -229,9 +355,12 @@ export async function PublicSite({
     if (url) social[name] = url;
   }
 
+  const trialDays = trialDaysForPlans(plans, process.env.NEXT_PUBLIC_TRIAL_DAYS);
+  const fromPrice = livePlans.length ? Math.min(...livePlans.map((p) => p.price)) : null;
   const data = {
     locale,
     view,
+    trialDays,
     plans: livePlans,
     modulePrice,
     posts,
@@ -240,7 +369,7 @@ export async function PublicSite({
     faqs,
     social,
     openPost: postSlug ?? null,
-    branding: { platformName: branding.platformName, logoUrl: branding.logoUrl },
+    branding: { platformName: branding.platformName, logoUrl: branding.logoUrl, logoDarkUrl: branding.logoDarkUrl },
     downloads: (downloads?.builds ?? []).map((b) => ({
       app: b.app, platform: b.platform, href: downloadHref(b),
     })),
@@ -250,7 +379,10 @@ export async function PublicSite({
     },
   };
 
-  let html = localize(PREVIEW_HTML, locale, overrides);
+  let html = applyOfferTruth(localize(PREVIEW_HTML, locale, overrides), locale, trialDays, fromPrice);
+  // Illustrative dashboard mock: label it DEMO so its figures never
+  // read as real business numbers.
+  html = html.split('ECOMATE DASHBOARD').join('ECOMATE DASHBOARD · DEMO');
   // Console-managed logo lists (publicSite.logos): clients / couriers /
   // tracking. Absent or empty = section hidden — never static fake
   // client names or logos. Items: { name, logoUrl, order, enabled }.
@@ -318,12 +450,11 @@ export async function PublicSite({
       : '',
   );
 
-  // Show only the requested view (others stay in DOM for instant
-  // in-page anchors, hidden exactly like the preview router did).
-  html = html.replace(
-    /(<div class="wrap view" id="view-([a-z]+)")( hidden)?>/g,
-    (_m, open: string, name: string) =>
-      `${open}${name === view ? '' : ' hidden'}>`,
+  // Ship only the requested view (see stripInactiveViews). The active
+  // view may still carry the preview's `hidden` attribute — clear it.
+  html = stripInactiveViews(html, view).replace(
+    new RegExp(`(<div class="wrap view" id="view-${view}") hidden>`),
+    '$1>',
   );
   // Contact truth from console settings; absent = approved defaults.
   const whatsapp = str(contact, 'whatsapp').replace(/[^0-9]/g, '');
@@ -349,9 +480,13 @@ export async function PublicSite({
   const lockupRe =
     /<svg class="logo-lockup"(?: style="[^"]*")? viewBox="0 0 536 119"[\s\S]*?<\/svg>/g;
   if (branding.logoUrl) {
+    const logoImg = (src: string, cls: string) =>
+      `<img class="${cls}" src="${esc(src)}" alt="${esc(branding.platformName || 'EcoMate')}" style="height:32px;width:auto;max-width:170px;object-fit:contain" />`;
     html = html.replace(
       lockupRe,
-      `<img src="${esc(branding.logoUrl)}" alt="${esc(branding.platformName || 'EcoMate')}" style="height:32px;width:auto;max-width:170px;object-fit:contain;display:block" />`,
+      branding.logoDarkUrl
+        ? logoImg(branding.logoUrl, 'logo-light-only') + logoImg(branding.logoDarkUrl, 'logo-dark-only')
+        : logoImg(branding.logoUrl, ''),
     );
   } else if (branding.platformName && branding.platformName !== 'EcoMate') {
     html = html.replace(
@@ -394,7 +529,8 @@ export async function PublicSite({
     .split('https://console.em.commercians.com')
     .join('/sign-in');
 
-  let js = localize(PREVIEW_JS, locale, overrides, true);
+  let js = applyOfferTruth(localize(PREVIEW_JS, locale, overrides, true), locale, trialDays, fromPrice);
+  js = PS_EL_SHIM + js.split('document.getElementById(').join('__psEl(');
   if (whatsapp) js = js.split('8801894828290').join(whatsapp);
   // Module price overrides from console add-ons.
   // Managed legal blocks replace preview legal copy when published.

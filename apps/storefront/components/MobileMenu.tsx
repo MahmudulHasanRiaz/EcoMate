@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from 'react';
-import { X, User, LogOut, ChevronRight, ChevronDown, HelpCircle, Heart, Calendar } from 'lucide-react';
+import { X, User, UserRound, LogOut, ChevronRight, ChevronDown, HelpCircle, Heart, Calendar } from 'lucide-react';
 import { motion, AnimatePresence } from "motion/react";
 import Link from "next/link";
 import { useStorefrontConfig } from "@/context/StorefrontConfigContext";
@@ -61,8 +61,13 @@ export default function MobileMenu({}: {}) {
             <>
               <Link href="/account" onClick={closeMenu} className="block bg-brand-blue rounded-xl p-4 shadow-md transition-all active:scale-[0.98]">
                 <div className="flex items-center gap-4">
-                  <div className="w-[46px] h-[46px] bg-white rounded-full flex items-center justify-center shadow-inner shrink-0">
-                    <span className="text-brand-blue text-[18px] font-bold">{(user.firstName?.[0] || user.email[0]).toUpperCase()}</span>
+                  <div className="w-[46px] h-[46px] bg-white rounded-full flex items-center justify-center shadow-inner shrink-0 overflow-hidden">
+                    {user.image ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={user.image} alt="" width={46} height={46} className="w-full h-full object-cover" />
+                    ) : (
+                      <UserRound size={24} className="text-brand-blue" strokeWidth={1.75} />
+                    )}
                   </div>
                   <div className="text-white min-w-0 pt-0.5">
                     <p className="text-[14px] opacity-90 font-light leading-snug truncate">Hello {user.firstName || 'there'}!</p>
@@ -113,14 +118,16 @@ export default function MobileMenu({}: {}) {
               </div>
               
               <div className="bg-[#fcfcfc] rounded-xl overflow-hidden border border-gray-100/80 shadow-sm">
-                <Link 
+                {hasPlanFeature(config, 'storefront_order_tracking') && (
+                <Link
                   href="/orders"
                   onClick={closeMenu}
                   className="w-full flex items-center gap-4 px-4 py-3.5 hover:bg-brand-blue/[0.02] active:bg-gray-100 transition-all border-b border-gray-100/70 text-gray-700 hover:text-brand-blue"
                 >
-                  <Calendar size={18} strokeWidth={1.5} /> 
+                  <Calendar size={18} strokeWidth={1.5} />
                   <span className="text-[13px] font-medium tracking-wide">Track Your Order</span>
                 </Link>
+                )}
                 {hasPlanFeature(config, 'storefront_wishlist') && (
                   <Link 
                     href="/wishlist" 

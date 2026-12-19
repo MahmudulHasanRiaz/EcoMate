@@ -68,7 +68,7 @@ function PageViewTrackerInner() {
         fetch(`${API_URL}/tracking/page-view`, {
           method: "POST", body: payload, keepalive: true,
           headers: { "Content-Type": "application/json" },
-        }).catch(() => {});
+        }).catch((err) => { console.error('Request failed:', err); });
       }
     };
 

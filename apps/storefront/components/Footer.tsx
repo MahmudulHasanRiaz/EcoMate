@@ -80,9 +80,11 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
             <div className="flex items-center gap-2 mb-6">
               <FooterBrand config={config} />
             </div>
-            <p className="text-[13px] text-gray-500 leading-relaxed mb-6 max-w-sm">
-              {footerConfig.description || `${store.name} — delivering quality products and service.`}
-            </p>
+            {footerConfig.description && (
+              <p className="text-[13px] text-gray-500 leading-relaxed mb-6 max-w-sm">
+                {footerConfig.description}
+              </p>
+            )}
             <div className="space-y-4">
               {store.address && (
                 <div className="flex items-start gap-3">
@@ -93,13 +95,13 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
               {store.phone && (
                 <div className="flex items-start gap-3">
                   <Phone size={18} className="text-brand-blue shrink-0 mt-0.5" />
-                  <span className="text-[13px] text-gray-600">{store.phone}</span>
+                  <a href={`tel:${store.phone}`} className="text-[13px] text-gray-600 hover:text-brand-blue">{store.phone}</a>
                 </div>
               )}
               {store.email && (
                 <div className="flex items-start gap-3">
                   <Mail size={18} className="text-brand-blue shrink-0 mt-0.5" />
-                  <span className="text-[13px] text-gray-600">{store.email}</span>
+                  <a href={`mailto:${store.email}`} className="text-[13px] text-gray-600 hover:text-brand-blue">{store.email}</a>
                 </div>
               )}
             </div>
@@ -114,6 +116,21 @@ export default function Footer({ config }: { config: StorefrontConfig }) {
               {social.instagram && (
                 <a href={social.instagram} target="_blank" rel="noreferrer" aria-label="Instagram" className="w-8 h-8 rounded-full border border-gray-100 flex items-center justify-center text-gray-400 hover:bg-brand-blue hover:text-white hover:border-brand-blue transition-all">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/></svg>
+                </a>
+              )}
+              {(social as any).whatsapp && (
+                <a href={`https://wa.me/${String((social as any).whatsapp).replace(/[^0-9]/g, '')}`} target="_blank" rel="noreferrer" aria-label="WhatsApp" className="w-8 h-8 rounded-full border border-gray-100 flex items-center justify-center text-gray-400 hover:bg-brand-blue hover:text-white hover:border-brand-blue transition-all">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M17.5 14.4c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.48-1.77-1.65-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.8.35-.27.3-1.04 1.02-1.04 2.5 0 1.47 1.07 2.9 1.22 3.1.15.2 2.11 3.22 5.11 4.51.71.31 1.27.49 1.7.63.72.23 1.37.2 1.88.12.57-.09 1.76-.72 2.01-1.42.25-.7.25-1.3.17-1.42-.07-.12-.27-.2-.57-.35M12.04 2C6.56 2 2.1 6.45 2.1 11.93c0 1.75.46 3.47 1.33 4.98L2 22l5.24-1.37a9.94 9.94 0 0 0 4.79 1.22h.01c5.47 0 9.93-4.45 9.93-9.93C21.97 6.45 17.52 2 12.04 2"/></svg>
+                </a>
+              )}
+              {(social as any).messengerUsername && (
+                <a href={`https://m.me/${String((social as any).messengerUsername).replace(/^@/, '')}`} target="_blank" rel="noreferrer" aria-label="Messenger" className="w-8 h-8 rounded-full border border-gray-100 flex items-center justify-center text-gray-400 hover:bg-brand-blue hover:text-white hover:border-brand-blue transition-all">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.36 2 2 6.13 2 11.7c0 2.91 1.19 5.44 3.14 7.17V22l2.87-1.58c1.22.34 2.53.53 3.99.53 5.64 0 10-4.13 10-9.7S17.64 2 12 2m6.24 7.46-3.06 4.86a1.5 1.5 0 0 1-2.13.41l-2.43-1.82a.6.6 0 0 0-.72 0l-3.28 2.49c-.44.33-1-.19-.72-.67l3.06-4.86a1.5 1.5 0 0 1 2.13-.41l2.43 1.82c.21.16.5.16.72 0l3.28-2.49c.44-.33 1 .19.72.67"/></svg>
+                </a>
+              )}
+              {(social as any).tiktok && (
+                <a href={(social as any).tiktok} target="_blank" rel="noreferrer" aria-label="TikTok" className="w-8 h-8 rounded-full border border-gray-100 flex items-center justify-center text-gray-400 hover:bg-brand-blue hover:text-white hover:border-brand-blue transition-all">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1"/></svg>
                 </a>
               )}
               {social.youtube && (
@@ -148,7 +165,7 @@ function FooterColumn({ title, items }: { title: string, items: any[] }) {
     <div>
       {title ? <h4 className="font-bold text-[14px] text-gray-800 mb-4">{title}</h4> : null}
       <ul className="space-y-2.5">
-        {items.map((item: any) => (
+        {items.filter((item: any) => item?.url && item.url !== '#').map((item: any) => (
           <li key={item.id}>
             <Link href={item.url} className="text-[12px] text-gray-500 hover:text-brand-blue transition-colors text-left">
               {item.label}

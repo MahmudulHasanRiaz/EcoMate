@@ -19,9 +19,10 @@ function derivePaymentStatus(order: AnyOrder | null): PaymentStatus {
 
   const statusName = String(order.status?.name || '').toLowerCase();
   if (statusName === 'cancelled') return 'cancelled';
-  if (statusName === 'delivered' || statusName === 'shipped' || statusName === 'processing' || statusName === 'confirmed') {
-    return 'paid';
-  }
+  // Money truth derives from payments/paymentStatus ONLY. Order status
+  // (confirmed/shipped/delivered) says nothing about payment — a COD
+  // order is routinely confirmed and shipped before a taka is paid,
+  // and must never display as paid.
 
   // Use order.paymentStatus from backend if available
   const ps = order.paymentStatus;

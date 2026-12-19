@@ -24,6 +24,7 @@ const CONFIG = {
   social: { whatsapp: '' },
   store: { name: 'EcoMate', phone: '' },
   planFeatures: [],
+  checkout: { paymentOptions: { CASH_ON_DELIVERY: true } },
 } as unknown as StorefrontConfig;
 
 function renderHeader(config: any = CONFIG) {
@@ -51,5 +52,10 @@ describe('Header announcement bar', () => {
     renderHeader({ ...CONFIG, delivery: { charge: 60, freeDeliveryMin: 0 } });
     expect(screen.queryByText(/Free delivery over/)).toBeNull();
     expect(screen.getByText(/Cash on Delivery across Bangladesh/)).toBeDefined();
+  });
+
+  it('never advertises COD when the tenant has it off/absent', () => {
+    renderHeader({ ...CONFIG, delivery: { charge: 60, freeDeliveryMin: 0 }, checkout: { paymentOptions: { CASH_ON_DELIVERY: false } } });
+    expect(screen.queryByText(/Cash on Delivery/)).toBeNull();
   });
 });

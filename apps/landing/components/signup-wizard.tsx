@@ -87,7 +87,8 @@ function SignupUnavailable() {
   );
 }
 
-export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {} }: { tenantDomain: string; plans?: PublicPlan[]; addOns?: PublicAddOn[]; query?: Record<string,string> }) {
+export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}, locale = 'en' }: { tenantDomain: string; plans?: PublicPlan[]; addOns?: PublicAddOn[]; query?: Record<string,string>; locale?: 'en' | 'bn' }) {
+  const bn = locale === 'bn';
   const intent = query.intent === 'purchase' ? 'purchase' : 'trial';
   const billingMonths = query.billing === 'y12' ? 12 : query.billing === 'y24' ? 24 : 1;
   const payMonths = billingMonths === 12 ? 11 : billingMonths === 24 ? 22 : 1;
@@ -403,7 +404,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           <div className="success-mark" aria-hidden>
             ✓
           </div>
-          <h2>Check your inbox</h2>
+          <h2>{bn ? 'Inbox দেখুন' : 'Check your inbox'}</h2>
           <p>
             We sent a verification link to <strong>{result.email}</strong>. It
             expires in 24 hours. Open it to finish setting up your store.
@@ -415,7 +416,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
             onClick={resend}
             disabled={resending}
           >
-            {resending ? 'Sending…' : 'Resend verification email'}
+            {resending ? (bn ? 'পাঠানো হচ্ছে…' : 'Sending…') : (bn ? 'Verification email আবার পাঠান' : 'Resend verification email')}
           </button>
           {resendMessage && <p className="hint">{resendMessage}</p>}
           {resendError && (
@@ -448,10 +449,10 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
     </dl>
     {intent === 'purchase' && !hasUnavailableModule && (
       <div className="field">
-        <label htmlFor="couponCode">Coupon code (optional)</label>
+        <label htmlFor="couponCode">{bn ? 'Coupon code (ঐচ্ছিক)' : 'Coupon code (optional)'}</label>
         <div className="row">
           <input id="couponCode" className="input" value={couponCode} onChange={(e)=>{ setCouponCode(e.target.value.toUpperCase()); setCouponQuote(null); setCouponError(''); }} placeholder="Coupon code" autoComplete="off" maxLength={64} />
-          <button type="button" className="button button--ghost" onClick={applyCoupon} disabled={couponChecking || !couponCode.trim()}>{couponChecking ? 'Checking…' : 'Apply'}</button>
+          <button type="button" className="button button--ghost" onClick={applyCoupon} disabled={couponChecking || !couponCode.trim()}>{couponChecking ? (bn ? 'যাচাই হচ্ছে…' : 'Checking…') : (bn ? 'প্রয়োগ করুন' : 'Apply')}</button>
         </div>
         {couponQuote && <p className="hint">Coupon applied — {formatBdt(couponQuote.couponDiscount)} off. Payable: {formatBdt(couponQuote.total)}.</p>}
         {couponError && <p className="error" role="alert">{couponError}</p>}
@@ -491,7 +492,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       {step === 1 && (
         <>
           <div className="field">
-            <label htmlFor="tenantName">Store name</label>
+            <label htmlFor="tenantName">{bn ? 'Store-এর নাম' : 'Store name'}</label>
             <input
               id="tenantName"
               className="input"
@@ -510,7 +511,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           </div>
 
           <div className="field">
-            <label htmlFor="slug">Store address</label>
+            <label htmlFor="slug">{bn ? 'Store address' : 'Store address'}</label>
             <input
               id="slug"
               className="input"
@@ -542,9 +543,9 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
                 {errors.slug}
               </p>
             ) : isCheckingForCurrentSlug ? (
-              <p className="hint">Checking availability…</p>
+              <p className="hint">{bn ? 'পাওয়া যাচ্ছে কিনা দেখছি…' : 'Checking availability…'}</p>
             ) : isAvailableForCurrentSlug ? (
-              <p className="hint">Available</p>
+              <p className="hint">{bn ? 'পাওয়া যাচ্ছে' : 'Available'}</p>
             ) : isCheckFailedForCurrentSlug ? (
               <p className="hint">{SUBDOMAIN_CHECK_FAILED_MESSAGE}</p>
             ) : null}
@@ -555,7 +556,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
       {step === 2 && (
         <>
           <div className="field">
-            <label htmlFor="ownerEmail">Owner email</label>
+            <label htmlFor="ownerEmail">{bn ? 'মালিকের email' : 'Owner email'}</label>
             <input
               id="ownerEmail"
               className="input"
@@ -575,7 +576,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
           </div>
 
           <div className="field">
-            <label htmlFor="ownerPhone">Phone (optional)</label>
+            <label htmlFor="ownerPhone">{bn ? 'Phone (ঐচ্ছিক)' : 'Phone (optional)'}</label>
             <input
               id="ownerPhone"
               className="input"
@@ -596,7 +597,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
 
           <div className="row">
             <div className="field">
-              <label htmlFor="password">Password</label>
+              <label htmlFor="password">{bn ? 'Password' : 'Password'}</label>
               <input
                 id="password"
                 className="input"
@@ -614,7 +615,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
               )}
             </div>
             <div className="field">
-              <label htmlFor="confirmPassword">Confirm password</label>
+              <label htmlFor="confirmPassword">{bn ? 'Password আবার দিন' : 'Confirm password'}</label>
               <input
                 id="confirmPassword"
                 className="input"
@@ -656,7 +657,7 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
                 </>
               )}
             </dl>
-            <p className="hint"><button type="button" className="inline-link" onClick={()=>setStep(1)}>Edit store</button>{' · '}<button type="button" className="inline-link" onClick={()=>setStep(2)}>Edit account</button></p>
+            <p className="hint"><button type="button" className="inline-link" onClick={()=>setStep(1)}>{bn ? 'Store বদলান' : 'Edit store'}</button>{' · '}<button type="button" className="inline-link" onClick={()=>setStep(2)}>{bn ? 'Account বদলান' : 'Edit account'}</button></p>
           </div>
           <div className="checkbox-row">
             <input
@@ -706,18 +707,18 @@ export function SignupWizard({ tenantDomain, plans = [], addOns = [], query = {}
             onClick={back}
             disabled={submitting}
           >
-            Back
+            {bn ? 'পিছনে' : 'Back'}
           </button>
         ) : (
           <span />
         )}
         {step < 3 ? (
           <button className="button" type="button" onClick={next}>
-            Continue
+            {bn ? 'এগিয়ে যান' : 'Continue'}
           </button>
         ) : (
           <button className="button" type="submit" disabled={submitting || !form.acceptTerms || !captchaToken}>
-            {submitting ? 'Creating…' : 'Create account'}
+            {submitting ? (bn ? 'তৈরি হচ্ছে…' : 'Creating…') : (bn ? 'Account তৈরি করুন' : 'Create account')}
           </button>
         )}
       </div>

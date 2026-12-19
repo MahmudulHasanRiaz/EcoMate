@@ -117,7 +117,7 @@ export default async function DeliveryAreasTemplate({ config }: { config: Record
         // say so — these are stored values, not the live checkout config.
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
           {legacyAreas.map((zone, i) => (
-            <div key={i} className="bg-white rounded-[14px] border border-gray-100 p-4">
+            <div key={i} className="bg-white rounded-[4px] border border-gray-100 p-4">
               <h3 className="text-[14px] font-semibold text-gray-800 mb-2 flex items-center gap-2">
                 <MapPin size={16} className="text-brand-blue" /> {zone.zone}
               </h3>
@@ -138,7 +138,7 @@ export default async function DeliveryAreasTemplate({ config }: { config: Record
       ) : mode === 'options' ? (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
           {options.map((opt) => (
-            <div key={opt.id} className="bg-white rounded-[14px] border border-gray-100 p-4">
+            <div key={opt.id} className="bg-white rounded-[4px] border border-gray-100 p-4">
               <h3 className="text-[14px] font-semibold text-gray-800 mb-2 flex items-center gap-2">
                 <Package size={16} className="text-brand-blue" /> {opt.name}
               </h3>
@@ -161,7 +161,7 @@ export default async function DeliveryAreasTemplate({ config }: { config: Record
                   ? Number(zone.amount)
                   : defaultCharge;
                 return (
-                  <div key={zone.id} className="bg-white rounded-[14px] border border-gray-100 p-4">
+                  <div key={zone.id} className="bg-white rounded-[4px] border border-gray-100 p-4">
                     <h3 className="text-[14px] font-semibold text-gray-800 mb-2 flex items-center gap-2">
                       <MapPin size={16} className="text-brand-blue" /> {zone.label || 'Delivery zone'}
                     </h3>

@@ -48,7 +48,7 @@ export default async function CaseStudiesPage() {
                     className="mk-cs-card-image"
                     src={thumbnail}
                     alt=""
-                    loading="lazy"
+                    loading="lazy" width={800} height={450} decoding="async"
                   />
                 ) : null}
                 <span className="mk-cs-card-type">{study.businessType}</span>

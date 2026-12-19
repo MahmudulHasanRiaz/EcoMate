@@ -128,7 +128,7 @@ export function captureIncompleteLead(input: LeadCaptureInput): void {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       keepalive: true,
-    }).catch(() => {});
+    }).catch((err) => { console.error('Request failed:', err); });
   } catch {
     /* lead capture must never break checkout */
   }

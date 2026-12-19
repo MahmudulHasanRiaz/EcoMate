@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
  * meta in lockstep.
  * - Flag OFF (explicit `false`): `Disallow: /` for every agent and NO
  *   sitemap reference — crawlers are told to stay out entirely.
- * - Flag ON (or a missing key from a pre-toggle backend): the previous
+ * - Flag ON (explicit true only; missing key = OFF, fail-closed): the previous
  *   allow-list behaviour, private pages still disallowed.
  * - Config fetch failure: the server default is fail-closed (OFF), so a
  *   backend outage cannot accidentally invite crawlers onto a degraded
@@ -22,7 +22,7 @@ export default async function robots(): Promise<MetadataRoute.Robots> {
   const baseUrl = await canonicalSiteUrl();
   const config = await getStorefrontConfigServer().catch(() => null);
   // getStorefrontConfigServer normalises to a clean boolean (explicit
-  // `false` only when the tenant stored it; missing key → ON; fetch
+  // true only on explicit tenant true; missing key/env-off/fetch
   // failure → DEFAULT_CONFIG `false`). Anything else (a throw here) is
   // fail-closed: noindex.
   const indexingEnabled = config?.searchIndexingEnabled === true;

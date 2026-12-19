@@ -11,7 +11,7 @@ export default function BottomNav() {
 
   return (
     <div className="fixed bottom-4 left-0 right-0 z-50 md:hidden flex justify-center pointer-events-none px-4 pb-safe">
-      <nav className="bg-white/95 backdrop-blur-md shadow-[0_8px_30px_rgba(0,0,0,0.12)] border border-gray-100/80 rounded-[20px] w-full max-w-sm pointer-events-auto flex items-center justify-around h-[52px]">
+      <nav className="bg-white/95 backdrop-blur-md shadow-[0_8px_30px_rgba(0,0,0,0.12)] border border-gray-100/80 rounded-[4px] w-full max-w-sm pointer-events-auto flex items-center justify-around h-[52px]">
           <Link 
             href="/"
             className={`flex flex-col items-center justify-center w-12 h-full transition-colors ${pathname === '/' ? 'text-brand-blue' : 'text-gray-400 hover:text-gray-800'}`}

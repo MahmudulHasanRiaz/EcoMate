@@ -8,6 +8,8 @@ import BrandSection from "@/components/BrandSection";
 import ComboDeals from "@/components/ComboDeals";
 import Testimonials from "@/components/Testimonials";
 import { getStorefrontConfigServer } from "@/lib/api/storefront-config-server";
+import { hasPlanFeature } from "@/lib/api/storefront-config";
+import Link from "next/link";
 import { getFeaturedProductsServer, getNewArrivalsServer, getPopularItemsServer, getBrandsServer, fetchProductCardsServer, getCategoriesServer } from "@/lib/api/products-server";
 
 // Tenant-scoped render: the root layout forces dynamic (one pooled storefront
@@ -75,12 +77,29 @@ async function HomeSection({ sec, config, prioritizeFirstCards = false }: { sec:
 }
 
 async function HomeBrands() {
-  const brands = await getBrandsServer().catch(() => [] as any[]);
+  const brands = await getBrandsServer().catch((err) => {
+    console.error('Failed to fetch homepage brands:', err);
+    return [] as any[];
+  });
   return <BrandSection brands={brands} />;
 }
 
 export default async function HomePage() {
-  const config = await getStorefrontConfigServer().catch(() => null);
+  const config = await getStorefrontConfigServer().catch((err) => {
+    console.error('Homepage config fetch failed:', err);
+    return null;
+  });
+  if (!config) {
+    // Error is not empty: a config/backend failure gets an honest
+    // retry state, never a blank main or a fake empty store.
+    return (
+      <section className="mx-auto max-w-xl px-4 py-20 text-center">
+        <h1 className="text-2xl font-bold text-gray-900">We couldn&apos;t load this store</h1>
+        <p className="mt-3 text-sm text-gray-500">Something went wrong on our side. Please try again in a moment.</p>
+        <Link href="/" className="mt-6 inline-block rounded-[4px] bg-brand-blue px-6 py-3 text-sm font-bold text-white">Try again</Link>
+      </section>
+    );
+  }
   const defaultSections = [
     { id: '1', title: 'Featured Products', type: 'featured', limit: 4, enabled: true },
     { id: '2', title: 'New Arrivals', type: 'new_arrivals', limit: 4, enabled: true },
@@ -105,6 +124,43 @@ export default async function HomePage() {
   // down — the only behavioral delta, and only on a fetch-failure path).
   const enabledSections = sections.filter((sec: any) => sec.enabled);
   const hasHeroSlides = (config?.hero?.slides?.length ?? 0) > 0;
+  // Empty-tenant homepage (ZAMMAM class): with no hero, no categories
+  // and no products every section nulls and the main was blank. Probe
+  // the catalog (cached card fetch) and render an honest setup state.
+  const [probe, categories] = hasHeroSlides
+    ? [null, null]
+    : await Promise.all([
+        fetchProductCardsServer({ isActive: true, perPage: 1 }).catch(() => null),
+        getCategoriesServer().catch(() => []),
+      ]);
+  const isEmptyStore =
+    !hasHeroSlides &&
+    !config?.hero?.secondaryBanner &&
+    probe !== null &&
+    (probe.data?.length ?? 0) === 0 &&
+    (categories?.length ?? 0) === 0;
+  if (isEmptyStore) {
+    const phone = config.store?.phone;
+    const whatsapp = config.order?.whatsapp || config.social?.whatsapp;
+    return (
+      <section className="mx-auto max-w-xl px-4 py-20 text-center">
+        <h1 className="text-2xl font-bold text-gray-900">{config.store.name}</h1>
+        <p className="mt-3 text-sm leading-relaxed text-gray-500">
+          This store is being set up — products are coming soon. Please check back shortly.
+        </p>
+        {(phone || whatsapp) && (
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            {phone && (
+              <a href={`tel:${phone}`} className="rounded-[4px] bg-brand-blue px-6 py-3 text-sm font-bold text-white">Call {phone}</a>
+            )}
+            {whatsapp && (
+              <a href={`https://wa.me/${String(whatsapp).replace(/[^0-9]/g, '')}`} target="_blank" rel="noreferrer" className="rounded-[4px] border border-gray-200 px-6 py-3 text-sm font-bold text-gray-700">WhatsApp</a>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <>
@@ -149,9 +205,12 @@ export default async function HomePage() {
       )}
       {enabledSections.length < 2 && <ComboDeals />}
 
-      <Suspense fallback={null}>
-        <Testimonials />
-      </Suspense>
+      {config.features?.showReviews !== false &&
+        hasPlanFeature(config, 'storefront_reviews') && (
+          <Suspense fallback={null}>
+            <Testimonials />
+          </Suspense>
+        )}
     </>
   );
 }

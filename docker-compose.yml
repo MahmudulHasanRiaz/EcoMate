@@ -2029,6 +2029,9 @@ services:
       # it at runtime as the env fallback for canonicals (lib/site-url.ts
       # envSiteUrl — the Settings domain wins over it when set).
       STORE_NEXT_PUBLIC_STOREFRONT_URL: https://${CLIENT_DOMAIN:-mac.riaz.com.bd}
+      # Indexing kill-switch (fail-closed in code): 'false' on staging
+      # wins over every tenant flag; empty = tenant setting decides.
+      SEO_INDEXING_ENABLED: ${SEO_INDEXING_ENABLED:-}
       NEXT_PUBLIC_GA_MEASUREMENT_ID: ${NEXT_PUBLIC_GA_MEASUREMENT_ID:-}
       NEXT_PUBLIC_GA_ADS_CONVERSION_ID: ${NEXT_PUBLIC_GA_ADS_CONVERSION_ID:-}
       POS_URL: http://${DEPLOYMENT_ENV:-staging}-tenant-pos:80
@@ -2612,6 +2615,9 @@ services:
     environment:
       NODE_ENV: production
       PLATFORM_API_URL: http://${DEPLOYMENT_ENV:-staging}-saas-api:4100/api
+      # Indexing kill-switch honoured by the landing process itself
+      # (fail-closed when the API is unreachable): 'false' on staging.
+      SEO_INDEXING_ENABLED: ${SEO_INDEXING_ENABLED:-}
       # Cache purge guard (Batch 1): the landing's POST /api/revalidate
       # accepts only requests carrying this shared secret (same value
       # as platform-api's INTERNAL_SERVICE_SECRET).

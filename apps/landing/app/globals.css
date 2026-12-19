@@ -296,7 +296,7 @@ html.dark body {
   gap: 8px;
   min-height: 40px;
   padding: 0 18px;
-  border-radius: 6px;
+  border-radius: 4px;
   font-weight: 600;
   font-size: 15px;
   text-decoration: none;
@@ -331,7 +331,7 @@ html.dark body {
 .mk-pn {
   background: var(--mk-s1);
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 18px;
 }
 
@@ -432,7 +432,7 @@ html.dark body {
   margin: 10px auto 0;
   width: min(1088px, calc(100% - 24px));
   border: 1px solid var(--mk-bd);
-  border-radius: 8px;
+  border-radius: 4px;
   z-index: 20;
   background: color-mix(in srgb, var(--mk-bg) 80%, transparent);
   backdrop-filter: blur(12px);
@@ -502,7 +502,7 @@ html.dark .mk-logo-word .mk-logo-mate {
 .mk-logo-img {
   width: 26px;
   height: 26px;
-  border-radius: 6px;
+  border-radius: 4px;
   object-fit: contain;
   flex: none;
 }
@@ -567,7 +567,7 @@ html.dark .mk-lockup-mate {
   width: 76px;
   height: 34px;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-s1);
   cursor: pointer;
   padding: 0;
@@ -607,7 +607,7 @@ html.dark .mk-lockup-mate {
 .mk-icon-btn {
   width: 34px;
   height: 34px;
-  border-radius: 6px;
+  border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -753,7 +753,7 @@ html.dark .mk-lockup-mate {
   cursor: pointer;
   padding: 9px 12px;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   margin-bottom: 6px;
   font-size: 14px;
   transition: border-color 0.2s;
@@ -840,7 +840,7 @@ html.dark .mk-lockup-mate {
 .mk-vr-stage {
   position: relative;
   aspect-ratio: 16/9;
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
   border: 1px solid var(--mk-bd);
   background: #000;
@@ -884,7 +884,7 @@ html.dark .mk-lockup-mate {
   transform: translate(-50%, -50%);
   width: 52px;
   height: 52px;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--mk-ac);
   display: flex;
   align-items: center;
@@ -973,7 +973,7 @@ html.dark .mk-lockup-mate {
 
 .mk-tr-card {
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 20px;
   background: var(--mk-bg);
   display: flex;
@@ -1057,7 +1057,7 @@ html.dark .mk-lockup-mate {
 .mk-vid-frame {
   position: relative;
   aspect-ratio: 16/9;
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
   border: 1px solid var(--mk-bd);
   margin-bottom: 16px;
@@ -1084,7 +1084,7 @@ html.dark .mk-lockup-mate {
   width: 100%;
   min-height: 40px;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 0 14px;
   font: inherit;
   margin-bottom: 10px;
@@ -1254,7 +1254,7 @@ html.dark .mk-lockup-mate {
   padding: 12px 18px;
   border-left: 3px solid var(--mk-ac);
   background: var(--mk-s1);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 4px 4px 0;
   color: var(--mk-mu);
 }
 
@@ -1270,7 +1270,7 @@ html.dark .mk-lockup-mate {
 .mk-prose pre {
   margin: 18px 0;
   padding: 16px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-s2);
   border: 1px solid var(--mk-bd);
   overflow-x: auto;
@@ -1285,7 +1285,7 @@ html.dark .mk-lockup-mate {
 .mk-prose img {
   margin: 20px 0;
   width: 100%;
-  border-radius: 6px;
+  border-radius: 4px;
   border: 1px solid var(--mk-bd);
 }
 
@@ -1399,7 +1399,7 @@ html.dark .mk-lockup-mate {
   gap: 6px;
   padding: 10px 4px;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-bg);
   color: var(--mk-tx);
   font-size: 11px;
@@ -1456,7 +1456,7 @@ html.dark .mk-lockup-mate {
 .mk-fab-main {
   position: absolute;
   inset: 0;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--mk-ac);
   color: #fff;
   display: flex;
@@ -1478,7 +1478,7 @@ html.dark .mk-lockup-mate {
   bottom: 2px;
   width: 40px;
   height: 40px;
-  border-radius: 8px;
+  border-radius: 4px;
   border: 1px solid var(--mk-bd);
   background: var(--mk-s2);
   color: var(--mk-tx);
@@ -1656,7 +1656,7 @@ select:focus-visible {
     align-items: center;
     gap: 6px;
     padding: 8px;
-    border-radius: 8px;
+    border-radius: 4px;
     background: color-mix(in srgb, var(--mk-s1) 78%, transparent);
     backdrop-filter: blur(20px) saturate(1.5);
     border: 1px solid var(--mk-bd);
@@ -1708,7 +1708,7 @@ select:focus-visible {
   .mk-dock-icon {
     width: 38px;
     height: 38px;
-    border-radius: 6px;
+    border-radius: 4px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1949,8 +1949,8 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   --brand-ink: #fff;
   --brand-soft: var(--mk-gl);
   --danger: var(--mk-bad);
-  --radius: 6px;
-  --radius-sm: 6px;
+  --radius: 4px;
+  --radius-sm: 4px;
 }
 
 .auth-page {
@@ -2049,7 +2049,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   font-weight: 700;
   color: var(--muted);
   padding: 6px 10px;
-  border-radius: 6px;
+  border-radius: 4px;
   border: 1px solid var(--line);
 }
 
@@ -2151,7 +2151,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   border: 1px solid transparent;
   background: var(--brand);
   color: var(--brand-ink);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 10px 18px;
   font-size: 14px;
   font-weight: 600;
@@ -2247,7 +2247,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .success-mark {
   width: 54px;
   height: 54px;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--brand-soft);
   color: var(--brand);
   display: inline-flex;
@@ -2305,7 +2305,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   flex: 0 0 auto;
   width: 26px;
   height: 26px;
-  border-radius: 6px;
+  border-radius: 4px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
@@ -2493,7 +2493,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   overflow-y: auto;
   background: var(--mk-s1);
   border: 1px solid var(--mk-bd);
-  border-radius: 8px;
+  border-radius: 4px;
   padding: 24px;
   box-shadow: 0 40px 100px var(--mk-gl);
 }
@@ -2508,7 +2508,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .mk-modal-video {
   position: relative;
   aspect-ratio: 16/9;
-  border-radius: 6px;
+  border-radius: 4px;
   background: #0f172a;
   border: 1px solid var(--mk-bd);
   overflow: hidden;
@@ -2523,7 +2523,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .mk-modal-play {
   width: 64px;
   height: 64px;
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--mk-ac);
   color: #fff;
   display: flex;
@@ -2671,7 +2671,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 
 .mk-modal-metric {
   padding: 12px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-bg);
   border: 1px solid var(--mk-bd);
   text-align: center;
@@ -2907,7 +2907,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   display: inline-flex;
   gap: 4px;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 3px;
   margin-bottom: 20px;
   background: var(--mk-bg);
@@ -2972,7 +2972,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   font-size: 15px;
   line-height: 1.6;
   border: 1px dashed var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   padding: 32px 20px;
   text-align: center;
 }
@@ -2987,7 +2987,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
   background: var(--mk-bg);
   color: var(--mk-tx);
@@ -3100,7 +3100,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   width: 100%;
   max-height: 440px;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: 4px;
   border: 1px solid var(--mk-bd);
   margin: 0 0 24px;
 }
@@ -3132,7 +3132,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 
 .mk-blog-gallery-item {
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
   padding: 0;
   background: var(--mk-s2);
@@ -3177,7 +3177,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .mk-blog-lightbox img {
   max-width: 100%;
   max-height: calc(100dvh - 96px);
-  border-radius: 6px;
+  border-radius: 4px;
   cursor: default;
 }
 
@@ -3262,7 +3262,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   gap: 12px;
   padding: 10px 14px;
   border: 1px solid var(--mk-bd);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--mk-s1);
 }
 .mk-download-app a {
@@ -3350,7 +3350,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   gap: 6px;
   padding: 16px;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-s1);
   text-decoration: none;
 }
@@ -3379,7 +3379,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .mk-blog-search button { height: 42px; padding: 0 18px; border: 0; border-radius: 4px;
   background: var(--mk-ac); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 .mk-blog-wrap .mk-blog-filters { justify-content: center; }
-.mk-blog-cta { margin-top: 44px; text-align: center; padding: 32px 20px; border-radius: 6px;
+.mk-blog-cta { margin-top: 44px; text-align: center; padding: 32px 20px; border-radius: 4px;
   border: 1px solid var(--mk-bd); background: linear-gradient(135deg, var(--mk-g1), var(--mk-g2)), var(--mk-s2); }
 .mk-blog-cta h2 { margin: 0 0 8px; font-size: clamp(20px, 3.5vw, 28px); }
 .mk-blog-cta p { color: var(--mk-mu); margin: 0 0 18px; }
@@ -3414,7 +3414,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   width: 44px;
   height: 44px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-ac);
   color: #fff;
   display: flex;
@@ -3464,7 +3464,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--mk-bd);
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-s1);
   color: var(--mk-tx);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
@@ -3610,7 +3610,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .mk-livechat-bubble {
   max-width: 85%;
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--mk-s2);
   color: var(--mk-tx);
   font-size: 14px;
@@ -3743,3 +3743,8 @@ html.dark ::-webkit-scrollbar-thumb:hover {
     height: min(540px, calc(100dvh - 150px));
   }
 }
+
+/* Custom logo theme variants: exactly one shows per theme. */
+.logo-dark-only{display:none!important}
+html.dark .logo-dark-only{display:block!important}
+html.dark .logo-light-only{display:none!important}

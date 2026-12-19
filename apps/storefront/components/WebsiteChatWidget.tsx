@@ -190,7 +190,7 @@ function WidgetAttachment({ attachment }: { attachment: ChatAttachment }) {
   if (attachment.kind === 'image' || attachment.kind === 'sticker') {
     return (
       <a href={attachment.url} target="_blank" rel="noreferrer" className="mb-1 block">
-        <img src={attachment.url} alt={attachment.name ?? 'Photo'} className="max-h-48 max-w-full rounded-lg object-cover" loading="lazy" onError={() => setFailed(true)} />
+        <img src={attachment.url} alt={attachment.name ?? 'Photo'} width={640} height={480} className="max-h-48 max-w-full rounded-lg object-cover" loading="lazy" onError={() => setFailed(true)} />
       </a>
     );
   }
@@ -472,7 +472,7 @@ function WidgetCatalogCard({
   return (
     <span className="flex w-52 shrink-0 flex-col overflow-hidden rounded-lg border border-gray-200 bg-white text-gray-900">
       {item.imageUrl ? (
-        <img src={item.imageUrl} alt="" className="h-24 w-full object-cover" loading="lazy" />
+        <img src={item.imageUrl} alt="" width={320} height={96} className="h-24 w-full object-cover" loading="lazy" />
       ) : null}
       <span className="flex flex-col gap-1 p-2">
         <span className="line-clamp-2 text-xs leading-snug font-medium">{item.name}</span>
@@ -694,7 +694,7 @@ export default function WebsiteChatWidget() {
     const returning = Boolean(conversationId && visitorToken);
     setHasConversation(returning);
     if (returning) setStep("chat");
-    loadMessages().catch(() => {});
+    loadMessages().catch((err) => { console.error('Request failed:', err); });
   }, [open, enabled, stored, loadMessages]);
 
   useEffect(() => {
@@ -748,7 +748,7 @@ export default function WebsiteChatWidget() {
               setMessages((current) => mergeMessages(current, missed));
             }
           } catch {
-            loadMessages().catch(() => {});
+            loadMessages().catch((err) => { console.error('Request failed:', err); });
           }
           socket.emit("read", {});
         });
@@ -1289,7 +1289,7 @@ export default function WebsiteChatWidget() {
               <div className="mb-2 flex justify-center">
                 <button
                   type="button"
-                  onClick={() => loadMessages(nextCursor).catch(() => {})}
+                  onClick={() => loadMessages(nextCursor).catch((err) => { console.error('Request failed:', err); })}
                   className="text-xs font-medium text-brand-blue hover:underline"
                 >
                   Load older messages

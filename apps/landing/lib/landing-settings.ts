@@ -2,8 +2,9 @@
  * Public landing settings (Batch 1, items 2 + 5): the default locale a
  * first-time visitor sees and the search-engine indexing flag, served by
  * GET /public/landing-settings. Server-side fetch, never throws — an
- * unreachable API yields the defaults (English, indexing on), never a
- * failed page. Tagged 'landing-settings' so the cache purge revalidates
+ * unreachable API yields the defaults (English, indexing OFF:
+ * fail-closed), never a failed page. SEO_INDEXING_ENABLED, when set to
+ * 'true'/'false' in this process's env, wins over the API value. Tagged 'landing-settings' so the cache purge revalidates
  * it immediately.
  *
  * The endpoint also serves the UI-managed landing origin + tenant base
@@ -60,9 +61,23 @@ function defaultLandingUrl(): string {
   return 'https://www.ecomate.bd';
 }
 
+/**
+ * Explicit env override: 'false'/'0' forces indexing off (staging),
+ * 'true'/'1' forces it on; anything else = no override. This process
+ * must honour the env itself — relying on the platform API to fold it
+ * in meant an unreachable API silently re-enabled indexing.
+ */
+export function seoIndexingEnvOverride(): boolean | null {
+  const raw = (process.env.SEO_INDEXING_ENABLED ?? '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0') return false;
+  if (raw === 'true' || raw === '1') return true;
+  return null;
+}
+
 export const DEFAULT_LANDING_SETTINGS: LandingSettings = {
   defaultLocale: 'en',
-  seoIndexingEnabled: true,
+  // Fail-closed: only an explicit true (env or console/API) indexes.
+  seoIndexingEnabled: false,
   landingUrl: defaultLandingUrl(),
   tenantDomain: defaultTenantDomain(),
 };
@@ -87,6 +102,13 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
+function withEnvOverride(settings: LandingSettings): LandingSettings {
+  const override = seoIndexingEnvOverride();
+  return override === null
+    ? settings
+    : { ...settings, seoIndexingEnabled: override };
+}
+
 export async function fetchLandingSettings(): Promise<LandingSettings> {
   try {
     const response = await fetch(
@@ -96,9 +118,9 @@ export async function fetchLandingSettings(): Promise<LandingSettings> {
         signal: AbortSignal.timeout(5_000),
       },
     );
-    if (!response.ok) return DEFAULT_LANDING_SETTINGS;
+    if (!response.ok) return withEnvOverride(DEFAULT_LANDING_SETTINGS);
     const data: unknown = await response.json();
-    if (!isRecord(data)) return DEFAULT_LANDING_SETTINGS;
+    if (!isRecord(data)) return withEnvOverride(DEFAULT_LANDING_SETTINGS);
     const landingUrl =
       typeof data.landingUrl === 'string' &&
       isValidHttpUrl(data.landingUrl.trim())
@@ -108,19 +130,20 @@ export async function fetchLandingSettings(): Promise<LandingSettings> {
       (typeof data.tenantDomain === 'string'
         ? validatedTenantDomain(data.tenantDomain==='ecomate.bd'||String(data.tenantDomain).endsWith('.ecomate.bd')?'faah.net':data.tenantDomain)
         : null) ?? DEFAULT_LANDING_SETTINGS.tenantDomain;
-    return {
+    return withEnvOverride({
       defaultLocale:
         data.defaultLocale === 'en' || data.defaultLocale === 'bn'
           ? data.defaultLocale
           : 'en',
+      // Missing/malformed flag = OFF (fail-closed), never historic ON.
       seoIndexingEnabled:
         typeof data.seoIndexingEnabled === 'boolean'
           ? data.seoIndexingEnabled
-          : true,
+          : false,
       landingUrl,
       tenantDomain,
-    };
+    });
   } catch {
-    return DEFAULT_LANDING_SETTINGS;
+    return withEnvOverride(DEFAULT_LANDING_SETTINGS);
   }
 }

@@ -169,11 +169,10 @@ describe('sitemap (P0-5)', () => {
     expect(fetchMock.mock.calls.some(([p]) => String(p).includes('/cms-pages/slug/company'))).toBe(true);
   });
 
-  it('missing flag key (pre-toggle backend) keeps the historic ON behaviour', async () => {
+  it('missing flag key (pre-toggle backend) is fail-closed OFF', async () => {
     mockServerFetchRouter({ '/system-settings/storefront': {} });
     const entries = await sitemap();
-    expect(entries.length).toBeGreaterThan(0);
-    expect(entries.some((e) => e.url === 'https://example.com')).toBe(true);
+    expect(entries).toEqual([]);
   });
 
   it('fetches CMS content pages from the public endpoint, never the footer or role-guarded list', async () => {

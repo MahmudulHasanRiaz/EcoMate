@@ -20,7 +20,7 @@ export default function ComboDeals() {
 
   useEffect(() => {
     if (!canCombos) return;
-    getCombos({ isActive: true, perPage: 5 }).then(res => setCombos(res.data)).catch(() => {});
+    getCombos({ isActive: true, perPage: 5 }).then(res => setCombos(res.data)).catch((err) => { console.error('Request failed:', err); });
   }, [canCombos]);
 
   if (!canCombos || combos.length === 0) return null;

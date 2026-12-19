@@ -18,10 +18,12 @@ export const dynamic = 'force-dynamic';
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = await canonicalSiteUrl();
 
+  // No lastModified stamp on static pages: "now" on every generation is
+  // a false freshness claim. /combos is added below only when the
+  // tenant actually has combos.
   const staticPages: MetadataRoute.Sitemap = [
-    { url: baseUrl, lastModified: new Date(), changeFrequency: 'daily' as const, priority: 1 },
-    { url: `${baseUrl}/products`, lastModified: new Date(), changeFrequency: 'daily' as const, priority: 0.9 },
-    { url: `${baseUrl}/combos`, lastModified: new Date(), changeFrequency: 'daily' as const, priority: 0.8 },
+    { url: baseUrl, changeFrequency: 'daily' as const, priority: 1 },
+    { url: `${baseUrl}/products`, changeFrequency: 'daily' as const, priority: 0.9 },
   ];
 
   // Product images are served from the backend (/uploads/…) — resolve them
@@ -56,8 +58,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // D7 — search-engine indexing flag. ONE flag drives robots + sitemap +
   // layout meta in lockstep: OFF → an empty sitemap, no entries at all.
-  // Only an explicit `false` turns it off; a missing key (pre-toggle
-  // backend) keeps the historic ON behaviour. A failed config fetch at
+  // Fail-closed: only an explicit `true` indexes; a missing key is OFF,
+  // and SEO_INDEXING_ENABLED=false (staging) wins over the tenant flag.
+  // A failed config fetch at
   // runtime throws via the outage guard (same as any other dynamic
   // fetch); at build time there is no backend by design, so ON is the
   // placeholder until the first runtime revalidation.
@@ -68,6 +71,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // surfaces as a thrown fetch (caught per block below) instead of a
   // non-JSON error body silently parsing to [] — the outage guard at the
   // bottom only throws (loud, nothing cached) when EVERY fetch fails.
+  const envRaw = (process.env.SEO_INDEXING_ENABLED ?? '').trim().toLowerCase();
+  if (envRaw === 'false' || envRaw === '0') return [];
   let storefrontCfg: any = null;
   try {
     // Tagged "config": POST /api/revalidate {tags:["config"]} (the
@@ -78,7 +83,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       tags: ['config'],
     });
     storefrontCfg = cfg;
-    if (cfg?.searchIndexingEnabled === false) return [];
+    if (cfg?.searchIndexingEnabled !== true) return [];
   } catch {
     if (!isBuildPhase) {
       throw new Error('sitemap: backend unreachable — refusing to cache a degenerate sitemap');
@@ -99,7 +104,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         priority: 0.7,
       }));
     }
-  } catch {}
+  } catch (err) { console.error('Sitemap section fetch failed:', err); }
 
   // Fetch products for product detail pages — follow cursor pagination so
   // catalogs larger than one page are fully covered.
@@ -129,7 +134,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       prevCursor = cursor ?? undefined;
       cursor = next;
     }
-  } catch {}
+  } catch (err) { console.error('Sitemap section fetch failed:', err); }
 
   // Fetch combos for combo detail pages
   let comboPages: MetadataRoute.Sitemap = [];
@@ -145,7 +150,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         priority: 0.6,
       }));
     }
-  } catch {}
+  } catch (err) { console.error('Sitemap section fetch failed:', err); }
 
   // Template pages (about, company, download, policies, …) — D8: a page
   // enters the sitemap only when its stored CMS row is active AND carries
@@ -191,7 +196,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     templatePages = checks.filter(
       (c): c is MetadataRoute.Sitemap[number] => c !== null,
     );
-  } catch {}
+  } catch (err) { console.error('Sitemap section fetch failed:', err); }
 
   // Fetch CMS content pages from the public active-pages endpoint.
   // Decoupled from the footer: footer membership is owned by the
@@ -213,11 +218,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
           priority: 0.5,
         }));
     }
-  } catch {}
+  } catch (err) { console.error('Sitemap section fetch failed:', err); }
 
   if (!dynamicOk && !isBuildPhase) {
     throw new Error('sitemap: backend unreachable — refusing to cache a degenerate sitemap');
   }
 
-  return [...staticPages, ...templatePages, ...categoryPages, ...productPages, ...comboPages, ...cmsPages];
+  const combosIndex: MetadataRoute.Sitemap =
+    comboPages.length > 0
+      ? [{ url: `${baseUrl}/combos`, changeFrequency: 'daily' as const, priority: 0.8 }]
+      : [];
+  return [...staticPages, ...combosIndex, ...templatePages, ...categoryPages, ...productPages, ...comboPages, ...cmsPages];
 }

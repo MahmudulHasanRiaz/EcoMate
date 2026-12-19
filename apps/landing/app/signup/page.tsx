@@ -3,6 +3,8 @@ import { SignupWizard } from '@/components/signup-wizard';
 import { SiteHeader } from '@/components/site-header';
 import { fetchBranding } from '@/lib/branding';
 import { fetchLandingSettings } from '@/lib/landing-settings';
+import { resolveLocale } from '@/components/public-site/PublicSite';
+import { EcoMateMark } from '@/components/brand-mark';
 import {
   fetchPublicAddOns,
   fetchPublicPlans,
@@ -11,7 +13,10 @@ import {
 } from '@/lib/plans';
 
 export async function generateMetadata(): Promise<Metadata> {
-  const plans = await fetchPublicPlans();
+  const [plans, locale] = await Promise.all([fetchPublicPlans(), resolveLocale()]);
+  if (locale === 'bn') {
+    return { title: 'আপনার store শুরু করুন — EcoMate', description: 'Store address রিজার্ভ করুন আর email যাচাই করে ফ্রি trial শুরু করুন।' };
+  }
   const trialDays = trialDaysForPlans(
     plans,
     process.env.NEXT_PUBLIC_TRIAL_DAYS,
@@ -27,15 +32,17 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
   // Server-side: the wizard needs the tenant base domain for the host
   // preview ({slug}.{tenantDomain}). Fail-soft defaults come from
   // fetchLandingSettings when the API is unreachable.
-  const [{ tenantDomain }, { platformName, logoUrl }, plans, addOns] = await Promise.all([
+  const [{ tenantDomain }, { platformName, logoUrl }, plans, addOns, locale] = await Promise.all([
     fetchLandingSettings(),
     fetchBranding(),
     fetchPublicPlans(),
     fetchPublicAddOns(),
+    resolveLocale(),
   ]);
+  const bn = locale === 'bn';
   return (
     <>
-      <SiteHeader action="home" />
+      <SiteHeader action="home" locale={locale} />
 
       <main className="auth-page">
         <div className="auth-head">
@@ -53,21 +60,22 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
               />
             ) : (
               <span className="auth-brand-mark" aria-hidden>
-                {platformName.charAt(0).toUpperCase()}
+                <EcoMateMark />
               </span>
             )}
             <span className="auth-brand-name">{platformName}</span>
           </div>
-          <p className="eyebrow">{query.intent === 'purchase' ? 'Buy your package' : 'Start a trial'}</p>
-          <h1>Reserve your store</h1>
+          <p className="eyebrow">{query.intent === 'purchase' ? (bn ? 'আপনার package কিনুন' : 'Buy your package') : (bn ? 'ফ্রি trial শুরু করুন' : 'Start a trial')}</p>
+          <h1>{bn ? 'আপনার store রিজার্ভ করুন' : 'Reserve your store'}</h1>
           <p>
-            Three short steps. We verify your email before creating anything, so
-            nobody can claim an address that is not theirs.
+{bn
+              ? 'তিনটি ছোট ধাপ। কিছু তৈরি করার আগে email যাচাই করি, যাতে অন্যের address কেউ দাবি করতে না পারে।'
+              : 'Three short steps. We verify your email before creating anything, so nobody can claim an address that is not theirs.'}
           </p>
         </div>
-        <SignupWizard tenantDomain={tenantDomain} plans={plans} addOns={addOns} query={Object.fromEntries(Object.entries(query).map(([k,v])=>[k,Array.isArray(v)?v[0]??'':v??'']))} />
+        <SignupWizard locale={locale} tenantDomain={tenantDomain} plans={plans} addOns={addOns} query={Object.fromEntries(Object.entries(query).map(([k,v])=>[k,Array.isArray(v)?v[0]??'':v??'']))} />
         <p className="center-note">
-          Already started? Open the verification link from your inbox.
+          {bn ? 'ইতিমধ্যে শুরু করেছেন? Inbox থেকে verification link খুলুন।' : 'Already started? Open the verification link from your inbox.'}
         </p>
       </main>
     </>

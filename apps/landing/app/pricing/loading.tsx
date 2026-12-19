@@ -16,13 +16,13 @@ export default function Loading() {
           <span className="logo" aria-hidden="true">
             <EcoMateLockup className="logo-lockup" />
           </span>
-          <span className="ps-skel" style={{ width: 120, height: 36, borderRadius: 6 }} />
+          <span className="ps-skel" style={{ width: 120, height: 36, borderRadius: 4 }} />
         </div>
       </header>
       <main className="wrap" style={{ paddingTop: 40 }}>
         <span className="ps-skel" style={{ display: 'block', width: 'min(560px, 90%)', height: 44, margin: '0 auto' }} />
         <span className="ps-skel" style={{ display: 'block', width: 'min(420px, 80%)', height: 18, margin: '18px auto 0' }} />
-        <span className="ps-skel" style={{ display: 'block', width: 220, height: 48, borderRadius: 6, margin: '26px auto 0' }} />
+        <span className="ps-skel" style={{ display: 'block', width: 220, height: 48, borderRadius: 4, margin: '26px auto 0' }} />
       </main>
     </div>
   );

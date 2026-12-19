@@ -101,7 +101,7 @@ export default function CareersTemplate({ config, jobs = [], canApply = false }:
                   <Link
                     key={job.slug}
                     href={`/careers/${job.slug}`}
-                    className="group border border-gray-100 bg-gray-50/50 p-8 rounded-[32px] hover:bg-white hover:shadow-2xl hover:shadow-gray-200 transition-all duration-500 cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-8"
+                    className="group border border-gray-100 bg-gray-50/50 p-8 rounded-[4px] hover:bg-white hover:shadow-2xl hover:shadow-gray-200 transition-all duration-500 cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-8"
                   >
                     <div>
                       {job.department?.name && (

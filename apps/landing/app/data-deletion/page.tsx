@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { SiteHeader } from '@/components/site-header';
+import { fetchManagedLandingContent } from '@/lib/landing-content';
 
 export const metadata: Metadata = {
   title: 'Data Deletion — EcoMate',
@@ -8,7 +9,13 @@ export const metadata: Metadata = {
   robots: { index: true, follow: false },
 };
 
-export default function DataDeletionPage() {
+export default async function DataDeletionPage() {
+  // Console contact email wins; the built-in address is EcoMate's own
+  // published deletion contact when console contact is unset.
+  const managed = await fetchManagedLandingContent();
+  const contactEmail =
+    (typeof managed?.en?.contact?.email === 'string' && managed.en.contact.email.trim()) ||
+    'info@commercians.com';
   return (
     <>
       <SiteHeader />
@@ -27,7 +34,7 @@ export default function DataDeletionPage() {
           <ol>
             <li>
               Email{' '}
-              <a href="mailto:info@commercians.com">info@commercians.com</a>{' '}
+              <a href={`mailto:${contactEmail}`}>{contactEmail}</a>{' '}
               from the email address registered to your EcoMate account,
               with the subject “Data deletion request”.
             </li>
@@ -80,7 +87,7 @@ export default function DataDeletionPage() {
           <p>
             Commercians, Mostul, 300 Feet, Purbachal Express Highway,
             Dhaka-1229, Bangladesh. Email:{' '}
-            <a href="mailto:info@commercians.com">info@commercians.com</a>.
+            <a href={`mailto:${contactEmail}`}>{contactEmail}</a>.
           </p>
         </div>
       </main>

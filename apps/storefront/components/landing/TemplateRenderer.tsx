@@ -143,7 +143,7 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
               const price = parseFloat(String(firstVariant?.price || p.salePrice || p.basePrice || p.price || 0));
               const qty = getQty(p.id);
               return (
-              <div key={p.id} className="bg-white rounded-[24px] overflow-hidden shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-gray-100 hover:-translate-y-1.5 hover:shadow-[0_20px_40px_rgb(0,0,0,0.08)] transition-all duration-500 group flex flex-col">
+              <div key={p.id} className="bg-white rounded-[4px] overflow-hidden shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-gray-100 hover:-translate-y-1.5 hover:shadow-[0_20px_40px_rgb(0,0,0,0.08)] transition-all duration-500 group flex flex-col">
                 <div className="aspect-square bg-gray-50 relative overflow-hidden">
                   {p.images?.[0] && <Image src={p.images[0]} alt={p.name} fill className="object-cover group-hover:scale-105 transition-transform duration-700 ease-out" sizes="(max-width: 768px) 50vw, 25vw" />}
                 </div>
@@ -240,7 +240,7 @@ function DynamicProductSection({ section, products = [] }: SectionProps) {
       <div className="max-w-5xl mx-auto px-6">
         <h2 className="text-3xl md:text-4xl font-extrabold text-center text-gray-900 mb-12">{section.title || "Get Yours Today"}</h2>
         
-        <div className="flex flex-col md:flex-row bg-white rounded-[32px] overflow-hidden shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100">
+        <div className="flex flex-col md:flex-row bg-white rounded-[4px] overflow-hidden shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100">
           {/* Image Side */}
           <div className="w-full md:w-1/2 bg-gray-50 relative aspect-square md:aspect-auto">
             {p.images?.[0] && <Image src={p.images[0]} alt={p.name} fill className="object-cover" sizes="(max-width: 768px) 100vw, 50vw" />}
@@ -378,7 +378,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
         const list = Array.isArray(body) ? body : body.data;
         if (Array.isArray(list) && list.length > 0) setGateways(list);
       })
-      .catch(() => {});
+      .catch((err) => { console.error('Request failed:', err); });
     return () => { cancelled = true; };
   }, []);
 
@@ -604,7 +604,7 @@ export function CheckoutFormSection({ section }: SectionProps) {
   return (
     <section id="checkout" className="py-20 md:py-32 bg-gray-50 relative">
       <div className="max-w-xl mx-auto px-6">
-        <div className="bg-white rounded-[32px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden">
+        <div className="bg-white rounded-[4px] shadow-[0_20px_60px_rgb(0,0,0,0.06)] border border-gray-100 p-6 md:p-10 relative overflow-hidden">
           <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-transparent via-[var(--brand-primary,#4f46e5)] to-transparent opacity-50"></div>
 
           <h2 className="text-3xl md:text-4xl font-extrabold text-center text-gray-900 mb-3">{section.title || "Order Now"}</h2>

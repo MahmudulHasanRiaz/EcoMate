@@ -20,6 +20,8 @@ export interface Branding {
   platformName: string;
   /** Empty string = no logo configured; render the text brand mark. */
   logoUrl: string;
+  /** Dark-theme logo variant; empty = reuse logoUrl on both themes. */
+  logoDarkUrl: string;
   /** Empty string = no favicon configured; render the built-in icon. */
   faviconUrl: string;
 }
@@ -29,9 +31,11 @@ export function getBranding(
 ): Branding {
   const platformName = (env.NEXT_PUBLIC_PLATFORM_NAME ?? '').trim() || 'EcoMate';
   const logoUrl = (env.NEXT_PUBLIC_LOGO_URL ?? '').trim();
+  const logoDarkUrl = (env.NEXT_PUBLIC_LOGO_DARK_URL ?? '').trim();
   return {
     platformName,
     logoUrl: isSafeLogoUrl(logoUrl) ? logoUrl : '',
+    logoDarkUrl: isSafeLogoUrl(logoDarkUrl) ? logoDarkUrl : '',
     faviconUrl: '',
   };
 }
@@ -70,11 +74,15 @@ export async function fetchBranding(): Promise<Branding> {
       typeof data.logoUrl === 'string' && isSafeLogoUrl(data.logoUrl)
         ? data.logoUrl
         : fallback.logoUrl;
+    const logoDarkUrl =
+      typeof data.logoDarkUrl === 'string' && isSafeLogoUrl(data.logoDarkUrl)
+        ? data.logoDarkUrl
+        : fallback.logoDarkUrl;
     const faviconUrl =
       typeof data.faviconUrl === 'string' && isSafeLogoUrl(data.faviconUrl)
         ? data.faviconUrl
         : '';
-    return { platformName, logoUrl, faviconUrl };
+    return { platformName, logoUrl, logoDarkUrl, faviconUrl };
   } catch {
     return fallback;
   }

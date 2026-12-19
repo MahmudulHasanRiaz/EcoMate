@@ -69,7 +69,7 @@ function SectionRenderer({ section, index }: { section: Record<string, any>; ind
   // 4 paragraphs (matches the current page's design).
   if (paragraphs.length === 4) {
     return (
-      <div className="bg-brand-dark p-12 rounded-[40px] border border-white/5">
+      <div className="bg-brand-dark p-12 rounded-[4px] border border-white/5">
         {heading && <h3 className="text-2xl font-bold mb-6">{heading}</h3>}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 text-gray-400 text-sm">
           {paragraphs.map((p, idx) => (

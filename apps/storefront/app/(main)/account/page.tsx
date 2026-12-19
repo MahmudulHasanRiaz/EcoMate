@@ -29,8 +29,17 @@ import { Sidebar } from './Sidebar';
 import { ProfileSection } from './sections/ProfileSection';
 import { OrdersSection } from './sections/OrdersSection';
 import { AddressesSection } from './sections/AddressesSection';
-import { HrSection } from './sections/HrSection';
-import { ReferralSection } from './sections/ReferralSection';
+import dynamic from 'next/dynamic';
+// HR + referral ship only to customers who open those sections, not in
+// every account page bundle.
+const HrSection = dynamic(
+  () => import('./sections/HrSection').then((m) => m.HrSection),
+  { ssr: false },
+);
+const ReferralSection = dynamic(
+  () => import('./sections/ReferralSection').then((m) => m.ReferralSection),
+  { ssr: false },
+);
 
 type Section = 'profile' | 'orders' | 'addresses' | 'hr' | 'referral';
 
@@ -132,6 +141,23 @@ export default function AccountPage() {
     clearTwoFactor,
   } = useAuth();
   const [activeSection, setActiveSection] = useState<Section>('profile');
+  // Deep-linkable sections: #orders / #addresses / #hr / #referral,
+  // synced both ways so back/forward and shared links land correctly.
+  useEffect(() => {
+    const fromHash = () => {
+      const h = window.location.hash.replace('#', '') as Section;
+      if (['profile', 'orders', 'addresses', 'hr', 'referral'].includes(h)) {
+        setActiveSection(h);
+      }
+    };
+    fromHash();
+    window.addEventListener('hashchange', fromHash);
+    return () => window.removeEventListener('hashchange', fromHash);
+  }, []);
+  const navigateSection = (section: Section) => {
+    setActiveSection(section);
+    window.history.pushState(null, '', `#${section}`);
+  };
   const [isLoginMode, setIsLoginMode] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -194,7 +220,7 @@ export default function AccountPage() {
           normalizeLoginMethods(data['loginMethods'], data['smsAvailable'] === true),
         );
       })
-      .catch(() => {}) // silently fall back: no social row
+      .catch((err) => { console.error('Request failed:', err); }) // silently fall back: no social row
     return () => {
       cancelled = true;
     };
@@ -918,7 +944,7 @@ export default function AccountPage() {
                     autoComplete="given-name"
                     value={firstName}
                     onChange={(e) => setFirstName(e.target.value)}
-                    placeholder="John"
+                    placeholder="First name"
                     className={FIELD_CLASS}
                   />
                 </div>
@@ -929,7 +955,7 @@ export default function AccountPage() {
                     autoComplete="family-name"
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
-                    placeholder="Doe"
+                    placeholder="Last name"
                     className={FIELD_CLASS}
                   />
                 </div>
@@ -941,7 +967,7 @@ export default function AccountPage() {
                   autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="johndoe"
+                  placeholder="username"
                   className={FIELD_CLASS}
                 />
               </div>
@@ -1021,7 +1047,7 @@ export default function AccountPage() {
     <div className="max-w-5xl mx-auto px-4 py-8 md:py-12">
       <div className="flex flex-col md:flex-row gap-8">
         <div className="w-full md:w-80 flex-shrink-0">
-          <Sidebar activeSection={activeSection} onNavigate={setActiveSection} />
+          <Sidebar activeSection={activeSection} onNavigate={navigateSection} />
         </div>
         <div className="flex-1 space-y-6">
           {renderSection()}

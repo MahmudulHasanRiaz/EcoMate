@@ -35,7 +35,7 @@ function SheetLoading() {
   // so the deferred sheet doesn't pop in over a bare transparent spinner.
   return (
     <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 min-[901px]:items-center min-[901px]:p-4" aria-hidden="true">
-      <div className="w-full max-w-[560px] bg-white rounded-t-[6px] min-[901px]:rounded-[4px] px-[18px] py-4 animate-pulse">
+      <div className="w-full max-w-[560px] bg-white rounded-t-[4px] min-[901px]:rounded-[4px] px-[18px] py-4 animate-pulse">
         <div className="flex items-center justify-between pb-3 border-b border-brand-border">
           <div className="h-5 w-40 bg-gray-200 rounded" />
           <div className="h-8 w-8 bg-gray-100 rounded-full" />
@@ -444,7 +444,7 @@ export default function ProductDetailClient({ product, defaultColor, initialRela
     const controller = new AbortController();
     apiClient.get(`/reviews/product/${product.slug}`, { signal: controller.signal })
       .then(res => { if (!controller.signal.aborted) setReviews(Array.isArray(res.data) ? res.data : (res.data as any)?.data ?? []); })
-      .catch(() => {});
+      .catch((err) => { console.error('Request failed:', err); });
   }
 
   useEffect(() => {

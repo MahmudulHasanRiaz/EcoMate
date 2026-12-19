@@ -80,7 +80,7 @@ export function StorefrontConfigProvider({ children, initialConfig, needsDeferre
       .then((full) => {
         if (!cancelled) setConfig((prev) => mergeDeferredConfig(prev, full));
       })
-      .catch(() => {});
+      .catch((err) => { console.error('Request failed:', err); });
     return () => { cancelled = true; };
   }, [needsDeferredConfig]);
 
@@ -88,7 +88,7 @@ export function StorefrontConfigProvider({ children, initialConfig, needsDeferre
     setIsLoading(true);
     getStorefrontConfig()
       .then(setConfig)
-      .catch(() => {})
+      .catch((err) => { console.error('Request failed:', err); })
       .finally(() => setIsLoading(false));
   }, []);
 

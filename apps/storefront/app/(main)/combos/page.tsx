@@ -13,7 +13,7 @@ export async function generateMetadata(): Promise<Metadata> {
   let storeName = 'EcoMate';
   try {
     storeName = (await getStorefrontConfigServer()).store.name;
-  } catch {}
+  } catch (err) { console.error('Fetch failed:', err); }
   return {
     title: 'Combo Deals',
     description: `Bundle combo deals at ${storeName}`,

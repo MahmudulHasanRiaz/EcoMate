@@ -37,7 +37,7 @@ export function PaymentPopup({ orderId, total, guestPhone, guestName, viewToken,
   useEffect(() => {
     getGateways().then(list => {
       setGateways(list.filter(g => g.enabled && g.code !== 'cash'));
-    }).catch(() => {}).finally(() => setLoading(false));
+    }).catch((err) => { console.error('Request failed:', err); }).finally(() => setLoading(false));
   }, []);
 
   const handleSelectGateway = (gw: any) => {

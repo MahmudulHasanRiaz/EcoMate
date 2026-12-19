@@ -173,7 +173,7 @@ export async function getMe(): Promise<User> {
 }
 
 export async function logout(): Promise<void> {
-  await authClient.signOut().catch(() => {});
+  await authClient.signOut().catch((err) => { console.error('Request failed:', err); });
 }
 
 export async function updateProfile(data: {

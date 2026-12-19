@@ -88,8 +88,8 @@ export default function ExchangePolicyTemplate({
             </div>
           )}
           {quote && (
-            <div className="bg-gray-100 rounded-[40px] aspect-square flex items-center justify-center p-12">
-              <div className="relative w-full h-full border-2 border-dashed border-gray-300 rounded-[32px] flex flex-col items-center justify-center text-center p-8">
+            <div className="bg-gray-100 rounded-[4px] aspect-square flex items-center justify-center p-12">
+              <div className="relative w-full h-full border-2 border-dashed border-gray-300 rounded-[4px] flex flex-col items-center justify-center text-center p-8">
                  <ArrowRightLeft size={64} className="text-brand-blue mb-6 animate-pulse" />
                  <p className="text-gray-500 font-medium italic">&ldquo;{quote}&rdquo;</p>
               </div>
@@ -103,7 +103,7 @@ export default function ExchangePolicyTemplate({
 
 function StepCard({ icon, title, body }: { icon: ReactNode, title: string, body: string }) {
   return (
-    <div className="bg-white p-8 rounded-[32px] shadow-2xl shadow-gray-200 border border-gray-50 flex flex-col items-center text-center">
+    <div className="bg-white p-8 rounded-[4px] shadow-2xl shadow-gray-200 border border-gray-50 flex flex-col items-center text-center">
       <div className="w-16 h-16 bg-brand-blue text-white rounded-2xl flex items-center justify-center mb-6 shadow-xl shadow-brand-blue/20">
         {icon}
       </div>

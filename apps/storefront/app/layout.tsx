@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist, Geist_Mono, Hind_Siliguri } from "next/font/google";
 import "./globals.css";
 import { CartProvider } from "@/context/CartContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -9,7 +9,11 @@ import { StorefrontConfigProvider } from "@/context/StorefrontConfigContext";
 import TrackingScripts from "@/components/TrackingScripts";
 import { PageViewTracker } from "@/components/PageViewTracker";
 import OfflineBanner from "@/components/OfflineBanner";
-import WebsiteChatWidget from "@/components/WebsiteChatWidget";
+import nextDynamic from "next/dynamic";
+import { isWebsiteLiveChatSettingOn } from "@/lib/api/storefront-config";
+// Code-split: the 1.6k-line chat widget must not ship in every page's
+// initial bundle; it loads as its own chunk only when rendered.
+const WebsiteChatWidget = nextDynamic(() => import("@/components/WebsiteChatWidget"));
 import { Toaster } from "sonner";
 import { getStorefrontConfigServer, StorefrontConfigError } from "@/lib/api/storefront-config-server";
 import { pickCriticalConfig } from "@/lib/api/storefront-config-split";
@@ -39,6 +43,17 @@ const geistMono = Geist_Mono({
   // must not be preloaded sitewide. The @font-face + --font-geist-mono
   // variable are still emitted, so those spots render identically; the
   // file is fetched on demand only where `font-mono` is actually used.
+  preload: false,
+});
+
+// Bangla catalog text needs a Bengali face sitewide (Geist is
+// latin-only). Declared here with preload:false so the file loads
+// only when Bangla glyphs actually render; PDP keeps its own
+// --font-pdp instance for its mockup typeface.
+const hindSiliguri = Hind_Siliguri({
+  variable: "--font-bangla",
+  subsets: ["bengali", "latin"],
+  weight: ["400", "500", "600", "700"],
   preload: false,
 });
 
@@ -77,7 +92,7 @@ export async function generateMetadata(): Promise<Metadata> {
         template: `%s — ${config.store.name}`,
         default: config.store.name,
       },
-      description: config.seo.description || `${config.store.name} — premium products and services`,
+      description: config.seo.description || undefined,
       keywords: config.seo.keywords || undefined,
       icons: {
         icon: faviconUrl
@@ -154,7 +169,7 @@ export default async function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable}`}
+      className={`${geistSans.variable} ${geistMono.variable} ${hindSiliguri.variable}`}
       style={initialConfig?.branding?.colors ? {
         '--color-brand-blue': initialConfig.branding.colors.primary,
         '--color-brand-blue-dark': initialConfig.branding.colors.primaryDark,
@@ -231,7 +246,7 @@ export default async function RootLayout({
             <TrackingScripts />
             {configError ? (
               <div className="min-h-dvh flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
-                <div className="max-w-md bg-white rounded-[32px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)]">
+                <div className="max-w-md bg-white rounded-[4px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)]">
                   <div className="w-16 h-16 bg-amber-50 text-amber-500 rounded-2xl flex items-center justify-center mx-auto mb-6">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8">
                       <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
@@ -244,7 +259,7 @@ export default async function RootLayout({
                     We couldn't load the store configuration. This is a temporary issue — please refresh the page or try again in a moment.
                   </p>
                   <a
-                    href=""
+                    href="/"
                     className="inline-block bg-brand-blue text-white font-bold px-6 py-3 rounded-xl hover:bg-brand-blue-dark transition-colors text-sm"
                   >
                     Refresh Page
@@ -253,7 +268,7 @@ export default async function RootLayout({
               </div>
             ) : initialConfig?.features?.maintenanceMode ? (
               <div className="min-h-dvh flex flex-col items-center justify-center bg-[#f8f9fa] text-center p-6 w-full">
-                <div className="max-w-md bg-white rounded-[32px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)] transition-all hover:shadow-[0_12px_40px_rgb(0,0,0,0.05)]">
+                <div className="max-w-md bg-white rounded-[4px] p-10 border border-gray-100/80 shadow-[0_8px_30px_rgb(0,0,0,0.03)] transition-all hover:shadow-[0_12px_40px_rgb(0,0,0,0.05)]">
                   <div className="w-16 h-16 bg-brand-blue/10 text-brand-blue rounded-2xl flex items-center justify-center mx-auto mb-6 animate-pulse">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="w-8 h-8">
                       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
@@ -281,7 +296,8 @@ export default async function RootLayout({
             {/* Website live chat: renders only when the public status
                 endpoint reports it enabled and the contact-widget
                 setting is not off; no dead widget otherwise. */}
-            {!configError && !initialConfig?.features?.maintenanceMode && (
+            {!configError && !initialConfig?.features?.maintenanceMode &&
+              isWebsiteLiveChatSettingOn(initialConfig) && (
               <WebsiteChatWidget />
             )}
             </StorefrontConfigProvider>
@@ -294,7 +310,7 @@ export default async function RootLayout({
             {`
               if ('serviceWorker' in navigator) {
                 window.addEventListener('load', () => {
-                  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(() => {});
+                  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch((err) => { console.error('Request failed:', err); });
                 });
               }
             `}
