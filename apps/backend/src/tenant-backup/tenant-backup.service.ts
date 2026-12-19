@@ -749,10 +749,14 @@ export class TenantBackupService {
         const total = catalog.exportTables.length;
         for (let i = 0; i < total; i++) {
           const table = catalog.exportTables[i];
+          // Progress only advances at table boundaries (a single
+          // table COPY has no known denominator), so name the table
+          // being dumped: a frozen % then shows exactly where it is
+          // waiting instead of looking hung at a bare number.
           await service.setProgress(
             row.id,
             5 + (55 * i) / Math.max(1, total),
-            'dumping',
+            `dumping ${i + 1}/${total} ${table.name}`,
           );
           const counter = new HashCounter();
           const copy = new CopyToStream(

@@ -10,6 +10,8 @@ import { PrismaService } from '../prisma/prisma.service';
 // Value import: Nest needs the runtime token for DI. Acyclic: the
 // stock-status module never imports the products module.
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 // Value import (runtime token for DI). Acyclic: SyncQueuesService imports
 // only Prisma + run/queue services, never the products module.
 import { SyncQueuesService } from '../stores/sync/sync-queues.service';
@@ -61,6 +63,10 @@ export class ProductsService {
     // inline provider calls). @Optional for the same manual-construction
     // reason; absent queue simply means no propagation.
     @Optional() private readonly syncQueues?: SyncQueuesService,
+    // WS-first topic publisher (ADR-010), appended last so positional
+    // manual constructions keep their meaning. Optional so unit
+    // constructions without RealtimeModule keep working; fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -68,6 +74,12 @@ export class ProductsService {
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first (ADR-010): product/import stock writes publish
+    // inventory + dashboard at the same post-commit point.
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action: reason ?? 'stock_changed',
+      id: productId,
+    });
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {

@@ -1,10 +1,12 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
 import { CostingLotService } from './costing-lot.service';
 import { CacheService } from '../cache/cache.service';
 import { Prisma } from '@prisma/client';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 function stockKeyOf(productId: string, variantId?: string | null): string {
   return `${productId}::${variantId ?? ''}`;
@@ -43,7 +45,19 @@ export class CancelReturnStockService {
     private readonly stockRouter: StockRouterService,
     private readonly costingLotService: CostingLotService,
     private readonly cache: CacheService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
+
+  /** WS-first (ADR-010): direct physical restores bypass StockService,
+   * so the restore exit points publish inventory + dashboard here. */
+  private publishInventory(action: string, id?: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+      id,
+    });
+  }
 
   /**
    * Main entry point — called on Cancel or Return.
@@ -395,6 +409,7 @@ export class CancelReturnStockService {
     // restored stock is visible on the storefront immediately. Same pattern
     // as operatePhysical, which also invalidates when running inside a tx.
     await this.cache.invalidateByPrefix('product:');
+    this.publishInventory(`stock_restored:${referencePrefix}`, orderId);
   }
 
   /**
@@ -685,6 +700,7 @@ export class CancelReturnStockService {
     }
 
     await this.cache.invalidateByPrefix('product:');
+    this.publishInventory('stock_restored:return_items', orderId);
     return { restored: [...restoredByKey.values()], unrestored: [...unrestoredByKey.values()] };
   }
 
@@ -1651,6 +1667,7 @@ export class CancelReturnStockService {
       data: { stockRestored: true },
     });
     await this.cache.invalidateByPrefix('product:');
+    this.publishInventory('stock_restored:return_order', rtnOrderId);
     return { restored: true };
   }
 

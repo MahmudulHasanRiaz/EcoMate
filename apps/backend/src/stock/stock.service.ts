@@ -13,6 +13,8 @@ import { CostingLotService } from './costing-lot.service';
 // Value import (not `import type`): Nest needs the runtime token for DI.
 // Acyclic: the stock-status module never imports the stock module.
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 export interface StockOperationParams {
   productId?: string;
@@ -96,13 +98,33 @@ export class StockService {
     // specs constructing StockService manually keep working; every call is
     // guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
    * P5 §8.4 change notification — post-commit, never propagates, never
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
+  /** WS-first (ADR-010): inventory + dashboard invalidation. */
+  private publishInventory(action: string, id?: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+      id,
+    });
+  }
+
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first (ADR-010): this is the single stock-mutation choke point
+    // (operate / operatePhysical / bulkAdjustPhysical and the allocated
+    // reservation trio), so order deduct, POS, purchases, returns and
+    // every other StockService caller publish inventory + dashboard
+    // here instead of each write site remembering to. Same tx-path
+    // timing as the stock-status notify below: an outer transaction may
+    // commit after us; the admin coalesces invalidations and its safety
+    // poll heals any refetch that raced the commit.
+    this.publishInventory(reason ?? 'stock_changed', productId);
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {
@@ -1529,15 +1551,19 @@ export class StockService {
     };
 
     if (params.tx) {
-      return exec(params.tx);
+      const res = await exec(params.tx);
+      this.notifyStockChanged(params.productId, params.variantId ?? null, 'physical:reserve-allocated');
+      return res;
     }
 
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
-        return await this.prisma.$transaction(exec, {
+        const res = await this.prisma.$transaction(exec, {
           isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         });
+        this.notifyStockChanged(params.productId, params.variantId ?? null, 'physical:reserve-allocated');
+        return res;
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -1606,6 +1632,7 @@ export class StockService {
         data: { status: 'RELEASED' },
       });
     }
+    this.notifyStockChanged(parent.productId, parent.variantId ?? null, 'physical:release-allocated');
   }
 
   /**
@@ -1749,6 +1776,7 @@ export class StockService {
     // the storefront product cache must be cleared so stock reflects the
     // consumed reservation immediately.
     await this.cache.invalidateByPrefix('product:');
+    this.notifyStockChanged(parent.productId, parent.variantId ?? null, 'physical:fulfill-reservation');
   }
 
   async hasExistingPhysicalReservation(

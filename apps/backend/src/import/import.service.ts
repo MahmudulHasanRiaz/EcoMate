@@ -12,6 +12,8 @@ import { StockService } from '../stock/stock.service';
 // Value import: Nest needs the runtime token for DI. Acyclic: the
 // stock-status module never imports the import module.
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 import { ProductsService } from '../products/products.service';
 import { TenantLimitsService } from '../entitlements/tenant-limits.service';
 import * as Papa from 'papaparse';
@@ -68,6 +70,10 @@ export class ImportService {
     // here per new product. Optional for unit constructions; wired via
     // EntitlementsModule in ImportModule.
     @Optional() private readonly limits?: TenantLimitsService,
+    // WS-first topic publisher (ADR-010), appended last so positional
+    // manual constructions keep their meaning. Optional so unit
+    // constructions without RealtimeModule keep working; fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -75,6 +81,12 @@ export class ImportService {
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first (ADR-010): product/import stock writes publish
+    // inventory + dashboard at the same post-commit point.
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action: reason ?? 'stock_changed',
+      id: productId,
+    });
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {

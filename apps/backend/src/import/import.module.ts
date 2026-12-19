@@ -10,6 +10,7 @@ import { ProductsModule } from '../products/products.module';
 import { StoresModule } from '../stores/stores.module';
 import { ImportJobManager } from './import-job-manager';
 import { EntitlementsModule } from '../entitlements/entitlements.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   controllers: [ImportController],
@@ -21,7 +22,7 @@ import { EntitlementsModule } from '../entitlements/entitlements.module';
     StorageService,
     ImportJobManager,
   ],
-  imports: [CustomersModule, ProductsModule, StoresModule, EntitlementsModule],
+  imports: [CustomersModule, ProductsModule, StoresModule, EntitlementsModule, RealtimeModule],
   exports: [ImportService, OrderImportService, ImportJobManager],
 })
 export class ImportModule {}

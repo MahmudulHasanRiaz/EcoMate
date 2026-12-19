@@ -10,19 +10,29 @@ import { CacheService } from '../cache/cache.service';
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
 import { dhakaDateParts, dhakaDayRange } from '../common/utils/dhaka-time';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 @Injectable()
 export class ExpensesService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
    * Business analytics freshness (P2 §6): expenses feed Operating Expenses
    * and the R4 tie-out. No-op without cache; resilient.
    */
-  private async invalidateAnalytics(): Promise<void> {
+  private async invalidateAnalytics(action = 'expense_changed'): Promise<void> {
+    // WS-first (ADR-010): expenses move dashboard/analytics aggregates
+    // but have no topic of their own, so dashboard is co-published with
+    // an action-only payload (never amounts) at this post-write point,
+    // which every create/update/remove path already funnels through.
+    publishTenantTopics(this.tenantEvents, ['dashboard'], { action });
     try {
       await this.cache?.invalidateByPrefix('analytics:');
     } catch {
@@ -135,7 +145,7 @@ export class ExpensesService {
       where: { id: expense.id },
       include: this.expenseInclude,
     });
-    await this.invalidateAnalytics();
+    await this.invalidateAnalytics('expense_created');
     return created;
   }
 
@@ -324,7 +334,7 @@ export class ExpensesService {
     });
 
     const reloaded = await this.findOne(id);
-    await this.invalidateAnalytics();
+    await this.invalidateAnalytics('expense_updated');
     return reloaded;
   }
 
@@ -344,7 +354,7 @@ export class ExpensesService {
       await tx.expense.delete({ where: { id } });
     });
 
-    await this.invalidateAnalytics();
+    await this.invalidateAnalytics('expense_deleted');
     return { deleted: true };
   }
 
