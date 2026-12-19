@@ -11,7 +11,7 @@
  * theme; light is the alternate.
  *
  * Rules (StackMate tokens.css, adapted): no color/size/radius/shadow/
- * duration may be hardcoded anywhere else. Typography: Inter Variable
+ * duration may be hardcoded anywhere else. Typography: Anek Bangla
  * (self-hosted via @fontsource-variable/inter). Money/dates use tabular
  * sans — mono is reserved for IDs/keys/tokens. Contrast: body text
  * >= 4.5:1, UI >= 3:1 (both themes).
@@ -138,8 +138,8 @@
   --em-stat-4-chip: rgba(79, 70, 229, 0.2);
   --em-stat-4-icon: #a5b4fc;
 
-  /* Typography — Inter Variable (self-hosted via npm). */
-  --em-font-sans: 'Inter Variable', 'Anek Bangla', sans-serif;
+  /* Typography — Anek Bangla everywhere (English + Bangla), self-hosted. */
+  --em-font-sans: 'Anek Bangla', sans-serif;
   --em-font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas,
     'Roboto Mono', monospace;
 
@@ -281,4 +281,4 @@
   }
 }
 
-[data-lang='bn'] body, [data-lang='bn'] button, [data-lang='bn'] input, [data-lang='bn'] select, [data-lang='bn'] textarea { font-family: 'Anek Bangla', 'Inter Variable', sans-serif; }
+body, button, input, select, textarea { font-family: 'Anek Bangla', sans-serif; }

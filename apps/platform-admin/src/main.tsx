@@ -8,7 +8,6 @@ import { LanguageProvider } from './lib/i18n';
 import { applyTheme, resolveThemeChoice } from './lib/theme';
 import { initOwnTracking } from './lib/own-tracking';
 import { router } from './router';
-import '@fontsource-variable/inter';
 import './styles.css';
 
 // The theme is also applied by an inline script in index.html BEFORE
