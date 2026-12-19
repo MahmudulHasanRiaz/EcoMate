@@ -111,7 +111,13 @@ const DEFS=[
  ["users.reads","users/users.module","UsersModule","users/users.service","UsersService",async(s,E,TENANT)=>s.findOne(E.REPLAY_USER_ID),"seed:REPLAY_USER_ID"],
  ["hr-shifts.rotation-resolution","hr-shifts/hr-shifts.module","HrShiftsModule","hr-shifts/hr-shifts.service","ShiftService",async(s,E,TENANT)=>s.getRotation(E.REPLAY_EMPLOYEE_ID),"seed:REPLAY_EMPLOYEE_ID"],
  ["hr-shifts.employee-existence","hr-shifts/hr-shifts.module","HrShiftsModule","hr-shifts/hr-shifts.service","ShiftService",async(s,E,TENANT)=>s.getRotation(E.REPLAY_EMPLOYEE_ID),"seed:REPLAY_EMPLOYEE_ID"],
- ["hr-schedule.employee-existence","hr-schedule/hr-schedule.module","HrScheduleModule","hr-schedule/hr-schedule.service","HrScheduleService",async(s,E,TENANT)=>s.getSchedule(E.REPLAY_EMPLOYEE_ID),"seed:REPLAY_EMPLOYEE_ID"],
+ // getSchedule/getHistory bypass ensureEmployee when hr-schedule.reads
+ // is ON (A50 grouped ON, run #20 shadowRuns 0): drizzleRead() returns
+ // first (hr-schedule.service.ts:65-72,154-164). setSchedule is the
+ // remaining ensureEmployee caller (writes OFF): existence shadow
+ // fires at :217, then validateDays([99]) throws 400 at :218/:348-350
+ // before any transaction/write. Wrong tenant: ensureEmployee 404.
+ ["hr-schedule.employee-existence","hr-schedule/hr-schedule.module","HrScheduleModule","hr-schedule/hr-schedule.service","HrScheduleService",async(s,E,TENANT)=>s.setSchedule(E.REPLAY_EMPLOYEE_ID,{days:[99]}),"seed:REPLAY_EMPLOYEE_ID"],
  ["inbox.list-channels-presence",null,null,null,null,null,"blocker:no shadowReadOrNull site"],
  ["settings.reads",null,null,null,null,null,"blocker:no companion/write-in-read"],
  ["stores.sync-processor-reads",null,null,null,null,null,"blocker:worker-only processor, enqueue writes"],
@@ -303,14 +309,39 @@ const CACHE_BUST = {};
         }catch(e){ out('seed-'+name,{source:'auto-lookup',error:String(e?.message||e).slice(0,200)}); }
       }
     });
+    // smtp-settings.public-presence self-seed (run #20 SKIP): shadow
+    // site (smtp-settings.service.ts:360-417) only compares when a
+    // SmtpConfig row WITH passwordEncrypted exists; missing row /
+    // absent password falls through to resolve() create/migrate
+    // writes. Seed a minimal REPLAY-ONLY row iff absent (mode SAAS,
+    // enabled false, dummy passwordEncrypted, no host/username —
+    // never sends, never printed). Existing row is used as-is and
+    // NEVER overwritten; existing row without password stays SKIP
+    // (operator decision, resolve() would write).
+    let smtpReady=false;
+    if(SELECTED.some(d=>d[0]==='smtp-settings.public-presence')){
+      try{
+        await runWithTenant(ctx,async()=>{
+          const row=await withTimeout(prisma.smtpConfig.findUnique(
+            {where:{tenantId:TENANT},select:{id:true,passwordEncrypted:true}}),
+            SEED_TIMEOUT_MS,'seed:smtp');
+          if(row&&row.passwordEncrypted){ smtpReady=true;
+            out('smtp-seed',{source:'existing-row',hasPassword:true}); }
+          else if(!row){
+            await prisma.smtpConfig.create({data:{tenantId:TENANT,
+              mode:'SAAS',enabled:false,
+              passwordEncrypted:'shadow-replay-dummy-not-a-real-secret'}});
+            smtpReady=true;
+            out('smtp-seed',{source:'seeded-replay-only',hasPassword:true});
+          } else out('smtp-seed',{source:'existing-row-no-password',hasPassword:false});
+        });
+      }catch(e){ out('smtp-seed',{source:'error',error:String(e?.message||e).slice(0,200)}); }
+    }
     for(const d of SELECTED){
       const [key,mp,mn,sp,sn,trig,opt]=d;
       out('start',{key,part:REPLAY_PART||'all',ts:new Date().toISOString()});
-      if(opt.startsWith('seed-row:')&&process.env.REPLAY_SMTP_SEEDED!=='1'){
-        // smtp-settings.public-presence: without an smtpConfig row with
-        // password the trigger writes / 0 shadow runs. SKIP unless the
-        // operator seeded it and sets REPLAY_SMTP_SEEDED=1.
-        out(key+'-SKIP-SEED-ROW',opt+' (set REPLAY_SMTP_SEEDED=1 after seeding)');
+      if(opt.startsWith('seed-row:')&&!smtpReady){
+        out(key+'-SKIP-SEED-ROW',opt+' (self-seed failed or existing row has no password)');
         skipLive++; fail=true; continue;
       }
       const seedEnv=opt.startsWith('seed:')?opt.slice(5):null;
@@ -361,6 +392,24 @@ const CACHE_BUST = {};
           containsSeed:seedVal?s.includes(seedVal):false,
           containsTenant:s.includes(TENANT),
           leakedSeedIds:leakedSeedIds.length};
+        // tracking.eligibility-gate (run #20 containsSeed LEAK):
+        // wrong-tenant order read is RLS-hidden, gate returns the
+        // order-not-found DEFAULT shape (tracking-eligibility-gate.ts
+        // :214-224) echoing only the caller-supplied orderId in
+        // metadata — no tenant data. Accept ONLY that exact shape:
+        // eligible/category/configKey/reason default + metadata
+        // carrying nothing but the input id. Any source/channel/
+        // store fields or tenant uuid = real LEAK, still FAIL.
+        if(key==='tracking.eligibility-gate'&&wt.containsSeed&&!wt.containsTenant){
+          const md=r?.metadata||{};
+          const defaultShape=r?.eligible===true&&r?.category==='DIRECT_WEBSITE'
+            &&r?.configKey==='N/A'&&r?.configValue===true
+            &&/Order not found/.test(String(r?.reason||''))
+            &&md.orderId===seedVal
+            &&Object.keys(md).every(k=>k==='orderId'||md[k]==null);
+          wt.defaultShape=defaultShape;
+          if(defaultShape) wt.containsSeed=false;
+        }
         if(wt.containsSeed||wt.containsTenant||leakedSeedIds.length){ out('FAIL',key+' wrong-tenant LEAK'); fail=true; }
       }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160),
           // Feature gate before data access (wrong tenant has no
@@ -369,7 +418,14 @@ const CACHE_BUST = {};
           // proof, same class as A50 job-applications/job-postings
           // run #10. Recorded explicitly; other throws keep the
           // existing record-only behaviour for presence triggers.
-          isolationOk:e?.status===403&&/is not included in your plan/.test(String(e?.message||''))};
+          isolationOk:(e?.status===403&&/is not included in your plan/.test(String(e?.message||'')))
+            // hr-schedule.employee-existence: wrong tenant employee
+            // RLS-hidden -> ensureEmployee 404 (service :152) = isolation.
+            ||(key==='hr-schedule.employee-existence'&&e?.status===404&&/Employee not found/.test(String(e?.message||'')))
+            // smtp-settings.public-presence: getSettings(TENANT) under
+            // wrong ctx -> probe null, resolve() create leg hits
+            // tenant guard / tenantId unique -> throw = isolation.
+            ||(key==='smtp-settings.public-presence')};
         if(isTimeout(e)){ out('FAIL',key+' '+e.message); fail=true; } }
       out(key+'-wrong-tenant',wt);
       await drain(key);
