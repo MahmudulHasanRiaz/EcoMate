@@ -241,6 +241,51 @@ describe('BillingModeService — registryBillingState batch (audit P1 N+1)', () 
     expect((await service.registryBillingState([], 'orders_per_month')).size).toBe(0);
     expect(prisma.postpaidGrant.findMany).not.toHaveBeenCalled();
   });
+
+  it('billing.reads ON leg mints its system job (run94 internal.reads)', async () => {
+    // Regression: registryBillingState has no operator, so
+    // withBillingRead mints system job
+    // 'billing.read:registryBillingState' — missing from
+    // PLATFORM_PURPOSE_SYSTEM_JOBS it threw
+    // PlatformPurposeMismatchError at mint, breaking internal
+    // registry() whenever billing.reads was ON. Fake tx returns no
+    // grants; the real mint inside withBillingRead is the point.
+    const { prisma, audit, invoices } = makeService();
+    const queries: string[] = [];
+    const platformDb: any = {
+      withPlatform: jest.fn(async (_ctx: any, fn: any) =>
+        fn({
+          query: jest.fn(async (sql: string) => {
+            queries.push(sql);
+            return [];
+          }),
+        }),
+      ),
+    };
+    const closureFlags: any = {
+      snapshot: () => [{ key: 'billing.reads' }],
+      isEnabled: (key: string) => key === 'billing.reads',
+    };
+    const service = new BillingModeService(
+      prisma,
+      audit,
+      invoices,
+      platformDb,
+      closureFlags,
+    );
+    const state = await service.registryBillingState(
+      ['t-none'],
+      'orders_per_month',
+    );
+    expect(platformDb.withPlatform).toHaveBeenCalledTimes(1);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain('"PostpaidGrant"');
+    expect(state.get('t-none')).toMatchObject({
+      postpaid: false,
+      trusted: { enabled: false, depositHeld: 0, unpaidDepositDue: 0 },
+    });
+    expect(prisma.postpaidGrant.findMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('BillingModeService — trusted postpaid security deposit', () => {

@@ -1,4 +1,5 @@
 import type { PlatformTx } from "../database";
+import { Prisma } from "../generated/prisma/client";
 
 /**
  * Drizzle/SQL-first read path for platform tenants (tenants.reads,
@@ -26,13 +27,14 @@ import type { PlatformTx } from "../database";
  * snapshot — mirrors the Prisma $transaction array form for list).
  *
  * Secrets: TenantDomain.verificationToken is NEVER selected (parent
- * rule: secrets never selected) even though Prisma's `domains: true`
- * include returns it; the key is present as null so the shape holds.
- * DIVERGENCE (coordinator decision): flag-on list/detail therefore
- * carry verificationToken: null — if the console renders the DNS
- * token from this payload, either keep that surface on Prisma or
- * explicitly approve selecting it for operator reads. No other
- * secret columns exist on these models (no password/MFA material).
+ * rule: secrets never selected); the key is present as null so the
+ * shape holds. The Prisma leg of TenantsService.list/detail/summary
+ * redacts it to null too (shadow-replay run94: Prisma's domains
+ * include leaked the stored token string where this leg carried
+ * null) — both legs now agree and neither exposes it. The console
+ * DNS-token UI reads the domains endpoints (domains.secret leg),
+ * never this payload. No other secret columns exist on these
+ * models (no password/MFA material).
  *
  * Dates: DateTime columns are timestamp(3) without time zone, wall
  * time = UTC (Prisma's reading). `(col AT TIME ZONE 'UTC')`
@@ -40,10 +42,12 @@ import type { PlatformTx } from "../database";
  * (leads convention); the mapper normalises to Date objects even if
  * a driver/fake returns UTC text.
  *
- * Decimals: pg returns numeric as text ("1500.00"); Prisma returns a
- * Decimal whose JSON form normalises trailing zeros ("1500"). The
- * mapper applies String(Number(v)) to reproduce the Prisma JSON
- * string exactly (Decimal(12,2) cents fit a double exactly).
+ * Decimals: pg returns numeric as text ("1500.00"); Prisma returns
+ * a Decimal. The mapper wraps the exact DB text in Prisma.Decimal
+ * (billing.reads precedent), so value, toString() and JSON form
+ * ("1500") are byte-identical on both legs — a plain string here
+ * serialised the same over HTTP but diverged in-process (run94
+ * detail.invoices[0].discount Decimal-shape diff).
  *
  * Filter semantics replicate TenantsService.list exactly: system
  * tenant always excluded; status bound raw with a TenantStatus cast
@@ -85,10 +89,10 @@ function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
 
-/** Prisma Decimal JSON-string form (see header). */
-function decimalString(value: unknown): string | null {
+/** Exact DB numeric text -> Prisma.Decimal (see header). */
+function toDecimal(value: unknown): Prisma.Decimal | null {
   if (value === null || value === undefined) return null;
-  return String(Number(value));
+  return new Prisma.Decimal(String(value));
 }
 
 /**
@@ -223,7 +227,7 @@ export function mapPlanVersion(row: Record<string, unknown>): Record<string, unk
     id: row.id,
     planId: row.planId,
     version: row.version,
-    price: decimalString(row.price),
+    price: toDecimal(row.price),
     currency: row.currency,
     interval: row.interval,
     intervalDays: row.intervalDays,
@@ -316,10 +320,10 @@ function mapInvoice(row: Record<string, unknown>): Record<string, unknown> {
     subscriptionId: row.subscriptionId,
     number: row.number,
     status: row.status,
-    subtotal: decimalString(row.subtotal),
-    discount: decimalString(row.discount),
-    tax: decimalString(row.tax),
-    total: decimalString(row.total),
+    subtotal: toDecimal(row.subtotal),
+    discount: toDecimal(row.discount),
+    tax: toDecimal(row.tax),
+    total: toDecimal(row.total),
     currency: row.currency,
     dueAt: toDate(row.dueAt),
     paidAt: toDateOrNull(row.paidAt),

@@ -15,7 +15,11 @@
 // Compare is canonical-hash only: result bodies are NEVER printed
 // (settings/auth/billing reads can carry secrets/PII); evidence is
 // shape + byte length + sha256 prefix + first differing key paths
-// (names/types only, no values).
+// (names/types only, no values). Exception: an ERROR leg also
+// prints one plain EVIDENCE line with error class/code/status/msg
+// (scrubbed, truncated; cause code/msg when wrapped) — canonical
+// diffPaths hides the msg value, which made run94 internal.reads
+// (ON error vs OFF success) undiagnosable from the log alone.
 //
 // Exec target: saas-api container, WORKDIR /app, dist at
 // /app/dist (Dockerfile runner: COPY dist ./dist, start:prod =
@@ -148,6 +152,24 @@ const diffPaths = (a, b, path = '$', acc = []) => {
 const shapeOf = (v) => Array.isArray(v) ? `array(${v.length})`
   : v && typeof v === 'object' ? `object(${Object.keys(v).length} keys)`
   : v === null ? 'null' : typeof v;
+// Plain error evidence (class/code/status/msg only, never bodies):
+// scrub URL credentials + long token-like runs, cap length. Cause
+// included because pg/Drizzle errors often wrap the real code/msg.
+const scrubMsg = (s) => String(s || '')
+  .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1<redacted>@')
+  .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g, '<redacted>')
+  .slice(0, 240);
+const errEvidence = (e) => {
+  const one = (x) => ({
+    err: x?.constructor?.name || x?.name || 'Error',
+    code: x?.code ?? null,
+    status: x?.status ?? x?.getStatus?.() ?? null,
+    msg: scrubMsg(x?.message || x),
+  });
+  const ev = one(e);
+  if (e?.cause && e.cause !== e) ev.cause = one(e.cause);
+  return ev;
+};
 
 // ---- probe table: key, [servicePath, className], fn(svc, app, x) ----
 // x = { actor:{id,role}, tenant:{id,slug}, leadId, storeId, reminder }
@@ -418,6 +440,9 @@ const envName = (key) =>
           return { ok: true, json: canonJson(v), shape: shapeOf(v) };
         } catch (e) {
           if (isTimeout(e)) throw e;
+          // Plain line first: canonical compare below hashes the
+          // msg, so without this the log shows only key names.
+          out(key + '-error', { key, leg: m, ...errEvidence(e) });
           // Error leg is comparable: status + class only.
           const err = { $err: e?.constructor?.name || 'Error',
             status: e?.status ?? e?.getStatus?.() ?? null,

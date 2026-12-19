@@ -40,12 +40,11 @@ import { bootGoldenDb, type GoldenDb } from './embedded-pg';
  * the 121 converted read sites — the fake-tx unit specs cover site
  * shapes, this proves real-PG execution + shape/secret behaviour.
  *
- * Pinned divergence (adversarial check): TenantDomain
- * verificationToken is seeded with a SECRET value; tenants list/detail
- * must carry verificationToken: null and never the secret (Prisma
- * `domains: true` would return it — coordinator/Boss decision at
- * flag-on, see tenants.drizzle.ts header). Domains closure reads
- * never select it at all.
+ * Secret pin (adversarial check): TenantDomain verificationToken
+ * is seeded with a SECRET value; tenants list/detail must carry
+ * verificationToken: null and never the secret. The Prisma leg
+ * redacts it to null too (run94), so both legs agree. Domains
+ * closure reads never select it at all.
  */
 
 const OP = '11111111-1111-4111-8111-111111111111';
@@ -61,12 +60,14 @@ const sysCtx = (purpose: PlatformPurpose, job: string): PlatformContext =>
 // --- Seed shapes (full Prisma scalar shape per model) -------------------
 const PLAN1: Row = { id: 'plan-1', slug: 'starter', name: 'Starter', description: 'Start', isActive: true, isPublic: true, isFree: false, sortOrder: 1, badge: null, createdAt: T('2026-12-01T00:00:00.000Z'), updatedAt: T('2026-12-01T00:00:00.000Z') };
 const PLAN2: Row = { id: 'plan-2', slug: 'growth', name: 'Growth', description: null, isActive: true, isPublic: true, isFree: false, sortOrder: 2, badge: 'Popular', createdAt: T('2026-12-02T00:00:00.000Z'), updatedAt: T('2026-12-02T00:00:00.000Z') };
-// price seeded as DB numeric text; tenants/plans mappers emit the
-// Prisma Decimal JSON string form (String(Number(v))).
+// price seeded as DB numeric text; plans mapper emits the Prisma
+// Decimal JSON string form, tenants mapper wraps Prisma.Decimal
+// (run94 parity).
 const PV1_SEED: Row = { id: 'pv-1', planId: 'plan-1', version: 1, price: '999.00', currency: 'BDT', interval: 'MONTHLY', intervalDays: null, trialDays: 14, features: ['storefront'], limits: { orders: 330 }, pricing: { baseFee: { amount: 999 } }, graceDays: 7, effectiveFrom: T('2026-12-01T00:00:00.000Z'), archivedAt: null, isDefault: true, createdAt: T('2026-12-01T00:00:00.000Z'), updatedAt: T('2026-12-01T00:00:00.000Z') };
 const PV2_SEED: Row = { ...PV1_SEED, id: 'pv-2', planId: 'plan-2', version: 2, price: '2499.50', features: ['storefront', 'inbox'], limits: { orders: 1000 }, pricing: { baseFee: { amount: 2499.5 } }, isDefault: false, createdAt: T('2026-12-02T00:00:00.000Z'), updatedAt: T('2026-12-02T00:00:00.000Z') };
 const PV1: Row = { ...PV1_SEED, price: '999' };
 const PV2: Row = { ...PV2_SEED, price: '2499.5' };
+const PV1_TENANTS: Row = { ...PV1_SEED, price: dec('999.00') };
 
 const TENANT1: Row = { id: 'tenant-1', slug: 'panjabi-club', name: 'পাঞ্জাবি ক্লাব', status: 'ACTIVE', isSystem: false, ownerEmail: 'owner@example.com', ownerPhone: '+8801700000000', mediaRetentionDays: null, planVersionId: 'pv-1', trialEndsAt: null, currentPeriodStart: T('2026-12-01T00:00:00.000Z'), currentPeriodEnd: T('2027-01-01T00:00:00.000Z'), graceEndsAt: null, suspendedAt: null, deletedAt: null, createdAt: T('2026-12-03T00:00:00.000Z'), updatedAt: T('2026-12-03T00:00:00.000Z') };
 const TENANT2: Row = { id: 'tenant-2', slug: 'null-heavy', name: 'Null Heavy 100%_sure', status: 'TRIAL', isSystem: false, ownerEmail: 'null@example.com', ownerPhone: null, mediaRetentionDays: 30, planVersionId: null, trialEndsAt: T('2027-01-15T00:00:00.000Z'), currentPeriodStart: null, currentPeriodEnd: null, graceEndsAt: null, suspendedAt: null, deletedAt: null, createdAt: T('2026-12-04T00:00:00.000Z'), updatedAt: T('2026-12-04T00:00:00.000Z') };
@@ -84,7 +85,7 @@ const JOB1: Row = { id: 'job-1', tenantId: 'tenant-1', signupId: null, status: '
 const METHOD1: Row = { id: 'method-1', type: 'BKASH', name: 'bKash', accountName: 'EcoMate', accountNumber: '01700000000', instructions: 'Send money', qrMediaUrl: null, isActive: true, visibility: 'PUBLIC', sortOrder: 1, createdAt: T('2026-12-01T00:00:00.000Z'), updatedAt: T('2026-12-01T00:00:00.000Z') };
 const INV1_SEED: Row = { id: 'inv-1', tenantId: 'tenant-1', subscriptionId: 'sub-1', number: 'INV-1', status: 'OPEN', subtotal: '999.00', discount: '0.00', tax: '0.00', total: '999.00', currency: 'BDT', dueAt: T('2026-12-10T00:00:00.000Z'), paidAt: null, periodStart: T('2026-12-01T00:00:00.000Z'), periodEnd: T('2027-01-01T00:00:00.000Z'), notes: null, kind: 'SUBSCRIPTION', metadata: {}, createdAt: T('2026-12-05T00:00:00.000Z'), updatedAt: T('2026-12-05T00:00:00.000Z') };
 const INV2_SEED: Row = { ...INV1_SEED, id: 'inv-2', number: 'INV-2', status: 'PAID', subtotal: '500.00', total: '500.00', dueAt: T('2026-12-20T00:00:00.000Z'), paidAt: T('2026-12-06T00:00:00.000Z'), createdAt: T('2026-12-06T00:00:00.000Z'), updatedAt: T('2026-12-06T00:00:00.000Z') };
-const invTenantDetail = (seed: Row): Row => ({ ...seed, subtotal: String(Number(seed.subtotal)), discount: '0', tax: '0', total: String(Number(seed.total)) });
+const invTenantDetail = (seed: Row): Row => ({ ...seed, subtotal: dec(seed.subtotal as string), discount: dec('0.00'), tax: dec('0.00'), total: dec(seed.total as string) });
 const invBilling = (seed: Row): Row => ({ ...seed, subtotal: dec(seed.subtotal as string), discount: dec('0.00'), tax: dec('0.00'), total: dec(seed.total as string) });
 const COUPON1: Row = { id: 'coupon-1', code: 'OWN100', type: 'PERCENT', value: '100.00', duration: 'ONCE', durationMonths: null, planIds: [], maxRedemptions: null, redeemedCount: 1, expiresAt: null, isActive: true, createdAt: T('2026-12-01T00:00:00.000Z'), updatedAt: T('2026-12-01T00:00:00.000Z') };
 
@@ -174,13 +175,13 @@ describe('tenants.reads', () => {
     const result = await db.withPlatform(ctx('tenants.read'), (tx) => listTenants(tx, { page: 1, limit: 20 }));
     assertZeroDiff('tenants list', { data: [
       { ...TENANT2, domains: [domainShape(DOMAIN3_SEED)], planVersion: null, subscription: null },
-      { ...TENANT1, domains: [domainShape(DOMAIN1_SEED), domainShape(DOMAIN2_SEED)], planVersion: PV1, subscription: { ...SUB1, planVersion: PV1 } },
+      { ...TENANT1, domains: [domainShape(DOMAIN1_SEED), domainShape(DOMAIN2_SEED)], planVersion: PV1_TENANTS, subscription: { ...SUB1, planVersion: PV1_TENANTS } },
     ], total: 2 }, result);
     expect(JSON.stringify(result)).not.toContain('SECRET');
   });
   it('detail: bindings/invoices/jobs/counts, secret absent', async () => {
     const result = await db.withPlatform(ctx('tenants.read'), (tx) => detailTenant(tx, 'tenant-1'));
-    assertZeroDiff('tenant detail', { ...TENANT1, domains: [domainShape(DOMAIN1_SEED), domainShape(DOMAIN2_SEED)], externalStoreBindings: [BINDING1], planVersion: PV1, subscription: { ...SUB1, planVersion: PV1 }, invoices: [invTenantDetail(INV2_SEED), invTenantDetail(INV1_SEED)], provisioningJobs: [JOB1], _count: { invoices: 2, payments: 1 } }, result);
+    assertZeroDiff('tenant detail', { ...TENANT1, domains: [domainShape(DOMAIN1_SEED), domainShape(DOMAIN2_SEED)], externalStoreBindings: [BINDING1], planVersion: PV1_TENANTS, subscription: { ...SUB1, planVersion: PV1_TENANTS }, invoices: [invTenantDetail(INV2_SEED), invTenantDetail(INV1_SEED)], provisioningJobs: [JOB1], _count: { invoices: 2, payments: 1 } }, result);
     expect(JSON.stringify(result)).not.toContain('SECRET');
   });
   it('search: ILIKE wildcards literal; slug miss null', async () => {

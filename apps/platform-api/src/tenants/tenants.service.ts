@@ -229,6 +229,26 @@ export class TenantsService {
     });
   }
 
+  /**
+   * TenantDomain.verificationToken is a secret: the Drizzle
+   * tenants.reads leg never selects it (emits null), so the Prisma
+   * leg redacts it to null too — parity without exposure
+   * (shadow-replay run94 detail.domains[*].verificationToken
+   * null!=string). The console DNS-token UI reads the domains
+   * endpoints (domains.secret), never list/detail/summary.
+   */
+  private redactDomainTokens<T extends { domains?: unknown }>(tenant: T): T {
+    if (!Array.isArray(tenant.domains)) return tenant;
+    return {
+      ...tenant,
+      domains: tenant.domains.map((domain) =>
+        domain && typeof domain === "object"
+          ? { ...(domain as Record<string, unknown>), verificationToken: null }
+          : domain,
+      ),
+    };
+  }
+
   async list(
     query: {
       page?: string;
@@ -292,7 +312,7 @@ export class TenantsService {
     ]);
 
     return {
-      data,
+      data: data.map((tenant) => this.redactDomainTokens(tenant)),
       meta: {
         page,
         limit,
@@ -328,7 +348,11 @@ export class TenantsService {
       counts[row.status] = row._count._all;
       total += row._count._all;
     }
-    return { total, counts, recent };
+    return {
+      total,
+      counts,
+      recent: recent.map((tenant) => this.redactDomainTokens(tenant)),
+    };
   }
 
   async detail(id: string, actor?: TenantActor) {
@@ -354,7 +378,7 @@ export class TenantsService {
       },
     });
     if (!tenant) throw new NotFoundException("Tenant not found");
-    return tenant;
+    return this.redactDomainTokens(tenant);
   }
 
   async create(dto: CreateTenantDto, actorId?: string, actor?: TenantActor) {

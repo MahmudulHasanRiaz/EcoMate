@@ -368,6 +368,11 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
     'billing.read:quotesForTenant',
     'billing.read:refundsForConsole',
     'billing.read:refundsForTenant',
+    // registryBillingState (internal registry, no operator): added
+    // after the P12-D census — its absence made registry() throw
+    // PlatformPurposeMismatchError whenever billing.reads was ON
+    // (run94 internal.reads FAIL-diff), Prisma leg unaffected.
+    'billing.read:registryBillingState',
     'billing.read:subscriptions',
     'billing.read:summary',
     'billing.read:validateCoupon',
