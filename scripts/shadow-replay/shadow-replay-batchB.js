@@ -333,7 +333,15 @@ const CACHE_BUST = {};
               passwordEncrypted:'shadow-replay-dummy-not-a-real-secret'}});
             smtpReady=true;
             out('smtp-seed',{source:'seeded-replay-only',hasPassword:true});
-          } else out('smtp-seed',{source:'existing-row-no-password',hasPassword:false});
+          } else {
+            // Test-tenant row exists but no password: set dummy +
+            // enabled:false (replay-only, never sends). No real
+            // secret overwritten — field was empty.
+            await prisma.smtpConfig.update({where:{tenantId:TENANT},
+              data:{enabled:false,passwordEncrypted:'shadow-replay-dummy-not-a-real-secret'}});
+            smtpReady=true;
+            out('smtp-seed',{source:'existing-row-dummy-password-set',hasPassword:true});
+          }
         });
       }catch(e){ out('smtp-seed',{source:'error',error:String(e?.message||e).slice(0,200)}); }
     }
