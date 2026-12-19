@@ -92,8 +92,9 @@ export function MenuSettings() {
   const [isDirty, setIsDirty] = useState(false)
   const [ready, setReady] = useState(false)
   const [footerBrokenIds, setFooterBrokenIds] = useState<string[]>([])
+  const [loadError, setLoadError] = useState(false)
 
-  const { data: settings, isLoading: settingsLoading } = useQuery({
+  const { data: settings, isLoading: settingsLoading, isError: settingsError, refetch: refetchSettings } = useQuery({
     queryKey: ['system-settings'],
     queryFn: () => systemSettingsApi.getAll().then(r => r.data),
   })
@@ -118,8 +119,12 @@ export function MenuSettings() {
         const saved = JSON.parse(settings.menu_config || '{}')
         header = { ...emptySection(), ...saved.header }
         mobile = { ...emptySection(), ...saved.mobile }
-      } catch {
-        /* keep empty sections */
+      } catch (err) {
+        // Corrupt saved config: never present empty sections as the
+        // real config — a save would overwrite menu_config with them.
+        console.error('Failed to parse menu_config', err)
+        setLoadError(true)
+        return
       }
       // Footer state comes from the backend: it applies the one-time
       // legacy/CMS migration or content-aware starter defaults and
@@ -135,8 +140,11 @@ export function MenuSettings() {
           })
           setFooterBrokenIds(data.brokenItemIds || [])
         })
-        .catch(() => {
-          setConfig({ header, mobile, footer: emptyFooterConfig() })
+        .catch((err) => {
+          // Footer load failed: an empty footer shown as real config
+          // would wipe the saved footer on the next save. Block instead.
+          console.error('Failed to load footer config', err)
+          setLoadError(true)
         })
         .finally(() => setReady(true))
     }
@@ -243,6 +251,17 @@ export function MenuSettings() {
       })
       .catch(() => toast.error('Failed to load footer defaults'))
   }, [updateFooter])
+
+  if (settingsError || loadError) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 min-h-[400px] text-center">
+        <p className="text-sm text-destructive">Failed to load menu configuration.</p>
+        <Button variant="outline" size="sm" onClick={() => { setLoadError(false); setReady(false); refetchSettings() }}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
 
   if (settingsLoading || !ready) {
     return (

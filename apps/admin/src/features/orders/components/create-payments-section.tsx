@@ -66,10 +66,10 @@ export function CreatePaymentsSection({
   onRowsChange,
   txnRequired,
   total,
-  creditBalance,
-  applyCredit,
+  creditBalance = 0,
+  applyCredit = false,
   onApplyCreditChange,
-  creditAmount,
+  creditAmount = '',
   onCreditAmountChange,
 }: {
   rows: CollectedPaymentRow[]
@@ -77,11 +77,13 @@ export function CreatePaymentsSection({
   /** Boolean = same for every row; resolver = per-row effective S1 (D). */
   txnRequired: boolean | ((gatewayCode: string) => boolean)
   total: number
-  creditBalance: number
-  applyCredit: boolean
-  onApplyCreditChange: (v: boolean) => void
-  creditAmount: string
-  onCreditAmountChange: (v: string) => void
+  // Credit props are omitted where customer credit does not apply
+  // (exchange partial payment) — the credit UI then never renders.
+  creditBalance?: number
+  applyCredit?: boolean
+  onApplyCreditChange?: (v: boolean) => void
+  creditAmount?: string
+  onCreditAmountChange?: (v: string) => void
 }) {
   const collected = collectedRowsTotal(nonEmptyCollectedRows(rows))
   const over = Math.max(0, Math.round((collected - total) * 100) / 100)
@@ -179,7 +181,7 @@ export function CreatePaymentsSection({
             <input
               type="checkbox"
               checked={applyCredit}
-              onChange={(e) => onApplyCreditChange(e.target.checked)}
+              onChange={(e) => onApplyCreditChange?.(e.target.checked)}
               className="accent-primary"
             />
             Apply credit ৳{Number(creditBalance).toLocaleString()}
@@ -192,7 +194,7 @@ export function CreatePaymentsSection({
                 min="0"
                 step="0.01"
                 value={creditAmount}
-                onChange={(e) => onCreditAmountChange(e.target.value)}
+                onChange={(e) => onCreditAmountChange?.(e.target.value)}
                 placeholder={`Up to ৳${Number(creditBalance).toLocaleString()}`}
                 className="h-9 text-sm"
               />

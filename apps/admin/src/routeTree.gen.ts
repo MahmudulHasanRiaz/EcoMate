@@ -86,7 +86,6 @@ import { Route as AuthenticatedOpAnalyticsMarketingRouteImport } from './routes/
 import { Route as AuthenticatedOpAnalyticsOverviewRouteImport } from './routes/_authenticated/op/analytics/overview'
 import { Route as AuthenticatedOpAnalyticsProductsRouteImport } from './routes/_authenticated/op/analytics/products'
 import { Route as AuthenticatedOpAnalyticsSalesRouteImport } from './routes/_authenticated/op/analytics/sales'
-import { Route as AuthenticatedOpAppsIndexRouteImport } from './routes/_authenticated/op/apps/index'
 import { Route as AuthenticatedOpAttributesIndexRouteImport } from './routes/_authenticated/op/attributes/index'
 import { Route as AuthenticatedOpBlockedIndexRouteImport } from './routes/_authenticated/op/blocked/index'
 import { Route as AuthenticatedOpBrandsIndexRouteImport } from './routes/_authenticated/op/brands/index'
@@ -647,12 +646,6 @@ const AuthenticatedOpAnalyticsSalesRoute =
   AuthenticatedOpAnalyticsSalesRouteImport.update({
     id: '/op/analytics/sales',
     path: '/op/analytics/sales',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOpAppsIndexRoute =
-  AuthenticatedOpAppsIndexRouteImport.update({
-    id: '/op/apps/',
-    path: '/op/apps/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOpAttributesIndexRoute =
@@ -1506,7 +1499,6 @@ export interface FileRoutesByFullPath {
   '/mon/security/': typeof AuthenticatedMonSecurityIndexRoute
   '/mon/users/': typeof AuthenticatedMonUsersIndexRoute
   '/op/accounting/': typeof AuthenticatedOpAccountingIndexRoute
-  '/op/apps/': typeof AuthenticatedOpAppsIndexRoute
   '/op/attributes/': typeof AuthenticatedOpAttributesIndexRoute
   '/op/blocked/': typeof AuthenticatedOpBlockedIndexRoute
   '/op/brands/': typeof AuthenticatedOpBrandsIndexRoute
@@ -1708,7 +1700,6 @@ export interface FileRoutesByTo {
   '/mon/security': typeof AuthenticatedMonSecurityIndexRoute
   '/mon/users': typeof AuthenticatedMonUsersIndexRoute
   '/op/accounting': typeof AuthenticatedOpAccountingIndexRoute
-  '/op/apps': typeof AuthenticatedOpAppsIndexRoute
   '/op/attributes': typeof AuthenticatedOpAttributesIndexRoute
   '/op/blocked': typeof AuthenticatedOpBlockedIndexRoute
   '/op/brands': typeof AuthenticatedOpBrandsIndexRoute
@@ -1913,7 +1904,6 @@ export interface FileRoutesById {
   '/_authenticated/mon/security/': typeof AuthenticatedMonSecurityIndexRoute
   '/_authenticated/mon/users/': typeof AuthenticatedMonUsersIndexRoute
   '/_authenticated/op/accounting/': typeof AuthenticatedOpAccountingIndexRoute
-  '/_authenticated/op/apps/': typeof AuthenticatedOpAppsIndexRoute
   '/_authenticated/op/attributes/': typeof AuthenticatedOpAttributesIndexRoute
   '/_authenticated/op/blocked/': typeof AuthenticatedOpBlockedIndexRoute
   '/_authenticated/op/brands/': typeof AuthenticatedOpBrandsIndexRoute
@@ -2119,7 +2109,6 @@ export interface FileRouteTypes {
     | '/mon/security/'
     | '/mon/users/'
     | '/op/accounting/'
-    | '/op/apps/'
     | '/op/attributes/'
     | '/op/blocked/'
     | '/op/brands/'
@@ -2321,7 +2310,6 @@ export interface FileRouteTypes {
     | '/mon/security'
     | '/mon/users'
     | '/op/accounting'
-    | '/op/apps'
     | '/op/attributes'
     | '/op/blocked'
     | '/op/brands'
@@ -2525,7 +2513,6 @@ export interface FileRouteTypes {
     | '/_authenticated/mon/security/'
     | '/_authenticated/mon/users/'
     | '/_authenticated/op/accounting/'
-    | '/_authenticated/op/apps/'
     | '/_authenticated/op/attributes/'
     | '/_authenticated/op/blocked/'
     | '/_authenticated/op/brands/'
@@ -3184,13 +3171,6 @@ declare module '@tanstack/react-router' {
       path: '/op/analytics/sales'
       fullPath: '/op/analytics/sales'
       preLoaderRoute: typeof AuthenticatedOpAnalyticsSalesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/op/apps/': {
-      id: '/_authenticated/op/apps/'
-      path: '/op/apps'
-      fullPath: '/op/apps/'
-      preLoaderRoute: typeof AuthenticatedOpAppsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/op/attributes/': {
@@ -4358,7 +4338,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedMonSecurityIndexRoute: typeof AuthenticatedMonSecurityIndexRoute
   AuthenticatedMonUsersIndexRoute: typeof AuthenticatedMonUsersIndexRoute
   AuthenticatedOpAccountingIndexRoute: typeof AuthenticatedOpAccountingIndexRoute
-  AuthenticatedOpAppsIndexRoute: typeof AuthenticatedOpAppsIndexRoute
   AuthenticatedOpAttributesIndexRoute: typeof AuthenticatedOpAttributesIndexRoute
   AuthenticatedOpBlockedIndexRoute: typeof AuthenticatedOpBlockedIndexRoute
   AuthenticatedOpBrandsIndexRoute: typeof AuthenticatedOpBrandsIndexRoute
@@ -4533,7 +4512,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedMonSecurityIndexRoute: AuthenticatedMonSecurityIndexRoute,
   AuthenticatedMonUsersIndexRoute: AuthenticatedMonUsersIndexRoute,
   AuthenticatedOpAccountingIndexRoute: AuthenticatedOpAccountingIndexRoute,
-  AuthenticatedOpAppsIndexRoute: AuthenticatedOpAppsIndexRoute,
   AuthenticatedOpAttributesIndexRoute: AuthenticatedOpAttributesIndexRoute,
   AuthenticatedOpBlockedIndexRoute: AuthenticatedOpBlockedIndexRoute,
   AuthenticatedOpBrandsIndexRoute: AuthenticatedOpBrandsIndexRoute,

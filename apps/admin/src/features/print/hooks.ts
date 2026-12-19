@@ -53,7 +53,8 @@ export function usePriceLabelSettings() {
           width: parsed.width || 50,
           height: parsed.height || 30,
         }
-      } catch {
+      } catch (err) {
+        console.error('Failed to parse price_label settings', err)
         return { width: 50, height: 30 }
       }
     },

@@ -489,8 +489,6 @@ export function SmtpSettings() {
           isSaving={false}
           dirtyCount={0}
           lastSavedAt={null}
-          onSave={() => {}}
-          onReset={() => {}}
         >
           {!rate?.rateConfigured ? (
             <p className='text-sm text-muted-foreground'>

@@ -20,11 +20,12 @@ const MAX_HEIGHT = 75
 
 export function PriceLabelSettings() {
   const queryClient = useQueryClient()
-  const { data: settings, isLoading } = useQuery({
+  const { data: settings, isLoading, isError, refetch } = useQuery({
     queryKey: ['system-settings'],
     queryFn: () => systemSettingsApi.getAll().then(r => r.data),
   })
 
+  const [parseError, setParseError] = useState(false)
   const [width, setWidth] = useState(DEFAULT_WIDTH)
   const [height, setHeight] = useState(DEFAULT_HEIGHT)
 
@@ -34,7 +35,13 @@ export function PriceLabelSettings() {
         const parsed = JSON.parse(settings.price_label)
         if (parsed.width) setWidth(parsed.width)
         if (parsed.height) setHeight(parsed.height)
-      } catch {}
+        setParseError(false)
+      } catch (err) {
+        // Corrupt saved value: defaults shown as real config would
+        // overwrite it on save. Surface and block saving instead.
+        console.error('Failed to parse price_label settings', err)
+        setParseError(true)
+      }
     }
   }, [settings])
 
@@ -51,6 +58,17 @@ export function PriceLabelSettings() {
   }
 
   if (isLoading) return <div className='flex items-center justify-center min-h-[400px]'><EcoMateLoader size='lg' /></div>
+
+  if (isError || parseError) {
+    return (
+      <div className='flex flex-col items-center justify-center gap-3 min-h-[400px] text-center'>
+        <p className='text-sm text-destructive'>Failed to load price label settings.</p>
+        <Button variant='outline' size='sm' onClick={() => refetch()}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
 
   return (
     <div className='space-y-6 w-full pb-8'>

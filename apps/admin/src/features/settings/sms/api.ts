@@ -26,7 +26,13 @@ export const smsApi = {
       const statuses = normalizeStatusSettings(r.data)
       const legacy = normalizeSettings([])
       return { ...legacy, statuses, variables: DEFAULT_VARIABLES }
-    } catch {
+    } catch (err) {
+      // Only an older backend without the per-status route (404) may
+      // fall back to the legacy shape. Auth/server/network failures
+      // must surface, not silently load stale-shaped settings that a
+      // later save would write back over the real config.
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status !== 404) throw err
       const r = await apiClient.get('/order-sms/settings')
       return normalizeSettings(r.data)
     }
