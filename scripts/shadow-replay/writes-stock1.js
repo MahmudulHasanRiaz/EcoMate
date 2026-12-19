@@ -278,7 +278,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     state.done=true; // synthetic rows left for audit; cleanupFns on fail only
     await inCtx(c.key+' teardown',async()=>{
       await prisma.stockTransfer.deleteMany({where:{sourceWarehouseId:{in:[w1.id,w2.id]}}});
-      await prisma.costingLot.deleteMany({where:{productId:p.id}});
+      await prisma.costingLotConsumption.deleteMany({where:{tenantId:TENANT,productId:p.id}}); await prisma.costingLot.deleteMany({where:{productId:p.id}});
       await prisma.physicalInventory.deleteMany({where:{productId:p.id}});
       await prisma.product.deleteMany({where:{id:p.id}});
       await prisma.warehouse.deleteMany({where:{id:{in:[w1.id,w2.id]}}});
@@ -303,7 +303,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       {email:'synthetic-probe'}));
     assert((await piQty(c,p.id,w.id)).quantity===0,'physical restore mismatch');
     await inCtx(c.key+' teardown',async()=>{
-      await prisma.costingLot.deleteMany({where:{productId:p.id}});
+      await prisma.costingLotConsumption.deleteMany({where:{tenantId:TENANT,productId:p.id}}); await prisma.costingLot.deleteMany({where:{productId:p.id}});
       await prisma.physicalInventory.deleteMany({where:{productId:p.id}});
       await prisma.product.deleteMany({where:{id:p.id}});
       await prisma.warehouse.deleteMany({where:{id:w.id}});
