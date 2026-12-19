@@ -2,9 +2,10 @@ import type { Metadata } from 'next';
 import { SiteHeader } from '@/components/site-header';
 
 export const metadata: Metadata = {
-  title: 'Data Deletion Instructions — EcoMate',
+  title: 'Data Deletion — EcoMate',
   description:
-    'How to request deletion of your EcoMate workspace data, including data received from Meta platforms.',
+    'How to request deletion of your EcoMate account and the data connected through Facebook, Instagram and WhatsApp.',
+  robots: { index: true, follow: false },
 };
 
 export default function DataDeletionPage() {
@@ -17,64 +18,69 @@ export default function DataDeletionPage() {
         <p className="legal-updated">Last updated: 19 December 2026.</p>
         <div className="mk-prose">
           <p>
-            You can request deletion of your EcoMate workspace and the data
-            associated with it, including data received from Meta platforms
-            (Facebook Pages, Instagram accounts, and WhatsApp Business
-            accounts connected to EcoMate).
+            You can ask EcoMate to delete your account and the data
+            associated with it — including data received through Facebook,
+            Instagram and WhatsApp when you connected those channels to
+            your EcoMate workspace.
           </p>
           <h2>How to request deletion</h2>
           <ol>
             <li>
-              Sign in to your EcoMate workspace admin and contact support
-              from inside the workspace, or email the support address shown
-              in your workspace.
+              Email{' '}
+              <a href="mailto:info@commercians.com">info@commercians.com</a>{' '}
+              from the email address registered to your EcoMate account,
+              with the subject “Data deletion request”.
             </li>
             <li>
-              Use the subject line: <strong>Data deletion request</strong>.
+              Include your workspace/store name and store address
+              (subdomain), and which connected channels (Facebook Page,
+              Instagram, WhatsApp number) the request covers.
             </li>
             <li>
-              Include your workspace/store address (subdomain) and the
-              email address of the workspace owner, so we can verify the
-              request comes from the account owner.
-            </li>
-            <li>
-              If you only want Meta platform data removed, say so in the
-              request and name the connected Facebook Page, Instagram
-              account, or WhatsApp Business account. You can also
-              disconnect a channel at any time from your workspace
-              Channels settings, which stops further data collection from
-              that account.
+              We verify the request comes from the account owner, then
+              delete the account data and confirm by email when deletion
+              is complete.
             </li>
           </ol>
-          <h2>What happens next</h2>
+          <h2>What is deleted</h2>
           <ul>
             <li>
-              We verify the request with the workspace owner before deleting
-              anything.
+              Account and workspace data: store, products, orders,
+              customers, media and settings.
             </li>
             <li>
-              When a workspace is deleted, its data is kept for 30 days
-              (the restore window) and then permanently purged, including
-              uploaded media and Meta platform data stored for that
-              workspace.
+              Connected-channel data: access tokens, channel connections
+              and customer conversations received through Facebook,
+              Instagram and WhatsApp.
             </li>
-            <li>
-              A full export taken before the purge is retained for 90 days
-              and then deleted. Backups rotate on a
-              daily/weekly/monthly/yearly schedule; deleted data
-              disappears from backups as the rotation passes.
-            </li>
-            <li>
-              We confirm by email when the deletion is complete. Data we
-              must keep for legal, tax, or billing obligations is retained
-              only for as long as those obligations require.
-            </li>
+            <li>Staff/user accounts belonging to the workspace.</li>
           </ul>
-          <h2>Shoppers</h2>
+          <h2>What may be kept</h2>
           <p>
-            If you bought from a store powered by EcoMate and want your
-            data deleted, contact that store directly — the store owner
-            controls shopper data and can delete it using EcoMate tools.
+            Billing and invoice records may be retained where required for
+            accounting or legal obligations. Security and audit logs are
+            kept for a limited period to protect the platform, then
+            removed. Backups are rotated and deleted data leaves backups
+            within the normal backup cycle.
+          </p>
+          <h2>Disconnecting a channel instead</h2>
+          <p>
+            If you only want to stop a channel, disconnect it inside your
+            EcoMate workspace under Unified Inbox settings — access tokens
+            for that channel are removed and no further messages are
+            received or sent through it. Disconnecting does not delete
+            your existing conversation history: it stays in your
+            workspace, where you can keep reading it, until you request
+            deletion above or close your account. Reconnecting the same
+            Page or account resumes those same conversations. You can
+            also remove EcoMate from your Facebook/Instagram account
+            settings at any time.
+          </p>
+          <h2>Contact</h2>
+          <p>
+            Commercians, Mostul, 300 Feet, Purbachal Express Highway,
+            Dhaka-1229, Bangladesh. Email:{' '}
+            <a href="mailto:info@commercians.com">info@commercians.com</a>.
           </p>
         </div>
       </main>
