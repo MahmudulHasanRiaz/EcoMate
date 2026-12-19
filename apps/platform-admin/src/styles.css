@@ -1745,7 +1745,7 @@ kbd,
    own rules own the layout (without the exclusion the 32px inline-flex
    treatment crushes the thumbnail card into a one-line strip — and the
    picker dialog renders INSIDE a .card section, so it is hit too). */
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):not(.searchable-option),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn),
 .detail-panel button:not(.button):not(.sx-toggle):not(.sx-copy-btn),
 .pagination button:not(.button),
 .form-actions button:not(.button),
@@ -1765,7 +1765,7 @@ kbd,
   white-space: nowrap;
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):not(.searchable-option):hover:not(:disabled),
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):hover:not(:disabled),
 .detail-panel button:not(.button):hover:not(:disabled),
 .pagination button:not(.button):hover:not(:disabled),
 .form-actions button:not(.button):hover:not(:disabled),
@@ -1773,7 +1773,7 @@ kbd,
   background: var(--em-surface-muted);
 }
 
-.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):not(.collapsible-head):not(.searchable-option):disabled,
+.card button:not(.button):not(.link-button):not(.plan-title):not(.table-link):not(.media-card):not(.media-card-body):not(.sx-toggle):not(.sx-copy-btn):not(.tabs-scroll-btn):not(.tab):not(.rte-menu-btn):disabled,
 .detail-panel button:not(.button):disabled,
 .pagination button:not(.button):disabled,
 .form-actions button:not(.button):disabled,
@@ -4831,24 +4831,22 @@ th{background:var(--em-surface-raised)}
 .badge--warn{background:var(--em-warning-bg);color:var(--em-warning-text)}
 
 /* Structural round: collapsible cards + searchable select */
-.collapsible-head{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:0;padding:2px 0;color:inherit;text-align:left;cursor:pointer;font:inherit;white-space:normal;height:auto;min-height:0}
-.collapsible-head>span:first-child{min-width:0;flex:1}
-.collapsible-head:focus-visible{outline:2px solid var(--em-accent);outline-offset:3px;border-radius:4px}
-.collapsible-title{display:block;font-size:16px;font-weight:600;line-height:24px}
-.collapsible-desc{display:block;margin-top:2px;font-size:13px;color:var(--em-text-muted)}
+.collapsible-head{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.collapsible-title{display:block;font-size:15px;font-weight:650}
+.collapsible-desc{display:block;margin-top:2px;font-size:13px;color:var(--muted,#8b93a7)}
 .collapsible-chevron{flex:none;transition:transform .15s ease}
 .collapsible-chevron.is-open{transform:rotate(180deg)}
 .collapsible-body{margin-top:14px}
 .searchable-select{position:relative;min-width:0}
 .searchable-select>input{width:100%}
-.searchable-options{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:var(--em-shadow-sm)}
+.searchable-options{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--panel,#141824);border:1px solid var(--border,#262c3d);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
 .searchable-options button{display:block;width:100%;padding:7px 9px;background:none;border:0;border-radius:4px;color:inherit;text-align:left;cursor:pointer;font:inherit}
-.searchable-options button.is-highlighted,.searchable-options button:hover{background:var(--em-accent-soft)}
-.searchable-empty{padding:8px 9px;color:var(--em-text-muted);font-size:13px}
+.searchable-options button.is-highlighted,.searchable-options button:hover{background:rgba(91,140,255,.16)}
+.searchable-empty{padding:8px 9px;color:var(--muted,#8b93a7);font-size:13px}
 .dialog:focus{outline:none}
 .tenant-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:0 0 14px}
-.tenant-summary>div{padding:12px 14px;border:1px solid var(--em-border);border-radius:4px;min-width:0;background:var(--em-surface-raised);box-shadow:var(--em-shadow-sm)}
-.tenant-summary dt{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--em-text-muted)}
+.tenant-summary>div{padding:10px 12px;border:1px solid var(--border,#262c3d);border-radius:6px;min-width:0}
+.tenant-summary dt{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#8b93a7)}
 .tenant-summary dd{margin:3px 0 0;font-weight:600;overflow-wrap:anywhere}
 
 /* MediaImageField: preview-in-place image config (no raw URL input).
@@ -4907,18 +4905,18 @@ th{background:var(--em-surface-raised)}
 }
 
 /* Tenant detail redesign: sticky identity + tabs, view-first sections */
-.td-sticky{position:sticky;top:0;z-index:30;background:var(--em-bg);padding:6px 0 0;margin-bottom:14px;border-bottom:1px solid var(--em-border)}
+.td-sticky{position:sticky;top:0;z-index:30;background:var(--em-bg);padding-top:4px;margin-bottom:12px}
 .td-breadcrumb{margin-bottom:6px}
 .td-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .td-identity{display:flex;align-items:center;gap:12px;min-width:0}
 .td-identity h1{font-size:22px;line-height:28px;margin:0}
 .td-identity p{color:var(--em-text-muted);font-size:13px;margin:2px 0 0;overflow-wrap:anywhere}
-.td-avatar{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:4px;background:linear-gradient(135deg,var(--em-accent),var(--em-accent-strong,var(--em-accent)));color:var(--em-on-accent,#fff);font-weight:700;font-size:18px}
-.td-tabs{margin:12px 0 0;border-bottom:0}
+.td-avatar{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:4px;background:var(--em-accent);color:#fff;font-weight:700;font-size:17px}
+.td-tabs{margin:10px 0 0}
 .td-menu{position:relative}
 .td-menu summary{list-style:none;cursor:pointer}
 .td-menu summary::-webkit-details-marker{display:none}
-.td-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:210px;padding:6px;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:var(--em-shadow-sm)}
+.td-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:200px;padding:6px;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:6px;box-shadow:var(--em-shadow-sm)}
 .td-menu-list button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:4px;padding:8px 10px;color:inherit;font:inherit;cursor:pointer}
 .td-menu-list button:hover:not(:disabled){background:var(--em-surface-muted)}
 .td-menu-danger{color:var(--em-danger-text)}
@@ -4931,18 +4929,17 @@ th{background:var(--em-surface-raised)}
 .td-timeline span,.td-timeline time{color:var(--em-text-muted);font-size:12.5px}
 @media(max-width:640px){.td-head{align-items:flex-start}.td-timeline li{grid-template-columns:12px minmax(0,1fr)}.td-timeline time{grid-column:2}}
 
-/* Tenant detail master audit: actionable attention, trend, numeric tables */
-.td-attention-list{list-style:none;padding:0}
-.td-attention-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border:1px solid var(--em-warning-border,var(--em-border));background:var(--em-warning-bg);border-radius:4px}
-.td-attention-list button{flex:none}
-.td-kpi-link{color:inherit;text-decoration:none}
-.td-kpi-link:hover dd{color:var(--em-accent)}
-.td-spark{display:block;margin-top:4px}
-.td-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-th.td-num{text-align:right}
-.td-invoice-list{display:grid;gap:8px;margin:12px 0 0;padding:0;list-style:none}
-.td-invoice-list li{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:space-between;padding:9px 12px;border:1px solid var(--em-border);border-radius:4px;font-size:13.5px}
-.td-health{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.td-copy-row{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-@media(max-width:640px){.td-identity p{font-size:12.5px}.tenant-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.td-attention-list li{align-items:flex-start;flex-direction:column}}
-@media(prefers-reduced-motion:reduce){.collapsible-chevron{transition:none}}
+/* Tenant detail analytics: brand cooling-gradient KPI cards (stat wash tokens) */
+.td-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:0 0 14px}
+.td-kpi{padding:14px;border:1px solid var(--em-border);border-radius:4px;display:grid;gap:4px;transition:transform var(--em-transition),box-shadow var(--em-transition)}
+.td-kpi:hover{transform:translateY(-2px);box-shadow:var(--em-shadow-sm)}
+.td-kpi span{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--em-text-muted)}
+.td-kpi strong{font-size:24px;line-height:1.1;font-variant-numeric:tabular-nums}
+.td-kpi small{color:var(--em-text-muted);font-size:12.5px}
+.td-kpi--1{background:linear-gradient(135deg,var(--em-stat-1-wash) 0%,transparent 75%),var(--em-surface);border-color:var(--em-stat-1-border)}
+.td-kpi--2{background:linear-gradient(135deg,var(--em-stat-2-wash) 0%,transparent 75%),var(--em-surface);border-color:var(--em-stat-2-border)}
+.td-kpi--3{background:linear-gradient(135deg,var(--em-stat-3-wash) 0%,transparent 75%),var(--em-surface);border-color:var(--em-stat-3-border)}
+.td-kpi--4{background:linear-gradient(135deg,var(--em-stat-4-wash) 0%,transparent 75%),var(--em-surface);border-color:var(--em-stat-4-border)}
+.td-bar{height:6px;border-radius:999px;background:var(--em-surface-muted);overflow:hidden}
+.td-bar i{display:block;height:100%;border-radius:999px;background:var(--em-accent-gradient,var(--em-accent));transition:width .6s ease}
+@media(prefers-reduced-motion:reduce){.td-kpi,.td-bar i{transition:none}}
