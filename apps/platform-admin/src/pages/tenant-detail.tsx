@@ -83,7 +83,6 @@ function tlsTone(status: string | null | undefined): AttentionTone | 'success' {
 }
 
 type ConfirmKind =
-  | 'bulk-addons'
   | 'impersonate'
   | 'delete'
   | 'suspend'
@@ -912,8 +911,7 @@ export function TenantDetailPage() {
     const storeId = unbindStoreId;
     setConfirm(null);
     setUnbindStoreId(null);
-    if (kind === 'bulk-addons') await bulkConfirmAddOns();
-    else if (kind === 'impersonate') await impersonateTenant();
+    if (kind === 'impersonate') await impersonateTenant();
     else if (kind === 'delete') await deleteTenant();
     else if (kind === 'suspend') await toggleSuspension();
     else if (kind === 'cancel') await cancelTenant();
@@ -933,12 +931,6 @@ export function TenantDetailPage() {
     Exclude<ConfirmKind, null>,
     { title: string; body: string; confirmLabel: string; danger: boolean }
   > = {
-    'bulk-addons': {
-      title: 'Confirm trial add-ons',
-      body: `Confirm ${selectedVisibleAddOns.length} trial add-on(s) (${formatMoney(selectedAddOnTotal, 'BDT')}/month)? They bill from the next renewal.`,
-      confirmLabel: `Confirm ${selectedVisibleAddOns.length} add-on(s)`,
-      danger: false,
-    },
     impersonate: {
       title: 'Impersonate tenant',
       body: `Sign in to "${tenant.name}" as its owner for 15 minutes? This is audited.`,
