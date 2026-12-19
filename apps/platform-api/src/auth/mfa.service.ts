@@ -757,12 +757,24 @@ export class MfaService {
     }
     const row = await this.prisma.auditLog.findFirst({
       where: { actorId: userId, action: BACKUP_CODES_PRESENTED_ACTION },
-      select: { createdAt: true },
+      select: { createdAt: true, after: true },
       orderBy: { createdAt: 'asc' },
     });
+    if (!row) return { presented: false, presentedAt: null };
+    // Stored after.presentedAt is the timestamp the marking call
+    // returned; the audit row's DB-default createdAt is a few ms
+    // later, so prefer the payload (fallback: legacy markers
+    // without a parseable one) — keeps mark/status/re-fire equal.
+    const stored = (row.after as { presentedAt?: unknown } | null)
+      ?.presentedAt;
+    const storedAt =
+      typeof stored === 'string' ? new Date(stored) : null;
     return {
-      presented: !!row,
-      presentedAt: row ? row.createdAt.toISOString() : null,
+      presented: true,
+      presentedAt:
+        storedAt && !Number.isNaN(storedAt.getTime())
+          ? storedAt.toISOString()
+          : row.createdAt.toISOString(),
     };
   }
 

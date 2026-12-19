@@ -24,7 +24,10 @@
 //  - No real sends: global fetch blocked+counted from process
 //    start; PlatformMailService send*, SmsGatewayService.send,
 //    TenantRefreshService.pushRefresh, AlertsService.sendAlert,
-//    AdDispatch triggers and DnsLookupService are stubbed+counted
+//    AdDispatch triggers, DnsLookupService and CaptchaService
+//    .verify (Turnstile — abuse control outside the signup.secret
+//    tx; in-process instance stub only, product verification
+//    untouched, no test key seeded) are stubbed+counted
 //    on the live instances before any leg runs. Stubbed-send
 //    counts are reported; a real fetch attempt fails the part.
 //  - Timers: every env-gated interval is forced OFF in-process
@@ -138,8 +141,8 @@ global.fetch = async (...a) => { fetchCalls++;
   try { const u = new URL(String(a[0]?.url ?? a[0])); t = u.host + u.pathname; } catch (e) {}
   (inRunner ? fetchTargets : initFetchTargets).push(t);
   throw new Error('REPLAY BLOCKED fetch'); };
-// Stubbed-send counters (mail/sms/refresh/alert/ad/dns).
-const stubbed = { mail: 0, sms: 0, refresh: 0, alert: 0, adDispatch: 0, dns: 0 };
+// Stubbed-send counters (mail/sms/refresh/alert/ad/dns/captcha).
+const stubbed = { mail: 0, sms: 0, refresh: 0, alert: 0, adDispatch: 0, dns: 0, captcha: 0 };
 const stubbedNames = [];
 
 const call = (label, fn, ms = PROBE_TIMEOUT_MS) => withTimeout(fn(), ms, label);
@@ -213,7 +216,9 @@ async function makeTenant(state, opts = {}) {
   state.auditId(tenant.id); state.auditId(plan.id);
   state.onCleanup(async () => {
     // Tenant delete cascades most children; plan after tenant.
+    await state.prisma.subscription.deleteMany({ where: { id: subscription.id } });
     await state.prisma.tenant.deleteMany({ where: { id: tenant.id } });
+    await state.prisma.planVersion.deleteMany({ where: { id: planVersion.id } });
     await state.prisma.plan.deleteMany({ where: { id: plan.id } });
   });
   return { tenant, plan, planVersion, subscription, slug };
@@ -310,7 +315,7 @@ const RUNNERS = {
     st.operator.actor));
   st.auditId(row.id);
   st.onCleanup(async () => {
-    await st.prisma.landingContentRevision.deleteMany({ where: { contentId: row.id } });
+    await st.prisma.landingContentRevision.deleteMany({ where: { landingContentId: row.id } });
     await st.prisma.landingContent.deleteMany({ where: { id: row.id } });
   });
   assert(row.status === 'draft', 'landing create not draft: ' + row.status);
@@ -663,7 +668,19 @@ const RUNNERS = {
   const again = await call('external claim idempotent', () => svc.claim({
     storeId, tenantId: st.tenant.id, provider: 'CUSTOM',
     identityFingerprint: sha256(S) }));
-  assert(again.idempotent === true, 'claim re-fire not idempotent');
+  // claim() returns the binding row only (both Prisma and SQL
+  // paths; the idempotent flag lives in the audit descriptor's
+  // after.idempotent, never on the return value) — idempotency
+  // is proven by the SAME row back (same createdAt, still
+  // PENDING) and exactly one binding row, not a flag field.
+  assert(again.storeId === storeId && again.tenantId === st.tenant.id &&
+    again.status === 'PENDING' &&
+    new Date(again.createdAt).getTime() ===
+      new Date(claim.createdAt).getTime(),
+    'claim re-fire not idempotent: ' + JSON.stringify(again));
+  assert((await st.prisma.tenantExternalStoreBinding.count({
+    where: { storeId } })) === 1,
+    'claim re-fire duplicated the binding row');
   await call('external updateStatus', () => svc.updateStatus(storeId, 'DISCONNECTED'));
   const row = await st.prisma.tenantExternalStoreBinding.findUnique({
     where: { storeId } });
@@ -912,8 +929,11 @@ const RUNNERS = {
   const billing = app.get(BillingService, { strict: false });
   const invoices = app.get(InvoiceService, { strict: false });
   // Open credit mint 123.45 -> synthetic OPEN invoice 100.00 ->
-  // standalone applyOpenCredit: exact applied, invoice PAID,
-  // residual credit stays exact. No payment/proof/gateway leg.
+  // standalone applyOpenCredit (Packet43-E: claims/splits notes
+  // ONLY — neither Prisma nor SQL path flips status) -> standalone
+  // settleInvoice (Packet42-E: OPEN+remaining 0 -> PAID), the same
+  // composition createInvoice uses. Exact applied, invoice PAID,
+  // residual open credit 23.45 exact. No payment/proof/gateway leg.
   const note = await call('credit note mint', () => billing.createCreditNote(
     { tenantId: st.tenant.id, amount: 123.45, currency: 'BDT', reason: MARK },
     st.operator.id, st.operator.actor));
@@ -930,17 +950,37 @@ const RUNNERS = {
     null, st.tenant.id, invoice.id, { actor: st.operator.actor }));
   assert(Number(applied.applied) === 100,
     'applied mismatch: ' + JSON.stringify(applied));
+  const settled = await call('settleInvoice', () => invoices.settleInvoice(
+    null, invoice.id, new Date(), { actor: st.operator.actor }));
+  assert(settled.status === 'PAID' && Number(settled.remaining) === 0 &&
+    Number(settled.creditAmount) === 100,
+    'settle mismatch: ' + JSON.stringify(settled));
   const invRow = await st.prisma.invoice.findUnique({ where: { id: invoice.id } });
   const noteRow = await st.prisma.creditNote.findUnique({ where: { id: noteId } });
-  assert(invRow.status === 'PAID' && dec(invRow.total) === '100.00',
+  // Prisma Decimal stringifies 100.00 as '100' — compare exact
+  // 2dp-normalised, never the raw string.
+  const dec2 = (v) => Number(v).toFixed(2);
+  assert(invRow.status === 'PAID' && invRow.paidAt &&
+    dec2(invRow.total) === '100.00',
     'invoice settle mismatch ' + invRow.status + ' ' + dec(invRow.total));
-  assert(dec(noteRow.amount) === '123.45',
+  assert(dec2(noteRow.amount) === '123.45' &&
+    noteRow.appliedInvoiceId === invoice.id,
     'credit note exact mismatch: ' + dec(noteRow.amount));
+  const openNotes = await st.prisma.creditNote.findMany({
+    where: { tenantId: st.tenant.id, appliedInvoiceId: null },
+    select: { id: true, amount: true } });
+  for (const n of openNotes) st.auditId(n.id);
+  assert(openNotes.length === 1 && dec2(openNotes[0].amount) === '23.45',
+    'residual open credit mismatch: ' +
+    JSON.stringify(openNotes.map((n) => dec(n.amount))));
   await assertAudit(st, 'billing.money',
     { entity: 'CreditNote', entityId: noteId, actorId: st.operator.id });
   await assertAudit(st, 'billing.money apply',
     { action: 'billing.invoice.credit-applied', entityId: invoice.id });
-  return { creditMinted: '123.45', applied: '100.00', invoice: 'PAID' };
+  await assertAudit(st, 'billing.money settle',
+    { action: 'billing.invoice.settled', entityId: invoice.id });
+  return { creditMinted: '123.45', applied: '100.00', invoice: 'PAID',
+    residualOpenCredit: '23.45' };
 },
 'email-balance.money': async (app, st) => {
   const { EmailBalanceService } = load('email-balance/email-balance.service');
@@ -1249,6 +1289,22 @@ const RUNNERS = {
   // Expired-token verify claim (flip to EXPIRED + audit, NO
   // provisioning trigger) + resend rotation (mail stubbed).
   // create() (captcha/basket/verification mail) not called.
+  // resend() also gates on Turnstile (assertCaptcha before the
+  // rotation tx; abuse control outside the closure) — staging has
+  // a real TURNSTILE_SECRET_KEY, so an unstubbed probe token-less
+  // resend fails 'Human verification failed' before any SQL leg.
+  // stubOutbound replaces CaptchaService.verify on the in-process
+  // instance only (same seam as mail/sms/dns stubs; unit specs mock
+  // the injected CaptchaService the same way). Product code, env
+  // and the real secret are untouched; fetch stays blocked.
+  // Fail loud if that stub is absent rather than attempt a real
+  // Turnstile verification from the probe.
+  const { CaptchaService } = load('signup/captcha.service');
+  const captchaSvc = app.get(CaptchaService, { strict: false });
+  assert(captchaSvc && captchaSvc.__replayStubbed === true,
+    'captcha in-process stub not installed — STOP ' +
+    '(refusing real Turnstile verification from probe)');
+  const captchaBefore = stubbed.captcha;
   const rawToken = randomBytes(32).toString('hex');
   const expired = await st.prisma.signupRequest.create({
     data: { tenantName: 'Synthetic ' + S, slug: MARK + '-exp',
@@ -1288,8 +1344,13 @@ const RUNNERS = {
   await assertAudit(st, 'signup.secret resend',
     { entity: 'SignupRequest', entityId: pending.id,
       action: 'signup.resend.rotate' });
+  assert(stubbed.captcha - captchaBefore === 1,
+    'resend captcha stub call count mismatch: ' +
+    (stubbed.captcha - captchaBefore));
   return { verifyExpired: 'EXPIRED flip + 410', resend: 'rotated',
-    mailStubbed: stubbed.mail - mailBefore, provisioningCalled: false };
+    mailStubbed: stubbed.mail - mailBefore,
+    captchaStubbed: stubbed.captcha - captchaBefore,
+    provisioningCalled: false };
 },
 'users.secrets': async (app, st) => {
   const { UsersService } = load('users/users.service');
@@ -1425,8 +1486,17 @@ const RUNNERS = {
     st.operator.actor));
   const rows = await st.prisma.usageDaily.findMany({
     where: { tenantId: st.tenant.id } });
-  const byMetric = Object.fromEntries(rows.map((r) => [r.metric, dec(r.value)]));
-  assert(byMetric.products === '7.0000' && byMetric.orders_per_month === '3.0000',
+  // Prisma Decimal String() strips trailing zeros ('7', not
+  // '7.0000') even though the Decimal(18,4) column stores the
+  // exact 4dp value, so compare via toFixed(4) — exact text,
+  // never float. Tenant is synthetic-fresh: exactly the two
+  // snapshot rows, on the snapshot date, nothing else.
+  const byMetric = Object.fromEntries(
+    rows.map((r) => [r.metric, r.value.toFixed(4)]));
+  assert(rows.length === 2 &&
+    rows.every((r) => r.date.toISOString().slice(0, 10) ===
+      date.toISOString().slice(0, 10)) &&
+    byMetric.products === '7.0000' && byMetric.orders_per_month === '3.0000',
     'usage snapshot exact mismatch ' + JSON.stringify(byMetric));
   await call('max-held snapshot', () =>
     maxHeld.recordSnapshot(st.tenant.id, 'staff_users', 5));
@@ -1743,6 +1813,16 @@ function stubOutbound(app) {
     if (typeof dns.isZoneApex === 'function')
       dns.isZoneApex = stub('dns.isZoneApex', 'dns', null);
   } catch (e) { out('dns-stub-FAILED', String(e?.message || e).slice(0, 160)); }
+  try {
+    // Turnstile: in-process instance stub only (see signup.secret
+    // leg). Never seed a test secret / weaken product verification;
+    // the real CaptchaService in the running saas-api is untouched
+    // because this context is the probe's own process.
+    const { CaptchaService } = load('signup/captcha.service');
+    const captcha = app.get(CaptchaService, { strict: false });
+    captcha.verify = stub('captcha.verify', 'captcha', { ok: true });
+    captcha.__replayStubbed = true;
+  } catch (e) { out('captcha-stub-FAILED', String(e?.message || e).slice(0, 160)); }
   // Ungated timers: clear immediately after init.
   for (const [path, name, timer] of [
     ['external-stores/external-stores.service', 'ExternalStoresService', 'sweepTimer'],

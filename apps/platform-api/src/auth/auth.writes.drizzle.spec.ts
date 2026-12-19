@@ -132,13 +132,38 @@ describe('auth.writes markBackupCodesPresentedRow (P10-C)', () => {
   });
 
   it('throws sentinel with original timestamp when marker exists', async () => {
-    const { tx } = fakeTx([[], [{ createdAt: '2026-12-10 08:30:00.000' }]]);
+    // Stored after.presentedAt (what the first call returned) wins
+    // over the audit row's later DB-default createdAt — returning
+    // createdAt made a re-fire disagree with the first call.
+    const { tx, calls } = fakeTx([
+      [],
+      [
+        {
+          createdAt: '2026-12-10 08:30:00.042',
+          presentedAt: '2026-12-10T08:30:00.000Z',
+        },
+      ],
+    ]);
     const err = await markBackupCodesPresentedRow(tx, {
       userId: 'u-1',
       action,
       presentedAt: '2026-12-17T00:00:00.000Z',
     }).catch((e) => e);
     expect(err).toBeInstanceOf(BackupCodesAlreadyPresentedError);
+    expect(err.presentedAt).toBe('2026-12-10T08:30:00.000Z');
+    expect(calls[1].text).toContain('("after"->>\'presentedAt\')');
+  });
+
+  it('sentinel falls back to createdAt without a stored presentedAt', async () => {
+    const { tx } = fakeTx([
+      [],
+      [{ createdAt: '2026-12-10 08:30:00.000', presentedAt: null }],
+    ]);
+    const err = await markBackupCodesPresentedRow(tx, {
+      userId: 'u-1',
+      action,
+      presentedAt: '2026-12-17T00:00:00.000Z',
+    }).catch((e) => e);
     expect(err.presentedAt).toBe('2026-12-10T08:30:00.000Z');
   });
 });

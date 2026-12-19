@@ -142,12 +142,26 @@ export async function backupCodesPresentedRow(
   action: string,
 ): Promise<BackupCodesPresentedRow> {
   const rows = await tx.query(
-    'SELECT ("createdAt" AT TIME ZONE \'UTC\') AS "createdAt" ' +
+    'SELECT ("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+      '("after"->>\'presentedAt\') AS "presentedAt" ' +
       'FROM "AuditLog" WHERE "actorId" = $1 AND action = $2 ' +
       'ORDER BY "createdAt" ASC, id ASC LIMIT 1',
     [userId, action],
   );
   if (rows.length === 0) return { presented: false, presentedAt: null };
-  const at = toDateOrNull(rows[0].createdAt);
-  return { presented: true, presentedAt: at ? at.toISOString() : null };
+  // Stored after.presentedAt is the timestamp the marking call
+  // returned; createdAt (DB default) lands a few ms later.
+  // Fall back to createdAt for a marker without a parseable payload.
+  const stored =
+    typeof rows[0].presentedAt === 'string'
+      ? toDateOrNull(rows[0].presentedAt)
+      : null;
+  const at =
+    stored && !Number.isNaN(stored.getTime())
+      ? stored
+      : toDateOrNull(rows[0].createdAt);
+  return {
+    presented: true,
+    presentedAt: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null,
+  };
 }

@@ -114,13 +114,23 @@ describe('auth.reads mfaStatusRow', () => {
 describe('auth.reads backupCodesPresentedRow', () => {
   it('returns earliest marker timestamp / not-presented', async () => {
     const action = 'auth.mfa.backup-codes.presented';
-    const hit = fakeTx([[{ createdAt: '2026-12-10 08:30:00.000' }]]);
+    // Stored after.presentedAt wins over the later DB-default
+    // createdAt (the timestamp the marking call returned).
+    const hit = fakeTx([
+      [
+        {
+          createdAt: '2026-12-10 08:30:00.042',
+          presentedAt: '2026-12-10T08:30:00.000Z',
+        },
+      ],
+    ]);
     await expect(
       backupCodesPresentedRow(hit.tx, 'u-1', action),
     ).resolves.toEqual({
       presented: true,
       presentedAt: '2026-12-10T08:30:00.000Z',
     });
+    expect(hit.calls[0].text).toContain('("after"->>\'presentedAt\')');
     expect(hit.calls[0].params).toEqual(['u-1', action]);
     expect(hit.calls[0].text).not.toMatch(SECRET_COLUMNS);
     await expect(

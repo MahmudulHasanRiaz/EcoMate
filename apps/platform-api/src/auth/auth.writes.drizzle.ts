@@ -175,15 +175,28 @@ export async function markBackupCodesPresentedRow(
     `${input.action}:${input.userId}`,
   ]);
   const rows = await tx.query(
-    'SELECT ("createdAt" AT TIME ZONE \'UTC\') AS "createdAt" ' +
+    'SELECT ("createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+      '("after"->>\'presentedAt\') AS "presentedAt" ' +
       'FROM "AuditLog" WHERE "actorId" = $1 AND action = $2 ' +
       'ORDER BY "createdAt" ASC, id ASC LIMIT 1',
     [input.userId, input.action],
   );
   if (rows.length > 0) {
-    const at = toDateOrNull(rows[0].createdAt);
+    // Original timestamp = the presentedAt stored in the marker's
+    // after payload (what the first call returned); the audit
+    // row's DB-default createdAt is a few ms later, so returning
+    // it made a re-fire disagree with the first call. Fall back
+    // to createdAt only for a marker without a parseable payload.
+    const stored =
+      typeof rows[0].presentedAt === 'string'
+        ? toDateOrNull(rows[0].presentedAt)
+        : null;
+    const at =
+      stored && !Number.isNaN(stored.getTime())
+        ? stored
+        : toDateOrNull(rows[0].createdAt);
     throw new BackupCodesAlreadyPresentedError(
-      at ? at.toISOString() : null,
+      at && !Number.isNaN(at.getTime()) ? at.toISOString() : null,
     );
   }
   return { presented: true, presentedAt: input.presentedAt };
