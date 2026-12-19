@@ -1,6 +1,7 @@
 'use client'
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { Link } from '@tanstack/react-router'
 import {
   ShoppingCart,
@@ -172,7 +173,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
       view === 'pipeline'
         ? dashboardApi.getOperationalPipelineKpis(startStr, endStr)
         : dashboardApi.getOperationalKpis(startStr, endStr),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: keepPreviousData,
   })
 
@@ -198,7 +199,7 @@ export function OperationalKpiStrip({ dateRange, preset, view = 'activity' }: Wi
   const { data: pipelineKpiRes, isError: pipelineKpiError } = useQuery({
     queryKey: ['operational-kpis', 'pipeline', startStr, endStr],
     queryFn: () => dashboardApi.getOperationalPipelineKpis(startStr, endStr),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
     enabled: !isPipeline,
   })
   const pipelineKpi = isPipeline ? kpi : pipelineKpiRes?.data

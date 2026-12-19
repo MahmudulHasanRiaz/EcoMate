@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { packingApi } from './api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import type { HoldFormData } from './types'
 
 const PACKING_KEYS = {
@@ -14,7 +15,7 @@ export function usePackingQueuePage(search?: string) {
   return useQuery({
     queryKey: [...PACKING_KEYS.queue, search],
     queryFn: () => packingApi.getQueue(search),
-    refetchInterval: 15_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -22,7 +23,7 @@ export function usePackingStats(all?: boolean) {
   return useQuery({
     queryKey: [...PACKING_KEYS.stats, all],
     queryFn: () => packingApi.getStats(all),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -30,7 +31,7 @@ export function useActiveLocks() {
   return useQuery({
     queryKey: PACKING_KEYS.locks,
     queryFn: () => packingApi.getLocks(),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 

@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { StatusBadge, orderStatusTone } from '@/components/ui/dashboard'
 import { WidgetShell } from '../components/WidgetShell'
 import { dashboardApi } from '../api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { formatCurrency, formatDate } from '../utils'
 import { PERIOD_LABELS } from './OperationalKpiStrip'
 import type { WidgetProps } from '../types'
@@ -17,7 +18,7 @@ export function RecentOrders({ dateRange, preset, view = 'activity' }: WidgetPro
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-recent-orders-list', dateRange.start.toISOString(), dateRange.end.toISOString()],
     queryFn: () => dashboardApi.getStats(dateRange.start.toISOString(), dateRange.end.toISOString()),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   // Determine initial limit based on screen width

@@ -22,6 +22,7 @@ import { AccountingModule } from '../accounting/accounting.module';
 import { StoresModule } from '../stores/stores.module';
 import { ReferralsModule } from '../referrals/referrals.module';
 import { OrderSmsModule } from '../order-sms/order-sms.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   controllers: [OrdersController, OrderStatusController],
@@ -66,6 +67,10 @@ import { OrderSmsModule } from '../order-sms/order-sms.module';
     // Prisma + its own BullMQ queue). OrdersService injects OrderSmsService
     // @Optional; the hook is opt-in per tenant template setting.
     OrderSmsModule,
+    // OrdersEventService publishes order.* to the /tenant namespace
+    // (WS-first; replaces the orders SSE stream). RealtimeModule
+    // imports no feature module, so this cannot cycle.
+    RealtimeModule,
   ],
 })
 export class OrdersModule {}

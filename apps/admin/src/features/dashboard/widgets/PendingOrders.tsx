@@ -8,6 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { StatusBadge, orderStatusTone } from '@/components/ui/dashboard'
 import { WidgetShell } from '../components/WidgetShell'
 import { dashboardApi } from '../api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { ordersApi } from '@/features/orders/api'
 import { apiClient } from '@/lib/api-client'
 import { formatCurrency, formatDate } from '../utils'
@@ -24,7 +25,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-pending-orders', startStr, endStr],
     queryFn: () => dashboardApi.getPendingOrders(startStr, endStr),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   // Fetch all order statuses for transition lookups

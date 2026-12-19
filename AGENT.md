@@ -283,6 +283,15 @@ If uncertain:
 
 Realtime infrastructure MUST remain optional and enhancement-oriented.
 
+Realtime is WebSocket-first (ADR-010): every live surface (Unified Inbox
+above all, plus orders, packing, payments, dispatch, inventory, dashboard,
+entitlements) uses the one authenticated WebSocket/Socket.IO connection per
+client surface — server-push invalidation + small payloads, REST stays
+authoritative. SSE is exceptional only (truly one-way, public/anonymous,
+WS-hostile proxy) and needs per-surface Boss sign-off; never default to SSE
+for one-way updates. Polling is a slow safety net / conditional job-progress
+pattern, not the realtime mechanism.
+
 The platform MAY use:
 - WebSocket
 - Socket.io

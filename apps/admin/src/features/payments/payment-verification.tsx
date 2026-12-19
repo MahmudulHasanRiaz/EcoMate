@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { paymentsApi, PaymentVerificationOrder, PaymentRow } from './api';
 import { useAuthStore } from '@/stores/auth-store';
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime';
 import { RecordRefundModal } from '@/features/orders/components/record-refund-modal';
 
 /**
@@ -105,7 +106,7 @@ export function PaymentVerificationPage() {
   const { data: orders, isLoading } = useQuery({
     queryKey: ['orders-payment-verifying'],
     queryFn: paymentsApi.listVerifying,
-    refetchInterval: 15000,
+    refetchInterval: SAFETY_POLL_MS,
   });
 
   // A: truthful header badge — the count of PENDING ledger rows (the actual
@@ -114,7 +115,7 @@ export function PaymentVerificationPage() {
   const { data: pendingTotal } = useQuery({
     queryKey: ['payments-pending-count'],
     queryFn: paymentsApi.pendingCount,
-    refetchInterval: 15000,
+    refetchInterval: SAFETY_POLL_MS,
   });
 
   const verifyQueueCount = orders?.length || 0;

@@ -58,7 +58,9 @@ function asRecord(value: unknown): Record<string, unknown> {
 function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
-function sameHostOrigin(socket: Socket): boolean {
+/** Shared with the /tenant gateway (realtime/tenant-realtime.gateway.ts)
+ * so both namespaces enforce the identical origin rule. */
+export function sameHostOrigin(socket: Socket): boolean {
   const origin = socket.handshake.headers.origin;
   const host = socket.handshake.headers.host;
   if (!origin || !host) return true; // non-browser clients still need a ticket
@@ -82,7 +84,9 @@ function sameHostOrigin(socket: Socket): boolean {
 @WebSocketGateway({
   namespace: INBOX_NAMESPACE,
   path: '/api/socket.io',
-  transports: ['websocket', 'polling'],
+  // WebSocket ONLY (WS-first decision): no Engine.IO polling fallback.
+  // Clients must connect with transports: ['websocket'].
+  transports: ['websocket'],
   cors: { origin: true, credentials: true },
   maxHttpBufferSize: 64 * 1024,
   pingInterval: 25_000,

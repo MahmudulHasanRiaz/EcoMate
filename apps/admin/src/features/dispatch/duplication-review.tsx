@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api-client';
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -17,7 +18,7 @@ export function DuplicationReviewPage() {
   const { data: flagged, isLoading } = useQuery({
     queryKey: ['dispatches-flagged'],
     queryFn: () => apiClient.get<DispatchResponse[]>('/dispatch/flagged').then(r => r.data),
-    refetchInterval: 10000,
+    refetchInterval: SAFETY_POLL_MS,
   });
 
   const resolveMut = useMutation({

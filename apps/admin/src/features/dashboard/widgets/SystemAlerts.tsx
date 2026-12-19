@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/dashboard'
 import { WidgetShell } from '../components/WidgetShell'
 import { dashboardApi } from '../api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { formatCurrency } from '../utils'
 import type { WidgetProps } from '../types'
 
@@ -31,7 +32,7 @@ export function SystemAlerts(_props: WidgetProps) {
   } = useQuery({
     queryKey: ['dashboard-pending-payments-alerts'],
     queryFn: () => dashboardApi.getPendingPayments(),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const {
@@ -43,7 +44,7 @@ export function SystemAlerts(_props: WidgetProps) {
   } = useQuery({
     queryKey: ['dashboard-pending-refunds-alerts'],
     queryFn: () => dashboardApi.getPendingRefunds(),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const isLoading = paymentsLoading || refundsLoading
