@@ -139,7 +139,9 @@ export function LoginPage() {
       setSocialError(
         failed === 'access_denied'
           ? 'Social sign-in was cancelled. Please try again or sign in with your password.'
-          : 'Social sign-in failed. Please try again or sign in with your password.',
+          : failed === 'account_not_linked'
+            ? 'That Google account uses a different email than your EcoMate account. Sign in with the Google account for your EcoMate email, or use your password.'
+            : 'Social sign-in failed. Please try again or sign in with your password.',
       );
     }
     return () => {

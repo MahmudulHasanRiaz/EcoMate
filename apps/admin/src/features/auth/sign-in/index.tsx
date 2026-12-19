@@ -125,7 +125,9 @@ export function SignIn() {
               <span>
                 {error === 'access_denied'
                   ? 'Social sign-in was cancelled. Please try again or sign in with email.'
-                  : 'Social sign-in failed. Please try again or sign in with email.'}
+                  : error === 'account_not_linked'
+                    ? 'That Google account uses a different email than your EcoMate account. Sign in with the Google account for your EcoMate email, or use your password.'
+                    : 'Social sign-in failed. Please try again or sign in with email.'}
               </span>
             </div>
           )}
