@@ -9,9 +9,11 @@ import { TenantEntitlementsService } from './tenant-entitlements.service';
 import { TenantSubscriptionGuard } from './tenant-subscription.guard';
 import { TenantResolveController } from './tenant-resolve.controller';
 import { InternalRegistryController } from './internal-registry.controller';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Global()
 @Module({
+  imports: [RealtimeModule],
   controllers: [TenantResolveController, InternalRegistryController],
   providers: [
     TenantRegistryService,

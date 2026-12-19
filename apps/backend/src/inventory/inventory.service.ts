@@ -23,6 +23,8 @@ import {
 import { randomUUID } from 'crypto';
 import { ValuationQueryDto, StockTransferDto } from './dto/valuation.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 /**
  * Shape the product lookup needs: identity + the two stock figures it can fall
@@ -61,6 +63,14 @@ type ProductLookupRow = Prisma.ProductGetPayload<{
 export class InventoryService {
   /** Hard ceiling on lookup rows — a combobox never needs more than this. */
   private static readonly LOOKUP_MAX_PER_PAGE = 50;
+  /** WS-first (ADR-010): inventory + dashboard invalidation after commit. */
+  private publishInventory(action: string, id?: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+      id,
+    });
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly stockService: StockService,
@@ -72,6 +82,9 @@ export class InventoryService {
     // specs constructing InventoryService manually keep working; every call
     // is guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -79,6 +92,8 @@ export class InventoryService {
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first: same post-commit point as the stock-status sync.
+    this.publishInventory(reason ?? 'stock_changed', productId);
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {
@@ -2126,7 +2141,9 @@ export class InventoryService {
     if (existing) return existing;
 
     try {
-      return await this.executeTransfer(effectiveDto, product, sourceWarehouse, destWarehouse, performedBy, prisma);
+      const transferred = await this.executeTransfer(effectiveDto, product, sourceWarehouse, destWarehouse, performedBy, prisma);
+      if (!tx) this.publishInventory('transfer_completed', dto.productId);
+      return transferred;
     } catch (err) {
       // Two concurrent requests, same key: this one lost the unique index
       // race. The winner's transfer IS the answer — return it rather than
@@ -2481,6 +2498,7 @@ export class InventoryService {
       throw err;
     }
 
+    this.publishInventory('transfer_request_approved', id);
     return this.getTransferRequest(id);
   }
 
@@ -2512,6 +2530,7 @@ export class InventoryService {
       );
     }
 
+    this.publishInventory('transfer_request_rejected', id);
     return this.getTransferRequest(id);
   }
 }

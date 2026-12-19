@@ -1,5 +1,7 @@
 /// Queue page: three tabs — Scan (queue), Packed, Held (My Hold) — plus
-/// a stats strip, a 15 s auto-refresh and a search/type-order-ID field.
+/// a stats strip, tenant-realtime auto-refresh (`tenant.invalidate`,
+/// topic `packing`; 5 min safety poll if the socket is down) and a
+/// search/type-order-ID field.
 ///
 /// The Scan tab lists `Confirmed` + `Packing Hold` orders, oldest first,
 /// with the total count ("showing X of Y"). Tapping an order opens it
@@ -18,6 +20,7 @@ import 'package:get_it/get_it.dart';
 
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/printing/printer_service.dart';
+import '../../../core/realtime/tenant_realtime_client.dart';
 import '../../../core/printing/printer_settings.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../core/scanning/keyboard_wedge.dart';
@@ -197,6 +200,7 @@ class QueuePage extends StatefulWidget {
     this.embedded = false,
     this.openInPane = false,
     this.initialTab = 0,
+    this.realtime,
   });
 
   final PackingRepository repository;
@@ -224,6 +228,11 @@ class QueuePage extends StatefulWidget {
   /// [embedded] is true (always the Scan list).
   final int initialTab;
 
+  /// Tenant realtime source (`tenant.invalidate`, topic `packing`).
+  /// Null resolves the bootstrap-registered singleton; tests inject a
+  /// fake or leave it unregistered (safety poll only, no socket).
+  final TenantRealtimeSource? realtime;
+
   @override
   State<QueuePage> createState() => _QueuePageState();
 }
@@ -233,7 +242,16 @@ class _QueuePageState extends State<QueuePage>
   late final QueueCubit _cubit;
   late final TabController _tabs;
   final TextEditingController _searchController = TextEditingController();
+
+  /// Slow safety poll only (admin `SAFETY_POLL_MS`): the 15 s poll is
+  /// replaced by `tenant.invalidate` pushes + reconnect heal. If the
+  /// socket is down (gateway not deployed, offline) this still keeps
+  /// the queue from going stale forever.
+  static const Duration _safetyPollInterval = Duration(minutes: 5);
   Timer? _refreshTimer;
+  TenantRealtimeSource? _realtime;
+  StreamSubscription<void>? _realtimeSub;
+  Timer? _realtimeDebounce;
 
   /// Batch sticker printing (sticker-first prep): select orders, print
   /// their stickers, carry them to the packing bench.
@@ -252,14 +270,32 @@ class _QueuePageState extends State<QueuePage>
       initialIndex: widget.embedded ? 0 : widget.initialTab.clamp(0, 2),
     );
     _cubit.load();
-    // Queue poll: 15 s (admin `hooks.ts`).
-    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+    // Realtime first: `tenant.invalidate` (topic `packing`) and every
+    // socket (re)connect trigger a refetch — the reconnect heal covers
+    // anything missed while disconnected. Bursts coalesce (250 ms,
+    // admin slice) so a bulk change is one refresh, not N.
+    _realtime =
+        widget.realtime ??
+        (GetIt.instance.isRegistered<TenantRealtimeSource>()
+            ? GetIt.instance<TenantRealtimeSource>()
+            : null);
+    _realtimeSub = _realtime?.packingInvalidations.listen((_) {
+      _realtimeDebounce?.cancel();
+      _realtimeDebounce = Timer(const Duration(milliseconds: 250), () {
+        if (mounted) _cubit.refresh();
+      });
+    });
+    _realtime?.acquire();
+    _refreshTimer = Timer.periodic(_safetyPollInterval, (_) {
       if (mounted) _cubit.refresh();
     });
   }
 
   @override
   void dispose() {
+    _realtimeDebounce?.cancel();
+    _realtimeSub?.cancel();
+    _realtime?.release();
     _refreshTimer?.cancel();
     _tabs.dispose();
     _searchController.dispose();

@@ -12,6 +12,7 @@ import '../core/auth/auth_repository.dart';
 import '../core/auth/session_store.dart';
 import '../core/auth/social_auth_service.dart';
 import '../core/printing/printer_service.dart';
+import '../core/realtime/tenant_realtime_client.dart';
 import '../core/printing/printer_settings.dart';
 import '../core/printing/sticker_printer.dart';
 import '../core/utils/logger.dart';
@@ -68,6 +69,14 @@ Future<void> bootstrap(AppFlavor flavor) async {
   getIt.registerSingleton<AuthRepository>(authRepository);
   getIt.registerSingleton<SocialAuthService>(socialAuthService);
   getIt.registerSingleton<PackingApi>(packingApi);
+  // Tenant realtime (/tenant Socket.IO): registered, not connected —
+  // QueuePage acquires/releases it with its lifecycle (refcounted).
+  getIt.registerSingleton<TenantRealtimeSource>(
+    TenantRealtimeClient(
+      originProvider: packingApi.tenantOrigin,
+      ticketFetcher: packingApi.fetchRealtimeTicket,
+    ),
+  );
   getIt.registerSingleton<ModuleAccessApi>(moduleAccessApi);
   getIt.registerSingleton<PrinterService>(printerService);
   getIt.registerSingleton<StickerPrinter>(printerService);

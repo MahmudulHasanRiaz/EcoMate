@@ -4,6 +4,7 @@ import {
   ConflictException,
   BadRequestException,
   Inject,
+  Optional,
   forwardRef,
   Logger,
 } from '@nestjs/common';
@@ -14,6 +15,8 @@ import { orderRecipientPhone } from '../orders/order-recipient';
 import { startOfDhakaDay } from '../common/utils/dhaka-time';
 import { isOrderReference } from './packing-scan';
 import type { VerificationMode } from './dto/packing.dto';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 export const PACKING_QUEUE_PAGE_SIZE = 100;
 
@@ -122,10 +125,23 @@ export class PackingService {
   private readonly logger = new Logger(PackingService.name);
   private readonly LOCK_DURATION_MS = 30 * 60 * 1000;
 
+  /** WS-first (ADR-010): packing invalidation after a committed write;
+   * dashboard co-publish only when order status (pipeline KPI) moved. */
+  private publishPacking(action: string, orderId: string, dashboard = false): void {
+    publishTenantTopics(
+      this.tenantEvents,
+      dashboard ? ['packing', 'dashboard'] : ['packing'],
+      { action, orderId },
+    );
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => OrdersService))
     private readonly ordersService: OrdersService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -392,7 +408,7 @@ export class PackingService {
       packerId,
       type: 'OPENED',
     });
-
+    this.publishPacking('lock_acquired', orderId);
     return lock;
   }
 
@@ -539,6 +555,7 @@ export class PackingService {
         sku: code,
       },
     });
+    this.publishPacking('scan_verified', orderId);
     const nextVerified = verifiedQty + 1;
     verifiedByItem.set(item.id, nextVerified);
     const allVerified = (order.items ?? []).every(
@@ -684,6 +701,7 @@ export class PackingService {
       await tx.packingLock.deleteMany({ where: { orderId } });
     });
 
+    this.publishPacking('packed', orderId, true);
     return { success: true, orderId };
   }
 
@@ -756,6 +774,7 @@ export class PackingService {
       await tx.packingLock.deleteMany({ where: { orderId } });
     });
 
+    this.publishPacking('held', orderId, true);
     return { success: true, orderId, reason, notes };
   }
 
@@ -768,6 +787,7 @@ export class PackingService {
       throw new ConflictException('Cannot release lock held by another packer');
     }
     await this.prisma.packingLock.delete({ where: { orderId } });
+    this.publishPacking('lock_released', orderId);
     // Best-effort audit: a failed event write must never break the release.
     await this.recordEventBestEffort({
       orderId,

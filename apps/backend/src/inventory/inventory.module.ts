@@ -10,6 +10,7 @@ import { Q8SettleService } from '../reconciliation/q8-settle.service';
 import { BackupModule } from '../backup/backup.module';
 import { StockModule } from '../stock/stock.module';
 import { StoresModule } from '../stores/stores.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   controllers: [InventoryController, PhysicalInventoryController],
@@ -30,6 +31,9 @@ import { StoresModule } from '../stores/stores.module';
     Q8SettleService,
   ],
   // P5: inventory writers notify StockStatusSyncService post-commit.
-  imports: [StockModule, BackupModule, StoresModule],
+  imports: [
+    // WS-first topic publishers (ADR-010).
+    RealtimeModule,
+    StockModule, BackupModule, StoresModule],
 })
 export class InventoryModule {}

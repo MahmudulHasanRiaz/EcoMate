@@ -11,12 +11,22 @@ import { InventoryEnabledGuard } from '../stock/inventory-enabled.guard';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { AdjustPhysicalDto, BulkAdjustPhysicalDto, BulkAdjustPhysicalItemDto } from './dto/physical-inventory.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 @Controller('inventory/physical')
 // Physical inventory is Advanced Inventory (add-on); managed stock
 // stays in the base admin_inventory unlock.
 @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
 export class PhysicalInventoryController {
+  /** WS-first (ADR-010): inventory + dashboard invalidation after commit. */
+  private publishInventory(action: string, id?: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+      id,
+    });
+  }
+
   constructor(
     private readonly stockService: StockService,
     private readonly prisma: PrismaService,
@@ -25,6 +35,9 @@ export class PhysicalInventoryController {
     // specs constructing the controller manually keep working; every call
     // is guarded and non-propagating (R-2).
     @Optional() private readonly stockStatus?: StockStatusSyncService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -32,6 +45,8 @@ export class PhysicalInventoryController {
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first: same post-commit point as the stock-status sync.
+    this.publishInventory(reason ?? 'stock_changed', productId);
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {
@@ -382,6 +397,7 @@ export class PhysicalInventoryController {
         reference: 'manual-release',
         performedBy: user.email,
       });
+      this.publishInventory('reservation_released', id);
       return { ok: true };
     }
 
@@ -406,6 +422,7 @@ export class PhysicalInventoryController {
           data: { managedStockReserved: false },
         });
       });
+      this.publishInventory('reservation_released', id);
       return { ok: true };
     }
 
@@ -430,6 +447,7 @@ export class PhysicalInventoryController {
           data: { managedStockReserved: false },
         });
       });
+      this.publishInventory('reservation_released', id);
       return { ok: true };
     }
 

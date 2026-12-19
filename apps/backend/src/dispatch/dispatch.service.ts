@@ -38,6 +38,8 @@ import {
   isPanelCancelPending,
 } from '../dispatch-cancel/dispatch-cancel-eligibility';
 import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 // Actors that represent automated processes rather than a logged-in staff
 // member. They must never move an order that is already 'Partial'.
@@ -165,6 +167,19 @@ export interface DispatchSyncSummary {
 export class DispatchService {
   private readonly logger = new Logger(DispatchService.name);
 
+  /** WS-first (ADR-010): dispatch + dashboard invalidation after commit. */
+  private publishDispatch(
+    action: string,
+    dispatch?: { id?: string; orderId?: string | null; status?: unknown } | null,
+  ): void {
+    publishTenantTopics(this.tenantEvents, ['dispatch', 'dashboard'], {
+      action,
+      id: dispatch?.id,
+      orderId: dispatch?.orderId ?? undefined,
+      status: dispatch?.status != null ? String(dispatch.status) : undefined,
+    });
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly orderStockDeduct: OrderStockDeductService,
@@ -185,6 +200,9 @@ export class DispatchService {
     // existing unit tests that build DispatchService without it keep
     // working; production always wires it via DispatchCancelModule.
     @Optional() private readonly dispatchCancel?: DispatchCancelService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -447,6 +465,7 @@ export class DispatchService {
         await this.linkOrderToConsignment(dto);
         await this.maybeRecordShippingCost(dto.orderId, dto);
         await this.invalidateAnalytics();
+        this.publishDispatch('changed');
 
         return {
           duplicate: true,
@@ -491,6 +510,7 @@ export class DispatchService {
     await this.linkOrderToConsignment(dto);
     await this.maybeRecordShippingCost(dto.orderId, dto);
     await this.invalidateAnalytics();
+    this.publishDispatch('changed');
 
     return created;
   }
@@ -666,6 +686,7 @@ export class DispatchService {
       // deliveredAt (Delivered-date fallback) and the synced order status are
       // recognition inputs — drop cached analytics like create() does.
       await this.invalidateAnalytics();
+      this.publishDispatch('changed');
     }
 
     return result.dispatch;
@@ -1279,7 +1300,10 @@ export class DispatchService {
     // Recognition inputs may have changed on any branch above (deliveredAt
     // stamps, order advancement, sync timeline entries) — drop cached
     // analytics once. Failed-only runs flipped nothing and skip this.
-    if (mutated) await this.invalidateAnalytics();
+    if (mutated) {
+      await this.invalidateAnalytics();
+      this.publishDispatch('courier_synced');
+    }
 
     return summary;
   }
@@ -1798,6 +1822,7 @@ export class DispatchService {
 
     if (action === 'cancel') {
       await this.prisma.dispatch.delete({ where: { id } });
+      this.publishDispatch('flagged_cancelled', { id });
       return { message: 'Duplicate dispatch cancelled' };
     }
 
@@ -1810,6 +1835,7 @@ export class DispatchService {
           : `[${action === 'accessories' ? 'Accessories' : 'Accepted'}]`,
       },
     });
+    this.publishDispatch('flagged_resolved', updated);
     return updated;
   }
 
@@ -1876,6 +1902,7 @@ export class DispatchService {
       await refreshOrderRecognition(tx, orderId);
       return row;
     });
+    this.publishDispatch('assigned', updated);
     return updated;
   }
 
@@ -1884,6 +1911,7 @@ export class DispatchService {
     // Dispatch rows feed the Delivered-date fallback — dropping one changes
     // recognition inputs, so drop cached analytics too.
     await this.invalidateAnalytics();
+    this.publishDispatch('changed');
     if (deleted.orderId) {
       // Chunk 1, Piece A: dropping the dispatch can lower the MAX
       // deliveredAt (or clear it entirely) — re-derive the order's

@@ -20,6 +20,8 @@ import {
   resolvePaymentAccountId,
 } from '../payments/payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   pending: ['approved', 'rejected'],
@@ -30,6 +32,17 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
 
 @Injectable()
 export class RefundsService {
+  /** WS-first (ADR-010): refund changes move the payments topic
+   * (pending-refunds alert) + dashboard; invalidation only, no amounts. */
+  private publishRefund(action: string, id?: string, orderId?: string, status?: unknown): void {
+    publishTenantTopics(this.tenantEvents, ['payments', 'dashboard'], {
+      action,
+      id,
+      orderId,
+      status: status != null ? String(status) : undefined,
+    });
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     // The shared order-cancel release routine (StockModule is @Global). The
@@ -48,6 +61,9 @@ export class RefundsService {
     // Phase 2 — auto-journal for recorded refunds (the mirror of the original
     // receipt). Optional so existing unit tests keep working.
     @Optional() private readonly paymentJournal?: PaymentJournalService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -538,6 +554,7 @@ export class RefundsService {
         mirror.sourcePaymentId,
       );
     }
+    this.publishRefund('refund_created', refund.id, dto.orderId, refund.status);
     return refund;
   }
 
@@ -711,6 +728,7 @@ export class RefundsService {
       return updated;
     });
     await this.invalidateAnalytics();
+    this.publishRefund('refund_status_changed', updated.id, updated.orderId, updated.status);
     return updated;
   }
 }

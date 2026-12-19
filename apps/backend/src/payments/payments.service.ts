@@ -27,9 +27,24 @@ import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { gatewayFeatureFor } from '../gateways/gateway-feature';
 import { ModuleRef } from '@nestjs/core';
 import { notifyBridgePaymentVerdict } from '../stores/bridge-notify';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 @Injectable()
 export class PaymentsService {
+  /** WS-first (ADR-010): payments + dashboard invalidation after commit. */
+  private publishPayment(
+    action: string,
+    payment: { id: string; orderId?: string; status?: unknown },
+  ): void {
+    publishTenantTopics(this.tenantEvents, ['payments', 'dashboard'], {
+      action,
+      id: payment.id,
+      orderId: payment.orderId,
+      status: payment.status != null ? String(payment.status) : undefined,
+    });
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly cache?: CacheService,
@@ -46,6 +61,9 @@ export class PaymentsService {
     // Global in production; optional for unit constructions.
     @Optional() private readonly featureFlags?: FeatureFlagsService,
     @Optional() private readonly moduleRef?: ModuleRef,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /**
@@ -386,6 +404,7 @@ export class PaymentsService {
     // ordering the COD settlement uses. Idempotent, never throws, and a COD
     // receipt is skipped inside the service (the settlement posts that leg).
     await this.paymentJournal?.tryPostOrderPayment(created.id);
+    this.publishPayment('created', created);
     return created;
   }
 
@@ -518,6 +537,7 @@ export class PaymentsService {
         `payment status set to ${updated.status}`,
       );
     }
+    this.publishPayment('verified', updated);
     return updated;
   }
 }

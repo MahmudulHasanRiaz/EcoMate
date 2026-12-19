@@ -104,11 +104,10 @@ Default answer for any new live surface: WebSocket.
 - Orders `@Sse() stream/updates` + `stream/token` mint: replaced by the
   tenant gateway `orders` topic (which also gives the order stream its
   first real client), then deleted.
-- Dark Go `realtime-fanout` SSE service: **do not flip it live in SSE
-  form.** Recommendation: delete the SSE shape (Nest gateway + Redis
-  adapter already fans out cross-replica; Caddy `/api/realtime/stream`
-  handle removed with it) and keep the Go WebSocket path via inbox-intake
-  for the Go phase. Final call is an open decision below.
+- Dark Go `realtime-fanout` SSE service: **deleted** (Packet 5) —
+  service, Caddy `/api/realtime/stream` handle, compose/CI/env wiring
+  removed; it never carried live traffic (0 replicas, mint 503). The Go
+  WebSocket path stays via inbox-intake for the Go phase.
 
 ## Migration packets (order, not a big bang)
 
@@ -132,8 +131,8 @@ flip stays in the Go phase.
   + reconnect/focus refetch retained. Job-progress group last.
 - **Packet 4 — Flutter packing WS:** socket client, packing queue topic,
   remove the 15 s timer poll, reconnect + refetch heal.
-- **Packet 5 — realtime-fanout decision:** delete the dark SSE service
-  (recommended) or convert it to WS in the Go phase; never flip SSE live.
+- **Packet 5 — realtime-fanout deletion:** DONE — dark SSE service and
+  its Caddy/compose/CI/env wiring deleted; never flipped SSE live.
 - **Packet 6 — Proof:** staging two-operator test (order created in one
   session appears in the other without refresh; packing claim sync;
   payment-pending lift on approval), tenant-isolation negative test,
@@ -155,7 +154,7 @@ flip stays in the Go phase.
 
 ## Open decisions for Boss
 
-1. Delete the dark Go SSE fanout (recommended) vs convert it to WS now.
+1. ~~Delete the dark Go SSE fanout vs convert it to WS now.~~ Done: deleted (Packet 5).
 2. Socket.IO everywhere incl. Flutter (recommended — existing stack) vs
    native WebSocket.
 3. Analytics 60 s polling: push-invalidate (recommended) vs keep slow poll.
