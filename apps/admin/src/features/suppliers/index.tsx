@@ -380,7 +380,7 @@ export function Suppliers() {
                     <Badge variant='outline' className='text-xs'>{pmt.paymentMethod || 'N/A'}</Badge>
                   </div>
                   <div className='flex items-center justify-between text-xs text-muted-foreground'>
-                    <span>{new Date(pmt.paidAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                    <span>{new Date(pmt.paidAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' })}</span>
                     {pmt.reference && <span>Ref: {pmt.reference}</span>}
                   </div>
                   {pmt.notes && <p className='text-xs text-muted-foreground'>{pmt.notes}</p>}

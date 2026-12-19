@@ -293,7 +293,7 @@ export function DispatchTable({
       cell: ({ row }) => {
         const url = row.original.trackingUrl
         return url ? (
-          <Button variant='link' size='sm' className='h-6 px-0 text-xs gap-1' onClick={() => window.open(url, '_blank')}>
+          <Button variant='link' size='sm' className='h-6 px-0 text-xs gap-1' onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>
             Track <ExternalLink className='h-3 w-3' />
           </Button>
         ) : (
@@ -364,7 +364,7 @@ export function DispatchTable({
           return <span className='text-xs text-muted-foreground'>—</span>
         }
         const syncedAt = dispatch.lastSyncedAt
-          ? new Date(dispatch.lastSyncedAt).toLocaleString()
+          ? new Date(dispatch.lastSyncedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
           : null
         return (
           <Badge
@@ -376,7 +376,7 @@ export function DispatchTable({
                     dispatch.courierStatusAt
                       ? ` (event ${new Date(
                           dispatch.courierStatusAt,
-                        ).toLocaleString()})`
+                        ).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })})`
                       : ''
                   }`
                 : undefined
@@ -393,7 +393,7 @@ export function DispatchTable({
       header: 'Created At',
       cell: ({ row }) => (
         <div className='text-sm text-muted-foreground'>
-          {new Date(row.getValue('createdAt')).toLocaleDateString()}
+          {new Date(row.getValue('createdAt')).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}
         </div>
       ),
       meta: { className: 'w-32', tdClassName: 'ps-4' },

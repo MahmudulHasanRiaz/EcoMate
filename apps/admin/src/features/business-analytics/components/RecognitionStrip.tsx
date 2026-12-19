@@ -21,7 +21,7 @@ export function RecognitionStrip({ strip }: { strip: RecognitionStripData }) {
   ]
   const mixSr = `Delivery dates — order history: ${strip.dateSourceMix.timeline}. Courier: ${strip.dateSourceMix.dispatch}. ${strip.undatedDeliveries} deliveries have no date.`
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <SectionHeader
           icon={CheckCircle2}

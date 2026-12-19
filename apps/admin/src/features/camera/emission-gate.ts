@@ -91,7 +91,7 @@ export function createEmissionGate(options: EmissionGateOptions): EmissionGate {
       }
     } catch (err) {
       release()
-      console.error('Camera scan handler failed', err)
+      if (import.meta.env.DEV) console.error('Camera scan handler failed', err)
     }
   }
 

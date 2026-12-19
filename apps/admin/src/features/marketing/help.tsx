@@ -71,7 +71,7 @@ function TokenGuide({ open, onToggle }: { open: boolean; onToggle: () => void })
           <Step n={6} title="Copy the token into the Connections page">
             <p>Copy the generated token (a long string such as <code className="font-mono text-xs bg-muted px-1 rounded">EAAGm0P...</code>).</p>
             <p>Now open the <strong className="text-foreground">Connections</strong> page in EcoMate and paste this token into "Add connection".</p>
-            <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-soft p-2 text-xs text-warning">
+            <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft p-2 text-xs text-warning">
               <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
               <div>
                 <p><strong>Important:</strong> The token expires by default in 1–2 days. To get a long-lived token:</p>

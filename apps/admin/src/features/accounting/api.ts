@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api-client'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 export interface AccountResponse {
   id: string
@@ -120,6 +121,15 @@ export const accountingApi = {
 
   listAccounts: (params?: { page?: number; perPage?: number }) =>
     apiClient.get<PaginatedResponse<AccountResponse>>('/accounts', { params }),
+
+  // Full chart for pickers: page through the 100 cap instead of
+  // truncating accounts beyond the first page.
+  listAllAccounts: async (): Promise<PaginatedResponse<AccountResponse>> => {
+    const data = await fetchAllPages<AccountResponse>((page, perPage) =>
+      accountingApi.listAccounts({ page, perPage }).then((r) => r.data),
+    )
+    return { data, meta: { total: data.length, page: 1, perPage: data.length, totalPages: 1 } }
+  },
 
   createAccount: (data: { code: string; name: string; type: string; parentId?: string | null; isGroup?: boolean }) =>
     apiClient.post<AccountResponse>('/accounts', data),

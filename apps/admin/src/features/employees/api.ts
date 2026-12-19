@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api-client'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 export type EmploymentType = 'full_time' | 'part_time' | 'contract' | 'internship'
 export type EmployeeStatus = 'active' | 'inactive' | 'terminated' | 'resigned' | 'on_leave' | 'suspended'
@@ -264,6 +265,12 @@ export interface EmployeesQuery {
 export const employeesApi = {
   list: (query?: EmployeesQuery) =>
     apiClient.get<PaginatedResponse<EmployeeResponse>>('/employees', { params: query }),
+  // Full picker set: pages through the backend's 100-per-page cap
+  // instead of silently dropping staff beyond the first 100.
+  listAll: (query?: Omit<EmployeesQuery, 'page' | 'perPage'>) =>
+    fetchAllPages<EmployeeResponse>((page, perPage) =>
+      employeesApi.list({ ...query, page, perPage }).then((r) => r.data),
+    ),
   get: (id: string) =>
     apiClient.get<EmployeeResponse>(`/employees/${id}`),
   create: (data: CreateEmployeeDto) =>

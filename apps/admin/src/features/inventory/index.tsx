@@ -30,6 +30,7 @@ import { useInventoryManagement } from './hooks/use-inventory-management'
 import { dedupePhysicalVariants } from './utils/dedupe-physical-variants'
 import { Link, useSearch, getRouteApi } from '@tanstack/react-router'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
 
 // Route-scoped API (no import of the route file itself — that would cycle,
 // the route file imports this component). Gives useNavigate() this route's
@@ -94,6 +95,7 @@ export function Inventory() {
   // back to the STRING "null", which `??` cannot catch and which used to
   // render literally in this input. See utils/search-param.ts.
   const [search, setSearch] = useState(() => sanitizeSearchState(routeSearch?.q))
+  const debouncedSearch = useDebouncedValue(search)
   const [page, setPage] = useState(1)
   const [perPage] = useState(20)
   const { data: imEnabled = true } = useInventoryManagement()
@@ -141,10 +143,10 @@ export function Inventory() {
   // MANAGED_STOCK products). Other stock-overview consumers (Overview KPI,
   // detail lookup, Reports) stay unscoped on purpose.
   const { data: stockData, isLoading: isStockLoading, isError: isStockError, refetch: refetchStock } = useQuery<StockOverviewResponse>({
-    queryKey: ['inventory-stock-overview', 'managed', search, page, stockSort],
+    queryKey: ['inventory-stock-overview', 'managed', debouncedSearch, page, stockSort],
     queryFn: () =>
       apiClient.get('/inventory/stock-overview', {
-        params: managedStockOverviewParams({ search, page, perPage, stockSort }),
+        params: managedStockOverviewParams({ search: debouncedSearch, page, perPage, stockSort }),
       }).then((r) => r.data),
     enabled: true,
   })
@@ -357,7 +359,7 @@ export function Inventory() {
           onHand: totalQty,
           cost: 0,
           lowStockQty,
-          updated: latestUpdatedAt ? new Date(latestUpdatedAt).toLocaleDateString() : '—',
+          updated: latestUpdatedAt ? new Date(latestUpdatedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : '—',
           image: typeof firstImg === 'string' ? firstImg : null,
           status,
           // The drawer accepts this explicit shape (onHand/available/
@@ -622,7 +624,7 @@ export function Inventory() {
                             )}
                             <div className="h-10 w-10 shrink-0 rounded-md border bg-muted flex items-center justify-center overflow-hidden">
                               {p.image ? (
-                                <img src={p.image} alt={p.name} className="h-full w-full object-cover" />
+                                <img loading='lazy' src={p.image} alt={p.name} className="h-full w-full object-cover" />
                               ) : (
                                 <Package className="h-5 w-5 text-muted-foreground/50" />
                               )}
@@ -704,7 +706,7 @@ export function Inventory() {
                                 <div className="flex items-center gap-3">
                                   <div className="h-8 w-8 shrink-0 rounded border bg-muted flex items-center justify-center overflow-hidden">
                                     {variantImg ? (
-                                      <img src={variantImg} alt={v.sku} className="h-full w-full object-cover" />
+                                      <img loading='lazy' src={variantImg} alt={v.sku} className="h-full w-full object-cover" />
                                     ) : (
                                       <Package className="h-4 w-4 text-muted-foreground/30" />
                                     )}
@@ -774,7 +776,7 @@ export function Inventory() {
                                 <div className="flex items-center gap-3">
                                   <div className="h-8 w-8 shrink-0 rounded border bg-muted flex items-center justify-center overflow-hidden">
                                     {variantImg ? (
-                                      <img src={variantImg} alt={pv.variant?.sku || pv.sku} className="h-full w-full object-cover" />
+                                      <img loading='lazy' src={variantImg} alt={pv.variant?.sku || pv.sku} className="h-full w-full object-cover" />
                                     ) : (
                                       <Package className="h-4 w-4 text-muted-foreground/30" />
                                     )}
@@ -801,7 +803,7 @@ export function Inventory() {
                                 {pv.quantity}
                               </TableCell>
                               <TableCell className="text-xs text-muted-foreground">
-                                {pv.updatedAt ? new Date(pv.updatedAt).toLocaleDateString() : '—'}
+                                {pv.updatedAt ? new Date(pv.updatedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                               </TableCell>
                               <TableCell onClick={(e) => e.stopPropagation()}>
                                 <div className="flex items-center gap-1">

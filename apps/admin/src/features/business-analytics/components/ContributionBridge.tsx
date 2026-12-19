@@ -15,7 +15,7 @@ import { INFO_FM_DIAGNOSTIC } from './info-copy'
 export function ContributionBridge({ bridge }: { bridge: BridgeData }) {
   const dcrUnavailable = bridge.deliveryChargeRetainedState === 'unavailable'
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <SectionHeader
           icon={GitBranch}

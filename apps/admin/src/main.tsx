@@ -5,6 +5,7 @@ import {
   QueryCache,
   QueryClient,
   QueryClientProvider,
+  keepPreviousData,
 } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { toast } from 'sonner'
@@ -14,9 +15,7 @@ import { queryRetryDelay, shouldRetryQuery } from '@/lib/api-error'
 import { APP_BASEPATH } from '@/lib/app-href'
 import { initPwaInstallCapture, registerAdminPwa } from '@/lib/pwa'
 import { initCacheVersionCheck } from '@/lib/cache-version'
-import { DirectionProvider } from './context/direction-provider'
 import { LanguageProvider } from '@/lib/language'
-import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
 import { FeaturesProvider } from './context/features-provider'
 import { routeTree } from './routeTree.gen'
@@ -53,7 +52,10 @@ const queryClient = new QueryClient({  defaultOptions: {
       retry: import.meta.env.PROD ? shouldRetryQuery : 0,
       retryDelay: queryRetryDelay,
       networkMode: 'online',
-      refetchOnWindowFocus: import.meta.env.PROD,
+      refetchOnWindowFocus: false, // WS invalidation + safety poll; focus storms on query-heavy pages
+      // Keep previous page/filter data visible while the next loads
+      // instead of table flicker to empty on every page change.
+      placeholderData: keepPreviousData,
     },
     mutations: {
       onError: (error) => {
@@ -152,15 +154,11 @@ if (!rootElement.innerHTML) {
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
-          <FontProvider>
-            <LanguageProvider>
-            <DirectionProvider>
-              <FeaturesProvider>
-                <RouterProvider router={router} />
-              </FeaturesProvider>
-            </DirectionProvider>
-            </LanguageProvider>
-          </FontProvider>
+          <LanguageProvider>
+            <FeaturesProvider>
+              <RouterProvider router={router} />
+            </FeaturesProvider>
+          </LanguageProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </StrictMode>

@@ -178,7 +178,7 @@ export function EmployeeOrdersTab({ employeeId, employeeName }: EmployeeOrdersTa
             </p>
           ) : (
             <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-              <div className='p-4 rounded-xl border border-border/50 bg-muted/20'>
+              <div className='p-4 rounded-lg border border-border/50 bg-muted/20'>
                 <p className='text-xs text-muted-foreground'>End-to-End Conversion</p>
                 <p className='text-xl font-bold tabular-nums mt-1 text-primary'>
                   {metrics.endToEndDeliveryRate}%
@@ -188,7 +188,7 @@ export function EmployeeOrdersTab({ employeeId, employeeName }: EmployeeOrdersTa
                 </p>
               </div>
 
-              <div className='p-4 rounded-xl border border-border/50 bg-muted/20'>
+              <div className='p-4 rounded-lg border border-border/50 bg-muted/20'>
                 <p className='text-xs text-muted-foreground'>Gross Revenue Handled</p>
                 <p className='text-xl font-bold tabular-nums mt-1'>
                   ৳{metrics.totalRevenue?.toLocaleString() ?? 0}
@@ -198,7 +198,7 @@ export function EmployeeOrdersTab({ employeeId, employeeName }: EmployeeOrdersTa
                 </p>
               </div>
 
-              <div className='p-4 rounded-xl border border-border/50 bg-muted/20'>
+              <div className='p-4 rounded-lg border border-border/50 bg-muted/20'>
                 <p className='text-xs text-muted-foreground'>End-to-End Delivery</p>
                 <p className='text-xl font-bold tabular-nums mt-1 text-emerald-600'>
                   {metrics.endToEndDeliveryRate}%

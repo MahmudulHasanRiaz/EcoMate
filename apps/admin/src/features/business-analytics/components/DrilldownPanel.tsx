@@ -86,7 +86,7 @@ export function DrilldownPanel({
       {rows.length === 0 ? (
         <EmptyState message="No drill-down paths for this view" />
       ) : (
-        <div className="divide-y divide-border/50 rounded-xl border border-border/50 px-3">
+        <div className="divide-y divide-border/50 rounded-lg border border-border/50 px-3">
           {rows.map((i) => (
             <a
               key={i.label}

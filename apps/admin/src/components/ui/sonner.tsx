@@ -25,7 +25,7 @@ export function Toaster({ ...props }: ToasterProps) {
       // background/color here: that flattens all types into the same look.
       richColors
       toastOptions={{
-        className: 'rounded-xl border shadow-pop',
+        className: 'rounded-lg border shadow-pop',
       }}
       style={
         {

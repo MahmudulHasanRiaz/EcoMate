@@ -445,7 +445,7 @@ export function EarningAuditDialog({ id, onClose }: { id: string; onClose: () =>
                   )}
                 </dd>
                 <dt className='text-muted-foreground'>When</dt>
-                <dd>{new Date(data.qualification.qualifiedAt).toLocaleString()}</dd>
+                <dd>{new Date(data.qualification.qualifiedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</dd>
               </dl>
             </section>
 
@@ -503,7 +503,7 @@ export function EarningAuditDialog({ id, onClose }: { id: string; onClose: () =>
                 <ul className='mt-1 grid gap-1 text-xs text-muted-foreground'>
                   {data.reversals.map((r) => (
                     <li key={r.id}>
-                      {new Date(r.reversedAt).toLocaleDateString()} — {money(r.amount)} — {r.reason}
+                      {new Date(r.reversedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })} — {money(r.amount)} — {r.reason}
                     </li>
                   ))}
                 </ul>

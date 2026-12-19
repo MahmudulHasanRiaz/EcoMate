@@ -15,19 +15,20 @@ import { SafeImage } from '@/components/safe-image'
 import { Star, Trash2, Check, MessageSquareText, EyeOff } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { PageInfo } from '@/components/page-info'
+import { Input } from '@/components/ui/input'
+import { QueryError } from '@/components/query-error'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
 
 const reviewsApi = {
   // GET /reviews returns the paginated envelope `{ data, meta }` — the same
   // shape every other admin list uses. Reading it as a bare array left this
   // page permanently empty.
-  list: (status?: string) =>
+  list: (status: string | undefined, page: number, search?: string) =>
     apiClient.get<{
       data: ReviewItem[]
       meta: { total: number; page: number; perPage: number; totalPages: number }
     }>('/reviews', {
-      // This screen has no pager; ask for a full working page so older reviews
-      // are not silently hidden behind the backend's default of 10.
-      params: { perPage: 100, ...(status ? { status } : {}) },
+      params: { page, perPage: 25, ...(status ? { status } : {}), ...(search ? { search } : {}) },
     }),
   approve: (id: string) => apiClient.patch(`/reviews/${id}/approve`),
   delete: (id: string) => apiClient.delete(`/reviews/${id}`),
@@ -73,13 +74,18 @@ export function Reviews() {
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<'all' | 'pending' | 'approved'>('pending')
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  const [page, setPage] = useState(1)
+  const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
 
   const statusParam = tab === 'all' ? undefined : tab
 
-  const { data: reviews, isLoading } = useQuery({
-    queryKey: ['reviews', statusParam],
-    queryFn: () => reviewsApi.list(statusParam).then(r => r.data),
+  const { data: reviews, isLoading, isError, refetch } = useQuery({
+    queryKey: ['reviews', statusParam, page, debouncedSearch],
+    queryFn: () => reviewsApi.list(statusParam, page, debouncedSearch || undefined).then(r => r.data),
+    placeholderData: (prev) => prev,
   })
+  const totalPages = reviews?.meta?.totalPages ?? 1
 
   const list: ReviewItem[] = reviews?.data ?? []
 
@@ -122,7 +128,7 @@ export function Reviews() {
               key={t}
               variant={tab === t ? 'default' : 'outline'}
               size='sm'
-              onClick={() => setTab(t)}
+              onClick={() => { setTab(t); setPage(1) }}
               className='capitalize'
             >
               {t === 'pending' && <EyeOff className='h-3.5 w-3.5 mr-1' />}
@@ -131,6 +137,14 @@ export function Reviews() {
             </Button>
           ))}
         </div>
+
+        <Input
+          placeholder='Search customer, mobile, product or review…'
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+          className='h-8 w-full sm:w-80'
+        />
+        {isError && <QueryError message='Failed to load reviews.' onRetry={() => refetch()} />}
 
         <Card><CardContent className='p-0'>
           <Table>
@@ -154,17 +168,17 @@ export function Reviews() {
                   <TableCell>
                     <div className='flex items-center gap-2 max-w-[200px]'>
                       {(() => { const img = getProductImage(r.product); return img ? <SafeImage src={img} alt='' className='w-8 h-8 rounded object-cover flex-shrink-0' thumbWidth={40} thumbHeight={40} /> : null })()}
-                      <span className='truncate text-sm font-medium'>{r.product.name}</span>
+                      <span className='truncate text-sm font-medium' data-no-translate>{r.product.name}</span>
                     </div>
                   </TableCell>
-                  <TableCell className='text-sm'>{r.customerName}</TableCell>
+                  <TableCell className='text-sm' data-no-translate>{r.customerName}</TableCell>
                   <TableCell className='text-sm text-muted-foreground whitespace-nowrap'>{r.mobile || <span className='italic'>—</span>}</TableCell>
                   <TableCell><StarRating rating={r.rating} /></TableCell>
                   <TableCell className='max-w-[250px]' title={r.text || undefined}>
-                    <p className='text-sm text-muted-foreground truncate'>{r.text || <span className='italic'>No text</span>}</p>
+                    <p className='text-sm text-muted-foreground truncate' data-no-translate>{r.text || <span className='italic'>No text</span>}</p>
                   </TableCell>
                   <TableCell className='text-sm text-muted-foreground whitespace-nowrap'>
-                    {new Date(r.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                    {new Date(r.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Dhaka' })}
                   </TableCell>
                   <TableCell>
                     {r.approved ? (
@@ -200,6 +214,15 @@ export function Reviews() {
             </TableBody>
           </Table>
         </CardContent></Card>
+        {totalPages > 1 && (
+          <div className='flex items-center justify-between text-sm text-muted-foreground'>
+            <span>Page {page} of {totalPages}</span>
+            <div className='flex gap-2'>
+              <Button variant='outline' size='sm' disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+              <Button variant='outline' size='sm' disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+            </div>
+          </div>
+        )}
       </Main>
 
       <Dialog open={!!deleteConfirm} onOpenChange={v => { if (!v) setDeleteConfirm(null) }}>

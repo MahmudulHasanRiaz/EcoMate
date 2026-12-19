@@ -318,7 +318,7 @@ export function GatewaySettings() {
       <Label className='text-xs font-semibold'>Gateway logo</Label>
       <div className='flex items-center gap-3'>
         {d.logoUrl ? (
-          <img src={d.logoUrl} alt={`${g.name} logo`} className='h-9 w-9 rounded-md border bg-white object-contain p-0.5' />
+          <img loading='lazy' src={d.logoUrl} alt={`${g.name} logo`} className='h-9 w-9 rounded-md border bg-white object-contain p-0.5' />
         ) : (
           <div className='flex h-9 w-9 items-center justify-center rounded-md border bg-muted/40 text-muted-foreground'>
             <ImagePlus className='h-4 w-4' />

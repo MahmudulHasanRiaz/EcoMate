@@ -15,13 +15,15 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageInfo } from '@/components/page-info'
+import { QueryError } from '@/components/query-error'
+import { formatMoney } from '@/lib/format'
 
 function formatCurrency(amount: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'BDT', currencyDisplay: 'narrowSymbol' }).format(amount)
+  return formatMoney(amount, 2)
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 function TrialBalanceTab({ periodId }: { periodId: string }) {
@@ -54,7 +56,7 @@ function TrialBalanceTab({ periodId }: { periodId: string }) {
 
   return (
     <div className='space-y-4'>
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardContent className='p-0'>
           <Table className='dash-table'>
             <TableHeader>
@@ -130,7 +132,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
 
   return (
     <div className='space-y-4'>
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Income</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -160,7 +162,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Expenses</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -190,7 +192,7 @@ function ProfitLossTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className={netProfit >= 0 ? 'chart-card rounded-2xl border-success/30' : 'chart-card rounded-2xl border-danger/30'}>
+      <Card className={netProfit >= 0 ? 'chart-card rounded-lg border-success/30' : 'chart-card rounded-lg border-danger/30'}>
         <CardContent className='py-4'>
           <div className='flex justify-between items-center'>
             <span className='font-semibold text-lg'>Net {netProfit >= 0 ? 'Profit' : 'Loss'}</span>
@@ -233,7 +235,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
 
   return (
     <div className='space-y-4'>
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Assets</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -263,7 +265,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Liabilities</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -293,7 +295,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardHeader><CardTitle className='text-base'>Equity</CardTitle></CardHeader>
         <CardContent className='p-0'>
           <Table className='dash-table'>
@@ -323,7 +325,7 @@ function BalanceSheetTab({ periodId }: { periodId: string }) {
         </CardContent>
       </Card>
 
-      <Card className='chart-card rounded-2xl border-success/30'>
+      <Card className='chart-card rounded-lg border-success/30'>
         <CardContent className='py-4'>
           <div className='flex justify-between items-center'>
             <span className='font-semibold'>Total Liabilities & Equity</span>
@@ -374,7 +376,7 @@ function AccountLedgerTab({ periodId, accountId: selectedAccountId }: { periodId
         <Badge variant='secondary' className='ml-2'>{data?.account?.type}</Badge>
       </div>
 
-      <Card className='chart-card rounded-2xl'>
+      <Card className='chart-card rounded-lg'>
         <CardContent className='p-0'>
           <Table className='dash-table'>
             <TableHeader>
@@ -430,9 +432,9 @@ export function Reports() {
     queryFn: () => accountingApi.listFinancialPeriods({ perPage: 50 }).then(r => r.data),
   })
 
-  const { data: accountsData, isLoading: accountsLoading } = useQuery({
+  const { data: accountsData, isLoading: accountsLoading, isError, refetch } = useQuery({
     queryKey: ['accounts-flat'],
-    queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
+    queryFn: () => accountingApi.listAllAccounts(),
   })
 
   const periods = Array.isArray(periodsData?.data) ? periodsData.data : []
@@ -447,6 +449,7 @@ export function Reports() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        {isError && <QueryError message='Failed to load accounting reports.' onRetry={() => refetch()} />}
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Accounting Reports</h2>

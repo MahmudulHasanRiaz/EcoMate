@@ -7,7 +7,7 @@ import { EmptyState } from './analytics-ui'
 /** Top-N breakdown rows (backend folds the remainder into "Other"). */
 export function BreakdownTable({ title, rows, hint }: { title: string; rows: BreakdownRow[]; hint?: string }) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center gap-2.5">
           <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">

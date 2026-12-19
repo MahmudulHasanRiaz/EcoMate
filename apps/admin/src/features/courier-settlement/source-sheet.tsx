@@ -566,7 +566,7 @@ export function SourceSheet({
           ) : null}
         </div>
 
-        <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-xl border border-border/50 bg-muted p-1">
+        <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-border/50 bg-muted p-1">
           {CLASS_FILTERS.map((c) => (
             <button
               key={c}
@@ -679,7 +679,7 @@ export function SourceSheet({
           ) : null}
         </div>
 
-        <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-xl border border-border/50 bg-muted p-1">
+        <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-border/50 bg-muted p-1">
           {(['comfy', 'dense'] as const).map((d) => (
             <button
               key={d}
@@ -724,7 +724,7 @@ export function SourceSheet({
       </div>
 
       {highlightRowNumbers && highlightRowNumbers.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning-soft px-2.5 py-1.5 text-xs text-warning">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/30 bg-warning-soft px-2.5 py-1.5 text-xs text-warning">
           <span>
             {highlightRowNumbers.length} affected row(s) from the selected finding — outlined below.
           </span>

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '@/stores/auth-store'
 import { hasPermission, usePermission } from '@/lib/permissions'
 import { hrApi } from './api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 
 /** The dashboard renders salary figures only for holders of manage_payroll. */
 export function hasPayrollPermission(): boolean {
@@ -14,7 +15,7 @@ function useHrDashboardQuery(enabled: boolean) {
     // (including payroll) payload to another.
     queryKey: ['hr-overview', { payroll: enabled }],
     queryFn: enabled ? hrApi.overview : hrApi.workforceOverview,
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 

@@ -26,6 +26,8 @@ import {
   storageDisplayPath,
   type MediaFolderNode,
 } from './folders'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
+import { QueryError } from '@/components/query-error'
 
 type PendingUpload = {
   id: string
@@ -41,6 +43,7 @@ export function Media() {
   const canMaintain = usePermission('maintain_media')
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
   const [typeFilter, setTypeFilter] = useState<string>('')
   const [attachFilter, setAttachFilter] = useState<string>('')
   // Folder browsing: '' is the library root. `folder` and `category`
@@ -71,7 +74,7 @@ export function Media() {
   const [renameName, setRenameName] = useState('')
   const dropRef = useRef<HTMLDivElement | null>(null)
   const masterRef = useRef<HTMLInputElement>(null)
-  const fileInputId = useRef(`media-input-${Math.random().toString(36).slice(2)}`)
+  const fileInputId = useRef(`media-input-${crypto.randomUUID()}`)
   const gridContainerRef = useRef<HTMLDivElement>(null)
   const [gridWidth, setGridWidth] = useState(0)
   const gridGapPx = 8
@@ -95,9 +98,9 @@ export function Media() {
     return () => ro.disconnect()
   }, [])
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['media', page, search, typeFilter, attachFilter, folder, category],
-    queryFn: () => mediaApi.list({ page, perPage: 48, search: search || undefined, type: typeFilter || undefined, attached: attachFilter || undefined, folder: folder || undefined, category: category || undefined }).then(r => r.data),
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['media', page, debouncedSearch, typeFilter, attachFilter, folder, category],
+    queryFn: () => mediaApi.list({ page, perPage: 48, search: debouncedSearch || undefined, type: typeFilter || undefined, attached: attachFilter || undefined, folder: folder || undefined, category: category || undefined }).then(r => r.data),
   })
 
   const { data: folderData } = useQuery({
@@ -262,7 +265,7 @@ export function Media() {
     async (files: File[]) => {
       if (!files.length) return
       const entries: PendingUpload[] = files.map((f) => ({
-        id: `${f.name}-${f.size}-${f.lastModified}-${Math.random()}`,
+        id: `${f.name}-${f.size}-${f.lastModified}-${crypto.randomUUID()}`,
         name: f.name,
         status: 'uploading' as const,
       }))
@@ -496,6 +499,7 @@ export function Media() {
         <ProfileDropdown />
       </Header>
       <Main className='flex flex-1 flex-col gap-4'>
+        {isError && <QueryError message='Failed to load media.' onRetry={() => refetch()} />}
         <div className='flex flex-col md:flex-row md:items-end justify-between gap-3'>
           <div>
             <h2 className='text-2xl font-bold tracking-tight'>Media Gallery</h2>
@@ -903,7 +907,7 @@ export function Media() {
                           <div className='flex-1 min-w-0'>
                             <p className='text-sm truncate' title={mediaDisplayName(m)}>{mediaDisplayName(m)}</p>
                             <p className='text-xs text-muted-foreground truncate'>
-                              {m.folder || 'Library root'} · {formatSize(m.size)} · {m.createdAt ? new Date(m.createdAt).toLocaleDateString() : ''}
+                              {m.folder || 'Library root'} · {formatSize(m.size)} · {m.createdAt ? new Date(m.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : ''}
                             </p>
                           </div>
                           <div className='flex items-center gap-0.5 shrink-0' onClick={(e) => e.stopPropagation()}>
@@ -983,7 +987,7 @@ export function Media() {
                   <div className='flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 mb-2 sm:mb-3'>
                     <div className='min-w-0'>
                       <h3 className='font-medium truncate' title={mediaDisplayName(selected)}>{mediaDisplayName(selected)}</h3>
-                      <p className='text-xs text-muted-foreground'>{formatSize(selected.size)} · {selected.mimeType} · {selected.createdAt ? new Date(selected.createdAt).toLocaleDateString() : ''}</p>
+                      <p className='text-xs text-muted-foreground'>{formatSize(selected.size)} · {selected.mimeType} · {selected.createdAt ? new Date(selected.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : ''}</p>
                       <p className='text-xs text-muted-foreground truncate' title={storageDisplayPath(selected.url)}>
                         {selected.folder || 'Library root'} · {storageDisplayPath(selected.url)}
                       </p>
@@ -1066,7 +1070,7 @@ export function Media() {
       />
 
       <Dialog open={createFolderOpen} onOpenChange={setCreateFolderOpen}>
-        <DialogContent className='max-w-sm rounded-[6px]'>
+        <DialogContent className='max-w-sm rounded-lg'>
           <DialogHeader>
             <DialogTitle>New folder{folder ? ` in ${folder}` : ''}</DialogTitle>
           </DialogHeader>
@@ -1087,7 +1091,7 @@ export function Media() {
       </Dialog>
 
       <Dialog open={!!renameFolderTarget} onOpenChange={(o) => { if (!o) setRenameFolderTarget(null) }}>
-        <DialogContent className='max-w-sm rounded-[6px]'>
+        <DialogContent className='max-w-sm rounded-lg'>
           <DialogHeader>
             <DialogTitle>Rename folder</DialogTitle>
           </DialogHeader>
@@ -1109,7 +1113,7 @@ export function Media() {
       </Dialog>
 
       <Dialog open={!!moveTarget} onOpenChange={(o) => { if (!o) setMoveTarget(null) }}>
-        <DialogContent className='max-w-sm rounded-[6px]'>
+        <DialogContent className='max-w-sm rounded-lg'>
           <DialogHeader>
             <DialogTitle>Move “{moveTarget ? mediaDisplayName(moveTarget) : ''}”</DialogTitle>
           </DialogHeader>
@@ -1138,7 +1142,7 @@ export function Media() {
       </Dialog>
 
       <Dialog open={!!renameTarget} onOpenChange={(o) => { if (!o) setRenameTarget(null) }}>
-        <DialogContent className='max-w-sm rounded-[6px]'>
+        <DialogContent className='max-w-sm rounded-lg'>
           <DialogHeader>
             <DialogTitle>Rename file</DialogTitle>
           </DialogHeader>

@@ -81,7 +81,7 @@ export function LeaveCalendar({
   return (
     <div>
       <p className='text-sm font-medium text-muted-foreground mb-2'>
-        {new Date(year, month - 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+        {new Date(year, month - 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'Asia/Dhaka' })}
       </p>
       <div className='grid grid-cols-7 gap-1 text-center text-xs'>
         {WEEKDAY_HEADERS.map((w) => (

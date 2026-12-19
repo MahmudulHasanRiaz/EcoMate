@@ -32,7 +32,7 @@ function ActorIdCell({ actorId }: { actorId: string }) {
 
 export function TopOffenders({ data, isLoading, window, error, onRetry }: TopOffendersProps) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader>
         <div className="flex items-center gap-2.5">
           <span className="chart-card-header-icon bg-danger-soft text-danger border border-danger/25">
@@ -78,7 +78,7 @@ export function TopOffenders({ data, isLoading, window, error, onRetry }: TopOff
                       </TableCell>
                       <TableCell className="text-right font-semibold">{o.count}</TableCell>
                       <TableCell className="text-right text-xs text-muted-foreground">
-                        {new Date(o.lastSeen).toLocaleString()}
+                        {new Date(o.lastSeen).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                       </TableCell>
                     </TableRow>
                   ))}

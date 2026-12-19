@@ -169,7 +169,7 @@ export function PendingOrders({ dateRange, preset }: WidgetProps) {
           {/* Mobile Card Layout (<768px) */}
           <div className="block md:hidden space-y-3">
             {orders.map(order => (
-              <div key={order.id} className="rounded-2xl border border-border bg-card p-4 space-y-3 shadow-sm">
+              <div key={order.id} className="rounded-lg border border-border bg-card p-4 space-y-3 shadow-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-foreground truncate min-w-0">{order.displayId}</span>
                   <StatusBadge tone={orderStatusTone(order.status)} className="text-[10px] font-bold capitalize shrink-0">

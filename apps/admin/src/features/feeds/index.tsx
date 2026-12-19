@@ -341,7 +341,7 @@ export function FeedsPage() {
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Clock className="h-3 w-3" />
                   Last fetched:{' '}
-                  {feed.lastFetchedAt ? new Date(feed.lastFetchedAt).toLocaleString() : 'Never'}
+                  {feed.lastFetchedAt ? new Date(feed.lastFetchedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : 'Never'}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -489,7 +489,7 @@ export function FeedsPage() {
                           {logs.slice(0, 20).map((log) => (
                             <TableRow key={log.id}>
                               <TableCell className="text-xs">
-                                {new Date(log.fetchedAt).toLocaleString()}
+                                {new Date(log.fetchedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                               </TableCell>
                               <TableCell className="text-xs font-mono">{log.ipAddress}</TableCell>
                               <TableCell className="text-xs">
@@ -578,7 +578,7 @@ export function FeedsPage() {
                       <TableRow key={item.id}>
                         <TableCell>
                           {item.imageLink ? (
-                            <img
+                            <img loading='lazy'
                               src={item.imageLink}
                               alt=""
                               className="w-8 h-8 rounded object-cover"

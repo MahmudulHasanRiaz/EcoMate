@@ -377,9 +377,9 @@ export function InventoryDetail() {
                           </TableCell>
                           <TableCell className="text-right text-sm text-muted-foreground">
                             {r.updatedAt
-                              ? new Date(r.updatedAt).toLocaleString()
+                              ? new Date(r.updatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
                               : r.createdAt
-                                ? new Date(r.createdAt).toLocaleString()
+                                ? new Date(r.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
                                 : '—'}
                           </TableCell>
                         </TableRow>

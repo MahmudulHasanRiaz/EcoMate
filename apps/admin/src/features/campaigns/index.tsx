@@ -31,7 +31,7 @@ const STATUS_BADGE: Record<string, string> = {
 
 function formatDate(dateStr: string | null | undefined) {
   if (!dateStr) return '—'
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dhaka' })
 }
 
 function TemplatesTab() {

@@ -50,7 +50,7 @@ function AdjustmentsDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const dateKey = date ? toDateKey(date) : undefined
   const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'attendance-adjustment-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
   const { data: history, isLoading: dayLoading } = useAttendanceHistoryQuery(
     employeeId,
@@ -240,7 +240,7 @@ export function AdjustmentsTab() {
 
   const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'attendance-adjustments-filter'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   const rows = Array.isArray(data?.data) ? data.data : []

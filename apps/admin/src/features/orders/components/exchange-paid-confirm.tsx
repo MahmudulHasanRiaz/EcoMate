@@ -108,7 +108,7 @@ export function ExchangePaidConfirm({
       </div>
 
       {!hideSummary && (
-      <div className='bg-muted/50 rounded-xl p-3 space-y-1.5 text-sm border border-border/40'>
+      <div className='bg-muted/50 rounded-lg p-3 space-y-1.5 text-sm border border-border/40'>
         <div className='flex justify-between items-center text-xs'>
           <span className='text-muted-foreground'>Original paid</span>
           <span className='font-medium'>{fmt(recordedPaid)}</span>

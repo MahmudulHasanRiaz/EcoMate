@@ -1,3 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { GatewaySettings } from '@/features/gateways'
-export const Route = createFileRoute('/_authenticated/mon/settings/gateways/')({ component: GatewaySettings })
+import { requireFeature } from '@/lib/require-feature'
+export const Route = createFileRoute('/_authenticated/mon/settings/gateways/')({
+  beforeLoad: () => requireFeature('admin_settings'), component: GatewaySettings })

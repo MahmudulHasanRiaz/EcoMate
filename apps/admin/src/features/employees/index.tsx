@@ -22,6 +22,7 @@ import { useDepartmentsQuery } from '@/features/departments/hooks'
 import { useDesignationsQuery } from '@/features/designations/hooks'
 import { EditEmployeeDialog } from './components/edit-employee-dialog'
 import { PageInfo } from '@/components/page-info'
+import { formatMoney } from '@/lib/format'
 
 const STATUS_BADGE: Record<EmployeeStatus, string> = {
   active: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300',
@@ -59,7 +60,7 @@ export { STATUS_BADGE, STATUS_LABELS, EMPLOYMENT_TYPE_BADGE, EMPLOYMENT_TYPE_LAB
 
 function formatCurrency(amount: number | null | undefined) {
   if (amount == null) return '—'
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'BDT', currencyDisplay: 'narrowSymbol' }).format(amount)
+  return formatMoney(amount, 2)
 }
 
 export function Employees() {

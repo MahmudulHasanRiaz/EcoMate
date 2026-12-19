@@ -22,7 +22,7 @@ import {
   JOB_APPLICATION_STATUSES,
   type JobApplicationResponse,
 } from './api'
-import { useJobApplicationsQuery, useJobPostingsQuery } from './hooks'
+import { useAllJobPostingsQuery, useJobApplicationsQuery } from './hooks'
 import { ApplicationDetailDialog } from './components/application-detail-dialog'
 
 const STATUS_BADGE: Record<JobApplicationResponse['status'], string> = {
@@ -43,7 +43,7 @@ export function CareersApplicationsPage() {
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<JobApplicationResponse | null>(null)
 
-  const { data: postings } = useJobPostingsQuery({ perPage: 100 })
+  const { data: postings } = useAllJobPostingsQuery()
   const { data, isLoading, isError, refetch } = useJobApplicationsQuery({
     jobId: jobFilter === 'all' ? undefined : jobFilter,
     status: statusFilter === 'all' ? undefined : statusFilter,

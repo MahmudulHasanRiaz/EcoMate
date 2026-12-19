@@ -102,7 +102,7 @@ export function PaymentLedgerCard({
                   <tr key={p.id} className="border-b border-border/40 last:border-0 hover:bg-muted/30">
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">
                       {p.recordedAt || p.createdAt
-                        ? new Date((p.recordedAt || p.createdAt) as string).toLocaleString()
+                        ? new Date((p.recordedAt || p.createdAt) as string).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
                         : '—'}
                     </td>
                     <td className={`px-3 py-2 text-right font-bold whitespace-nowrap ${negative ? 'text-pink-600 dark:text-pink-400' : 'text-emerald-600 dark:text-emerald-400'}`}>

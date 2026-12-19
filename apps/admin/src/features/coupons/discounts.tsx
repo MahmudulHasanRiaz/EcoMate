@@ -51,8 +51,7 @@ const fmtDate = (iso: string | null | undefined): string =>
   iso
     ? new Date(iso).toLocaleString('en-US', {
         month: 'short', day: 'numeric', year: 'numeric',
-        hour: 'numeric', minute: '2-digit',
-      })
+        hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Dhaka' })
     : '—'
 
 const fmtMoney = (v: number | string | null | undefined): string =>

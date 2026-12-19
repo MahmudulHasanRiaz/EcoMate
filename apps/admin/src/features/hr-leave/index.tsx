@@ -140,7 +140,7 @@ function RequestsTab() {
 
   const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'leave-filter-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   const [rejectTarget, setRejectTarget] = useState<LeaveRequest | null>(null)
@@ -263,7 +263,7 @@ function BalancesTab() {
   const [employeeId, setEmployeeId] = useState('')
   const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'leave-balance-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   return (

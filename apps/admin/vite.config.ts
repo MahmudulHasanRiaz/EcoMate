@@ -156,10 +156,11 @@ export default defineConfig(({ mode }) => {
     plugins: [
       tanstackRouter({
         target: 'react',
-        // autoCodeSplitting OFF: it emits 250+ tiny chunks; on HTTP/1.1 with
-        // slow TTFB each file costs a full round trip (15s+ hard reload).
-        // manualChunks below bundles vendors; routes stay in a few chunks.
-        autoCodeSplitting: false,
+        // Route-level code splitting ON: the sign-in page must not
+        // download the whole admin (inbox, scanner, tiptap, recharts).
+        // Chunks are lazy per route and gzip-precompressed; only the
+        // visited route's chunk loads after the shell.
+        autoCodeSplitting: true,
       }),
       react(),
       tailwindcss(),
@@ -207,11 +208,16 @@ export default defineConfig(({ mode }) => {
           // precache limit above is what bounds the build.
           manualChunks(id) {
             if (id.includes('node_modules')) {
-              if (id.includes('recharts')) return 'vendor-charts';
+              // recharts follows its lazy route chunks (a manual
+              // vendor-charts chunk was preloaded by the entry).
               if (id.includes('@tanstack')) return 'vendor-tanstack';
               if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/'))
                 return 'vendor-react';
-              return 'vendor';
+              // Everything else follows its route chunk: forcing all
+              // node_modules into one eager 'vendor' chunk would pull
+              // tiptap/html5-qrcode/etc. back into the login download
+              // and defeat route code-splitting.
+              return undefined;
             }
           },
         },

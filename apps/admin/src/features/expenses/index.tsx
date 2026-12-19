@@ -21,13 +21,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { PageInfo } from '@/components/page-info'
+import { QueryError } from '@/components/query-error'
+import { formatMoney } from '@/lib/format'
 
 function formatCurrency(amount: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'BDT', minimumFractionDigits: 2 }).format(amount)
+  return formatMoney(amount, 2)
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 export function Expenses() {
@@ -61,7 +63,7 @@ export function Expenses() {
 
   const { data: accounts } = useQuery({
     queryKey: ['accounts'],
-    queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
+    queryFn: () => accountingApi.listAllAccounts(),
   })
   // GET /accounts returns the same paginated envelope as the rest of the
   // accounting module (`{ data, meta }`) — never a bare array.
@@ -78,7 +80,7 @@ export function Expenses() {
     queryFn: () => expensesApi.summary().then(r => r.data),
   })
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['expenses', page, perPage, categoryFilter, fromDate, toDate],
     queryFn: () =>
       expensesApi
@@ -191,6 +193,7 @@ export function Expenses() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        {isError && <QueryError message='Failed to load expenses.' onRetry={() => refetch()} />}
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Expenses</h2>

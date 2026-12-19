@@ -295,7 +295,7 @@ export function BrandingSettings() {
         </CardContent>
       </Card>
 
-      <div className='flex items-center justify-between p-4 bg-muted/40 rounded-xl border border-dashed border-muted-foreground/20'>
+      <div className='flex items-center justify-between p-4 bg-muted/40 rounded-lg border border-dashed border-muted-foreground/20'>
         <div className='text-sm text-muted-foreground'>
           Branding changes take effect after refreshing the affected pages.
         </div>

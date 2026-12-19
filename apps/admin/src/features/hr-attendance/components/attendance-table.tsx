@@ -59,7 +59,7 @@ export function AttendanceTable({
 
   const { data: employees } = useQuery({
     queryKey: ['employees', 'attendance-filter-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   const { data: departments } = useDepartmentsQuery()

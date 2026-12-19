@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { myProfileApi, type CreateMyLeaveRequestDto } from './api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 
 export function useMyProfileQuery() {
   return useQuery({
@@ -80,7 +81,7 @@ export function useMyAttendanceTodayQuery() {
     queryKey: ['my-attendance-today'],
     queryFn: () => myProfileApi.getTodayAttendance().then((r) => r.data),
     staleTime: 15 * 1000,
-    refetchInterval: 60 * 1000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 

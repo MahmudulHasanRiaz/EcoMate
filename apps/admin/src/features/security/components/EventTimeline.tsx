@@ -61,7 +61,7 @@ export function eventTypeLabel(code: string): string {
 
 export function EventTimeline({ data, isLoading, error, onRetry }: EventTimelineProps) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader>
         <div className="flex items-center gap-2.5">
           <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">
@@ -101,7 +101,7 @@ export function EventTimeline({ data, isLoading, error, onRetry }: EventTimeline
                   {data.map((e) => (
                     <TableRow key={e.id}>
                       <TableCell className="whitespace-nowrap text-xs">
-                        {new Date(e.timestamp).toLocaleString()}
+                        {new Date(e.timestamp).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                       </TableCell>
                       <TableCell>
                         <code className="rounded bg-muted px-1.5 py-0.5 text-xs" title={e.eventType}>

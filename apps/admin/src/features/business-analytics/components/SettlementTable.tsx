@@ -66,7 +66,7 @@ export function SettlementTable({
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1
   const to = Math.min(total, page * pageSize)
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">Fulfillment Economics — Per-Order Settlement</CardTitle>
         <p className="text-[11px] text-muted-foreground">

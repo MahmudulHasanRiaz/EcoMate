@@ -18,7 +18,7 @@ export function PipelinePanel({
   totalValue: number
 }) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center gap-2.5">
           <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">

@@ -97,7 +97,7 @@ export function CustomerPager({
 export function UnattributedBanner({ unattributed }: { unattributed: CustomerUnattributed }) {
   if (unattributed.orders === 0) return null
   return (
-    <Card className="chart-card rounded-2xl border-warning/30 bg-warning-soft" data-testid="unattributed-banner">
+    <Card className="chart-card rounded-lg border-warning/30 bg-warning-soft" data-testid="unattributed-banner">
       <CardContent className="pt-4 flex items-start gap-3">
         <TriangleAlert className="h-4 w-4 text-warning shrink-0 mt-0.5" />
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -234,7 +234,7 @@ export default function CustomerAnalytics() {
 
             <UnattributedBanner unattributed={data.data.unattributed} />
 
-            <Card className="chart-card rounded-2xl">
+            <Card className="chart-card rounded-lg">
               <CardHeader className="pb-2">
                 <div className="flex items-center gap-2.5">
                   <span className="chart-card-header-icon bg-accent-cyan-soft text-accent-cyan border border-accent-cyan/25">
@@ -263,7 +263,7 @@ export default function CustomerAnalytics() {
               </CardContent>
             </Card>
 
-            <Card className="chart-card rounded-2xl">
+            <Card className="chart-card rounded-lg">
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2.5">

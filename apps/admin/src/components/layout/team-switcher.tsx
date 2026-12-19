@@ -86,7 +86,7 @@ export function TeamSwitcher() {
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="w-[min(260px,calc(100vw-16px))] rounded-[6px] border-border/60 p-1 shadow-pop"
+            className="w-[min(260px,calc(100vw-16px))] rounded-lg border-border/60 p-1 shadow-pop"
             align="start"
             side={isMobile ? 'bottom' : 'right'}
             sideOffset={4}

@@ -29,7 +29,7 @@ export function ComponentOnceLedger({ pnl }: { pnl: OverviewData['pnl'] }) {
     { component: 'Other Costs', sign: 'n/a', appearsIn: 'Profit steps (—)', amount: null },
   ]
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <SectionHeader
           icon={ListChecks}

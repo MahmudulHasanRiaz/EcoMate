@@ -598,7 +598,7 @@ export function UserAuthForm({
           const status = error?.status ?? error?.body?.status
           if (attempt < 3 && !status) {
             const delay = 500 * Math.pow(2, attempt)
-            console.warn(`[login] Retry ${attempt + 1}/3 in ${delay}ms`)
+            if (import.meta.env.DEV) console.warn(`[login] Retry ${attempt + 1}/3 in ${delay}ms`)
             await new Promise((r) => setTimeout(r, delay))
             continue
           }

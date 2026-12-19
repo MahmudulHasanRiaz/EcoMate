@@ -95,7 +95,7 @@ export function CreatePaymentsSection({
   }
 
   return (
-    <div className="p-3.5 bg-muted/40 rounded-xl border border-border/60 space-y-3">
+    <div className="p-3.5 bg-muted/40 rounded-lg border border-border/60 space-y-3">
       <p className="text-xs text-muted-foreground leading-relaxed">
         Collected now — one row per method. Recorded after the order is created.
       </p>

@@ -7,6 +7,7 @@ import { SearchIndexingCard } from './search-indexing-card'
 import { CanonicalDomainCard } from './canonical-domain-card'
 import { toast } from 'sonner'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 
 interface GeneralValues {
   app_name: string
@@ -109,6 +110,7 @@ export function GeneralSettings() {
 
   return (
     <div className='space-y-6'>
+      <UnsavedChangesGuard isDirty={isDirty} />
       <SectionShell
         id='general'
         title='System Settings'

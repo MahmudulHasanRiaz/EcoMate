@@ -215,7 +215,7 @@ export function ChannelsStores() {
       desc={disconnectStore ? `${disconnectStore.domainNormalised ?? disconnectStore.name} will stop syncing and webhooks will be rejected. Identity, credentials, mappings, orders and history are retained for reconnect.` : ''}
       confirmText="Disconnect" handleConfirm={() => disconnectStore && disconnectMut.mutate(disconnectStore.id)} isLoading={disconnectMut.isPending} />
     {selected && <Dialog open onOpenChange={v => !v && setSelected(null)}>
-      <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
+      <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-lg p-0">
         <ChannelStoreDetail embeddedId={selected.id} onClose={() => setSelected(null)} />
       </DialogContent></Dialog>}
   </ChannelsBrandScope>)

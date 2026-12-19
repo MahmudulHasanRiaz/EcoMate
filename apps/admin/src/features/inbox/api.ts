@@ -1546,6 +1546,8 @@ export interface ConversationFilters {
   customerState?: string
   orderState?: string
   sort?: string
+  cursor?: string
+  limit?: number
 }
 
 export const inboxApi = {
@@ -1712,6 +1714,8 @@ export const inboxApi = {
           ...(filters.sort && filters.sort !== 'newest'
             ? { sort: filters.sort }
             : {}),
+          ...(filters.cursor ? { cursor: filters.cursor } : {}),
+          ...(filters.limit ? { limit: filters.limit } : {}),
         },
       })
       .then((res) => ({
@@ -1721,6 +1725,10 @@ export const inboxApi = {
         total:
           asNumber(asRecord(res.data).total) ??
           unwrapList(res.data, ['conversations']).length,
+        nextCursor:
+          typeof asRecord(res.data).nextCursor === 'string'
+            ? (asRecord(res.data).nextCursor as string)
+            : null,
       })),
 
   bulkConversations: (input: {

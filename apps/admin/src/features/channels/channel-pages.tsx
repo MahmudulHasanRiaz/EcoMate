@@ -316,7 +316,7 @@ function EntityPage({ channel }: { channel: 'MESSAGING' | 'PHONE_CALL' }) {
       </div>)}
       {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No ${isMsg ? 'accounts' : 'call centers'} match “${q}”.` : `No ${isMsg ? 'accounts' : 'call centers'} yet.`}</p>}
     </CardContent></Card>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-lg">
       <DialogHeader className="shrink-0"><DialogTitle>{edit ? 'Edit' : 'Add'} {isMsg ? 'account' : 'call center'}</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {isMsg && <div><Label>Platform *</Label><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" options={PLATFORMS.map(p => ({ id: p, label: PLATFORM_LABELS[p] }))}
@@ -377,7 +377,7 @@ export function PosPage() {
       {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">{q ? `No showrooms match “${q}”.` : 'No showrooms yet.'}</p>}
     </CardContent></Card>
 
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-lg">
       <DialogHeader className="shrink-0"><DialogTitle>Add showroom</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k, label, ph]) =>
@@ -496,7 +496,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
     <span className="shrink-0 font-semibold text-muted-foreground">{k}</span>
     <span className="min-w-0 break-words text-right font-bold">{v}</span></div>
   return <Dialog open onOpenChange={v => !v && close()}>
-    <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-[6px] p-0">
+    <DialogContent showCloseButton={false} style={brandStyle} className="h-[90dvh] w-[96vw] max-w-[1240px] overflow-hidden rounded-lg p-0">
     <div className="flex h-full min-h-0 max-md:flex-col">
       <aside className="w-[288px] shrink-0 overflow-y-auto border-r bg-muted/30 p-[18px] max-md:w-full max-md:border-b max-md:border-r-0">
         <div className="flex items-start gap-[11px]">
@@ -687,7 +687,7 @@ function ShowroomModal({ s, tab, setTab, close, candidates, warehouses, invalida
       </div>
     </div>
     </DialogContent>
-    <Dialog open={editOpen} onOpenChange={v => { setEditOpen(v); setNestedOpen(v) }}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-[6px]">
+    <Dialog open={editOpen} onOpenChange={v => { setEditOpen(v); setNestedOpen(v) }}><DialogContent style={brandStyle} className="flex max-h-[90dvh] flex-col overflow-hidden rounded-lg">
       <DialogHeader className="shrink-0"><DialogTitle>Edit showroom</DialogTitle></DialogHeader>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {[['name','Showroom name *','e.g. Dhaka Flagship'],['city','City','e.g. Dhaka'],['address','Address','Street, area'],['phone','Phone','e.g. +8801XXXXXXXXX'],['hours','Hours','e.g. 10 AM – 10 PM']].map(([k,label,ph])=>

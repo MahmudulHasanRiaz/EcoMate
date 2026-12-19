@@ -103,7 +103,7 @@ export function Refunds() {
                   <TableCell>
                     <Badge className={r.status === 'approved' ? 'bg-green-500' : r.status === 'rejected' ? 'bg-destructive' : r.status === 'completed' ? 'bg-blue-500' : ''}>{r.status}</Badge>
                   </TableCell>
-                  <TableCell className='text-xs text-muted-foreground'>{r.createdAt ? new Date(r.createdAt).toLocaleDateString() : ''}</TableCell>
+                  <TableCell className='text-xs text-muted-foreground'>{r.createdAt ? new Date(r.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : ''}</TableCell>
                   <TableCell className='flex gap-1'>
                     {r.status === 'pending' && <Button variant='outline' size='sm' className='h-7 text-xs text-green-600' onClick={() => statusMut.mutate({ id: r.id, status: 'approved' })}>Approve</Button>}
                     {r.status === 'pending' && <Button variant='outline' size='sm' className='h-7 text-xs text-destructive' onClick={() => statusMut.mutate({ id: r.id, status: 'rejected' })}>Reject</Button>}

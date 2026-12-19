@@ -20,9 +20,10 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PageInfo } from '@/components/page-info'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { QueryError } from '@/components/query-error'
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 const typeBadgeClass: Record<string, 'info' | 'warning' | 'violet' | 'success' | 'danger'> = {
@@ -134,7 +135,7 @@ export function ChartOfAccounts() {
   // visible read-only under admin_accounting.
   const canEditPeriods = useEntitlementsStore((s) => s.hasFeature('admin_financial_periods'))
 
-  const { data: accounts, isLoading: accountsLoading } = useQuery({
+  const { data: accounts, isLoading: accountsLoading, isError, refetch } = useQuery({
     queryKey: ['accounts'],
     queryFn: () => accountingApi.getAccountTree().then(r => r.data),
   })
@@ -146,7 +147,7 @@ export function ChartOfAccounts() {
 
   const { data: flatAccounts, isLoading: flatAccountsLoading } = useQuery({
     queryKey: ['accounts-flat'],
-    queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
+    queryFn: () => accountingApi.listAllAccounts(),
   })
 
   const createAccountMut = useMutation({
@@ -273,6 +274,7 @@ export function ChartOfAccounts() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        {isError && <QueryError message='Failed to load accounts.' onRetry={() => refetch()} />}
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Chart of Accounts</h2>

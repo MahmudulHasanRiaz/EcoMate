@@ -10,6 +10,7 @@ import { Separator } from '@/components/ui/separator'
 import { monitoringApi, type DispatchFunnel, type DateRangeParams } from './monitoring-api'
 import { TrackingTabs } from './tracking-nav'
 import { PageInfo } from '@/components/page-info'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 
 const FUNNEL_COLUMNS: { key: keyof DispatchFunnel; label: string }[] = [
   { key: 'pending', label: 'Pending' },
@@ -77,7 +78,7 @@ export function TrackingMonitoring() {
   const health = useQuery({
     queryKey: ['tracking-monitoring', 'health'],
     queryFn: () => monitoringApi.health(),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
   const mirrorCapture = useQuery({
     queryKey: ['tracking-monitoring', 'mirror-capture', rangeKey],
@@ -94,12 +95,12 @@ export function TrackingMonitoring() {
   const watchdog = useQuery({
     queryKey: ['tracking-monitoring', 'watchdog', rangeKey],
     queryFn: () => monitoringApi.watchdog(dateRange),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
   const healthScore = useQuery({
     queryKey: ['tracking-monitoring', 'health-score', rangeKey],
     queryFn: () => monitoringApi.healthScore(dateRange),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
   const reconciliation = useQuery({
     queryKey: ['tracking-monitoring', 'reconciliation', rangeKey],
@@ -947,7 +948,7 @@ export function TrackingMonitoring() {
                         <TableCell>{ev.provider ?? '—'}</TableCell>
                         <TableCell>{ev.attempt ?? '—'}</TableCell>
                         <TableCell>{ev.message ?? '—'}</TableCell>
-                        <TableCell>{new Date(ev.createdAt).toLocaleString()}</TableCell>
+                        <TableCell>{new Date(ev.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

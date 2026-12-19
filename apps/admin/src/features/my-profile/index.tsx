@@ -63,13 +63,13 @@ export function MyProfilePage() {
           <ProfileDropdown />
         </Header>
         <Main className="flex flex-1 flex-col gap-4 sm:gap-6">
-          <Skeleton className="h-40 w-full rounded-2xl" />
+          <Skeleton className="h-40 w-full rounded-lg" />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-24 w-full rounded-xl" />
+              <Skeleton key={i} className="h-24 w-full rounded-lg" />
             ))}
           </div>
-          <Skeleton className="h-80 w-full rounded-2xl" />
+          <Skeleton className="h-80 w-full rounded-lg" />
         </Main>
       </>
     )
@@ -140,11 +140,11 @@ export function MyProfilePage() {
             <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
               {/* Identity & Avatar */}
               <div className="flex items-center gap-4 sm:gap-5">
-                <Avatar className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl border-2 border-border/80 shadow-xs">
+                <Avatar className="h-16 w-16 sm:h-20 sm:w-20 rounded-lg border-2 border-border/80 shadow-xs">
                   {profile.betterAuthUser?.image && (
                     <AvatarImage src={profile.betterAuthUser.image} alt={displayName} />
                   )}
-                  <AvatarFallback className="rounded-2xl bg-primary-soft text-primary-ink font-bold text-xl sm:text-2xl">
+                  <AvatarFallback className="rounded-lg bg-primary-soft text-primary-ink font-bold text-xl sm:text-2xl">
                     {initials}
                   </AvatarFallback>
                 </Avatar>
@@ -297,7 +297,7 @@ export function MyProfilePage() {
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
           <TabsList
             ref={tabListRef}
-            className="h-auto w-full justify-start flex-nowrap overflow-x-auto p-1 bg-muted/50 border border-border/50 rounded-xl"
+            className="h-auto w-full justify-start flex-nowrap overflow-x-auto p-1 bg-muted/50 border border-border/50 rounded-lg"
           >
             <TabsTrigger value="performance" className="gap-2 text-xs sm:text-sm py-2">
               <TrendingUp className="h-4 w-4" /> Performance Overview

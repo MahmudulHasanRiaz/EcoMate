@@ -630,9 +630,7 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
   const { data: allEmployees } = useQuery({
     queryKey: ['employees', 'picker'],
     queryFn: () =>
-      employeesApi
-        .list({ page: 1, perPage: 100 })
-        .then((r) => r.data.data),
+      employeesApi.listAll(),
     enabled: empEditOpen,
   })
 
@@ -781,11 +779,11 @@ export function EmployeeDetailPage({ employeeId }: { employeeId: string }) {
             <div className='flex flex-col gap-5 md:flex-row md:items-center md:justify-between'>
               {/* Identity & Avatar */}
               <div className='flex items-center gap-4 sm:gap-5'>
-                <Avatar className='h-16 w-16 sm:h-20 sm:w-20 rounded-2xl border-2 border-border/80 shadow-xs'>
+                <Avatar className='h-16 w-16 sm:h-20 sm:w-20 rounded-lg border-2 border-border/80 shadow-xs'>
                   {(employee.profilePictureUrl || employee.betterAuthUser?.image) && (
                     <AvatarImage src={(employee.profilePictureUrl || employee.betterAuthUser?.image) ?? undefined} alt={displayName} />
                   )}
-                  <AvatarFallback className='rounded-2xl bg-primary-soft text-primary-ink font-bold text-xl sm:text-2xl'>
+                  <AvatarFallback className='rounded-lg bg-primary-soft text-primary-ink font-bold text-xl sm:text-2xl'>
                     {initials}
                   </AvatarFallback>
                 </Avatar>

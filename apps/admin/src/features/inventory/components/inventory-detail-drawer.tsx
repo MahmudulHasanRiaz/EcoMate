@@ -325,7 +325,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                             <TableRow key={entry.id}>
                               <TableCell>
                                 <div className="text-xs font-medium">
-                                  {(entry.performedAt || entry.createdAt) ? new Date(entry.performedAt || entry.createdAt).toLocaleString() : '—'}
+                                  {(entry.performedAt || entry.createdAt) ? new Date(entry.performedAt || entry.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                                 </div>
                                 <div className="text-[10px] text-blue-600 hover:underline cursor-pointer">{entry.reference || entry.referenceId || '—'}</div>
                               </TableCell>
@@ -361,7 +361,7 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                 
                 {lastAuditedAt && (
                   <div className="text-xs text-muted-foreground flex items-center gap-1 justify-end">
-                    <Clock className="h-3 w-3" /> Last audited: {new Date(lastAuditedAt).toLocaleString()}
+                    <Clock className="h-3 w-3" /> Last audited: {new Date(lastAuditedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                   </div>
                 )}
               </TabsContent>
@@ -400,9 +400,9 @@ export function InventoryDetailDrawer({ open, onOpenChange, productDetails, onAd
                             <TableCell className="text-right font-medium text-orange-600">{r.reservedQuantity}</TableCell>
                             <TableCell className="text-right text-xs text-muted-foreground">
                               {r.updatedAt
-                                ? new Date(r.updatedAt).toLocaleString()
+                                ? new Date(r.updatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
                                 : r.createdAt
-                                  ? new Date(r.createdAt).toLocaleString()
+                                  ? new Date(r.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
                                   : '—'}
                             </TableCell>
                           </TableRow>

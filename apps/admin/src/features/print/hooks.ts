@@ -33,10 +33,15 @@ export function usePriceLabelProducts(ids: string[]) {
   return useQuery({
     queryKey: ['price-label-products', ids],
     queryFn: async () => {
-      const res = await apiClient.get('/products', {
-        params: { ids: ids.join(','), perPage: 500 },
-      })
-      return (res.data?.data || []) as ProductForLabel[]
+      const out: ProductForLabel[] = []
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100)
+        const res = await apiClient.get('/products', {
+          params: { ids: chunk.join(','), perPage: 100 },
+        })
+        out.push(...((res.data?.data || []) as ProductForLabel[]))
+      }
+      return out
     },
     enabled: ids.length > 0,
   })
@@ -54,7 +59,7 @@ export function usePriceLabelSettings() {
           height: parsed.height || 30,
         }
       } catch (err) {
-        console.error('Failed to parse price_label settings', err)
+        if (import.meta.env.DEV) console.error('Failed to parse price_label settings', err)
         return { width: 50, height: 30 }
       }
     },

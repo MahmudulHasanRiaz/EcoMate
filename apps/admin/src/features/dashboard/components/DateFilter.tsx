@@ -110,7 +110,7 @@ export function DateFilter() {
 
   return (
     <div data-testid="dashboard-preset-row" className="flex w-full min-w-0 max-w-full flex-1 items-center overflow-x-auto py-1 no-scrollbar sm:w-auto">
-      <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-xl bg-muted p-1 text-muted-foreground border border-border/50">
+      <div className="inline-flex min-h-9 shrink-0 flex-nowrap items-center gap-1 rounded-lg bg-muted p-1 text-muted-foreground border border-border/50">
         {DISPLAY_PRESETS.map(p => {
           const isActive = preset === p.key
           const range = DATE_PRESETS.find(d => d.key === p.key)?.getRange()

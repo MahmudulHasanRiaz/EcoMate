@@ -61,7 +61,7 @@ export function ProductPnlTable({
   showVariant?: boolean
 }) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">{title}</CardTitle>
         <p className="text-[11px] text-muted-foreground" data-testid="pnl-basis-legend">

@@ -131,7 +131,7 @@ export default function DepartmentsPage() {
                         </Badge>
                       </TableCell>
                       <TableCell className='text-muted-foreground'>
-                        {new Date(department.createdAt).toLocaleDateString()}
+                        {new Date(department.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}
                       </TableCell>
                       <TableCell>
                         <div className='flex gap-1'>

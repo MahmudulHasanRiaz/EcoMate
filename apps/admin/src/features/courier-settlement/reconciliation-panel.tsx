@@ -32,7 +32,7 @@ export function ReconciliationPanel() {
   )
 
   return (
-    <Card className="chart-card rounded-2xl animate-rise">
+    <Card className="chart-card rounded-lg animate-rise">
       <CardHeader className="pb-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">

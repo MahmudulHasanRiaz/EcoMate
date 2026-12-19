@@ -167,7 +167,7 @@ export function BudgetVsActualCard({ kpi }: { kpi: KpiValue }) {
  */
 export function ExpenseTrendChart({ trend }: { trend: ExpensesTrendData }) {
   return (
-    <Card data-testid="expenses-trend" className="chart-card rounded-2xl">
+    <Card data-testid="expenses-trend" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">Expense Trend</CardTitle>
         <p className="text-[11px] text-muted-foreground">
@@ -220,7 +220,7 @@ export function ExpenseTrendChart({ trend }: { trend: ExpensesTrendData }) {
 /** Category table with the kind grouping — rows drill to the expense list. */
 export function ExpenseCategoryTable({ data }: { data: ExpensesCategoriesData }) {
   return (
-    <Card data-testid="expenses-categories" className="chart-card rounded-2xl">
+    <Card data-testid="expenses-categories" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <CardTitle className="text-sm font-medium">By Category</CardTitle>
@@ -287,7 +287,7 @@ export function ExpenseCategoryTable({ data }: { data: ExpensesCategoriesData })
  */
 export function ExpenseListTable({ data }: { data: ExpensesListData }) {
   return (
-    <Card data-testid="expenses-list" className="chart-card rounded-2xl">
+    <Card data-testid="expenses-list" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <CardTitle className="text-sm font-medium">Expenses</CardTitle>
@@ -321,7 +321,7 @@ export function ExpenseListTable({ data }: { data: ExpensesListData }) {
               <tbody>
                 {data.rows.map((r) => (
                   <tr key={r.id} className="border-t border-border/50 transition-colors hover:bg-muted/40" data-testid={`expense-row-${r.id}`}>
-                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{new Date(r.expenseDate).toLocaleDateString('en-GB')}</td>
+                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{new Date(r.expenseDate).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}</td>
                     <td className="py-2 pr-3 font-medium">
                       {r.description}
                       {r.referenceNo ? <span className="block text-[10px] font-normal text-muted-foreground/70">{r.referenceNo}</span> : null}

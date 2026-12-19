@@ -189,7 +189,7 @@ export function PushToStoreDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-lg rounded-[4px] rounded-[6px]">
+      <DialogContent className="max-w-lg rounded-[4px] rounded-lg">
         <DialogHeader>
           <DialogTitle>Push to store</DialogTitle>
           <DialogDescription>

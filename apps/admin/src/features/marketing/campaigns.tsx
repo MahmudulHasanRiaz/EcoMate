@@ -29,6 +29,8 @@ import {
 } from '@/components/ui/select'
 import { Link } from '@tanstack/react-router'
 import { MarketingAccessGate, useMarketingAccess } from './access'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All campaigns' },
@@ -50,6 +52,7 @@ function MarketingCampaignsPage() {
   const queryClient = useQueryClient()
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
   const [adAccountId, setAdAccountId] = useState('')
   const [status, setStatus] = useState('all')
   const [range, setRange] = useState<DateRange>(() => presetRange(14))
@@ -57,13 +60,13 @@ function MarketingCampaignsPage() {
   const perPage = 15
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['marketing-campaigns', page, search, adAccountId, status, range],
+    queryKey: ['marketing-campaigns', page, debouncedSearch, adAccountId, status, range],
     queryFn: () =>
       marketingApi.campaigns
         .list({
           page,
           perPage,
-          search: search || undefined,
+          search: debouncedSearch || undefined,
           adAccountId: adAccountId || undefined,
           status: status === 'all' ? undefined : status,
           fromDate: range.fromDate,
@@ -74,7 +77,7 @@ function MarketingCampaignsPage() {
 
   const { data: accounts, isLoading: accountsLoading } = useQuery({
     queryKey: ['marketing-ad-accounts-opt'],
-    queryFn: () => marketingApi.adAccounts.list({ page: 1, perPage: 100 }).then((r) => r.data),
+    queryFn: () => fetchAllPages((page, perPage) => marketingApi.adAccounts.list({ page, perPage }).then((r) => r.data)).then((data) => ({ data })),
   })
 
   const invalidateCampaigns = () => {

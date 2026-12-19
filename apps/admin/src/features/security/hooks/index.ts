@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { securityApi } from '../api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 
 export function useSecuritySummary() {
   return useQuery({
     queryKey: ['security-summary'],
     queryFn: () => securityApi.getSummary(),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -44,7 +45,7 @@ export function useSecurityTopOffenders(params?: {
   return useQuery({
     queryKey: ['security-top-offenders', params],
     queryFn: () => securityApi.getTopOffenders(params),
-    refetchInterval: 120_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 

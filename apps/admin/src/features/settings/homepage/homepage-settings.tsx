@@ -13,6 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Save, Plus, Trash2, ArrowUp, ArrowDown, LayoutGrid } from 'lucide-react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { QueryError } from '@/components/query-error'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 
 interface HomepageSection {
   id: string
@@ -45,8 +47,8 @@ export function HomepageSettings() {
     queryFn: () => systemSettingsApi.getAll().then(r => r.data),
   })
 
-  const { data: categories } = useQuery({
-    queryKey: ['categories'],
+  const { data: categories, isError: categoriesError, refetch: refetchCategories } = useQuery({
+    queryKey: ['categories', 'homepage-picker'],
     queryFn: () =>
       apiClient.get<any>('/categories').then(r => {
         const d = r.data?.data || r.data || []
@@ -67,7 +69,7 @@ export function HomepageSettings() {
       } catch (err) {
         // Corrupt saved config: block editing/saving so a save cannot
         // overwrite the real value with invented/default sections.
-        console.error('Failed to parse homepage_sections', err)
+        if (import.meta.env.DEV) console.error('Failed to parse homepage_sections', err)
         setLoadError(true)
       }
     }
@@ -146,10 +148,12 @@ export function HomepageSettings() {
 
   return (
     <div className="space-y-6 w-full pb-8">
+      <UnsavedChangesGuard isDirty={isDirty} />
       <div className="space-y-0.5">
         <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Homepage Product Sections<PageInfo text='Customize, filter, and order product grids shown on the storefront home page.' /></h2>
       </div>
       <Separator />
+      {categoriesError && <QueryError message='Failed to load categories.' onRetry={() => refetchCategories()} />}
 
       <div className="space-y-4">
         {sections.map((section, idx) => (
@@ -287,7 +291,7 @@ export function HomepageSettings() {
         ))}
 
         {sections.length === 0 && (
-          <div className="text-center py-12 border border-dashed rounded-2xl bg-muted/10">
+          <div className="text-center py-12 border border-dashed rounded-lg bg-muted/10">
             <p className="text-muted-foreground text-sm">No homepage product sections configured.</p>
             <Button variant="outline" size="sm" className="mt-4" onClick={addSection}>
               <Plus className="h-4 w-4 mr-2" /> Add Your First Section
@@ -302,7 +306,7 @@ export function HomepageSettings() {
         )}
       </div>
 
-      <div className="flex items-center justify-between p-4 bg-muted/40 rounded-xl border border-dashed border-muted-foreground/20">
+      <div className="flex items-center justify-between p-4 bg-muted/40 rounded-lg border border-dashed border-muted-foreground/20">
         <div className="text-sm text-muted-foreground">
           {isDirty ? 'You have unsaved changes.' : 'All changes are saved.'}
         </div>

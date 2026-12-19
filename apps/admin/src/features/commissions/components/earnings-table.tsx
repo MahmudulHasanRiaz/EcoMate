@@ -36,8 +36,7 @@ function formatDate(dateStr?: string | null) {
   return new Date(dateStr).toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
-    day: 'numeric',
-  })
+    day: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 function formatMoney(n?: number | null) {
@@ -60,9 +59,9 @@ function EmployeeFilter({
 }) {
   const { data, isLoading } = useQuery({
     queryKey: ['employees', 'earnings-filter'],
-    queryFn: () => employeesApi.list({ perPage: 100 }).then((r) => r.data),
+    queryFn: () => employeesApi.listAll(),
   })
-  const employees = Array.isArray(data?.data) ? data.data : []
+  const employees = Array.isArray(data) ? data : []
   return (
     <SearchableSelect
       triggerClassName='w-56'

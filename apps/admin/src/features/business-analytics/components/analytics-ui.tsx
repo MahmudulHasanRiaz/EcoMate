@@ -90,7 +90,7 @@ export function HintTooltip({
           onClick={() => setOpen((v) => (isTouchPointer() ? !v : true))}
         />
       </TooltipTrigger>
-      <TooltipContent data-no-translate data-testid={contentTestId} className="max-w-[240px] rounded-[6px] text-xs">
+      <TooltipContent data-no-translate data-testid={contentTestId} className="max-w-[240px] rounded-lg text-xs">
         {bn ? translateText(text) : text}
       </TooltipContent>
     </Tooltip>
@@ -124,7 +124,7 @@ export function InfoDisclosure({
       <PopoverTrigger asChild>
         <InfoButton data-no-translate label={bn ? translateText(label) : label} compact={compact} />
       </PopoverTrigger>
-      <PopoverContent data-no-translate data-testid={contentTestId} collisionPadding={12} className="max-w-[min(280px,calc(100vw-1.5rem))] rounded-[6px] text-xs" align="end">
+      <PopoverContent data-no-translate data-testid={contentTestId} collisionPadding={12} className="max-w-[min(280px,calc(100vw-1.5rem))] rounded-lg text-xs" align="end">
         <p className="mb-1 font-medium text-foreground">{bn ? translateText(label) : label}</p>
         <ul className="space-y-1 text-muted-foreground">
           {items.map((t) => (

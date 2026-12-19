@@ -218,7 +218,7 @@ export function useCameraSession(options: CameraSessionOptions): CameraSession {
         onError: (err) => {
           if (cancelled) return
           failed = true
-          console.error('Camera scanner error', err)
+          if (import.meta.env.DEV) console.error('Camera scanner error', err)
           setStatus('error')
           setError('Camera is currently in use or not responding.')
           onErrorRef.current?.(err)

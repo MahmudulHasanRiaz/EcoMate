@@ -149,7 +149,6 @@ import { Route as AuthenticatedOpSizeChartsIndexRouteImport } from './routes/_au
 import { Route as AuthenticatedOpSuppliersIndexRouteImport } from './routes/_authenticated/op/suppliers/index'
 import { Route as AuthenticatedOpTagsIndexRouteImport } from './routes/_authenticated/op/tags/index'
 import { Route as AuthenticatedOpTasksIndexRouteImport } from './routes/_authenticated/op/tasks/index'
-import { Route as AuthenticatedOpTransactionsIndexRouteImport } from './routes/_authenticated/op/transactions/index'
 import { Route as AuthenticatedMonAnalyticsProductsIndexRouteImport } from './routes/_authenticated/mon/analytics/products/index'
 import { Route as AuthenticatedMonAnalyticsProductsIdRouteImport } from './routes/_authenticated/mon/analytics/products/$id'
 import { Route as AuthenticatedMonMarketingCatalogIndexRouteImport } from './routes/_authenticated/mon/marketing/catalog/index'
@@ -1025,12 +1024,6 @@ const AuthenticatedOpTasksIndexRoute =
     path: '/op/tasks/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedOpTransactionsIndexRoute =
-  AuthenticatedOpTransactionsIndexRouteImport.update({
-    id: '/op/transactions/',
-    path: '/op/transactions/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedMonAnalyticsProductsIndexRoute =
   AuthenticatedMonAnalyticsProductsIndexRouteImport.update({
     id: '/products/',
@@ -1538,7 +1531,6 @@ export interface FileRoutesByFullPath {
   '/op/suppliers/': typeof AuthenticatedOpSuppliersIndexRoute
   '/op/tags/': typeof AuthenticatedOpTagsIndexRoute
   '/op/tasks/': typeof AuthenticatedOpTasksIndexRoute
-  '/op/transactions/': typeof AuthenticatedOpTransactionsIndexRoute
   '/op/channels/stores/$id': typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
   '/mon/analytics/products/$id': typeof AuthenticatedMonAnalyticsProductsIdRoute
   '/mon/settings/tracking/monitoring': typeof AuthenticatedMonSettingsTrackingMonitoringRoute
@@ -1739,7 +1731,6 @@ export interface FileRoutesByTo {
   '/op/suppliers': typeof AuthenticatedOpSuppliersIndexRoute
   '/op/tags': typeof AuthenticatedOpTagsIndexRoute
   '/op/tasks': typeof AuthenticatedOpTasksIndexRoute
-  '/op/transactions': typeof AuthenticatedOpTransactionsIndexRoute
   '/mon/analytics/products/$id': typeof AuthenticatedMonAnalyticsProductsIdRoute
   '/mon/settings/tracking/monitoring': typeof AuthenticatedMonSettingsTrackingMonitoringRoute
   '/op/analytics/products/$id': typeof AuthenticatedOpAnalyticsProductsIdRoute
@@ -1943,7 +1934,6 @@ export interface FileRoutesById {
   '/_authenticated/op/suppliers/': typeof AuthenticatedOpSuppliersIndexRoute
   '/_authenticated/op/tags/': typeof AuthenticatedOpTagsIndexRoute
   '/_authenticated/op/tasks/': typeof AuthenticatedOpTasksIndexRoute
-  '/_authenticated/op/transactions/': typeof AuthenticatedOpTransactionsIndexRoute
   '/_authenticated/op/channels/stores/$id': typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
   '/_authenticated/mon/analytics/products/$id': typeof AuthenticatedMonAnalyticsProductsIdRoute
   '/_authenticated/mon/settings/tracking/monitoring': typeof AuthenticatedMonSettingsTrackingMonitoringRoute
@@ -2148,7 +2138,6 @@ export interface FileRouteTypes {
     | '/op/suppliers/'
     | '/op/tags/'
     | '/op/tasks/'
-    | '/op/transactions/'
     | '/op/channels/stores/$id'
     | '/mon/analytics/products/$id'
     | '/mon/settings/tracking/monitoring'
@@ -2349,7 +2338,6 @@ export interface FileRouteTypes {
     | '/op/suppliers'
     | '/op/tags'
     | '/op/tasks'
-    | '/op/transactions'
     | '/mon/analytics/products/$id'
     | '/mon/settings/tracking/monitoring'
     | '/op/analytics/products/$id'
@@ -2552,7 +2540,6 @@ export interface FileRouteTypes {
     | '/_authenticated/op/suppliers/'
     | '/_authenticated/op/tags/'
     | '/_authenticated/op/tasks/'
-    | '/_authenticated/op/transactions/'
     | '/_authenticated/op/channels/stores/$id'
     | '/_authenticated/mon/analytics/products/$id'
     | '/_authenticated/mon/settings/tracking/monitoring'
@@ -3614,13 +3601,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedOpTasksIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/op/transactions/': {
-      id: '/_authenticated/op/transactions/'
-      path: '/op/transactions'
-      fullPath: '/op/transactions/'
-      preLoaderRoute: typeof AuthenticatedOpTransactionsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/mon/analytics/products/': {
       id: '/_authenticated/mon/analytics/products/'
       path: '/products'
@@ -4377,7 +4357,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpSuppliersIndexRoute: typeof AuthenticatedOpSuppliersIndexRoute
   AuthenticatedOpTagsIndexRoute: typeof AuthenticatedOpTagsIndexRoute
   AuthenticatedOpTasksIndexRoute: typeof AuthenticatedOpTasksIndexRoute
-  AuthenticatedOpTransactionsIndexRoute: typeof AuthenticatedOpTransactionsIndexRoute
   AuthenticatedOpChannelsStoresIdRouteRoute: typeof AuthenticatedOpChannelsStoresIdRouteRouteWithChildren
   AuthenticatedOpInventoryPhysicalReservationsRoute: typeof AuthenticatedOpInventoryPhysicalReservationsRoute
   AuthenticatedOpMarketingCampaignsIdRoute: typeof AuthenticatedOpMarketingCampaignsIdRoute
@@ -4554,7 +4533,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpSuppliersIndexRoute: AuthenticatedOpSuppliersIndexRoute,
   AuthenticatedOpTagsIndexRoute: AuthenticatedOpTagsIndexRoute,
   AuthenticatedOpTasksIndexRoute: AuthenticatedOpTasksIndexRoute,
-  AuthenticatedOpTransactionsIndexRoute: AuthenticatedOpTransactionsIndexRoute,
   AuthenticatedOpChannelsStoresIdRouteRoute:
     AuthenticatedOpChannelsStoresIdRouteRouteWithChildren,
   AuthenticatedOpInventoryPhysicalReservationsRoute:

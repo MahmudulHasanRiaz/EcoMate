@@ -171,7 +171,7 @@ export function ReservationDashboard() {
                     <TableCell className='text-right font-medium'>{r.reservedQuantity}</TableCell>
                     <TableCell className='text-right'>{r.quantity}</TableCell>
                     <TableCell className='text-right text-sm text-muted-foreground'>
-                      {new Date(r.createdAt ?? r.updatedAt).toLocaleString()}
+                      {new Date(r.createdAt ?? r.updatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                     </TableCell>
                     <TableCell className='text-right'>
                       <Button variant='ghost' size='sm' className='text-destructive' onClick={() => setReleaseId(r.id)}>

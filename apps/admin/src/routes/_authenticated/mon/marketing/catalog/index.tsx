@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { FeedsPage } from '@/features/feeds';
 import { useEntitlementsStore } from '@/stores/entitlements-store';
+import { requireFeature } from '@/lib/require-feature'
 
 function ProductFeedsPage() {
   const loaded = useEntitlementsStore((s) => s.loaded);
@@ -20,5 +21,6 @@ function ProductFeedsPage() {
 }
 
 export const Route = createFileRoute('/_authenticated/mon/marketing/catalog/')({
+  beforeLoad: () => requireFeature('admin_product_feeds'),
   component: ProductFeedsPage,
 });

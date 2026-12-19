@@ -19,6 +19,8 @@ import {
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { FooterBuilder } from './footer-builder'
 import { emptyFooterConfig, type FooterConfig } from './footer-config'
+import { QueryError } from '@/components/query-error'
+import { UnsavedChangesGuard } from '@/components/unsaved-changes-guard'
 
 interface MenuItem {
   id: string
@@ -99,8 +101,8 @@ export function MenuSettings() {
     queryFn: () => systemSettingsApi.getAll().then(r => r.data),
   })
 
-  const { data: categoriesData } = useQuery({
-    queryKey: ['categories'],
+  const { data: categoriesData, isError: categoriesError, refetch: refetchCategories } = useQuery({
+    queryKey: ['categories', 'menu-picker'],
     queryFn: () =>
       apiClient.get<any>('/categories').then(r => {
         const d = r.data?.data || r.data || []
@@ -122,7 +124,7 @@ export function MenuSettings() {
       } catch (err) {
         // Corrupt saved config: never present empty sections as the
         // real config — a save would overwrite menu_config with them.
-        console.error('Failed to parse menu_config', err)
+        if (import.meta.env.DEV) console.error('Failed to parse menu_config', err)
         setLoadError(true)
         return
       }
@@ -143,7 +145,7 @@ export function MenuSettings() {
         .catch((err) => {
           // Footer load failed: an empty footer shown as real config
           // would wipe the saved footer on the next save. Block instead.
-          console.error('Failed to load footer config', err)
+          if (import.meta.env.DEV) console.error('Failed to load footer config', err)
           setLoadError(true)
         })
         .finally(() => setReady(true))
@@ -273,10 +275,12 @@ export function MenuSettings() {
 
   return (
     <div className="space-y-6 w-full pb-8">
+      <UnsavedChangesGuard isDirty={isDirty} />
       <div className="space-y-0.5">
         <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight">Menu Configuration<PageInfo text='Configure header navigation, mobile menu, and footer columns.' /></h2>
       </div>
       <Separator />
+      {categoriesError && <QueryError message='Failed to load categories.' onRetry={() => refetchCategories()} />}
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
@@ -305,7 +309,7 @@ export function MenuSettings() {
         </TabsContent>
       </Tabs>
 
-      <div className="flex items-center justify-between p-4 bg-muted/40 rounded-xl border border-dashed border-muted-foreground/20">
+      <div className="flex items-center justify-between p-4 bg-muted/40 rounded-lg border border-dashed border-muted-foreground/20">
         <div className="text-sm text-muted-foreground">
           Changes affect the storefront immediately after saving.
         </div>

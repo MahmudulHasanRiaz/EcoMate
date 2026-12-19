@@ -36,7 +36,7 @@ export function LeaveRequestDialog({ defaultEmployeeId }: { defaultEmployeeId?: 
 
   const { data: employees } = useQuery({
     queryKey: ['employees', 'leave-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
   const { data: types } = useLeaveTypesQuery({ isActive: true })
   const createMut = useCreateRequestMutation()

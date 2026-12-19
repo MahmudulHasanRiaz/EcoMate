@@ -95,7 +95,7 @@ export function ProofForm({ invoice, methods }: ProofFormProps) {
             </p>
           ) : null}
           {selectedMethod?.qrMediaUrl ? (
-            <img
+            <img loading='lazy'
               src={selectedMethod.qrMediaUrl}
               alt={`${selectedMethod.name} QR code`}
               className='h-28 w-28 rounded-md border bg-white object-contain p-1'

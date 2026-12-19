@@ -33,7 +33,7 @@ export function SectionShell({
   return (
     <div
       data-section-id={id}
-      className='border border-border/60 rounded-xl bg-card p-6 scroll-mt-4'
+      className='border border-border/60 rounded-lg bg-card p-6 scroll-mt-4'
     >
       <div className='flex items-center gap-2 mb-4'>
         <h3 className='text-base font-medium text-foreground'>{title}</h3>

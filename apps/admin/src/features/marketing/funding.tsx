@@ -24,6 +24,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 const STATUS_BADGE: Record<string, 'default' | 'secondary' | 'outline' | 'destructive'> = {
   draft: 'secondary',
@@ -62,7 +63,7 @@ export function MarketingFunding() {
   })
   const { data: accounts } = useQuery({
     queryKey: ['marketing-ad-accounts-funding'],
-    queryFn: () => marketingApi.adAccounts.list({ page: 1, perPage: 100 }).then(r => r.data),
+    queryFn: () => fetchAllPages((page, perPage) => marketingApi.adAccounts.list({ page, perPage }).then((r) => r.data)).then((data) => ({ data })),
   })
   const { data: accountTree } = useQuery({
     queryKey: ['accounts-tree'],

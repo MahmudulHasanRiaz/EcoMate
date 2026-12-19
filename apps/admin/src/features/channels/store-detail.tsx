@@ -666,7 +666,7 @@ function StoreProductsTab({ storeId, store }: { storeId: string; store: StoreRes
       </Sheet>
 
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
-        <DialogContent showCloseButton={false} style={brandStyle} className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-[6px]">
+        <DialogContent showCloseButton={false} style={brandStyle} className="flex max-h-[90dvh] max-w-[720px] flex-col rounded-lg">
           <DialogHeader><DialogTitle>Assign products</DialogTitle></DialogHeader>
           <Input type="search" name="assign-products-search" autoComplete="off" placeholder="Search name or SKU…" value={assignSearch} onChange={(e) => { setAssignSearch(e.target.value); setAssignPage(1) }} className="h-9 rounded-[4px]" />
           <div className="min-h-0 flex-1 overflow-y-auto">

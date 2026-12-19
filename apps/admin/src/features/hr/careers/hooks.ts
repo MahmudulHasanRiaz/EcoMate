@@ -6,6 +6,7 @@ import {
   type UpdateJobApplicationDto,
   type UpdateJobPostingDto,
 } from './api'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 function errMessage(e: unknown, fallback: string): string {
   const err = e as { response?: { data?: { message?: string | string[] } } }
@@ -20,6 +21,18 @@ export function useJobPostingsQuery(query?: { status?: string; page?: number; pe
   return useQuery({
     queryKey: ['careers-postings', query?.status, query?.page, query?.perPage],
     queryFn: () => careersApi.listPostings(query),
+  })
+}
+
+export function useAllJobPostingsQuery() {
+  return useQuery({
+    queryKey: ['careers-postings', 'all'],
+    queryFn: async () => {
+      const data = await fetchAllPages((page, perPage) =>
+        careersApi.listPostings({ page, perPage }),
+      )
+      return { data }
+    },
   })
 }
 

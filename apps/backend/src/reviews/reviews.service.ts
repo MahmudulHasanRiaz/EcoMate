@@ -56,6 +56,7 @@ export class ReviewsService {
   async findAll(query: {
     status?: string;
     productId?: string;
+    search?: string;
     page?: number;
     perPage?: number;
   }) {
@@ -65,6 +66,15 @@ export class ReviewsService {
     if (query.status === 'pending') where.approved = false;
     if (query.status === 'approved') where.approved = true;
     if (query.productId) where.productId = query.productId;
+    const search = query.search?.trim();
+    if (search) {
+      where.OR = [
+        { customerName: { contains: search, mode: 'insensitive' } },
+        { mobile: { contains: search } },
+        { text: { contains: search, mode: 'insensitive' } },
+        { product: { name: { contains: search, mode: 'insensitive' } } },
+      ];
+    }
     const [data, total] = await Promise.all([
       this.prisma.review.findMany({
         where,

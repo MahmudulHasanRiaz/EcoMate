@@ -74,7 +74,7 @@ export function MediaPicker({
   const [urlBusy, setUrlBusy] = useState(false)
   const [pending, setPending] = useState<PendingUpload[]>([])
   const dropRef = useRef<HTMLDivElement | null>(null)
-  const fileInputId = useRef(`media-picker-input-${Math.random().toString(36).slice(2)}`)
+  const fileInputId = useRef(`media-picker-input-${crypto.randomUUID()}`)
 
   useEffect(() => {
     if (open) setLocalSelected(selected)
@@ -121,7 +121,7 @@ export function MediaPicker({
       // connection saturates the pipe, hits proxy timeouts and stalls the UI.
       for (const file of valid) {
         const entry: PendingUpload = {
-          id: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
+          id: `${file.name}-${file.size}-${file.lastModified}-${crypto.randomUUID()}`,
           name: file.name,
           progress: 0,
           status: 'uploading' as const,

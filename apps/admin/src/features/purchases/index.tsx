@@ -26,6 +26,8 @@ import { Plus, Pencil, Trash2, Package, X, SearchIcon, Receipt, ChevronDown, Eye
 
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
+import { QueryError } from '@/components/query-error'
 const statusConfig: Record<string, { variant: 'default' | 'secondary' | 'destructive' | 'outline'; label: string; className: string }> = {
   draft: { variant: 'outline', label: 'Draft', className: 'text-gray-500 border-gray-300 dark:border-gray-600 bg-gray-100/50 dark:bg-gray-800/50' },
   ordered: { variant: 'default', label: 'Ordered', className: 'text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800 bg-blue-100/50 dark:bg-blue-900/30' },
@@ -429,7 +431,7 @@ function PurchaseDetailDialog({
         <DialogHeader>
           <DialogTitle className='text-lg'>Purchase {p?.referenceNo || ''}</DialogTitle>
           <p className='text-xs text-muted-foreground'>
-            {p?.supplier?.name || ''} • {p ? new Date(p.orderDate).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
+            {p?.supplier?.name || ''} • {p ? new Date(p.orderDate).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Dhaka' }) : ''}
           </p>
         </DialogHeader>
         {isLoading || !p ? (
@@ -704,7 +706,7 @@ function ReceiveGrnDialog({
                 <div className='flex items-center gap-3 w-full'>
                   <div className='w-12 h-12 rounded-md bg-muted overflow-hidden flex-shrink-0 border'>
                     {imgUrl ? (
-                      <img src={imgUrl} alt='' className='w-full h-full object-cover' />
+                      <img loading='lazy' src={imgUrl} alt='' className='w-full h-full object-cover' />
                     ) : (
                       <div className='h-full w-full flex items-center justify-center text-muted-foreground'>
                         <Package className='h-5 w-5' />
@@ -980,7 +982,7 @@ export function Purchases() {
 
   const { data: productsData } = useQuery({
     queryKey: ['products-list'],
-    queryFn: () => productsApi.list({ perPage: 200 }).then(r => r.data.data),
+    queryFn: () => fetchAllPages((page, perPage) => productsApi.list({ page, perPage }).then((r) => r.data)),
   })
   const allProducts = Array.isArray(productsData) ? productsData : []
 
@@ -988,7 +990,7 @@ export function Purchases() {
     return new Map(allProducts.map(p => [p.id, p]))
   }, [allProducts])
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['purchases', page, search],
     queryFn: () =>
       purchasesApi
@@ -1161,6 +1163,7 @@ export function Purchases() {
         <ProfileDropdown />
       </Header>
       <Main className='flex flex-1 flex-col gap-4'>
+        {isError && <QueryError message='Failed to load purchase orders.' onRetry={() => refetch()} />}
         <div className='flex items-end justify-between'>
           <div>
             <div className='flex items-center gap-3'>
@@ -1253,8 +1256,7 @@ export function Purchases() {
                           {new Date(p.orderDate).toLocaleDateString('en-US', {
                             day: 'numeric',
                             month: 'short',
-                            year: 'numeric',
-                          })}
+                            year: 'numeric', timeZone: 'Asia/Dhaka' })}
                         </TableCell>
                         <TableCell>
                           <div className='flex gap-1'>
@@ -1356,7 +1358,7 @@ export function Purchases() {
                                       </div>
                                       <div className='h-11 w-11 rounded-md bg-muted overflow-hidden border flex-shrink-0'>
                                         {imgUrl ? (
-                                          <img src={imgUrl} alt='' className='h-full w-full object-cover' />
+                                          <img loading='lazy' src={imgUrl} alt='' className='h-full w-full object-cover' />
                                         ) : (
                                           <div className='h-full w-full flex items-center justify-center text-muted-foreground'>
                                             <Package className='h-4 w-4' />

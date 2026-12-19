@@ -33,6 +33,8 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { useCustomersQuery, useCustomerOrderSummary } from './hooks'
 import { type CustomerResponse } from './api'
 import { PageInfo } from '@/components/page-info'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
+import { QueryError } from '@/components/query-error'
 
 function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminTableFeatures, CustomerResponse>[] {
   return [
@@ -267,6 +269,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
 export function Customers() {
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
   const [pagination, setPagination] = useState<PaginationState>({
     pageIndex: 0,
     pageSize: 10,
@@ -274,10 +277,10 @@ export function Customers() {
   const [sorting, setSorting] = useState<SortingState>([])
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null)
 
-  const { data, isLoading } = useCustomersQuery({
+  const { data, isLoading, isError, refetch } = useCustomersQuery({
     page: pagination.pageIndex + 1,
     perPage: pagination.pageSize,
-    search: search || undefined,
+    search: debouncedSearch || undefined,
   })
 
   const columns = makeColumns(navigate)
@@ -322,6 +325,7 @@ export function Customers() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        {isError && <QueryError message='Failed to load customers.' onRetry={() => refetch()} />}
         <div className='flex items-center gap-1.5'>
           <h2 className='text-2xl font-bold tracking-tight'>Customers</h2>
           </div>

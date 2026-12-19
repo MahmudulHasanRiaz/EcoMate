@@ -104,7 +104,7 @@ const defaultForm: CourierFormState = {
 
 function formatDate(d: string | null): string {
   if (!d) return '—'
-  return new Date(d).toLocaleString()
+  return new Date(d).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
 }
 
 function outcomeBadge(outcome: string): { variant: 'default' | 'destructive' | 'outline'; label: string } {
@@ -423,7 +423,7 @@ export function CourierSettings() {
               <CardHeader className='pb-3'>
                 <div className='flex items-center justify-between'>
                 <div className='flex items-center gap-3'>
-                  <img src={courierLogos[courier]} alt={info.name} className='h-9 w-9 rounded-lg object-contain bg-muted p-1' />
+                  <img loading='lazy' src={courierLogos[courier]} alt={info.name} className='h-9 w-9 rounded-lg object-contain bg-muted p-1' />
                   <div>
                       <CardTitle className='text-base'>{info.name}</CardTitle>
                       <p
@@ -671,14 +671,14 @@ function WebhookDiagnosticsSection({ courier }: { courier: string }) {
     queryKey: ['webhook-summary', courier],
     queryFn: () => courierApi.webhookSummary(courier).then(r => r.data),
     enabled: expanded,
-    refetchInterval: 30000,
+    refetchInterval: 60_000,
   })
 
   const { data: attempts, isLoading: attemptsLoading } = useQuery({
     queryKey: ['webhook-attempts', courier],
     queryFn: () => courierApi.webhookAttempts(courier, 20).then(r => r.data),
     enabled: expanded,
-    refetchInterval: 30000,
+    refetchInterval: 60_000,
   })
 
   return (
