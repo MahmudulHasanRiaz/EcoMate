@@ -217,7 +217,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                 <tbody>
                   {balance.lots.map((lot) => (
                     <tr key={lot.id}>
-                      <td>{lot.source.replace('_', ' ')}</td>
+                      <td>{lot.source.toLowerCase().replace(/_/g, ' ')}</td>
                       <td>{lot.smsTotal.toLocaleString('en-US')}</td>
                       <td>{lot.smsRemaining.toLocaleString('en-US')}</td>
                       <td>
@@ -384,7 +384,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
           {balance.ledger.data.length > 0 ? (
             <>
               <div className="section-divider" aria-hidden="true" />
-              <h3 className="subsection-title">Ledger</h3>
+              <h3 className="subsection-title">Recent ledger</h3>
               <div className="table-wrap">
                 <table>
                   <thead>

@@ -259,7 +259,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
           {filtered.length === 0 ? <li className="searchable-empty">No matches</li> : filtered.map((o, i) => (
             <li key={o.value}>
               <button type="button" role="option" aria-selected={o.value === value}
-                className={i === highlight ? 'is-highlighted' : ''}
+                className={`searchable-option${i === highlight ? ' is-highlighted' : ''}`}
                 onMouseEnter={() => setHighlight(i)} onClick={() => pick(o)}>{o.label}</button>
             </li>
           ))}

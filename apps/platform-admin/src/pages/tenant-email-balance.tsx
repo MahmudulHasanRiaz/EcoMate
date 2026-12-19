@@ -216,7 +216,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                 <tbody>
                   {balance.lots.map((lot) => (
                     <tr key={lot.id}>
-                      <td>{lot.source.replace('_', ' ')}</td>
+                      <td>{lot.source.toLowerCase().replace(/_/g, ' ')}</td>
                       <td>{lot.emailsTotal.toLocaleString('en-US')}</td>
                       <td>{lot.emailsRemaining.toLocaleString('en-US')}</td>
                       <td>
