@@ -135,10 +135,7 @@ export class ReviewsService {
   async findByProductSlug(slug: string, page: number = 1, limit: number = 10) {
     page = Math.max(1, page);
     limit = Math.max(1, Math.min(100, limit));
-    const search = query.search?.trim();
-    // Search runs on the Prisma path only (Drizzle repo has no search
-    // filter yet); bypass drizzle/shadow so results stay correct.
-    const drizzle = search ? null : this.drizzleRead();
+    const drizzle = this.drizzleRead();
     if (drizzle) {
       const result = await drizzle.repository.findByProductSlug(
         drizzle.tenantId,
@@ -182,7 +179,7 @@ export class ReviewsService {
         meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
       };
     };
-    const repo = search ? undefined : this.drizzleReads;
+    const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
       shadowReadOrNull(
@@ -400,10 +397,7 @@ export class ReviewsService {
 
   async findLatest(limit: number = 6) {
     limit = Math.min(100, Math.max(1, Math.floor(limit) || 6));
-    const search = query.search?.trim();
-    // Search runs on the Prisma path only (Drizzle repo has no search
-    // filter yet); bypass drizzle/shadow so results stay correct.
-    const drizzle = search ? null : this.drizzleRead();
+    const drizzle = this.drizzleRead();
     if (drizzle) {
       return drizzle.repository.findLatest(drizzle.tenantId, limit);
     }
@@ -419,7 +413,7 @@ export class ReviewsService {
         orderBy: { createdAt: 'desc' },
         take: limit,
       });
-    const repo = search ? undefined : this.drizzleReads;
+    const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
       shadowReadOrNull(
