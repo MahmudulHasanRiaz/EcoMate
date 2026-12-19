@@ -25,10 +25,16 @@ on:
           - shadow-replay-next10.js
           - shadow-replay-batchA50.js
           - shadow-replay-batchB.js
+          - shadow-replay-batchC.js
       env_file:
         description: 'Env file in scripts/shadow-replay/ (blank = none)'
         required: false
         default: batchA50-env.txt
+        type: string
+      parts:
+        description: 'REPLAY_PART list space-separated (blank = auto 1 2 3 4 5 for batchA50)'
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -43,7 +49,7 @@ jobs:
     name: Shadow replay on staging tenant-api
     if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PORTAINER_URL: ${{ vars.PORTAINER_URL }}
       PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
@@ -68,14 +74,41 @@ jobs:
         run: sleep 60
 
       - name: Exec replay inside tenant-api
+        env:
+          REPLAY_PARTS: ${{ inputs.parts }}
         run: |
-          {
-            echo "cat > /app/replay.js <<'REPLAY_EOF'"
-            cat "scripts/shadow-replay/${REPLAY_SCRIPT}"
-            echo "REPLAY_EOF"
-            echo "node /app/replay.js"
-          } > /tmp/run-replay.sh
-          node scripts/portainer-exec.mjs \
-            --stack "${PORTAINER_STACK_NAME:-ecomate-staging}" \
-            --service tenant-api \
-            --cmd-file /tmp/run-replay.sh
+          PARTS="$REPLAY_PARTS"
+          if [ -z "$PARTS" ]; then
+            case "$REPLAY_SCRIPT" in
+              shadow-replay-batchA50.js) PARTS="1 2 3 4 5" ;;
+              shadow-replay-batchB.js) PARTS="1 2 3 4" ;;
+              shadow-replay-batchC.js) PARTS="1 2" ;;
+            esac
+          fi
+          run_one() {
+            {
+              echo "cat > /app/replay.js <<'REPLAY_EOF'"
+              cat "scripts/shadow-replay/${REPLAY_SCRIPT}"
+              echo "REPLAY_EOF"
+              if [ -n "$1" ]; then
+                echo "REPLAY_PART=$1 node --expose-gc --max-old-space-size=512 /app/replay.js"
+              else
+                echo "node /app/replay.js"
+              fi
+            } > /tmp/run-replay.sh
+            node scripts/portainer-exec.mjs \
+              --stack "${PORTAINER_STACK_NAME:-ecomate-staging}" \
+              --service tenant-api \
+              --cmd-file /tmp/run-replay.sh
+          }
+          if [ -z "$PARTS" ]; then
+            run_one ""
+          else
+            FAILED=""
+            for p in $PARTS; do
+              echo "=== REPLAY PART $p ==="
+              run_one "$p" || FAILED="$FAILED $p"
+            done
+            if [ -n "$FAILED" ]; then echo "REPLAY FAILED PARTS:$FAILED"; exit 1; fi
+            echo "REPLAY ALL PARTS PASS: $PARTS"
+          fi

@@ -1,0 +1,226 @@
+// Reads batch C shadow replay — 17 live closures + 1 blocker (SKIP).
+// The read-like closures in neither A50 nor B nor already-ON, minus
+// 3 secret/credential/token presence closures (separate careful batch).
+// Presence/existence triggers use a nonexistent id: probe returns null
+// (shadow compares), caller then throws before any write — verified
+// per closure 2026-12-19. Seed-conditional rows SKIP (fail part, never
+// pass) if auto-lookup finds no seed row.
+// brands.slug-existence is a BLOCKER: no shadowReadOrNull site exists
+// in the mirror, so replay would record 0 runs. Out of env files.
+// Gates/split/hardening identical to batch B: TARGET=20 shadowRuns>=15
+// diff0 dropped<=0.05 shadowErrors0, REPLAY_PART=1..2 (9+8).
+// Run: REPLAY_PART=n node --expose-gc --max-old-space-size=512 /app/replay.js
+const REPLAY_PART_SIZE = Number(process.env.REPLAY_PART_SIZE || 9);
+const REPLAY_PART_RAW = process.env.REPLAY_PART;
+const REPLAY_PART = REPLAY_PART_RAW === undefined ? 0 : Number(REPLAY_PART_RAW);
+if (!Number.isInteger(REPLAY_PART_SIZE) || REPLAY_PART_SIZE < 1)
+  throw new Error(`REPLAY_PART_SIZE=${process.env.REPLAY_PART_SIZE} invalid — STOP`);
+if (REPLAY_PART_RAW !== undefined && (!Number.isInteger(REPLAY_PART) || REPLAY_PART < 1))
+  throw new Error(`REPLAY_PART=${REPLAY_PART_RAW} invalid (want 1..2) — STOP`);
+// Replay-only: stop auto-kill cascade masking later closures (gates still fail batch).
+process.env.DRIZZLE_SHADOW_MAX_DIFF_RUNS ??= '100000';
+process.env.DRIZZLE_SHADOW_MAX_SHADOW_ERRORS ??= '100000';
+require('reflect-metadata');
+const { NestFactory } = require('@nestjs/core');
+const { Module, Global } = require('@nestjs/common');
+const { ConfigService } = require('@nestjs/config');
+const { CacheModule } = require('./dist/src/cache/cache.module');
+const { CacheService } = require('./dist/src/cache/cache.service');
+const { FeatureFlagsModule } = require('./dist/src/feature-flags/feature-flags.module');
+const { PrismaModule } = require('./dist/src/prisma/prisma.module');
+const { PrismaService } = require('./dist/src/prisma/prisma.service');
+const { PermissionsModule } = require('./dist/src/permissions/permissions.module');
+// Always imported, every part: OrdersService/StockService inject
+// SecurityService/StockService non-optionally (both @Global in AppModule).
+// Real SecurityModule (NOT a stub): security.reads must read real
+// getAutoBlockStats. StockModule -> StoresModule BullMQ processors are
+// gated by processorsEnabled() (common/worker-mode.ts): tenant-api runs
+// WORKER_MODE=api (docker-compose.yml), so no BullMQ Worker registers in
+// this process; queue producers only.
+const { SecurityModule } = require('./dist/src/security/security.module');
+const { StockModule } = require('./dist/src/stock/stock.module');
+const { TenantEntitlementsService } = require('./dist/src/tenancy/tenant-entitlements.service');
+const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
+const { runWithTenant } = require('./dist/src/tenancy/tenant-context');
+const { randomUUID } = require('crypto');
+const TENANT = process.env.REPLAY_TENANT || 'b06fb91f-57c4-41d6-b334-750996783b95';
+const SLUG = process.env.REPLAY_SLUG || 'features-test-store';
+const TARGET = Number(process.env.REPLAY_TARGET || 20);
+// [key, modulePath, moduleName, svcPath, svcName, trigger, opt]
+// opt: '' | 'throw' (trigger expected to throw after probe) |
+//      'seed:<ENV>' | 'seed-row:...' | 'heavy' | 'blocker:<reason>'
+const DEFS=[
+ ["hr-attendance.report","hr-attendance/hr-attendance.module","HrAttendanceModule","hr-attendance/hr-attendance.service","HrAttendanceService",async(s,E)=>s.report(E.REPLAY_EMPLOYEE_ID,'2026-01-01','2026-01-31'),"seed:REPLAY_EMPLOYEE_ID"],
+ ["hr-attendance.history","hr-attendance/hr-attendance.module","HrAttendanceModule","hr-attendance/hr-attendance.service","HrAttendanceService",async(s,E)=>s.history('shadow-replay-nonexistent','2026-01-01','2026-01-31'),"throw"],
+ ["courier-manager.webhook-status-presence","courier-manager/courier-manager.module","CourierManagerModule","courier-manager/courier-manager.controller","CourierManagerController",async(s,E)=>s.getWebhookStatus(),""],
+ ["gateways.payment-form-presence","gateways/gateway.module","GatewayModule","gateways/gateway-config.controller","GatewayConfigController",async(s,E)=>s.findAllForPaymentForm(),""],
+ ["attendance-devices.sync-status-presence","attendance-devices/attendance-devices.module","AttendanceDevicesModule","attendance-devices/attendance-devices.service","AttendanceDevicesService",async(s,E)=>s.testConnection('shadow-replay-nonexistent'),"throw"],
+ ["attendance-devices.device-existence-presence","attendance-devices/attendance-devices.module","AttendanceDevicesModule","attendance-devices/attendance-devices.service","AttendanceDevicesService",async(s,E)=>s.listEvents('shadow-replay-nonexistent'),"throw"],
+ ["employees.employee-existence","employees/employees.module","EmployeesModule","employees/employees.service","EmployeesService",async(s,E)=>s.createBankAccount('shadow-replay-nonexistent',{}),"throw"],
+ ["feed.regenerate-token-presence","feed/feed.module","FeedModule","feed/feed.service","FeedService",async(s,E)=>s.regenerateToken('shadow-replay-nonexistent'),"throw"],
+ ["feed.update-config-presence","feed/feed.module","FeedModule","feed/feed.service","FeedService",async(s,E)=>s.updateConfig('shadow-replay-nonexistent',{isActive:true}),"throw"],
+ ["feed.create-config-presence","feed/feed.module","FeedModule","feed/feed.service","FeedService",async(s,E)=>s.createConfig({platform:E.REPLAY_FEED_PLATFORM}),"seed:REPLAY_FEED_PLATFORM"],
+ ["gateways.bank-gateway-presence","gateways/gateway.module","GatewayModule","gateways/gateway-config.controller","GatewayConfigController",async(s,E)=>s.findAllBankAccounts(),"throw"],
+ ["hr-ledgers.employee-existence","hr-ledgers/hr-ledgers.module","HrLedgersModule","hr-ledgers/hr-ledgers.service","HrLedgersService",async(s,E)=>s.createEarning({employeeId:'shadow-replay-nonexistent'}),"throw"],
+ ["employees.default-preset-resolution","employees/employees.module","EmployeesModule","employees/employees.service","EmployeesService",async(s,E)=>s.resolveDefaultPresetId(),""],
+ ["attributes.add-value-existence","attributes/attributes.module","AttributesModule","attributes/attributes.service","AttributesService",async(s,E)=>s.addValue('shadow-replay-nonexistent',{value:'x'}),"throw"],
+ ["gateways.public-list-presence","gateways/gateway.module","GatewayModule","gateways/gateway-config.controller","GatewayConfigController",async(s,E)=>s.findAll(),""],
+ ["attributes.create-name-existence","attributes/attributes.module","AttributesModule","attributes/attributes.service","AttributesService",async(s,E)=>s.create({name:E.REPLAY_ATTRIBUTE_NAME}),"seed:REPLAY_ATTRIBUTE_NAME"],
+ ["attributes.update-existence","attributes/attributes.module","AttributesModule","attributes/attributes.service","AttributesService",async(s,E)=>s.update('shadow-replay-nonexistent',{}),"throw"],
+ ["brands.slug-existence",null,null,null,null,null,"blocker:no shadowReadOrNull site in mirror (probe is direct Prisma)"],
+];
+const BLOCKERS = DEFS.filter(d => d[6].startsWith('blocker'));
+const LIVE = DEFS.filter(d => !d[6].startsWith('blocker'));
+const PART_COUNT = Math.ceil(LIVE.length / REPLAY_PART_SIZE);
+if (REPLAY_PART > PART_COUNT)
+  throw new Error(`REPLAY_PART=${REPLAY_PART} out of range 1..${PART_COUNT} — STOP`);
+const SELECTED = REPLAY_PART === 0 ? LIVE
+  : LIVE.slice((REPLAY_PART-1)*REPLAY_PART_SIZE, REPLAY_PART*REPLAY_PART_SIZE);
+const envOf = (key) => key.toUpperCase().replace(/[^A-Z0-9]/g,'_');
+console.log('EVIDENCE part', JSON.stringify({part:REPLAY_PART||'all',of:PART_COUNT,
+  closures:SELECTED.map(d=>d[0])}));
+if (REPLAY_PART === 0)
+  console.log('EVIDENCE WARN REPLAY_PART unset — all 17 modules (OOM risk)');
+// Filter BEFORE require: only selected modules/services load.
+const mods = [...new Map(SELECTED.map(d =>
+  [d[1], require('./dist/src/'+d[1])[d[2]]])).values()];
+class ConfigStubModule {}
+Global()(ConfigStubModule);
+Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
+class EvidenceModule {}
+Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,...mods] })(EvidenceModule);
+// Cache-bust before every probe where a list path caches (A50:
+// categories/delivery-areas). No B trigger path caches (verified
+// 2026-12-19: products.findAll / system-settings trigger uncached;
+// product:slug cache is detail-only), so the map is intentionally empty.
+const CACHE_BUST = {};
+(async()=>{
+  for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
+    if(process.env[k]!=='true') throw new Error(`ENV MISMATCH ${k} — STOP`);
+  if(process.env.DRIZZLE_SHADOW_KILL_SWITCH) throw new Error('SHADOW KILL SWITCH set — STOP');
+  const flippedList=(process.env.DRIZZLE_CLOSURES||'').split(',').map(x=>x.trim());
+  for(const d of SELECTED){
+    const env=envOf(d[0]);
+    const need={[`DRIZZLE_SHADOW_CLOSURE_${env}`]:'true',
+      [`DRIZZLE_SHADOW_CLOSURE_${env}_TENANTS`]:TENANT,
+      [`DRIZZLE_SHADOW_CLOSURE_${env}_SAMPLE_RATE`]:'1'};
+    for(const [k,v] of Object.entries(need))
+      if(process.env[k]!==v) throw new Error(`ENV MISMATCH ${k}=${process.env[k]} expected ${v} — STOP`);
+    if(process.env[`DRIZZLE_CLOSURE_${env}`]||process.env[`DRIZZLE_CLOSURE_${env}_TENANTS`]||flippedList.includes(d[0]))
+      throw new Error(`${d[0]} closure ON — STOP`);
+  }
+  for(const d of BLOCKERS){
+    const env=envOf(d[0]);
+    if(process.env[`DRIZZLE_CLOSURE_${env}`]||flippedList.includes(d[0]))
+      throw new Error(`BLOCKER ${d[0]} closure ON — STOP`);
+  }
+  const app=await NestFactory.createApplicationContext(EvidenceModule,{logger:['warn','error']});
+  const shadow=app.get(SHADOW_COMPARE,{strict:false});
+  const cache=app.get(CacheService,{strict:false});
+  const ctx={tenantId:TENANT,slug:SLUG};
+  const out=(l,v)=>console.log('EVIDENCE',l,JSON.stringify(v));
+  let fail=false, pass=0, skipLive=0;
+  const mem=(l)=>{const m=process.memoryUsage();
+    out(l,{rssMB:Math.round(m.rss/1048576),heapUsedMB:Math.round(m.heapUsed/1048576)});};
+  mem('part-memory-after-context');
+  try{
+    if(REPLAY_PART===0||REPLAY_PART===1)
+      for(const d of BLOCKERS) out(d[0]+'-SKIP-BLOCKER',d[6]);
+    // REPLAY-ONLY entitlements stub: inbox.connect-intent-presence calls
+    // assertChannelFeature() BEFORE its shadow site; TenantEntitlements
+    // Service.canUse is fail-closed without a plan record, so the probe
+    // would 403 with 0 shadow runs. PrismaModule already imports the
+    // real @Global TenancyModule, so a duplicate stub provider would be
+    // unreliable — patch canUse on the resolved instance instead. This
+    // process only; live tenant-api is a separate process, unaffected.
+    // Shadow compare still gates the closure (diff/runs/errors).
+    try{
+      const ent=app.get(TenantEntitlementsService,{strict:false});
+      ent.canUse=()=>true;
+      out('entitlements-stub','canUse=()=>true replay-only');
+    }catch(e){ out('entitlements-stub-FAILED',String(e?.message||e).slice(0,200)); }
+    // Seed auto-lookup: first test-tenant row per model via the same
+    // PrismaService tenant proxy services use, inside runWithTenant.
+    // Env vars override. Missing row => seed SKIP (fails part, never pass).
+    const prisma=app.get(PrismaService,{strict:false});
+    const E={...process.env};
+    const seedSpecs=[
+      ['REPLAY_EMPLOYEE_ID',()=>prisma.employee.findFirst({orderBy:{createdAt:'asc'},select:{id:true}})],
+      ['REPLAY_ATTRIBUTE_NAME',()=>prisma.attribute.findFirst({orderBy:{createdAt:'asc'},select:{name:true}})],
+      ['REPLAY_FEED_PLATFORM',()=>prisma.productFeedConfig.findFirst({orderBy:{createdAt:'asc'},select:{platform:true}})],
+    ];
+    await runWithTenant(ctx,async()=>{
+      for(const [name,fn] of seedSpecs){
+        if(E[name]){ out('seed-'+name,{source:'env'}); continue; }
+        try{
+          const row=await fn();
+          const val=row?.id??row?.name??row?.platform;
+          if(val){ E[name]=val; out('seed-'+name,{source:'auto-lookup',found:true}); }
+          else out('seed-'+name,{source:'auto-lookup',found:false});
+        }catch(e){ out('seed-'+name,{source:'auto-lookup',error:String(e?.message||e).slice(0,200)}); }
+      }
+    });
+    for(const d of SELECTED){
+      const [key,mp,mn,sp,sn,trig,opt]=d;
+      if(opt.startsWith('seed-row:')&&process.env.REPLAY_SMTP_SEEDED!=='1'){
+        // smtp-settings.public-presence: without an smtpConfig row with
+        // password the trigger writes / 0 shadow runs. SKIP unless the
+        // operator seeded it and sets REPLAY_SMTP_SEEDED=1.
+        out(key+'-SKIP-SEED-ROW',opt+' (set REPLAY_SMTP_SEEDED=1 after seeding)');
+        skipLive++; fail=true; continue;
+      }
+      const seedEnv=opt.startsWith('seed:')?opt.slice(5):null;
+      if(seedEnv&&!E[seedEnv]){
+        out(key+'-SKIP-SEED',seedEnv+' (no env override, auto-lookup found no row)');
+        skipLive++; fail=true; continue;
+      }
+      const svc=app.get(require('./dist/src/'+sp)[sn],{strict:false});
+      const bust=async()=>{ for(const k of CACHE_BUST[key]||[]) { try{await cache.delete(k);}catch(e){} } };
+      await shadow.drain(); const t0=Date.now();
+      let thrown=0, firstErr=null;
+      for(let i=0;i<TARGET;i++){
+        try{ await runWithTenant(ctx,async()=>{ await bust(); await trig(svc,E,TENANT); }); }
+        catch(e){ thrown++; if(!firstErr) firstErr={status:e?.status,msg:String(e?.message||e).slice(0,200)}; }
+        await shadow.drain();
+        if((i+1)%5===0) out(key+'-paced-'+(i+1),shadow.metrics(key).shadowRuns);
+      }
+      out(key+'-thrown',{thrown,firstErr});
+      // Wrong-tenant probe (record + seed-leak fail): trigger once under
+      // a random tenant; FAIL only if the result contains the seed id or
+      // the test-tenant uuid (presence/static triggers may legitimately
+      // return tenant-independent data, so emptiness is not asserted).
+      await shadow.drain();
+      let wt={outcome:'unknown'};
+      try{
+        const r=await runWithTenant({tenantId:randomUUID(),slug:'evidence-wrong-tenant'},
+          ()=>trig(svc,E,TENANT));
+        const s=JSON.stringify(r)??'';
+        const seedVal=seedEnv?E[seedEnv]:null;
+        wt={outcome:'returned',bytes:s.length,
+          containsSeed:seedVal?s.includes(seedVal):false,
+          containsTenant:s.includes(TENANT)};
+        if(wt.containsSeed||wt.containsTenant){ out('FAIL',key+' wrong-tenant LEAK'); fail=true; }
+      }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160)}; }
+      out(key+'-wrong-tenant',wt);
+      await shadow.drain();
+      const m=shadow.metrics(key);
+      const droppedRatio=m.runs?(m.droppedConcurrency||0)/m.runs:1;
+      const p95Excess=(m.shadowLatency?.p95Ms??0)-(m.prismaLatency?.p95Ms??0);
+      out(key+'-metrics',m); out(key+'-elapsed-ms',Date.now()-t0);
+      out(key+'-gate',{shadowRuns:m.shadowRuns,diffRuns:m.diffRuns,droppedRatio,p95ExcessMs:p95Excess});
+      let bad=false;
+      if(m.shadowRuns<15){out('FAIL',key+' shadowRuns<15');bad=true;}
+      if(m.diffRuns>0||m.diffEntries>0){out('FAIL',key+' diff>0 DEC-25');bad=true;}
+      if(droppedRatio>0.05){out('FAIL',key+' droppedRatio>0.05');bad=true;}
+      if((m.shadowErrors||0)>0){out('FAIL',key+' shadowErrors>0');bad=true;}
+      if(bad) fail=true; else pass++;
+      out(key+'-kill-switch',shadow.killSwitchState?shadow.killSwitchState():null);
+      mem(key+'-memory'); global.gc?.();
+    }
+    out('SUMMARY',{pass,skipLive,blockers:BLOCKERS.length,selected:SELECTED.length,fail});
+    // PASS only if every selected live closure passed; SKIP never passes.
+    const ok=!fail&&skipLive===0&&pass===SELECTED.length;
+    console.log((ok?'EVIDENCE DONE PASS':'EVIDENCE FAIL')+` part=${REPLAY_PART||'all'}/${PART_COUNT} closures=${SELECTED.length} pass=${pass} skipLive=${skipLive}`);
+    if(!ok) process.exitCode=2;
+  } finally { await app.close(); }
+})().catch(e=>{console.error('EVIDENCE FAILED',e);process.exit(1);});
