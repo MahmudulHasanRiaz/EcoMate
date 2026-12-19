@@ -4235,7 +4235,15 @@ export class BackupService implements OnModuleInit {
       );
       return;
     }
-    await this.reconcileLifecycleJobs();
+    // No tenant context at boot: a context-free backupJob query now
+    // fails closed in production and must not crash-loop the api
+    // (2026-12-20 staging). The 60s lifecycle-recovery scheduler
+    // below retries reconciliation; registration must still happen.
+    await this.reconcileLifecycleJobs().catch((error) => {
+      this.logger.error(
+        `Boot backup lifecycle reconciliation skipped: ${safeErrorMessage(error)}`,
+      );
+    });
     // BullMQ 6 Job Scheduler (repeat removed in v6): the scheduler id is
     // the stable identity — upserting is idempotent, replacing the old
     // jobId-based dedup. Schedulers cannot set a custom jobId; each run
@@ -4257,6 +4265,10 @@ export class BackupService implements OnModuleInit {
         `Could not register backup schedule: ${safeErrorMessage(error)}`,
       );
     });
-    await this.enqueueLegacyBackupMigrations();
+    await this.enqueueLegacyBackupMigrations().catch((error) => {
+      this.logger.error(
+        `Boot legacy backup migration enqueue skipped: ${safeErrorMessage(error)}`,
+      );
+    });
   }
 }

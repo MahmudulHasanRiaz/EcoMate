@@ -79,12 +79,12 @@ export class MediaQueueService implements OnModuleInit {
     const maintenance = maintenanceRaw?.mode === 'restore' ? maintenanceRaw : null;
     let durableOwner = true;
     try {
-      const hasControlTable = await this.prisma.rawQuery<{ exists: boolean }>(
+      const hasControlTable = await this.prisma.rawSystemQuery<{ exists: boolean }>(
         `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
       );
       let durableRestoring = false;
       if (hasControlTable[0]?.exists === true) {
-        const restoreRows = await this.prisma.rawQuery<{ active: boolean }>(
+        const restoreRows = await this.prisma.rawSystemQuery<{ active: boolean }>(
           `SELECT EXISTS (
             SELECT 1
             FROM "ecomate_control"."backup_restore_operation"
@@ -93,7 +93,7 @@ export class MediaQueueService implements OnModuleInit {
         );
         durableRestoring = restoreRows[0]?.active === true;
       }
-      const sessionRows = await this.prisma.rawQuery<{ active: boolean }>(
+      const sessionRows = await this.prisma.rawSystemQuery<{ active: boolean }>(
         `SELECT EXISTS (
           SELECT 1
           FROM pg_stat_activity
@@ -104,10 +104,12 @@ export class MediaQueueService implements OnModuleInit {
       durableOwner =
         sessionRows[0]?.active === true || durableRestoring ||
         Boolean(
-          await this.prisma.backupJob.findFirst({
-            where: { status: 'restoring' },
-            select: { id: true },
-          }),
+          await this.prisma.backupJob
+            .findFirst({
+              where: { status: 'restoring' },
+              select: { id: true },
+            })
+            .catch(() => null),
         );
     } catch {
       // Fail closed while migrations/restore may make the lifecycle catalog
