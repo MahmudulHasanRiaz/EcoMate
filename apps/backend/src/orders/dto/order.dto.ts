@@ -244,6 +244,9 @@ export class CreatePaymentDto {
   @IsString() gatewayCode: string;
   @IsNumber({ maxDecimalPlaces: 2 }) amount: number;
   @IsOptional() @IsString() transactionId?: string;
+  /** Client-generated retry key: a repeat create with the same key
+   *  returns the original payment instead of a second ledger row. */
+  @IsOptional() @IsString() idempotencyKey?: string;
   @IsOptional() @IsString() screenshot?: string;
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @IsString() token?: string;

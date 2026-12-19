@@ -76,9 +76,16 @@ export function requireTenantId(): string {
 export function tenantCompound<T extends Record<string, unknown>>(
   fields: T,
 ): T & { tenantId: string } {
+  // Same placeholder rule as PrismaService: in production the compose
+  // default (fallback UUID) must fail closed, not silently scope writes
+  // to the empty fallback tenant.
+  const configuredDefault = process.env.DEFAULT_TENANT_ID;
   const tenantId =
     getTenantContext()?.tenantId ||
-    process.env.DEFAULT_TENANT_ID ||
+    (process.env.NODE_ENV === 'production' &&
+    configuredDefault === '00000000-0000-4000-8000-000000000000'
+      ? undefined
+      : configuredDefault) ||
     (process.env.NODE_ENV === 'test'
       ? '00000000-0000-4000-8000-000000000000'
       : undefined);

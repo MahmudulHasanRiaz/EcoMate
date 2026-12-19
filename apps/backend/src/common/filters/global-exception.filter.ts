@@ -100,11 +100,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message,
         statusCode: status,
         timestamp: new Date().toISOString(),
-        path: request.url,
+        path: request.url.split('?')[0],
       };
 
       this.logger.warn(
-        `Prisma error ${exception.code} at ${request.method} ${request.url}: ${exception.message}`,
+        `Prisma error ${exception.code} at ${request.method} ${request.url.split('?')[0]}: ${exception.message}`,
       );
 
       sendResponse(response, status, body);
@@ -126,7 +126,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
-        `Unhandled Exception at ${request.method} ${request.url}`,
+        `Unhandled Exception at ${request.method} ${request.url.split('?')[0]}`,
         exception instanceof Error ? exception.stack : exception,
       );
       // Phase 8 Stage 2 item 20: report 500s to Sentry when enabled; a
@@ -138,7 +138,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const body = {
       ...payload,
       timestamp: new Date().toISOString(),
-      path: request.url,
+      path: request.url.split('?')[0],
     };
 
     sendResponse(response, status, body);

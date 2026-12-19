@@ -259,10 +259,10 @@ async function bootstrap() {
             // cache lease + active-write marker race design above is
             // untouched; memoising this would reopen that race).
             const [tableRows, sessionRows, jobOwner] = await Promise.all([
-              prismaService.rawQuery<{ exists: boolean }>(
+              prismaService.rawSystemQuery<{ exists: boolean }>(
                 `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
               ),
-              prismaService.rawQuery<{ active: boolean }>(
+              prismaService.rawSystemQuery<{ active: boolean }>(
                 `SELECT EXISTS (
                   SELECT 1
                   FROM pg_stat_activity
@@ -273,14 +273,20 @@ async function bootstrap() {
               // Online backup: a running full backup must NOT become a
               // maintenance block (pg_dump is MVCC-consistent; login/order
               // writes continue). Only a restore blocks traffic.
-              prismaService.backupJob.findFirst({
-                where: { status: 'restoring' },
-                select: { status: true },
-              }),
+              // Tenant-scoped model: without a tenant context this
+              // would fail closed now; the global restore signals
+              // above are authoritative, so treat lookup failure as
+              // no tenant-local restoring job.
+              prismaService.backupJob
+                .findFirst({
+                  where: { status: 'restoring' },
+                  select: { status: true },
+                })
+                .catch(() => null),
             ]);
             let durableRestoring = false;
             if (tableRows[0]?.exists === true) {
-              const restoreRows = await prismaService.rawQuery<{ active: boolean }>(
+              const restoreRows = await prismaService.rawSystemQuery<{ active: boolean }>(
                 `SELECT EXISTS (
                   SELECT 1
                   FROM "ecomate_control"."backup_restore_operation"

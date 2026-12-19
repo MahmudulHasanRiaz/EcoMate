@@ -155,7 +155,7 @@ describe('tenant jobs', () => {
     expect(result).toEqual({ succeeded: 1, failed: 1 });
   });
 
-  it('processes UPPERCASE ACTIVE tenants from the platform registry', async () => {
+  it('processes operating tenants (ACTIVE/TRIAL/PAST_DUE) from the platform registry', async () => {
     // Regression: the platform TenantStatus enum is UPPERCASE and the
     // registry sync copies it verbatim, so a lowercase 'active' filter
     // silently processed zero tenants in production.
@@ -167,13 +167,14 @@ describe('tenant jobs', () => {
       { id: 'd', slug: 'trial', status: 'TRIAL', hosts: [] },
       { id: 'e', slug: 'due', status: 'PAST_DUE', hosts: [] },
       { id: 'f', slug: 'gone', status: 'DELETED', hosts: [] },
+      { id: 'g', slug: 'pending', status: 'PAYMENT_PENDING', hosts: [] },
     ]);
     const seen: string[] = [];
     const result = await runPerTenant(registry, async (tenant) => {
       seen.push(tenant.id);
     });
-    expect(seen.sort()).toEqual(['a', 'b']);
-    expect(result).toEqual({ succeeded: 2, failed: 0 });
+    expect(seen.sort()).toEqual(['a', 'b', 'd', 'e', 'g']);
+    expect(result).toEqual({ succeeded: 5, failed: 0 });
   });
 
   it('still matches a lowercase active status (defensive)', async () => {
@@ -188,7 +189,7 @@ describe('tenant jobs', () => {
     expect(seen).toEqual(['a']);
   });
 
-  it('warns loudly when a sweep finds zero ACTIVE tenants', async () => {
+  it('warns loudly when a sweep finds zero operating tenants', async () => {
     const warn = jest
       .spyOn(Logger.prototype, 'warn')
       .mockImplementation(() => undefined);
@@ -205,7 +206,7 @@ describe('tenant jobs', () => {
         seen.push(tenant.id);
       });
       expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('0 ACTIVE tenants'),
+        expect.stringContaining('0 operating tenants'),
       );
       // The dev/test fallback still runs the sweep for the default tenant,
       // but the zero-registry warning above must fire regardless.

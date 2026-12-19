@@ -34,8 +34,13 @@ const MAGIC_RULES: Record<string, MagicRule[]> = {
   ],
   'image/bmp': [{ offset: 0, bytes: [0x42, 0x4d] }],
   'image/tiff': [
-    { offset: 0, bytes: [0x49, 0x49, 0x2a, 0x00] },
-    { offset: 0, bytes: [0x4d, 0x4d, 0x00, 0x2a] },
+    {
+      offset: 0,
+      any: [
+        [0x49, 0x49, 0x2a, 0x00],
+        [0x4d, 0x4d, 0x00, 0x2a],
+      ],
+    },
   ],
   'video/mp4': [{ offset: 4, bytes: 'ftyp' }],
   'video/webm': [{ offset: 0, bytes: [0x1a, 0x45, 0xdf, 0xa3] }],
@@ -97,8 +102,25 @@ export function validateMagicBytes(buffer: Buffer, mimetype: string): void {
   )
     return;
 
+  if (mime === 'image/svg+xml') {
+    // SVG is XML, not magic-byte verifiable: require an <svg root and
+    // reject script/event-handler payloads (stored-XSS vector).
+    const text = buffer.toString('utf8', 0, Math.min(buffer.length, 65536));
+    if (
+      !/<svg[\s>]/i.test(text) ||
+      /<script|\son\w+\s*=|javascript:/i.test(text)
+    ) {
+      throw new BadRequestException(`Invalid file signature for ${mimetype}`);
+    }
+    return;
+  }
+
   const rules = MAGIC_RULES[mime];
-  if (!rules) return;
+  if (!rules) {
+    // Unknown image/video/audio type: fail closed instead of passing
+    // unverified bytes through as media.
+    throw new BadRequestException(`Unsupported media type ${mimetype}`);
+  }
 
   for (const rule of rules) {
     if (!matchesMagic(buffer, rule)) {

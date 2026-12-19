@@ -9,6 +9,7 @@ import {
 
 import { PrismaService } from '../prisma/prisma.service';
 import { isPipraPayConfigured } from './gateway-feature';
+import { decryptGatewayCredentials } from './gateway-credentials';
 
 /**
  * PipraPay (per-provider API gateway, gateway_piprapay).
@@ -56,7 +57,7 @@ export class PipraPayService {
       throw new BadRequestException('PipraPay is not enabled');
     if (!isPipraPayConfigured(config.credentials))
       throw new BadRequestException('PipraPay credentials not configured');
-    const creds = config.credentials as { baseUrl: string; apiKey: string };
+    const creds = decryptGatewayCredentials<{ baseUrl: string; apiKey: string }>(config.credentials);
     return { baseUrl: creds.baseUrl.replace(/\/+$/, ''), apiKey: creds.apiKey };
   }
 

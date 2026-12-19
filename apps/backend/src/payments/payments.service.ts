@@ -4,6 +4,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -410,6 +411,39 @@ export class PaymentsService {
     dto: CreatePaymentDto,
     opts?: { userId?: string; token?: string; isStaff?: boolean },
   ) {
+    // Manual-payment idempotency (audit P1-3): a retry/double-submit
+    // carrying the same transactionId (or client idempotencyKey, stored
+    // namespaced in transactionId when no txn id was supplied) returns
+    // the original ledger row instead of inserting a second one. The
+    // in-transaction recheck below closes the concurrent race on the
+    // Prisma path (order row lock); this pre-check covers sequential
+    // retries on every path, including the Drizzle closure.
+    const dedupeTxnId =
+      dto.transactionId?.trim() ||
+      (dto.idempotencyKey?.trim()
+        ? `idem:${dto.idempotencyKey.trim()}`
+        : undefined);
+    if (dedupeTxnId) {
+      const existing = await this.prisma.payment.findFirst({
+        where: {
+          orderId,
+          gatewayCode: dto.gatewayCode,
+          transactionId: dedupeTxnId,
+          status: { not: PaymentStatus.VOID },
+        },
+      });
+      if (existing) {
+        if (Number(existing.amount) !== Number(dto.amount)) {
+          throw new ConflictException(
+            'A payment with this transaction ID already exists with a different amount',
+          );
+        }
+        return existing;
+      }
+      if (!dto.transactionId?.trim()) {
+        dto = { ...dto, transactionId: dedupeTxnId };
+      }
+    }
     const drizzle = this.drizzleCreateVerify();
     if (drizzle) {
       const created = await drizzle.repository.createPayment(
@@ -443,6 +477,28 @@ export class PaymentsService {
       const hasValidToken = opts?.token && order.viewToken === opts.token;
       if (!isStaff && !ownsOrder && !hasValidToken) {
         throw new NotFoundException('Order not found');
+      }
+
+      // Idempotency recheck under the order lock (see create() head):
+      // same txn id already recorded -> return it, never double-insert.
+      // Without any txn/key, an identical positive entry by the same
+      // actor within 10s is treated as a double-submit.
+      {
+        const actor = isStaff && opts?.userId ? `staff:${opts.userId}` : null;
+        const duplicate = (order.payments ?? []).find((p: any) => {
+          if (p.status === PaymentStatus.VOID) return false;
+          if (p.gatewayCode !== dto.gatewayCode) return false;
+          if (Number(p.amount) !== Number(dto.amount)) return false;
+          if (dedupeTxnId) return p.transactionId === dedupeTxnId;
+          return (
+            Number(dto.amount) > 0 &&
+            actor !== null &&
+            p.recordedBy === actor &&
+            Date.now() - new Date(p.createdAt ?? p.recordedAt).getTime() <
+              10_000
+          );
+        });
+        if (duplicate) return duplicate;
       }
 
       // Append-only ledger: zero is never a payment; negatives are
@@ -594,9 +650,14 @@ export class PaymentsService {
       // The grant does NOT change paidTotal, so the recompute below (which
       // fires once, after commit) needs no second call here.
       if (order.customerId && this.credit) {
-        const paidBefore = (order.payments ?? [])
-          .filter((p: any) => p.status === PaymentStatus.PAID)
-          .reduce((s: number, p: any) => s + Number(p.amount), 0);
+        // Paisa-exact: sum integer paisa, never float taka.
+        const paidBefore =
+          (order.payments ?? [])
+            .filter((p: any) => p.status === PaymentStatus.PAID)
+            .reduce(
+              (s: number, p: any) => s + Math.round(Number(p.amount) * 100),
+              0,
+            ) / 100;
         await this.credit.grantFromOverpayment(tx, {
           customerId: order.customerId,
           orderId,

@@ -26,7 +26,22 @@ export class AdSenderRegistry {
   );
 
   get(platform: string): AdSender | undefined {
-    if (process.env.AD_DISPATCH_SENDER === 'stub') return this.stub;
+    if (process.env.AD_DISPATCH_SENDER === 'stub') {
+      // Stub marks rows sent without any network send — never in real
+      // production (staging keeps it for live verification).
+      const deployment = (process.env.DEPLOYMENT_ENV ?? '')
+        .trim()
+        .toLowerCase();
+      if (
+        process.env.NODE_ENV === 'production' &&
+        (deployment === '' || deployment === 'production' || deployment === 'prod')
+      ) {
+        throw new Error(
+          'AD_DISPATCH_SENDER=stub is forbidden in production',
+        );
+      }
+      return this.stub;
+    }
     return this.senders.get(platform);
   }
 

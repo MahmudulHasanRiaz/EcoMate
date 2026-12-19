@@ -179,7 +179,20 @@ export abstract class TenantWorkerHost<
 }
 
 /**
- * Runs a sweep once per active tenant. Failures are isolated per tenant.
+ * Tenant statuses that operate (mirror tenant-entitlements OPERATING):
+ * trial / past-due / payment-pending tenants run their store fully, so
+ * background sweeps (outbox relay, courier retries, retention, ...) must
+ * cover them too — ACTIVE-only silently starved trial tenants.
+ */
+const OPERATING_TENANT_STATUSES = new Set([
+  'ACTIVE',
+  'TRIAL',
+  'PAST_DUE',
+  'PAYMENT_PENDING',
+]);
+
+/**
+ * Runs a sweep once per operating tenant. Failures are isolated per tenant.
  * Dev fallback keeps local single-tenant intervals useful.
  */
 export async function runPerTenant(
@@ -192,7 +205,9 @@ export async function runPerTenant(
     // which is UPPERCASE (ACTIVE, SUSPENDED, ...). Compare
     // case-insensitively: a lowercase 'active' comparison silently matched
     // zero tenants in production, so every per-tenant sweep no-op'd.
-    .filter((tenant) => tenant.status?.toUpperCase() === 'ACTIVE')
+    .filter((tenant) =>
+      OPERATING_TENANT_STATUSES.has(tenant.status?.toUpperCase() ?? ''),
+    )
     .map((tenant) => ({
       id: tenant.id,
       slug: tenant.slug,
@@ -202,10 +217,10 @@ export async function runPerTenant(
   if (tenants.length === 0) {
     // A zero-tenant sweep must be visible, not silent: every per-tenant
     // background job (token cleanup, retention, outbox relay, ...) no-ops
-    // when the registry holds no ACTIVE tenant. In production there is no
+    // when the registry holds no operating tenant. In production there is no
     // fallback below, so this warning is the only signal the sweep is dead.
     logger.warn(
-      'runPerTenant: registry holds 0 ACTIVE tenants — this sweep will process no tenants',
+      'runPerTenant: registry holds 0 operating tenants — this sweep will process no tenants',
     );
   }
 
