@@ -952,8 +952,15 @@ const RUNNERS = {
     'applied mismatch: ' + JSON.stringify(applied));
   const settled = await call('settleInvoice', () => invoices.settleInvoice(
     null, invoice.id, new Date(), { actor: st.operator.actor }));
+  // Product truth (both legs): applyOpenCredit claims the whole
+  // 123.45 note onto the invoice and re-mints the 23.45 excess as
+  // a fresh open note, so settle's creditAmount = sum of notes
+  // attached to the invoice = 123.45 (balanceOf / invoiceBalanceSql
+  // alike), NOT the 100.00 applied. remaining clamps to 0.
   assert(settled.status === 'PAID' && Number(settled.remaining) === 0 &&
-    Number(settled.creditAmount) === 100,
+    Number(settled.paidAmount) === 0 &&
+    Number(settled.creditAmount) === 123.45 &&
+    Number(settled.total) === 100,
     'settle mismatch: ' + JSON.stringify(settled));
   const invRow = await st.prisma.invoice.findUnique({ where: { id: invoice.id } });
   const noteRow = await st.prisma.creditNote.findUnique({ where: { id: noteId } });
