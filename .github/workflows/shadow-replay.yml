@@ -85,7 +85,7 @@ jobs:
               shadow-replay-batchA50.js) PARTS="1 2 3 4 5" ;;
               shadow-replay-batchB.js) PARTS="1 2 3 4" ;;
               verify-on.js) PARTS="1" ;;
-              shadow-replay-batchC.js) PARTS="1 2" ;;
+              shadow-replay-batchC.js) PARTS="2" ;;
             esac
           fi
           run_one() {

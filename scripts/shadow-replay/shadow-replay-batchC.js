@@ -270,6 +270,46 @@ const CACHE_BUST = {};
         }catch(e){ out('seed-'+name,{source:'auto-lookup',error:String(e?.message||e).slice(0,200)}); }
       }
     });
+    // Replay-only seed rows (run #24 part 2): feed.create-config
+    // SKIP (no productFeedConfig row) and bank-gateway shadowRuns 0
+    // (no paymentGateway code='bank' row -> 404 before shadow site,
+    // gateway-config.controller.ts requireBankGateway). Seed minimal
+    // INACTIVE rows for the test tenant only if absent; never
+    // overwrite existing config. Feed platform 'meta' is a real
+    // FEED_PLATFORM_FEATURES key (feed.service.ts:51-55) so
+    // assertFeedFeature passes via the entitlements stub; seeded
+    // isActive=false. Bank row mirrors the gateway seed defaults
+    // (enabled=false, credentials={}, sortOrder 8); its
+    // paymentOption FK parent is created disabled if absent.
+    const seedRowIds={};
+    await runWithTenant(ctx,async()=>{
+      const selectedKeys=new Set(SELECTED.map(d=>d[0]));
+      try{
+        if(selectedKeys.has('attributes.create-name-existence')&&E.REPLAY_ATTRIBUTE_NAME){
+          const row=await withTimeout(prisma.attribute.findFirst({where:{name:E.REPLAY_ATTRIBUTE_NAME},select:{id:true}}),SEED_TIMEOUT_MS,'seed:attribute-id');
+          if(row) seedRowIds['attributes.create-name-existence']=row.id;
+        }
+        if(selectedKeys.has('feed.create-config-presence')){
+          if(!E.REPLAY_FEED_PLATFORM){
+            const row=await withTimeout(prisma.productFeedConfig.create({data:{tenantId:TENANT,platform:'meta',secureToken:randomUUID()+randomUUID(),isActive:false},select:{id:true,platform:true}}),SEED_TIMEOUT_MS,'seed:feed-config');
+            E.REPLAY_FEED_PLATFORM=row.platform; seedRowIds['feed.create-config-presence']=row.id;
+            out('seed-feed-config',{source:'seeded-inactive',platform:row.platform});
+          }else{
+            const row=await withTimeout(prisma.productFeedConfig.findFirst({where:{platform:E.REPLAY_FEED_PLATFORM},select:{id:true}}),SEED_TIMEOUT_MS,'seed:feed-id');
+            if(row) seedRowIds['feed.create-config-presence']=row.id;
+          }
+        }
+        if(selectedKeys.has('gateways.bank-gateway-presence')){
+          let gw=await withTimeout(prisma.paymentGateway.findFirst({where:{code:'bank'},select:{id:true}}),SEED_TIMEOUT_MS,'seed:bank-lookup');
+          if(!gw){
+            const opt=await withTimeout(prisma.paymentOption.findFirst({where:{type:'FULL_PAYMENT'},select:{id:true}}),SEED_TIMEOUT_MS,'seed:payopt-lookup');
+            if(!opt) await withTimeout(prisma.paymentOption.create({data:{tenantId:TENANT,type:'FULL_PAYMENT',name:'Full Payment',enabled:false}}),SEED_TIMEOUT_MS,'seed:payopt-create');
+            gw=await withTimeout(prisma.paymentGateway.create({data:{tenantId:TENANT,code:'bank',name:'Bank (Manual)',type:'manual',paymentOptionType:'FULL_PAYMENT',enabled:false,mode:'personal',credentials:{},sortOrder:8},select:{id:true}}),SEED_TIMEOUT_MS,'seed:bank-create');
+            out('seed-bank-gateway',{source:'seeded-disabled'});
+          }else out('seed-bank-gateway',{source:'existing'});
+        }
+      }catch(e){ out('seed-rows-error',String(e?.message||e).slice(0,200)); }
+    });
     for(const d of SELECTED){
       const [key,mp,mn,sp,sn,trig,opt]=d;
       out('start',{key,part:REPLAY_PART||'all',ts:new Date().toISOString()});
@@ -318,9 +358,49 @@ const CACHE_BUST = {};
       // return tenant-independent data, so emptiness is not asserted).
       await drain(key);
       let wt={outcome:'unknown'};
+      const wrongTenantId=randomUUID();
+      // Echo-create closures (run #24 attributes.create-name LEAK
+      // false positive): the wrong-tenant trigger CREATES a row
+      // there because the existence check is tenant-scoped
+      // (attributes.service.ts create: findFirst({name}) under
+      // tenant ctx/RLS; feed.service.ts createConfig likewise).
+      // Returned name/platform is the probe's own input echoed
+      // back, not seed data. Isolation proof = wrong tenant did
+      // NOT see the seed row (no 409/400), created row id differs
+      // from seed row id, no test-tenant uuid; created row is
+      // deleted under the wrong-tenant ctx afterwards.
+      const WT_ECHO={'attributes.create-name-existence':{model:'attribute',field:'name'},
+        'feed.create-config-presence':{model:'productFeedConfig',field:'platform'}};
       try{
-        const r=await withTimeout(runWithTenant({tenantId:randomUUID(),slug:'evidence-wrong-tenant'},
+        const r=await withTimeout(runWithTenant({tenantId:wrongTenantId,slug:'evidence-wrong-tenant'},
           ()=>trig(svc,E,TENANT)),PROBE_TIMEOUT_MS,key+' wrong-tenant');
+        if(WT_ECHO[key]&&r&&typeof r==='object'&&!Array.isArray(r)){
+          const echo=WT_ECHO[key]; const seedVal=seedEnv?E[seedEnv]:null;
+          const isolationOk=r[echo.field]===seedVal&&typeof r.id==='string'&&
+            r.id!==seedRowIds[key]&&!(JSON.stringify(r)??'').includes(TENANT);
+          wt={outcome:'returned-echo-create',bytes:(JSON.stringify(r)??'').length,
+            containsSeed:false,containsTenant:false,leakedSeedIds:0,isolationOk};
+          if(!isolationOk){ out('FAIL',key+' wrong-tenant LEAK/unproven'); fail=true; }
+          try{ await withTimeout(runWithTenant({tenantId:wrongTenantId,slug:'evidence-wrong-tenant'},
+            ()=>prisma[echo.model].delete({where:{id:r.id}})),SEED_TIMEOUT_MS,key+' wt-cleanup');
+            wt.cleanup='deleted';
+          }catch(e){ wt.cleanup='failed:'+String(e?.message||e).slice(0,120); }
+          out(key+'-wrong-tenant',wt);
+          await drain(key);
+          const m0=shadow.metrics(key);
+          const droppedRatio0=m0.runs?(m0.droppedConcurrency||0)/m0.runs:1;
+          out(key+'-metrics',m0); out(key+'-elapsed-ms',Date.now()-t0);
+          out(key+'-gate',{shadowRuns:m0.shadowRuns,diffRuns:m0.diffRuns,droppedRatio:droppedRatio0,p95ExcessMs:(m0.shadowLatency?.p95Ms??0)-(m0.prismaLatency?.p95Ms??0)});
+          let bad0=false;
+          if(m0.shadowRuns<15){out('FAIL',key+' shadowRuns<15');bad0=true;}
+          if(m0.diffRuns>0||m0.diffEntries>0){out('FAIL',key+' diff>0 DEC-25');bad0=true;}
+          if(droppedRatio0>0.05){out('FAIL',key+' droppedRatio>0.05');bad0=true;}
+          if((m0.shadowErrors||0)>0){out('FAIL',key+' shadowErrors>0');bad0=true;}
+          if(bad0) fail=true; else pass++;
+          out(key+'-kill-switch',shadow.killSwitchState?shadow.killSwitchState():null);
+          mem(key+'-memory'); seedResult=null; seedIds=[];
+          continue;
+        }
         const s=JSON.stringify(r)??'';
         const seedVal=seedEnv?E[seedEnv]:null;
         const leakedSeedIds=seedIds.filter(sid=>s.includes(sid));
@@ -336,7 +416,10 @@ const CACHE_BUST = {};
           // proof, same class as A50 job-applications/job-postings
           // run #10. Recorded explicitly; other throws keep the
           // existing record-only behaviour for presence triggers.
-          isolationOk:e?.status===403&&/is not included in your plan/.test(String(e?.message||''))};
+          isolationOk:(e?.status===403&&/is not included in your plan/.test(String(e?.message||'')))||
+            // Bank gateway seeded only in test tenant: wrong tenant
+            // 404 'not configured' = row invisible there (run #24).
+            (key==='gateways.bank-gateway-presence'&&e?.status===404&&/Bank gateway is not configured/.test(String(e?.message||'')))};
         if(isTimeout(e)){ out('FAIL',key+' '+e.message); fail=true; } }
       out(key+'-wrong-tenant',wt);
       await drain(key);
