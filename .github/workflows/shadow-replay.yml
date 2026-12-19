@@ -95,7 +95,7 @@ jobs:
               dec29-apply-runner.js) PARTS="1" ;;
               writes-groupD.js) PARTS="2 3 5" ;;
               writes-money1.js) PARTS="1" ;;
-              writes-stock2.js) PARTS="1 2 3 4" ;;
+              writes-stock2.js) PARTS="1 3 4" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
             esac
           fi

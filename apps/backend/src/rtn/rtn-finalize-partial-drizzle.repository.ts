@@ -514,7 +514,7 @@ async function resolveReceivedByIdInTx(
   if (!actorEmail || AUTOMATED_ACTORS.has(actorEmail)) return null;
   if (!actorEmail.includes('@')) return actorEmail;
   const rows = await tx.query(
-    `SELECT u.id AS id FROM "UserProfile" AS u
+    `SELECT u.id AS id FROM "User" AS u
      WHERE u.tenant_id = $1 AND u.email = $2 LIMIT 1`,
     [tenantId, actorEmail],
   );

@@ -405,8 +405,10 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assert(row.officeNotes==='synth-'+S&&Number(row.total)===100,'update mismatch');
     const added=await inCtx(c.key+' addItem-manual',()=>svc.addItem(ord.id,
       {isManual:true,manualName:'Synth Zero '+S,quantity:1,price:0},null,'synthetic-probe'));
-    const itemId=added?.item?.id||added?.id
-      ||(await inCtx(c.key+' find-zero-item',()=>prisma.orderItem.findFirst(
+    // addItem returns the ORDER row (manualItemOrderTx), not the item:
+    // added.id is the order id. Resolve the item by manualName.
+    assert(added?.id===ord.id,'addItem did not return order row');
+    const itemId=(await inCtx(c.key+' find-zero-item',()=>prisma.orderItem.findFirst(
         {where:{orderId:ord.id,manualName:'Synth Zero '+S},select:{id:true}})))?.id;
     assert(itemId,'manual item id not found');
     await inCtx(c.key+' removeItem-manual',()=>svc.removeItem(ord.id,itemId,null,'synthetic-probe'));
@@ -641,6 +643,10 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       tenantId:TENANT,orderId:ord.id,productId:p.id,quantity:2,price:50},select:{id:true}}));
     const d=await seedDispatch(c,ord.id,'RETURN_PENDING'); state.id=d.id;
     cleanupStockSeed(c,state,[['dispatch',d.id],['order',ord.id],['product',p.id]]);
+    // NOTE run#73: email actor hits PRODUCT BUG in Drizzle twin
+    // rtn-finalize-partial-drizzle.repository.ts:517 FROM "UserProfile"
+    // (table is "User", schema @@map). Probe stays email-actor on purpose:
+    // it passes only after that one-word backend fix + rebuild.
     const actor={userId:'synthetic-probe',email:'synth@example.invalid'};
     const items=[{productId:p.id,quantity:2,damagedQuantity:1}];
     await wrongMustThrow(c,'finalize',()=>svc.finalizeDispatchReturn(d.id,actor,items));
@@ -714,8 +720,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
         {where:{costingLotId:lot.id},select:{id:true}});
       await prisma.costingLotRestoration.deleteMany(
         {where:{consumptionId:{in:cons.map(x=>x.id)}}});
-      await prisma.costingLot.deleteMany({where:{productId:p.id}});
       await prisma.costingLotConsumption.deleteMany({where:{costingLotId:lot.id}});
+      await prisma.costingLot.deleteMany({where:{productId:p.id}});
       await prisma.product.deleteMany({where:{id:p.id}});
       await prisma.warehouse.deleteMany({where:{id:w.id}});
     });
@@ -750,6 +756,13 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       reason:'proof-restore',items:[{productId:p.id,quantity:-2}]}));
     assert((await piQty(c,p.id,w.id)).quantity===0,'bulk restore mismatch');
     await inCtx(c.key+' teardown',async()=>{
+      const lots=await prisma.costingLot.findMany({where:{productId:p.id},select:{id:true}});
+      const cons=await prisma.costingLotConsumption.findMany(
+        {where:{costingLotId:{in:lots.map(l=>l.id)}},select:{id:true}});
+      await prisma.costingLotRestoration.deleteMany(
+        {where:{consumptionId:{in:cons.map(x=>x.id)}}});
+      await prisma.costingLotConsumption.deleteMany(
+        {where:{costingLotId:{in:lots.map(l=>l.id)}}});
       await prisma.costingLot.deleteMany({where:{productId:p.id}});
       await prisma.physicalInventory.deleteMany({where:{productId:p.id}});
       await prisma.product.deleteMany({where:{id:p.id}});
@@ -814,10 +827,14 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     cleanupStockSeed(c,state,[['store',store.id]]);
     const remoteId='synth-remote-'+S;
     await inCtx(c.key+' createSkip',()=>svc.createSkip(store.id,remoteId,'synthetic-proof'));
+    // deleteSkip gates on stores.detail() (RLS-scoped): wrong tenant
+    // throws 'Store not found', never returns deleted:0.
+    await wrongMustThrow(c,'deleteSkip',()=>svc.deleteSkip(store.id,remoteId));
+    const still=await inCtx(c.key+' skip-survives-wrong',()=>prisma.storeProductImportSkip.count(
+      {where:{storeId:store.id,externalId:remoteId}}));
+    assert(still===1,'skip row touched by wrong tenant: '+still);
     const del=await inCtx(c.key+' deleteSkip',()=>svc.deleteSkip(store.id,remoteId));
     assert((del?.deleted??1)>=1,'deleteSkip mismatch '+JSON.stringify(del));
-    const wrong=await inWrong(c.key+' wrong-deleteSkip',()=>svc.deleteSkip(store.id,remoteId));
-    assert((wrong?.deleted??0)===0,'wrong-tenant deleteSkip LEAK');
     await cleanupPrisma(c,'store',store.id);
     state.done=true;
   },
