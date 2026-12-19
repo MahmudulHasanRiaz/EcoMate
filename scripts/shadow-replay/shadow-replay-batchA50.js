@@ -11,6 +11,7 @@ const { CacheModule } = require('./dist/src/cache/cache.module');
 const { FeatureFlagsModule } = require('./dist/src/feature-flags/feature-flags.module');
 const { PrismaModule } = require('./dist/src/prisma/prisma.module');
 const { PermissionsModule } = require('./dist/src/permissions/permissions.module');
+const { SecurityService } = require('./dist/src/security/security.service');
 const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
 const { runWithTenant } = require('./dist/src/tenancy/tenant-context');
 const { randomUUID } = require('crypto');
@@ -77,8 +78,18 @@ const CLOSURES = DEFS.map(([key,mp,mn,sp,sn,list,one,seed])=>({
 class ConfigStubModule {}
 Global()(ConfigStubModule);
 Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
+// SecurityModule is @Global in AppModule; A50 imports no SecurityModule
+// but OrdersService requires SecurityService. Stub: reads never record
+// orders/logins, no Redis/interval side effects (real service has both).
+class SecurityStubModule {}
+Global()(SecurityStubModule);
+Module({providers:[{provide:SecurityService,useValue:{
+  recordOrder:async()=>{}, recordFailedLogin:async()=>{},
+  getBlockInfo:async()=>({blocked:false}),
+  getAutoBlockStats:async()=>{throw new Error('SecurityService stub: getAutoBlockStats not available in A50 replay');},
+}}],exports:[SecurityService]})(SecurityStubModule);
 class EvidenceModule {}
-Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,CacheModule,FeatureFlagsModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
+Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubModule,CacheModule,FeatureFlagsModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
 (async()=>{
   for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
     if(process.env[k]!=='true') throw new Error(`ENV MISMATCH ${k} — STOP`);

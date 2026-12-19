@@ -81,6 +81,8 @@ const live=DEFS.filter(d=>!d[6].startsWith('blocker'));
 const mods=[...new Map(live.map(d=>[d[1],require('./dist/src/'+d[1])[d[2]]])).values()];
 class ConfigStubModule{} Global()(ConfigStubModule);
 Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
+// No SecurityService stub here: security.reads def imports real
+// @Global SecurityModule, a stub would shadow getAutoBlockStats.
 class EvidenceModule{} Module({imports:[PrismaModule,PermissionsModule,ConfigStubModule,CacheModule,FeatureFlagsModule,...mods]})(EvidenceModule);
 (async()=>{
  for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
