@@ -273,14 +273,57 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   const database=app.get(DATABASE_SERVICE,{strict:false});
   const repo=(p,n)=>new (load(p)[n])(database);
   const seed=async(c,model,data)=>inCtx(c.key+' seed-'+model,()=>prisma[model].create({data:{tenantId:TENANT,...data},select:{id:true}}));
+  // SystemSetting composite PK (tenantId,key), NO id column
+  // (schema.prisma:1523-1529; run56 unknown-field id). Snapshot real
+  // values in memory only (never printed), seed dummy, restore exact.
+  const seedSetting=async(c,key,value)=>inCtx(c.key+' seed-setting',()=>prisma.systemSetting.upsert({
+    where:{tenantId_key:{tenantId:TENANT,key}},create:{tenantId:TENANT,key,value},
+    update:{value},select:{key:true}}));
+  const snapshotSettings=async(c,state,keys)=>{
+    const rows=await inCtx(c.key+' snapshot-settings',()=>prisma.systemSetting.findMany({
+      where:{key:{in:keys}},select:{key:true,value:true}}));
+    const snap=new Map(rows.map(r=>[r.key,r.value]));
+    out(c.key+'-snapshot',{keys,present:rows.map(r=>r.key)});
+    const restore=async()=>{
+      await inCtx(c.key+' restore-settings',async()=>{
+        await prisma.systemSetting.deleteMany({where:{key:{in:keys}}});
+        for(const [key,value] of snap)
+          await prisma.systemSetting.create({data:{tenantId:TENANT,key,value},select:{key:true}});
+      });
+      const after=await inCtx(c.key+' verify-restore',()=>prisma.systemSetting.findMany({
+        where:{key:{in:keys}},select:{key:true,value:true}}));
+      const ok=after.length===snap.size&&after.every(r=>snap.get(r.key)===r.value);
+      out(c.key+'-restored',{matchesSnapshot:ok});
+      assert(ok,c.key+' settings restore mismatch');
+    };
+    state.cleanupFns.push(restore);
+    return restore;
+  };
   const count=async(c,model,where,ctxFn=inCtx)=>ctxFn(c.key+' count-'+model,()=>prisma[model].count({where}));
   const noSecret=(c,obj)=>{ const s=JSON.stringify(obj??null); assert(!/dummy|presence-dummy|synthetic-secret/.test(s),c.key+' secret value leaked in result'); };
   // Global external-call spies: fetch blocked+counted for whole run.
-  let fetchCalls=0; const realFetch=global.fetch;
-  global.fetch=async(...a)=>{ fetchCalls++; throw new Error('fetch blocked in Group D replay'); };
+  let fetchCalls=0; const fetchTargets=[]; const realFetch=global.fetch;
+  global.fetch=async(...a)=>{ fetchCalls++;
+    try{ const u=new URL(String(a[0]?.url??a[0])); fetchTargets.push(u.host+u.pathname); }
+    catch(e){ fetchTargets.push('unparseable'); }
+    throw new Error('fetch blocked in Group D replay'); };
+  // Inbox ChannelAppsClient fetches platform-api internal settings/
+  // bindings (channel-apps.client.ts:180,281) — internal, not a
+  // provider send, but guardrail is zero external: stub EMPTY apps
+  // (fail-closed shape) + null bindings replay-only (run56 fetch=2).
+  try{ const { ChannelAppsClient }=load('inbox/channel-apps.client');
+    const cac=app.get(ChannelAppsClient,{strict:false});
+    if(cac){ cac.getApps=async()=>({stored:false,
+      meta:{enabled:false,appId:null,appSecret:null,configId:null,verifyToken:null,graphVersion:null},
+      whatsapp:{enabled:false,configId:null},
+      tiktok:{enabled:false,clientId:null,clientSecret:null,authUrl:null}});
+      cac.resolveBinding=async()=>null; cac.claimBinding=async()=>false;
+      cac.releaseBinding=async()=>false;
+      out('channel-apps-stub','getApps=EMPTY bindings=null replay-only'); }
+  }catch(e){ out('channel-apps-stub-absent',String(e?.message||e).slice(0,120)); }
   let emailSends=0;
   try{ const eq=app.get(EmailQueueService,{strict:false}); if(eq){ eq.send=async()=>{emailSends++; throw new Error('email send blocked in Group D replay');}; } }catch(e){}
-  const assertNoExternal=(c)=>{ out(c.key+'-external',{fetchCalls,emailSends}); assert(fetchCalls===0&&emailSends===0,c.key+' external call attempted'); };
+  const assertNoExternal=(c)=>{ out(c.key+'-external',{fetchCalls,fetchTargets,emailSends}); assert(fetchCalls===0&&emailSends===0,c.key+' external call attempted'); };
 
   const RUNNERS = {
   'attendance-devices.credential-presence': async(c,svc,state)=>{
@@ -345,7 +388,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assert(!(await rowExists(c.model,state.id)),'account still exists'); assertNoExternal(c); state.done=true;
   },
   'courier-manager.webhook-consumer': async(c,svc,state)=>{
-    const ev=await seed(c,'courierWebhookEvent',{courier:'synthetic-'+S,status:'PENDING',rawBody:'{}',payload:{},authResult:'synthetic',correlationId:'synthetic-'+S,nextAttemptAt:new Date(Date.now()-60000),attempts:0});
+    const ev=await seed(c,'courierWebhookEvent',{courier:'steadfast',status:'PENDING',rawBody:'[]',payload:[],authResult:'synthetic',correlationId:'synthetic-'+S,nextAttemptAt:new Date(Date.now()-60000),attempts:0});
     state.id=ev.id;
     await inWrong(c.key+' wrong-poll',()=>svc.pollTenant(1));
     let row=await inCtx(c.key+' readback',()=>prisma.courierWebhookEvent.findFirst({where:{id:state.id},select:{status:true}}));
@@ -353,30 +396,31 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     await inCtx(c.key+' poll',()=>svc.pollTenant(1));
     row=await inCtx(c.key+' readback2',()=>prisma.courierWebhookEvent.findFirst({where:{id:state.id},select:{status:true}}));
     out(c.key+'-status',{status:row?.status});
-    assert(row?.status==='DEAD','unknown-courier event not DEAD');
+    assert(row?.status==='DEAD','invalid-payload event not DEAD');
     await cleanupPrisma(c,'courierWebhookEvent',state.id); assertNoExternal(c); state.done=true;
   },
   'courier.secret': async(c,svc,state)=>{
     const key='courier_hoorin_api_key';
-    const existing=await inCtx(c.key+' existing',()=>prisma.systemSetting.findFirst({where:{key},select:{id:true}}));
-    assert(!existing,'hoorin key already configured — ABORT, do not overwrite');
-    state.cleanupFns.push(async()=>{await inCtx(c.key+' cleanup',()=>prisma.systemSetting.deleteMany({where:{key}}));});
+    const restore=await snapshotSettings(c,state,[key]);
+    await inCtx(c.key+' clear',()=>prisma.systemSetting.deleteMany({where:{key}}));
     // Wrong tenant first: no key -> 503, fetch 0.
     let threw=false; try{ await inWrong(c.key+' wrong-search',()=>svc.search('00000000000')); }catch(e){ threw=true; }
     out(c.key+'-wrong-tenant',{threw,fetchCalls}); assert(fetchCalls===0,'fetch called without key');
-    await seed(c,'systemSetting',{key,value:'dummy-'+S});
-    // Cache may hold real key globally; fetch stub blocks any call.
+    await seedSetting(c,key,'dummy-'+S);
+    // Fetch stub blocks any provider call.
     let err=null; try{ await inCtx(c.key+' search',()=>svc.search('00000000000')); }catch(e){ err=String(e?.message||e).slice(0,120); }
     out(c.key+'-search',{err,fetchCalls});
-    assert(fetchCalls<=1,'fetch called more than once'); fetchCalls=0; // blocked stub, nothing sent
-    await inCtx(c.key+' cleanup-delete',()=>prisma.systemSetting.deleteMany({where:{key}}));
+    assert(fetchCalls<=1,'fetch called more than once'); fetchCalls=0; fetchTargets.length=0; // blocked stub, nothing sent
+    await restore();
     state.done=true;
   },
   'gateways.credential-merge': async(c,svc,state)=>{
     const code='synthetic-'+S;
     state.cleanupFns.push(async()=>{await inCtx(c.key+' cleanup',()=>prisma.paymentGateway.deleteMany({where:{code}}));});
-    const acct=await inCtx(c.key+' account',()=>prisma.account.findFirst({select:{id:true}}));
-    assert(acct,'no account to seed gateway');
+    // Settlement account must be active non-group asset leaf
+    // (payments/payment-account.ts:42-58; run56 first account was not).
+    const acct=await seed(c,'account',{code:'SYNTH-'+S,name:'Synth Cash '+S,type:'asset',isGroup:false,isActive:true});
+    state.cleanupFns.push(async()=>{await cleanupPrisma(c,'account',acct.id);});
     const dto={name:'Synth '+S,type:'manual',paymentOptionType:'FULL_PAYMENT',enabled:false,mode:'sandbox',accountId:acct.id,credentials:{apiKey:'dummy'},showOnStorefront:false,showOnAdmin:false,showOnPos:false};
     const created=await inCtx(c.key+' upsert-create',()=>svc.upsertGateway(code,dto));
     noSecret(c,created);
@@ -386,6 +430,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const wrong=await count(c,'paymentGateway',{code},inWrong);
     assert(present===1&&wrong===0,'gateway presence/isolation failed');
     await inCtx(c.key+' cleanup-delete',()=>prisma.paymentGateway.deleteMany({where:{code}}));
+    await cleanupPrisma(c,'account',acct.id);
     assertNoExternal(c); state.done=true;
   },
   'inbox.claim-outbox': async(c,svc,state)=>{
@@ -412,11 +457,11 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const b=await seed(c,'inboxChannelConnection',{channel:'INSTAGRAM',status:'DISCONNECTED',externalAccountId:ext+'-ig',accessTokenEnc:'dummy-not-real'});
     state.cleanupFns.push(async()=>{await cleanupPrisma(c,'inboxChannelConnection',a.id);await cleanupPrisma(c,'inboxChannelConnection',b.id);});
     const list=rowsOf(await inCtx(c.key+' list',()=>svc.listChannels()));
-    const mine=list.filter(x=>x.id===a.id||x.id===b.id);
+    const mine=list.filter(x=>x.connectionId===a.id||x.connectionId===b.id);
     assert(mine.length===2,'seeded channels not listed');
     const s=JSON.stringify(mine); assert(!s.includes('dummy-not-real'),'token leaked in channel view');
     const wrongList=rowsOf(await inWrong(c.key+' wrong-list',()=>svc.listChannels()));
-    assert(!wrongList.some(x=>x.id===a.id||x.id===b.id),'wrong tenant sees channels');
+    assert(!wrongList.some(x=>x.connectionId===a.id||x.connectionId===b.id),'wrong tenant sees channels');
     await cleanupPrisma(c,'inboxChannelConnection',a.id);await cleanupPrisma(c,'inboxChannelConnection',b.id);
     assertNoExternal(c); state.done=true;
   },
@@ -477,19 +522,15 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   },
   'marketing.webhook-secret': async(c,svc,state)=>{
     const keys=['marketing_webhook_verify_token','marketing_webhook_app_secret'];
-    for(const key of keys){
-      const existing=await inCtx(c.key+' existing',()=>prisma.systemSetting.findFirst({where:{key},select:{id:true}}));
-      assert(!existing,key+' already set — ABORT, do not overwrite real webhook secret');
-    }
-    state.cleanupFns.push(async()=>{await inCtx(c.key+' cleanup',()=>prisma.systemSetting.deleteMany({where:{key:{in:keys}}}));});
-    await seed(c,'systemSetting',{key:keys[0],value:'dummy-verify-'+S});
-    await seed(c,'systemSetting',{key:keys[1],value:'dummy-secret-'+S});
+    const restore=await snapshotSettings(c,state,keys);
+    await seedSetting(c,keys[0],'dummy-verify-'+S);
+    await seedSetting(c,keys[1],'dummy-secret-'+S);
     const res=await inCtx(c.key+' verify',()=>svc.verify('subscribe','dummy-verify-'+S,'synthetic-challenge-'+S));
     out(c.key+'-verify',{echoed:String(res??'').includes('synthetic-challenge')});
     let wrongOk=true;
     try{ const w=await inWrong(c.key+' wrong-verify',()=>svc.verify('subscribe','dummy-verify-'+S,'synthetic-challenge-'+S)); wrongOk=String(w??'').includes('synthetic-challenge'); }catch(e){ wrongOk=false; }
     assert(!wrongOk,'wrong tenant verified with tenant token');
-    await inCtx(c.key+' cleanup-delete',()=>prisma.systemSetting.deleteMany({where:{key:{in:keys}}}));
+    await restore();
     assertNoExternal(c); state.done=true;
   },
   'media.ingest-sync': async(c,svc,state)=>{
@@ -506,14 +547,24 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assertNoExternal(c); state.done=true;
   },
   'media.queue-processor': async(c,svc,state)=>{
+    // Processor is provided by MediaQueueModule only when
+    // processorsEnabled (media-queue.module.ts), NOT MediaModule
+    // (run56 DI fatal). Importing that module would start the real
+    // queue service/worker on the live queue — instantiate manually
+    // with stub queue/storage; non-image leg never touches storage.
+    const flags=app.get(CLOSURE_FLAGS,{strict:false});
+    svc=new (load('media/media-queue/media-queue.processor').MediaQueueProcessor)(
+      prisma,{readMediaOriginal:async()=>{throw new Error('storage blocked in replay');},
+        store:async()=>{throw new Error('storage blocked in replay');}},
+      mediaQueueStub,undefined,database,flags,undefined);
     // Non-image leg only; image/storage leg blocked.
     const media=await seed(c,'media',{filename:'synthetic-'+S+'.pdf',url:'https://example.invalid/synthetic.pdf',size:1,hash:'synthetic-'+S,processingStatus:'UPLOADED',mimeType:'application/pdf'});
     state.id=media.id;
     state.cleanupFns.push(async()=>{await cleanupPrisma(c,'media',media.id);});
-    await inWrong(c.key+' wrong-handle',()=>svc.handle({data:{mediaId:media.id}}));
+    await svc.process({name:'process',data:{mediaId:media.id,tenantId:randomUUID(),tenantSlug:'evidence-wrong'}});
     let row=await inCtx(c.key+' readback',()=>prisma.media.findFirst({where:{id:media.id},select:{processingStatus:true}}));
     assert(row?.processingStatus==='UPLOADED','wrong tenant processed media');
-    await inCtx(c.key+' handle',()=>svc.handle({data:{mediaId:media.id}}));
+    await svc.process({name:'process',data:{mediaId:media.id,tenantId:TENANT,tenantSlug:SLUG}});
     row=await inCtx(c.key+' readback2',()=>prisma.media.findFirst({where:{id:media.id},select:{processingStatus:true}}));
     out(c.key+'-status',{status:row?.processingStatus});
     assert(row?.processingStatus==='READY','pdf media not READY');
@@ -551,19 +602,15 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   },
   'observability.secret': async(c,svc,state)=>{
     const keys=['smtp_host','smtp_port','smtp_user','smtp_pass','smtp_from_email','smtp_from_name'];
-    for(const key of keys){
-      const existing=await inCtx(c.key+' existing',()=>prisma.systemSetting.findFirst({where:{key},select:{id:true}}));
-      assert(!existing,key+' already set — ABORT, do not overwrite real SMTP');
-    }
-    state.cleanupFns.push(async()=>{await inCtx(c.key+' cleanup',()=>prisma.systemSetting.deleteMany({where:{key:{in:keys}}}));});
+    const restore=await snapshotSettings(c,state,keys);
     const vals={smtp_host:'smtp.example.invalid',smtp_port:'587',smtp_user:'presence@example.invalid',smtp_pass:'presence-dummy',smtp_from_email:'presence@example.invalid',smtp_from_name:'Synthetic'};
-    for(const key of keys) await seed(c,'systemSetting',{key,value:vals[key]});
+    for(const key of keys) await seedSetting(c,key,vals[key]);
     const cfg=await inCtx(c.key+' config',()=>svc.settingsSmtpConfig());
     out(c.key+'-config',{host:cfg?.host??null,hasPass:!!(cfg?.pass||cfg?.password)});
     assert(cfg&&(cfg.pass||cfg.password),'smtp config not resolved');
     const wrong=await inWrong(c.key+' wrong-config',()=>svc.settingsSmtpConfig());
     assert(!wrong||!(wrong.pass||wrong.password),'wrong tenant resolved smtp secret');
-    await inCtx(c.key+' cleanup-delete',()=>prisma.systemSetting.deleteMany({where:{key:{in:keys}}}));
+    await restore();
     assertNoExternal(c); state.done=true;
   },
   'security-dashboard.aggregator': async(c,svc,state)=>{
@@ -585,8 +632,41 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assertNoExternal(c); state.done=true;
   },
   'smtp-settings.secret': async(c,svc,state)=>{
-    const existing=await inCtx(c.key+' existing',()=>prisma.smtpConfig.findFirst({select:{id:true}}));
-    assert(!existing,'smtp config exists — ABORT, do not overwrite');
+    const existing=await inCtx(c.key+' existing',()=>prisma.smtpConfig.findFirst({
+      select:{id:true,mode:true,enabled:true,host:true,port:true,username:true,
+        passwordEncrypted:true,encryption:true,fromEmail:true,fromName:true}}));
+    if(existing){
+      // Snapshot/restore (run56: config exists on test tenant).
+      // passwordEncrypted compared in memory only, never printed.
+      // Repo upsertConfig with passwordEncrypted=undefined keeps the
+      // stored secret (smtp-settings-drizzle.repository.ts:203);
+      // fromName-only change, no transport verification, no send.
+      const {id,passwordEncrypted,...snap}=existing;
+      const r=repo('smtp-settings/smtp-settings-drizzle.repository','SmtpSettingsDrizzleRepository');
+      const restore=async()=>{
+        await inCtx(c.key+' restore',()=>r.upsertConfig(TENANT,snap,undefined));
+        const after=await inCtx(c.key+' verify-restore',()=>prisma.smtpConfig.findFirst({
+          select:{mode:true,enabled:true,host:true,port:true,username:true,
+            passwordEncrypted:true,encryption:true,fromEmail:true,fromName:true}}));
+        const ok=after&&after.fromName===snap.fromName&&after.mode===snap.mode&&
+          after.enabled===snap.enabled&&after.passwordEncrypted===passwordEncrypted;
+        out(c.key+'-restored',{matchesSnapshot:!!ok,secretUnchanged:after?.passwordEncrypted===passwordEncrypted});
+        assert(ok,'smtp restore mismatch');
+      };
+      state.cleanupFns.push(restore);
+      const wrongRow=await inWrong(c.key+' wrong-find',()=>r.findConfig(randomUUID()));
+      assert(!wrongRow,'wrong tenant found smtp config');
+      await inCtx(c.key+' upsert-fromname',()=>r.upsertConfig(TENANT,{...snap,fromName:'presence-'+S},undefined));
+      const mid=await inCtx(c.key+' readback',()=>prisma.smtpConfig.findFirst({
+        select:{fromName:true,enabled:true,passwordEncrypted:true}}));
+      out(c.key+'-readback',{fromNameSynthetic:mid?.fromName==='presence-'+S,
+        enabled:mid?.enabled??null,secretUnchanged:mid?.passwordEncrypted===passwordEncrypted,
+        hasPassword:!!mid?.passwordEncrypted});
+      assert(mid?.fromName==='presence-'+S&&mid?.passwordEncrypted===passwordEncrypted,
+        'smtp upsert/secret-keep mismatch');
+      await restore();
+      assertNoExternal(c); state.done=true; return;
+    }
     const enc=app.get(load('common/utils/encryption').EncryptionService,{strict:false});
     const row=await seed(c,'smtpConfig',{mode:'SAAS',enabled:false,fromName:'presence-'+S,passwordEncrypted:enc?enc.encrypt('presence-dummy'):'dummy'});
     state.id=row.id;
@@ -684,7 +764,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   'system-settings.secret-presence': async(c,svc,state)=>{
     const key='synthetic_probe_api_key_'+S;
     state.cleanupFns.push(async()=>{await inCtx(c.key+' cleanup',()=>prisma.systemSetting.deleteMany({where:{key}}));});
-    await seed(c,'systemSetting',{key,value:'dummy-'+S});
+    await seedSetting(c,key,'dummy-'+S);
     const r=repo('system-settings/system-settings-secret-presence-drizzle.repository','SystemSettingsSecretPresenceDrizzleRepository');
     const all=await inCtx(c.key+' presence',()=>r.allSettingsPresence(TENANT));
     out(c.key+'-presence',{valueEmpty:all?.[key]==='',setFlag:all?.[key+'_set']??null});
@@ -711,16 +791,14 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   },
   'system-settings.tracking-destination-secret': async(c,svc,state)=>{
     const key='tracking_meta_destinations';
-    const existing=await inCtx(c.key+' existing',()=>prisma.systemSetting.findFirst({where:{key},select:{id:true,value:true}}));
-    assert(!existing||!existing.value,'tracking destinations already set — ABORT');
-    state.cleanupFns.push(async()=>{await inCtx(c.key+' cleanup',()=>prisma.systemSetting.deleteMany({where:{key}}));});
+    const restore=await snapshotSettings(c,state,[key]);
     const r=repo('system-settings/system-settings-tracking-destination-secret-drizzle.repository','SystemSettingsTrackingDestinationSecretDrizzleRepository');
     const dest=[{id:'synthetic-'+S,enabled:false,browserPixelEnabled:false,pixelId:'000000000000000',accessToken:'dummy-'+S,testMode:false}];
     const res=await inCtx(c.key+' upsert',()=>r.upsertTrackingDestinations(TENANT,dest));
     out(c.key+'-upsert',{returned:!!res}); noSecret(c,res);
     const present=await count(c,'systemSetting',{key});
     assert(present===1,'destination row missing');
-    await inCtx(c.key+' cleanup-delete',()=>prisma.systemSetting.deleteMany({where:{key}}));
+    await restore();
     assertNoExternal(c); state.done=true;
   },
   'tracking.capture': async(c,svc,state)=>{
@@ -742,8 +820,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assertNoExternal(c); state.done=true;
   },
   'tracking.dispatcher': async(c,svc,state)=>{
-    const eventId='synthetic-'+S;
-    const snap=await seed(c,'trackingSnapshot',{eventId,eventType:'SyntheticProbe',eventTime:new Date(),payload:{}});
+    const eventId='synthetic-dispatch-'+S;
+    const snap=await seed(c,'trackingSnapshot',{eventId,eventType:'SyntheticProbe',eventTime:BigInt(Math.floor(Date.now()/1000)),payload:{}});
     const outbox=await seed(c,'trackingOutbox',{snapshotId:snap.id,status:'CLAIMED',lockedBy:'synthetic-'+S,configSnapshot:{enabledProviders:['meta'],destinations:[{provider:'meta',destinationId:'synthetic-removed-'+S,pixelId:'000000000000000',purchaseMode:'instant'}]}});
     state.cleanupFns.push(async()=>{
       await inCtx(c.key+' cleanup-events',()=>prisma.trackingDispatchEvent.deleteMany({where:{eventId}})).catch(()=>{});
@@ -762,8 +840,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   },
   'tracking.outbox-relay': async(c,svc,state)=>{
     // Direct repo claim/release only; production poll() never called.
-    const eventId='synthetic-'+S;
-    const snap=await seed(c,'trackingSnapshot',{eventId,eventType:'SyntheticProbe',eventTime:new Date(),payload:{}});
+    const eventId='synthetic-relay-'+S;
+    const snap=await seed(c,'trackingSnapshot',{eventId,eventType:'SyntheticProbe',eventTime:BigInt(Math.floor(Date.now()/1000)),payload:{}});
     const outbox=await seed(c,'trackingOutbox',{snapshotId:snap.id,status:'PENDING',nextAttemptAt:new Date(Date.now()-60000),priority:2147483647,configSnapshot:{enabledProviders:[],destinations:[]}});
     state.cleanupFns.push(async()=>{await cleanupPrisma(c,'trackingOutbox',outbox.id);await cleanupPrisma(c,'trackingSnapshot',snap.id);});
     const r=repo('tracking/outbox-relay-drizzle.repository','OutboxRelayDrizzleRepository');
@@ -781,10 +859,11 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
 
   for(const c of C){
     out('start',{key:c.key,part:REPLAY_PART||'all',ts:new Date().toISOString()});
-    const svc=app.get(c.svc,{strict:false});
+    fetchCalls=0; fetchTargets.length=0; emailSends=0;
     const state={id:null,templateId:null,done:false,cleanupFns:[]};
-    const svc2=c.svc2?app.get(c.svc2,{strict:false}):null;
     try{
+      const svc=app.get(c.svc,{strict:false});
+      const svc2=c.svc2?app.get(c.svc2,{strict:false}):null;
       await RUNNERS[c.key](c,svc,state,svc2);
       out(c.key+'-gate',{pass:true});
     }catch(e){
