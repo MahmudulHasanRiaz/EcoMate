@@ -410,10 +410,10 @@ export function MkLiveChat() {
   // while closed too (unread badge) but pauses in a hidden tab.
   useEffect(() => {
     if (!enabled || !hasConversation) return;
-    loadMessages().catch(() => {});
+    loadMessages().catch((err) => { console.error('Request failed:', err); });
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        loadMessages().catch(() => {});
+        loadMessages().catch((err) => { console.error('Request failed:', err); });
       }
     }, POLL_MS);
     return () => window.clearInterval(timer);
@@ -623,7 +623,7 @@ export function MkLiveChat() {
               <div className="mk-livechat-older">
                 <button
                   type="button"
-                  onClick={() => loadMessages(nextCursor).catch(() => {})}
+                  onClick={() => loadMessages(nextCursor).catch((err) => { console.error('Request failed:', err); })}
                 >
                   {t.loadOlder}
                 </button>

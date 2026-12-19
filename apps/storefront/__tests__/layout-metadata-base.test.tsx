@@ -7,6 +7,7 @@ import { getStorefrontConfigServer } from '@/lib/api/storefront-config-server';
 vi.mock('next/font/google', () => ({
   Geist: () => ({ variable: '--font-geist-sans' }),
   Geist_Mono: () => ({ variable: '--font-geist-mono' }),
+  Hind_Siliguri: () => ({ variable: '--font-bangla' }),
 }));
 vi.mock('@/app/globals.css', () => ({}));
 vi.mock('next/script', () => ({ default: () => null }));

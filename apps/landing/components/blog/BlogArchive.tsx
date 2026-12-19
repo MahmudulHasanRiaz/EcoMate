@@ -51,7 +51,7 @@ export function BlogArchive({ list, categories, locale, activeCategory, search, 
       )}
       <aside className="mk-blog-cta">
         <h2>{bn ? 'সমস্যাটা EcoMate-এই সমাধান করুন' : 'Solve it inside EcoMate'}</h2>
-        <p>{bn ? '১৪ দিন ফ্রি ট্রায়াল, কার্ড লাগবে না। সব core feature খোলা।' : '14-day free trial, no card required. Every core feature open.'}</p>
+        <p>{bn ? 'ফ্রি ট্রায়াল, কার্ড লাগবে না। সব core feature খোলা।' : 'Free trial, no card required. Every core feature open.'}</p>
         <div className="mk-blog-cta-row">
           <Link className="mk-btn mk-btn-primary" href="/signup">{bn ? 'ফ্রি ট্রায়াল শুরু করুন' : 'Start free trial'}</Link>
           <Link className="mk-btn" href="/pricing">{bn ? 'Pricing দেখুন' : 'See pricing'}</Link>

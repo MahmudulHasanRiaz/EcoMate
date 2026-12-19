@@ -130,7 +130,7 @@ export default function ColorCatalogGrid({ product }: Props) {
           return (
             <div
               key={entry.colorValue}
-              className="bg-white rounded-[8px] border border-gray-200 overflow-hidden flex flex-col group transition-all hover:shadow-lg hover:border-brand-blue/30"
+              className="bg-white rounded-[4px] border border-gray-200 overflow-hidden flex flex-col group transition-all hover:shadow-lg hover:border-brand-blue/30"
             >
               {/* Image */}
               <Link href={linkUrl} className="relative aspect-square bg-gray-50 overflow-hidden">

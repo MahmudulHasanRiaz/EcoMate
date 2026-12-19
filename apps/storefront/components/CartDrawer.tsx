@@ -210,7 +210,7 @@ export default function CartDrawer() {
         {/* Content */}
         <div className="flex-1 overflow-y-auto overscroll-contain pb-24 bg-[#fafafa]">
           {/* Promo Banner */}
-            <div className="m-4 mb-6 rounded-[12px] border border-brand-blue/10 bg-brand-blue/5 relative overflow-hidden shadow-sm">
+            <div className="m-4 mb-6 rounded-[4px] border border-brand-blue/10 bg-brand-blue/5 relative overflow-hidden shadow-sm">
              <div className="flex items-center gap-3 p-3">
                <div className="w-11 h-11 bg-brand-blue rounded-lg flex items-center justify-center flex-shrink-0">
                   <Gift size={24} className="text-white" strokeWidth={1.5} />
@@ -395,7 +395,7 @@ export default function CartDrawer() {
                 setIsCartOpen(false);
                 router.push('/checkout');
               }}
-              className="w-full h-12 bg-brand-blue hover:bg-brand-blue/90 text-white font-medium text-[15px] rounded-[6px] flex items-center justify-center tracking-wide uppercase animate-[bump_1.5s_ease-in-out_2]"
+              className="w-full h-12 bg-brand-blue hover:bg-brand-blue/90 text-white font-medium text-[15px] rounded-[4px] flex items-center justify-center tracking-wide uppercase animate-[bump_1.5s_ease-in-out_2]"
             >
               Checkout
             </button>

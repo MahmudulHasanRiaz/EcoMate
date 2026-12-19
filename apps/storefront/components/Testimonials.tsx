@@ -21,7 +21,8 @@ async function getLatestReviews(): Promise<ReviewItem[]> {
       next: { revalidate: 300 },
     });
     return Array.isArray(data) ? data : [];
-  } catch {
+  } catch (err) {
+    console.error('Failed to fetch latest reviews:', err);
     return [];
   }
 }
@@ -38,7 +39,7 @@ export default async function Testimonials() {
           What Our Customers Say
         </h2>
         <p className="text-gray-500 text-sm md:text-base mb-10">
-          Real reviews from real people
+          Customer reviews
         </p>
         <TestimonialsCarousel reviews={reviews} />
       </div>

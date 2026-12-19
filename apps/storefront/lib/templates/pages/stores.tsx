@@ -140,7 +140,7 @@ function StoreCard({ store }: { store: StoreLocation }) {
   const place = [store.city, store.district].filter(Boolean).join(', ');
 
   return (
-    <div className="group bg-white rounded-[40px] overflow-hidden border border-gray-100 shadow-sm hover:shadow-2xl transition-all duration-500">
+    <div className="group bg-white rounded-[4px] overflow-hidden border border-gray-100 shadow-sm hover:shadow-2xl transition-all duration-500">
       <div className="relative aspect-[4/3] overflow-hidden">
         <PhotoBlock store={store} label={TYPE_LABELS[store.type] ?? store.type} />
         <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -231,7 +231,7 @@ function ComingSoonCard({ store }: { store: StoreLocation }) {
   const place = [store.city, store.district].filter(Boolean).join(', ');
 
   return (
-    <div className="group bg-white rounded-[40px] overflow-hidden border border-gray-100 shadow-sm hover:shadow-2xl transition-all duration-500">
+    <div className="group bg-white rounded-[4px] overflow-hidden border border-gray-100 shadow-sm hover:shadow-2xl transition-all duration-500">
       <div className="relative aspect-[4/3] overflow-hidden">
         <PhotoBlock store={store} label="Coming Soon" />
         <div className="absolute top-4 left-4">

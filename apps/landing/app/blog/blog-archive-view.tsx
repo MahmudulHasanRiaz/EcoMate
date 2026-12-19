@@ -110,7 +110,7 @@ export function BlogArchiveView({
                     className="mk-blog-card-image"
                     src={thumbnail}
                     alt=""
-                    loading="lazy"
+                    loading="lazy" width={800} height={450} decoding="async"
                   />
                 ) : (
                   <span

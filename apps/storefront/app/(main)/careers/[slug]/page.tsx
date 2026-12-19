@@ -93,7 +93,7 @@ export default async function CareerDetailPage({ params }: { params: Promise<{ s
             {canApply ? (
               <ApplyForm slug={job.slug} />
             ) : applyEmail ? (
-              <div className="rounded-[32px] border border-gray-100 bg-gray-50/50 p-8 text-center">
+              <div className="rounded-[4px] border border-gray-100 bg-gray-50/50 p-8 text-center">
                 <h2 className="text-2xl font-bold text-gray-900 mb-3">Interested in this role?</h2>
                 <p className="text-gray-500 mb-8">Send your CV to us directly and we will get in touch.</p>
                 <a
@@ -104,7 +104,7 @@ export default async function CareerDetailPage({ params }: { params: Promise<{ s
                 </a>
               </div>
             ) : (
-              <div className="rounded-[32px] border border-gray-100 bg-gray-50/50 p-8 text-center">
+              <div className="rounded-[4px] border border-gray-100 bg-gray-50/50 p-8 text-center">
                 <h2 className="text-2xl font-bold text-gray-900 mb-3">Interested in this role?</h2>
                 <p className="text-gray-500">Applications for this role are not open right now. Please check back soon.</p>
               </div>

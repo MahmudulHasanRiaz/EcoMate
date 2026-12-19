@@ -11,6 +11,7 @@ describe('getBranding', () => {
     expect(getBranding({})).toEqual({
       platformName: 'EcoMate',
       logoUrl: '',
+      logoDarkUrl: '',
       faviconUrl: '',
     });
   });
@@ -24,6 +25,7 @@ describe('getBranding', () => {
     ).toEqual({
       platformName: 'Acme Commerce',
       logoUrl: 'https://cdn.example.com/logo.png',
+      logoDarkUrl: '',
       faviconUrl: '',
     });
   });
@@ -52,6 +54,7 @@ describe('fetchBranding', () => {
         json: async () => ({
           platformName: 'Managed Name',
           logoUrl: 'https://cdn.example.com/logo.png',
+          logoDarkUrl: '',
           faviconUrl: 'https://cdn.example.com/favicon.png',
         }),
       }),
@@ -59,6 +62,7 @@ describe('fetchBranding', () => {
     await expect(fetchBranding()).resolves.toEqual({
       platformName: 'Managed Name',
       logoUrl: 'https://cdn.example.com/logo.png',
+      logoDarkUrl: '',
       faviconUrl: 'https://cdn.example.com/favicon.png',
     });
   });
@@ -72,6 +76,7 @@ describe('fetchBranding', () => {
         json: async () => ({
           platformName: 'EcoMate',
           logoUrl: '',
+          logoDarkUrl: '',
           faviconUrl: dataUrl,
         }),
       }),
@@ -86,6 +91,7 @@ describe('fetchBranding', () => {
     await expect(fetchBranding()).resolves.toEqual({
       platformName: 'EcoMate',
       logoUrl: '',
+      logoDarkUrl: '',
       faviconUrl: '',
     });
     vi.stubGlobal(
@@ -95,6 +101,7 @@ describe('fetchBranding', () => {
     await expect(fetchBranding()).resolves.toEqual({
       platformName: 'EcoMate',
       logoUrl: '',
+      logoDarkUrl: '',
       faviconUrl: '',
     });
   });
@@ -114,6 +121,7 @@ describe('fetchBranding', () => {
     await expect(fetchBranding()).resolves.toEqual({
       platformName: 'EcoMate',
       logoUrl: '',
+      logoDarkUrl: '',
       faviconUrl: '',
     });
   });

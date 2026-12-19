@@ -61,7 +61,7 @@ export default function ThankYouContent({
   useEffect(() => {
     getGateways().then(list => {
       setGateways(list.filter(g => g.enabled && g.code !== 'cash'));
-    }).catch(() => {}).finally(() => setLoadingGateways(false));
+    }).catch((err) => { console.error('Request failed:', err); }).finally(() => setLoadingGateways(false));
   }, []);
 
   useEffect(() => {

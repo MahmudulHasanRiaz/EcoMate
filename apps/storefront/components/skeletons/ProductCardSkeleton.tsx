@@ -6,7 +6,7 @@
  */
 export function ProductCardSkeleton() {
   return (
-    <div className="bg-white rounded-[8px] overflow-hidden flex flex-col h-full border border-gray-200 p-2 md:p-3 space-y-3">
+    <div className="bg-white rounded-[4px] overflow-hidden flex flex-col h-full border border-gray-200 p-2 md:p-3 space-y-3">
       {/* Image Aspect ratio box */}
       <div className="aspect-square bg-gray-150 rounded bg-gray-100" />
       {/* Title */}

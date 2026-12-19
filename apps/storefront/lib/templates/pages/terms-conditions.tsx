@@ -100,7 +100,7 @@ export default function TermsConditionsTemplate({
             {calloutSections.map((section) => {
               const id = sectionId(section, sections.indexOf(section));
               return (
-                <div key={id} className="bg-white p-10 rounded-[32px] border border-gray-200 mt-16 shadow-sm">
+                <div key={id} className="bg-white p-10 rounded-[4px] border border-gray-200 mt-16 shadow-sm">
                   {section.heading && (
                     <h4 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
                       <AlertCircle className="text-brand-blue" size={20} />

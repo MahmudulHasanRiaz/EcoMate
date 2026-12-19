@@ -54,6 +54,7 @@ export function HeaderSearch({
   const [loading, setLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [searchError, setSearchError] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -96,8 +97,16 @@ export function HeaderSearch({
           if (oldest !== undefined) autocompleteCache.delete(oldest);
         }
         setSuggestions(res.data || []);
-      } catch {
-        // aborted or failed — keep the previous panel state, never a stale overwrite
+        setSearchError(false);
+      } catch (err) {
+        // Aborted = superseded query, ignore. A real failure must not
+        // leave stale suggestions clickable as if current: clear them
+        // and show an error state distinct from "no products found".
+        if (!controller.signal.aborted) {
+          console.error('Search autocomplete failed:', err);
+          setSuggestions([]);
+          setSearchError(true);
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -270,6 +279,10 @@ export function HeaderSearch({
               <div className="flex items-center justify-center py-8 text-gray-400 text-sm gap-2">
                 <Loader2 size={16} className="animate-spin" aria-hidden="true" />
                 <span>Searching products…</span>
+              </div>
+            ) : searchError ? (
+              <div className="py-8 px-4 text-center text-gray-500 text-sm font-medium" role="alert">
+                Search couldn&apos;t be loaded. Press Enter to search anyway.
               </div>
             ) : suggestions.length === 0 ? (
               <div className="py-8 px-4 text-center text-gray-500 text-sm font-medium">

@@ -14,7 +14,8 @@ import { SLUG_PATTERN } from '@/lib/signup-validation';
  * `tenantDomain` is the runtime platform value from the server page;
  * without it the build-time NEXT_PUBLIC_PRIMARY_DOMAIN fallback applies.
  */
-export function SignInForm({ tenantDomain }: { tenantDomain?: string }) {
+export function SignInForm({ tenantDomain, locale = 'en' }: { tenantDomain?: string; locale?: 'en' | 'bn' }) {
+  const bn = locale === 'bn';
   const [slug, setSlug] = useState('');
   const [error, setError] = useState('');
   const domainSuffix =
@@ -24,16 +25,28 @@ export function SignInForm({ tenantDomain }: { tenantDomain?: string }) {
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    const clean = slug.trim().toLowerCase();
+    const clean = slug.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    // Custom-domain owners: a full hostname goes straight to that
+    // domain's admin sign-in (no faah.net dependency).
+    if (clean.includes('.')) {
+      if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(clean)) {
+        setError(bn ? 'ঠিকমতো store address বা domain দিন।' : 'Enter a valid store address or domain.');
+        return;
+      }
+      window.location.href = `https://${clean}/admin/sign-in`;
+      return;
+    }
     if (!SLUG_PATTERN.test(clean)) {
       setError(
-        'Enter your store address: 3–30 lowercase letters, numbers or hyphens.',
+        bn
+          ? 'Store address দিন: ৩–৩০টি ছোট হাতের অক্ষর, সংখ্যা বা hyphen — অথবা পুরো custom domain।'
+          : 'Enter your store address: 3–30 lowercase letters, numbers or hyphens — or your full custom domain.',
       );
       return;
     }
     const url = tenantAdminSignInUrl(clean, process.env, tenantDomain);
     if (!url) {
-      setError('That store address does not look right. Check it and try again.');
+      setError(bn ? 'Store address ঠিক মনে হচ্ছে না। যাচাই করে আবার চেষ্টা করুন।' : 'That store address does not look right. Check it and try again.');
       return;
     }
     window.location.href = url;
@@ -42,7 +55,7 @@ export function SignInForm({ tenantDomain }: { tenantDomain?: string }) {
   return (
     <form className="wizard signin-form" onSubmit={submit} noValidate>
       <div className="field">
-        <label htmlFor="signin-slug">Store address</label>
+        <label htmlFor="signin-slug">{bn ? 'Store address বা custom domain' : 'Store address or custom domain'}</label>
         <div className="slug-input">
           <input
             id="signin-slug"
@@ -52,7 +65,7 @@ export function SignInForm({ tenantDomain }: { tenantDomain?: string }) {
               setSlug(event.target.value);
               setError('');
             }}
-            placeholder="your-store"
+            placeholder={bn ? 'your-store বা shop.example.com' : 'your-store or shop.example.com'}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -69,11 +82,12 @@ export function SignInForm({ tenantDomain }: { tenantDomain?: string }) {
         ) : null}
       </div>
       <button className="button button--wide" type="submit">
-        Continue to sign in
+        {bn ? 'সাইন ইনে যান' : 'Continue to sign in'}
       </button>
       <p className="fine-print">
-        You will be taken to your store&apos;s own sign-in page. We never see
-        your password here.
+{bn
+          ? 'আপনাকে আপনার store-এর নিজের sign-in page-এ নেওয়া হবে। আপনার password আমরা এখানে দেখি না।'
+          : <>You will be taken to your store&apos;s own sign-in page. We never see your password here.</>}
       </p>
     </form>
   );

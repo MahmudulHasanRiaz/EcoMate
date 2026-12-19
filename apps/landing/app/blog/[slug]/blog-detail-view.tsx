@@ -141,7 +141,7 @@ export function BlogDetailView({
         <img
           className="mk-blog-hero-image"
           src={thumbnail}
-          alt=""
+          alt="" width={1200} height={630} loading="lazy" decoding="async"
         />
       )}
 

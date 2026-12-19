@@ -75,12 +75,15 @@ export const getStorefrontConfigServer = cache(async (): Promise<StorefrontConfi
   // Merge server config over defaults so missing nested fields never cause crashes
   config = { ...DEFAULT_CONFIG, ...config };
 
-  // Only an explicit boolean from a successful fetch counts. A missing
-  // key (pre-toggle backend) keeps the historic ON behaviour; a failed
-  // fetch never reaches here — it returned DEFAULT_CONFIG above
-  // (false = fail-closed).
+  // Fail-closed: only an explicit boolean true from a successful fetch
+  // indexes. A missing/malformed key (pre-toggle backend) is OFF, and
+  // SEO_INDEXING_ENABLED=false in this process's env (staging) wins
+  // over any tenant flag.
+  const envRaw = (process.env.SEO_INDEXING_ENABLED ?? '').trim().toLowerCase();
   config.searchIndexingEnabled =
-    typeof rawIndexingFlag === 'boolean' ? rawIndexingFlag : true;
+    envRaw === 'false' || envRaw === '0'
+      ? false
+      : rawIndexingFlag === true;
 
   // Plan entitlements are the source of truth for storefront feature gates.
   // The config payload already carries planFeatures; this call keeps the
@@ -90,7 +93,12 @@ export const getStorefrontConfigServer = cache(async (): Promise<StorefrontConfi
     serverFetch<{ features?: string[]; accessState?: string }>(
       "/entitlements/public",
       { next: { revalidate: 300, tags: ["config"] }, timeout: 5000 },
-    ).catch(() => null),
+    ).catch((err) => {
+      // Entitlements failure must not be silent: plan gates fall back to
+      // the config payload's planFeatures, and the log is the signal.
+      console.error('[StorefrontConfig] entitlements fetch failed:', err);
+      return null;
+    }),
   ]);
 
   if (entitlements?.features) {

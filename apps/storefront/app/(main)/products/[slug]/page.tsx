@@ -24,7 +24,7 @@ function ogImageAbsolute(product: Product): string | undefined {
 export async function generateMetadata(props: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await props.params;
   let storeName = "EcoMate";
-  try { const c = await getStorefrontConfigServer(); storeName = c.store.name; } catch {}
+  try { const c = await getStorefrontConfigServer(); storeName = c.store.name; } catch (err) { console.error('PDP config fetch failed:', err); }
   try {
     // Shared request-memoized fetch with the page below — one backend hit.
     const product = await getProductBySlugServer(slug);
@@ -95,7 +95,7 @@ function ProductUnavailable() {
       </p>
       <div className="flex items-center gap-3">
         <a
-          href=""
+          href="/"
           className="inline-flex items-center px-6 py-3 bg-brand-blue text-white rounded-xl hover:bg-brand-blue-dark transition-colors"
         >
           Try Again
@@ -147,7 +147,7 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
       sizeChartFlag =
         !!cfg.features?.sizeChart && hasPlanFeature(cfg as any, 'admin_size_charts');
       reviewsEntitled = hasPlanFeature(cfg as any, 'storefront_reviews');
-    } catch {}
+    } catch (err) { console.error('PDP optional fetch failed:', err); }
     const [relatedItems, initialReviews, hasSizeChart] = await Promise.all([
       getRelatedProductsServer(product),
       reviewsEntitled ? getReviewsServer(slug) : Promise.resolve(undefined),
@@ -169,13 +169,13 @@ export default async function ProductPage(props: { params: Promise<{ slug: strin
       reviewsVisible =
         reviewsEntitled &&
         (await getStorefrontConfigServer()).features?.showReviews !== false;
-    } catch {}
+    } catch (err) { console.error('PDP optional fetch failed:', err); }
     // Customization section gate (license feature 'product-customization').
     let customizationEnabled = false;
     try {
       const cfg = await getStorefrontConfigServer();
       customizationEnabled = hasPlanFeature(cfg as any, 'product-customization');
-    } catch {}
+    } catch (err) { console.error('PDP optional fetch failed:', err); }
     const ratingValue = product.averageRating || product.rating || 0;
     const reviewCount = product.reviewCount || 0;
     const productJsonLd: Record<string, unknown> = {

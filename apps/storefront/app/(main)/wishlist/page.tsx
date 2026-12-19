@@ -32,6 +32,8 @@ export default function WishlistPage() {
   const [products, setProducts] = useState<ProductCardData[]>([]);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const aspect = useCatalogImageStyle('product');
 
   useEffect(() => {
@@ -40,11 +42,18 @@ export default function WishlistPage() {
       setLoading(false);
       return;
     }
+    setLoading(true);
+    setLoadError(false);
     getProductCards({ ids: ids.join(','), perPage: 50 })
       .then(res => setProducts(res.data || []))
-      .catch(() => setProducts([]))
+      .catch((err) => {
+        // Error is not empty: never present a failed fetch as an
+        // empty wishlist.
+        console.error('Failed to load wishlist products:', err);
+        setLoadError(true);
+      })
       .finally(() => setLoading(false));
-  }, [ids]);
+  }, [ids, retryNonce]);
 
   if (!hasPlanFeature(config, 'storefront_wishlist')) {
     return (
@@ -53,7 +62,7 @@ export default function WishlistPage() {
           <Heart size={32} className="text-gray-400" />
         </div>
         <h2 className="text-2xl font-bold text-gray-900 mb-3">Not Available</h2>
-        <p className="text-gray-500 max-w-md">Wishlist is not available on your current plan.</p>
+        <p className="text-gray-500 max-w-md">Wishlist isn&apos;t available in this store right now.</p>
       </div>
     );
   }
@@ -95,10 +104,15 @@ export default function WishlistPage() {
       <div className="max-w-7xl mx-auto px-4">
         {loading ? (
           <div className="text-center py-20 text-gray-400 font-medium">Loading...</div>
+        ) : loadError ? (
+          <div className="text-center py-20" role="alert">
+            <p className="text-gray-500 font-medium">Your wishlist couldn&apos;t be loaded.</p>
+            <button onClick={() => setRetryNonce(n => n + 1)} className="mt-4 rounded-[4px] bg-brand-blue px-6 py-3 text-sm font-bold text-white">Try again</button>
+          </div>
         ) : products.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
             {products.map((product) => (
-              <div key={product.id} className="group bg-white rounded-[32px] overflow-hidden shadow-sm hover:shadow-2xl transition-all duration-500 border border-gray-100 flex flex-col relative"
+              <div key={product.id} className="group bg-white rounded-[4px] overflow-hidden shadow-sm hover:shadow-2xl transition-all duration-500 border border-gray-100 flex flex-col relative"
                 onClick={() => router.push(`/products/${product.slug || product.id}`)}>
                 <div className={`relative ${aspect.className} overflow-hidden bg-gray-50`}
                   style={'style' in aspect ? aspect.style : undefined}>
@@ -129,7 +143,7 @@ export default function WishlistPage() {
             ))}
           </div>
         ) : (
-          <div className="bg-white rounded-[40px] shadow-sm border border-gray-100 p-20 text-center max-w-2xl mx-auto">
+          <div className="bg-white rounded-[4px] shadow-sm border border-gray-100 p-20 text-center max-w-2xl mx-auto">
             <div className="w-24 h-24 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-8">
               <Heart size={48} className="text-gray-200" />
             </div>

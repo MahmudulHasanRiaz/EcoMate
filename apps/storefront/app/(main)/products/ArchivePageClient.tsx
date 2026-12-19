@@ -623,7 +623,7 @@ export default function ArchivePageClient({
                 </div>
               </div>
 
-              <div className="bg-white border border-gray-100 md:rounded-[12px] shadow-[0_2px_12px_-4px_rgba(0,0,0,0.02)]">
+              <div className="bg-white border border-gray-100 md:rounded-[4px] shadow-[0_2px_12px_-4px_rgba(0,0,0,0.02)]">
                 <div className="p-5 border-b border-gray-100">
                   <h4 className="text-[13px] font-bold text-gray-800 mb-4 uppercase tracking-wider flex items-center justify-between">
                     <span>Categories</span>

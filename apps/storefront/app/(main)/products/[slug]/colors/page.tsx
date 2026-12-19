@@ -16,7 +16,7 @@ export async function generateMetadata(props: {
 }): Promise<Metadata> {
   const [{ slug }, sp] = await Promise.all([props.params, props.searchParams]);
   let storeName = "EcoMate";
-  try { const c = await getStorefrontConfigServer(); storeName = c.store.name; } catch {}
+  try { const c = await getStorefrontConfigServer(); storeName = c.store.name; } catch (err) { console.error('Fetch failed:', err); }
   try {
     const product = await getProductBySlugServer(slug);
     if (!product) return { title: "Product Not Found" };
@@ -64,7 +64,7 @@ export default async function ColorsPage(props: {
       let sizeChartFlag = false;
       try {
         sizeChartFlag = !!(await getStorefrontConfigServer()).features?.sizeChart;
-      } catch {}
+      } catch (err) { console.error('Fetch failed:', err); }
       const hasSizeChart = sizeChartFlag ? await getSizeChartPresenceServer(slug) : false;
       return (
         <ProductDetailClient

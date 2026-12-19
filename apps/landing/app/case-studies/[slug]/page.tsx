@@ -100,7 +100,7 @@ export default async function CaseStudyPage({
           <img
             className="mk-cs-hero-img"
             src={thumbnail}
-            alt={`${study.client} — featured image`}
+            alt={`${study.client} — featured image`} width={1200} height={630} loading="lazy" decoding="async"
           />
         )}
 

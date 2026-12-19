@@ -70,7 +70,7 @@ export default function ApplyForm({ slug }: Props) {
 
   if (submitted) {
     return (
-      <div className="rounded-[32px] border border-gray-100 bg-gray-50/50 p-8 text-center">
+      <div className="rounded-[4px] border border-gray-100 bg-gray-50/50 p-8 text-center">
         <h2 className="text-2xl font-bold text-gray-900 mb-3">Application received</h2>
         <p className="text-gray-500">
           Thank you for applying, {fullName.trim() || "candidate"}. We will get in touch if your profile fits the role.
@@ -80,7 +80,7 @@ export default function ApplyForm({ slug }: Props) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="rounded-[32px] border border-gray-100 bg-gray-50/50 p-8 space-y-5">
+    <form onSubmit={handleSubmit} className="rounded-[4px] border border-gray-100 bg-gray-50/50 p-8 space-y-5">
       <h2 className="text-2xl font-bold text-gray-900">Apply for this role</h2>
 
       <div className="grid gap-5 md:grid-cols-2">

@@ -7,22 +7,23 @@ import { BrandLogo } from './brand-logo';
  * action is "Back to home" instead of "Start a trial". Styled on the v3
  * floating nav pill (mk-nav) so the auth pages match the landing.
  */
-export function SiteHeader({ action = 'signup' }: { action?: 'signup' | 'home' }) {
+export function SiteHeader({ action = 'signup', locale = 'en' }: { action?: 'signup' | 'home'; locale?: 'en' | 'bn' }) {
+  const bn = locale === 'bn';
   return (
     <header className="mk-nav mk-nav-auth">
       <div className="mk-nav-bar">
         <BrandLogo />
         <nav className="mk-nav-right" aria-label="Primary">
           <Link className="mk-signin" href="/sign-in">
-            Sign in
+            {bn ? 'সাইন ইন' : 'Sign in'}
           </Link>
           {action === 'signup' ? (
             <Link className="mk-btn mk-btn-primary mk-btn-sm" href="/signup">
-              Start a trial
+              {bn ? 'ফ্রি trial শুরু করুন' : 'Start a trial'}
             </Link>
           ) : (
             <Link className="mk-btn mk-btn-sm" href="/">
-              Back to home
+              {bn ? 'হোমে ফিরুন' : 'Back to home'}
             </Link>
           )}
         </nav>

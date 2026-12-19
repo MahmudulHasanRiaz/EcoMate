@@ -8,7 +8,6 @@ const nextConfig: NextConfig = {
     // console.error so production failures stay visible in logs.
     removeConsole: { exclude: ['error'] },
   },
-  allowedDevOrigins: ['mac.riaz.com.bd'],
   // P2: client-router cache lifetimes. Verified against the bundled
   // Next 16.4.1 docs (node_modules/next/dist/docs/.../staleTimes.md):
   // `experimental.staleTimes` is still the current API in 16.4, shape
@@ -30,14 +29,10 @@ const nextConfig: NextConfig = {
     loader: 'custom',
     loaderFile: './lib/image-loader.ts',
     remotePatterns: [
-      { protocol: 'https', hostname: 'cdn.example.com' },
       { protocol: 'http', hostname: 'localhost', port: '4000' },
-      { protocol: 'https', hostname: 'mac.riaz.com.bd' },
-      { protocol: 'http', hostname: 'mac.riaz.com.bd' },
       { protocol: 'https', hostname: '**.r2.dev' },
       { protocol: 'https', hostname: '**.amazonaws.com' },
       { protocol: 'https', hostname: '**.cloudfront.net' },
-      { protocol: 'https', hostname: 'images.unsplash.com' },
     ],
     // P3 dead-config removal (verified against the bundled Next 16.4
     // docs, node_modules/next/dist/docs/.../config/images.md +
@@ -74,15 +69,17 @@ export default async function (phase: string) {
 
   return {
     ...nextConfig,
+    // Dev-only origin allowance; never present in production config.
+    ...(isProd ? {} : { allowedDevOrigins: ['mac.riaz.com.bd'] }),
     async headers() {
       // Short shared-cache TTLs for anonymous public pages (spike absorber).
       // Browsers ignore s-maxage; a CDN (Cloudflare, 5.2) serves HITs from it.
       //
       // Per-route TTLs (Speed Plan P4): home is the most volatile public
       // page; archive/listing pages change slower; a PDP changes slowest.
-      const homeCache = [{ key: 'Cache-Control', value: 'public, s-maxage=60, stale-while-revalidate=300' }];
-      const listingCache = [{ key: 'Cache-Control', value: 'public, s-maxage=120, stale-while-revalidate=600' }];
-      const pdpCache = [{ key: 'Cache-Control', value: 'public, s-maxage=300, stale-while-revalidate=900' }];
+      const homeCache = [{ key: 'Cache-Control', value: 'public, s-maxage=60, stale-while-revalidate=300' }, { key: 'Vary', value: 'Host' }];
+      const listingCache = [{ key: 'Cache-Control', value: 'public, s-maxage=120, stale-while-revalidate=600' }, { key: 'Vary', value: 'Host' }];
+      const pdpCache = [{ key: 'Cache-Control', value: 'public, s-maxage=300, stale-while-revalidate=900' }, { key: 'Vary', value: 'Host' }];
       // Private routes must NEVER be shared-cached. This is not optional
       // decoration: a route with no explicit Cache-Control of its own does
       // NOT stay uncached — Next.js derives one from the route's revalidate

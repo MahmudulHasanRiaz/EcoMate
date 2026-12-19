@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from 'react';
-import { ShoppingCart, Menu, ClipboardList, User, Heart, ChevronDown } from "lucide-react";
+import { ShoppingCart, Menu, ClipboardList, User, UserRound, Heart, ChevronDown } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { usePathname } from "next/navigation";
 import { useCart } from "@/context/CartContext";
@@ -29,16 +29,23 @@ export default function Header({}: {}) {
 
   const navItems = config.menu?.header?.items || [];
   const freeMin = config.delivery?.freeDeliveryMin || 0;
+  // COD claim is config truth, not a slogan: only when the tenant's
+  // checkout payment options explicitly enable cash on delivery.
+  const codEnabled = config.checkout?.paymentOptions?.CASH_ON_DELIVERY === true;
 
   return (
     <>
-      <div className="w-full bg-brand-blue text-white text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance">
-        {freeMin > 0 ? (
-          <>Free delivery over ৳{freeMin.toLocaleString()}<span className="hidden sm:inline"> · Cash on Delivery across Bangladesh</span></>
-        ) : (
-          <>Cash on Delivery across Bangladesh</>
-        )}
-      </div>
+      {(freeMin > 0 || codEnabled) && (
+        <div className="w-full bg-brand-blue text-white text-center text-[11px] md:text-[12px] font-medium leading-snug py-1.5 px-4 text-balance">
+          {freeMin > 0 && codEnabled ? (
+            <>Free delivery over ৳{freeMin.toLocaleString()}<span className="hidden sm:inline"> · Cash on Delivery across Bangladesh</span></>
+          ) : freeMin > 0 ? (
+            <>Free delivery over ৳{freeMin.toLocaleString()}</>
+          ) : (
+            <>Cash on Delivery across Bangladesh</>
+          )}
+        </div>
+      )}
       <header className="sticky top-0 z-50 w-full bg-white border-b border-gray-100">
       {/* Top Brand Accent Bar */}
       <div className="h-[3px] w-full bg-gradient-to-r from-brand-blue/40 via-brand-blue to-brand-blue/40" />
@@ -80,9 +87,16 @@ export default function Header({}: {}) {
 
           {/* Action Icons - Right */}
           <div className="flex items-center gap-1 md:gap-5">
-            <HeaderAction icon={<ClipboardList size={20} />} label="Track Order" hideOnMobile href="/orders" />
+            {hasPlanFeature(config, 'storefront_order_tracking') && (
+              <HeaderAction icon={<ClipboardList size={20} />} label="Track Order" hideOnMobile href="/orders" />
+            )}
             {user ? (
-              <HeaderAction icon={<div className="w-6 h-6 bg-brand-blue/10 text-brand-blue rounded-full flex items-center justify-center text-[11px] font-bold">{(user.firstName?.[0] || user.email[0]).toUpperCase()}</div>} label={user.firstName || 'Account'} hideOnMobile href="/account" />
+              <HeaderAction icon={user.image ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={user.image} alt="" width={24} height={24} className="w-6 h-6 rounded-full object-cover" />
+              ) : (
+                <span className="w-6 h-6 bg-brand-blue/10 text-brand-blue rounded-full flex items-center justify-center"><UserRound size={15} /></span>
+              )} label={user.firstName || 'Account'} hideOnMobile href="/account" />
             ) : (
               <HeaderAction icon={<User size={20} />} label="Sign In" hideOnMobile href="/account" />
             )}

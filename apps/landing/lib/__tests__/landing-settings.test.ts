@@ -50,7 +50,7 @@ describe('fetchLandingSettings', () => {
     });
   });
 
-  it('defaults to English + indexing on when the API is down', async () => {
+  it('defaults to English + indexing OFF (fail-closed) when the API is down', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
     await expect(fetchLandingSettings()).resolves.toEqual(
       DEFAULT_LANDING_SETTINGS,
@@ -90,6 +90,43 @@ describe('fetchLandingSettings', () => {
     await expect(fetchLandingSettings()).resolves.toEqual(
       DEFAULT_LANDING_SETTINGS,
     );
+  });
+});
+
+describe('SEO_INDEXING_ENABLED env override', () => {
+  afterEach(() => {
+    delete process.env.SEO_INDEXING_ENABLED;
+    vi.unstubAllGlobals();
+  });
+
+  it('env false wins over an API true, and over an unreachable API', async () => {
+    process.env.SEO_INDEXING_ENABLED = 'false';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ defaultLocale: 'en', seoIndexingEnabled: true }),
+    }));
+    await expect(fetchLandingSettings()).resolves.toMatchObject({
+      seoIndexingEnabled: false,
+    });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    await expect(fetchLandingSettings()).resolves.toMatchObject({
+      seoIndexingEnabled: false,
+    });
+  });
+
+  it('missing flag in the API payload is OFF, env true is explicit ON', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ defaultLocale: 'en' }),
+    }));
+    await expect(fetchLandingSettings()).resolves.toMatchObject({
+      seoIndexingEnabled: false,
+    });
+    process.env.SEO_INDEXING_ENABLED = 'true';
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    await expect(fetchLandingSettings()).resolves.toMatchObject({
+      seoIndexingEnabled: true,
+    });
   });
 });
 

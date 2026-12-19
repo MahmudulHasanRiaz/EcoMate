@@ -14,13 +14,24 @@ export default function CategoryList() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
   const [imgErrors, setImgErrors] = useState<{ [key: string]: boolean }>({});
 
   useEffect(() => {
-    getMenuCategories().then(setCategories).catch(() => {}).finally(() => setLoaded(true));
-  }, []);
+    let cancelled = false;
+    setLoadError(false);
+    getMenuCategories()
+      .then((cats) => { if (!cancelled) setCategories(cats); })
+      .catch((err) => {
+        console.error('Failed to load categories:', err);
+        if (!cancelled) setLoadError(true);
+      })
+      .finally(() => { if (!cancelled) setLoaded(true); });
+    return () => { cancelled = true; };
+  }, [retryNonce]);
 
   const scroll = (direction: 'left' | 'right') => {
     if (scrollRef.current) {
@@ -66,6 +77,24 @@ export default function CategoryList() {
     return () => clearInterval(interval);
   }, [isPaused, reducedMotion, categories.length]);
 
+  // Error is not empty: a failed fetch offers retry instead of
+  // silently pretending the store has no categories.
+  if (loaded && loadError && categories.length === 0) {
+    return (
+      <section className="py-6 bg-[#f8f9fa]">
+        <div className="max-w-7xl mx-auto px-4 text-center">
+          <p className="text-sm text-gray-500">Categories couldn&apos;t be loaded.</p>
+          <button
+            type="button"
+            onClick={() => { setLoaded(false); setRetryNonce((n) => n + 1); }}
+            className="mt-3 rounded-[4px] bg-brand-blue px-5 py-2 text-sm font-bold text-white"
+          >
+            Try again
+          </button>
+        </div>
+      </section>
+    );
+  }
   // Empty tenant: no skeleton-forever section.
   if (loaded && categories.length === 0) return null;
 

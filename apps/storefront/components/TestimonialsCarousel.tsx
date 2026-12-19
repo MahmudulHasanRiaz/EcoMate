@@ -93,7 +93,7 @@ export default function TestimonialsCarousel({ reviews }: { reviews: ReviewItem[
                     : items[current].product?.images?.[0] ||
                       PLACEHOLDER_IMAGE
                 }
-                alt={items[current].customerName}
+                alt={items[current].customerName} width={44} height={44}
                 className="w-11 h-11 rounded-full object-cover border border-gray-100 bg-gray-50"
                 onError={() =>
                   setImgErrors((prev) => ({

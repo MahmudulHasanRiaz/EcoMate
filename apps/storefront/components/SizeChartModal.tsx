@@ -37,7 +37,7 @@ export function SizeChartModal({ open, onClose, sizeChart }: Props) {
           {sizeChart.description && <p className="text-[14px] text-gray-600 mb-4">{sizeChart.description}</p>}
 
           {sizeChart.image && (
-            <img src={sizeChart.image} alt={sizeChart.name} className="w-full max-h-[400px] object-contain mb-4 rounded-lg" onError={(e) => { e.currentTarget.src = PLACEHOLDER_IMAGE }} />
+            <img src={sizeChart.image} alt={sizeChart.name} width={800} height={600} className="w-full max-h-[400px] object-contain mb-4 rounded-lg" onError={(e) => { e.currentTarget.src = PLACEHOLDER_IMAGE }} />
           )}
 
           {hasTableData && (

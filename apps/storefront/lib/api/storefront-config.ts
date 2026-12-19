@@ -186,11 +186,10 @@ export interface StorefrontConfig {
   appStoreUrl: string;
   /**
    * Search-engine indexing (D7). One flag drives robots + sitemap +
-   * layout meta in lockstep. Only an explicit `false` turns indexing
-   * off (fresh tenant / switched off in Settings). `true` — or a
-   * missing key from a pre-toggle backend — keeps the historic ON
-   * behaviour. The server default (fetch failure) is `false`:
-   * fail-closed, see storefront-config-server.ts.
+   * layout meta in lockstep. Fail-closed: only an explicit `true`
+   * from a successful config fetch turns indexing on; a missing key,
+   * a failed fetch, or SEO_INDEXING_ENABLED=false is OFF
+   * (see storefront-config-server.ts).
    */
   searchIndexingEnabled: boolean;
   /**

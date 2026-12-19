@@ -63,7 +63,7 @@ export function ConsentGate({
         maxWidth: 400,
         marginLeft: 'auto',
         zIndex: 99998,
-        borderRadius: 8,
+        borderRadius: 4,
         border: '1px solid var(--mk-bd, #e2e8f0)',
         background: 'var(--mk-bg, #fff)',
         color: 'var(--mk-tx, #0f172a)',
@@ -80,7 +80,7 @@ export function ConsentGate({
           type="button"
           onClick={() => decide(true)}
           style={{
-            borderRadius: 6,
+            borderRadius: 4,
             border: 'none',
             padding: '6px 12px',
             fontSize: 14,
@@ -96,7 +96,7 @@ export function ConsentGate({
           type="button"
           onClick={() => decide(false)}
           style={{
-            borderRadius: 6,
+            borderRadius: 4,
             border: '1px solid var(--mk-bd, #e2e8f0)',
             padding: '6px 12px',
             fontSize: 14,
