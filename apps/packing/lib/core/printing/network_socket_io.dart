@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../l10n/locale_controller.dart';
 import 'sticker_printer.dart';
 
 /// Minimal socket wrapper the network transport programs against. The
@@ -21,32 +22,47 @@ class NetworkSocketWriter {
       _socket = await Socket.connect(host, port, timeout: timeout);
       // Disable Nagle so small ESC/POS writes are not delayed.
       _socket?.setOption(SocketOption.tcpNoDelay, true);
+      // Detect printer power-off / cable-pull / idle close so
+      // isOpen never claims a dead connection is live.
+      _socket?.listen(
+        (_) {},
+        onError: (Object _) => _socket = null,
+        onDone: () => _socket = null,
+        cancelOnError: true,
+      );
     } on SocketException catch (e) {
       throw PrinterException(
-        'Could not reach $host:$port (${e.message}). '
-        'Check the printer is on and on the same network.',
+        LocaleController.instance.strings.couldNotReachPrinter('$host:$port', e.message),
         retryable: true,
       );
     } on Exception catch (e) {
-      throw PrinterException('Could not reach $host:$port: $e',
-          retryable: true);
+      throw PrinterException(
+        LocaleController.instance.strings.couldNotConnectAddress('$host:$port', '$e'),
+        retryable: true,
+      );
     }
   }
 
   Future<void> send(List<int> bytes) async {
     final socket = _socket;
     if (socket == null) {
-      throw const PrinterException(
-        'Network printer is not connected.',
+      throw PrinterException(
+        LocaleController.instance.strings.networkPrinterNotConnected(null),
         retryable: true,
       );
     }
     try {
       socket.add(bytes);
-      await socket.flush();
+      await socket.flush().timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      await close();
+      throw PrinterException(
+        LocaleController.instance.strings.networkPrinterTimeout,
+        retryable: true,
+      );
     } on SocketException catch (e) {
       await close();
-      throw PrinterException('Network write failed: ${e.message}',
+      throw PrinterException(LocaleController.instance.strings.networkWriteFailed(e.message),
           retryable: true);
     }
   }

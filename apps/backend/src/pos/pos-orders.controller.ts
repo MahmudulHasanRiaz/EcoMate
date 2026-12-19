@@ -39,7 +39,8 @@ export class PosOrdersController {
   @RevenueWrite()
   create(
     @Body() dto: CreatePosOrderDto,
-    @CurrentUser() user: { userId: string },
+    @CurrentUser()
+    user: { userId: string; role?: string; permissions?: string[] },
     @Headers('x-pos-session-id') sessionId?: string,
     @Headers('Idempotency-Key') idempotencyKey?: string,
   ) {
@@ -47,7 +48,10 @@ export class PosOrdersController {
       throw new BadRequestException(
         'POS session required (x-pos-session-id header)',
       );
-    return this.svc.create(dto, sessionId, user.userId, idempotencyKey);
+    return this.svc.create(dto, sessionId, user.userId, idempotencyKey, {
+      role: user.role,
+      permissions: user.permissions,
+    });
   }
 
   @Get('orders/:id')

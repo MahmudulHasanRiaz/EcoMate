@@ -11,6 +11,30 @@ name: Build Flutter Apps
 # Android). Superseded runs are cancelled. Flutter/pub/Gradle caches
 # are reused. All jobs run on GitHub-hosted runners.
 #
+# ENVIRONMENT: push builds are STAGING builds
+# (--dart-define=APP_ENV=staging, explicit on each build command) and
+# point at the staging API — NOT production/client builds. The
+# production path is a deliberate manual dispatch with
+# app_env=prod (APP_ENV=prod, production hosts); prod artefacts are
+# uploaded to the workflow run only and NEVER published to the
+# rolling staging release/downloads.
+#
+# UNIMPLEMENTED MODULES: Orders/POS feature UI does not exist yet,
+# so push builds ship only EcoMate + EcoMate Packing. Orders/POS
+# flavours build only on explicit manual dispatch (dev proof) and
+# are not published as downloadable client apps.
+#
+# SIGNING (structure; keystore/certificates are Boss-held secrets):
+# - Android: ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD +
+#   ANDROID_KEY_ALIAS + ANDROID_KEY_PASSWORD secrets -> CI writes
+#   android/key.properties + upload-keystore.jks and the release
+#   build signs with the upload key. Absent = debug-signed, warned.
+# - iOS: APPLE_CERTIFICATE_BASE64 + APPLE_CERTIFICATE_PASSWORD +
+#   APPLE_PROVISIONING_PROFILE_BASE64 -> cert/profile imported and
+#   the build codesigns. Absent = --no-codesign dev zip, warned.
+# - macOS/Windows: unsigned until Boss provides signing identities
+#   (Developer ID + notarization / Authenticode) — see ARCHITECTURE.
+#
 # Artifacts are predictable: EcoMate.apk, EcoMate-Packing.apk,
 # EcoMate-Order-Management.apk, EcoMate-POS.apk (and -iOS/-macOS/
 # -Windows/-Web zips). Successful builds publish to the rolling
@@ -33,6 +57,12 @@ on:
         default: 'all'
         type: choice
         options: [all, android, ios, windows, macos, web]
+      app_env:
+        description: 'Environment (prod = production hosts, artefacts only, never published to staging downloads)'
+        required: true
+        default: 'staging'
+        type: choice
+        options: [staging, prod]
   push:
     branches: [staging]
     paths:
@@ -113,9 +143,19 @@ jobs:
                       apps |= set(APPS); platforms.add('web')
                   elif f.startswith('apps/packing/') or 'build-flutter-apps' in f:
                       apps |= set(APPS)
-              if not platforms:
+              # Shared code (lib/pubspec/test) ships on every platform:
+              # a platform-runner file in the same push must not narrow
+              # the matrix, or other platforms keep stale binaries
+              # under the new version label.
+              shared = any(
+                  '/lib/' in f or f.endswith('pubspec.yaml')
+                  or '/test/' in f for f in files)
+              if shared or not platforms:
                   platforms = set(PLATFORMS)
-              apps = [a for a in APPS if a in apps]
+              # Orders/POS UI is unimplemented: never build/publish
+              # them from a push. Explicit dispatch can still build
+              # them for dev proof.
+              apps = [a for a in APPS if a in apps and a in ('ecomate', 'packing')]
               platforms = [p for p in PLATFORMS if p in platforms]
 
           include = []
@@ -173,8 +213,18 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       ARTIFACT: ${{ matrix.artifact }}
       DISPLAY: ${{ matrix.display }}
+      # Push = staging always; dispatch may deliberately choose prod.
+      APP_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.app_env || 'staging' }}
     steps:
       - uses: actions/checkout@v5
+      # flutter-action's setup.sh shells out to `unzip`, which the
+      # current windows-latest image does not provide (CI runs 19-20:
+      # "unzip: command not found", exit 127; Git usr/bin has no unzip
+      # either). Install it.
+      - name: Install unzip for flutter-action (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.x'
@@ -206,24 +256,72 @@ jobs:
           restore-keys: pods-${{ matrix.platform }}-
       - run: flutter pub get
 
+      - name: Configure Android release signing (if secrets present)
+        if: matrix.platform == 'android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not configured — APK will be DEBUG-signed (dev/staging only)."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+          echo "Android release signing configured from secrets."
+
+      - name: Configure iOS signing (if secrets present)
+        if: matrix.platform == 'ios'
+        env:
+          CERT_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          if [ -z "$CERT_BASE64" ]; then
+            echo "::warning::APPLE_CERTIFICATE_BASE64 not configured — iOS build will be UNSIGNED (--no-codesign, dev only)."
+            echo "IOS_CODESIGN=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "$CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p actions build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p actions build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k actions build.keychain
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/profile.mobileprovision
+          echo "IOS_CODESIGN=true" >> "$GITHUB_ENV"
+          echo "iOS signing configured from secrets."
+
       - name: Build Android APK
         if: matrix.platform == 'android'
         run: |
-          flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart"
+          flutter build apk --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
           mkdir -p ../../mobile-builds
           cp "build/app/outputs/flutter-apk/app-$APP-release.apk" "../../mobile-builds/$ARTIFACT.apk"
 
-      - name: Build iOS app (no codesign)
+      - name: Build iOS app
         if: matrix.platform == 'ios'
         run: |
-          flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart"
+          if [ "$IOS_CODESIGN" = "true" ]; then
+            flutter build ios --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+          else
+            flutter build ios --release --no-codesign --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
+          fi
           mkdir -p ../../mobile-builds
           ditto -c -k --keepParent build/ios/iphoneos/Runner.app "../../mobile-builds/$ARTIFACT-iOS.zip"
 
       - name: Build macOS app
         if: matrix.platform == 'macos'
         run: |
-          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart"
+          flutter build macos --release --flavor "$APP" -t "lib/main_$APP.dart" --dart-define=APP_ENV=$APP_ENV
           mkdir -p ../../mobile-builds
           ditto -c -k --keepParent "build/macos/Build/Products/Release-$APP/$DISPLAY.app" "../../mobile-builds/$ARTIFACT-macOS.zip"
 
@@ -234,7 +332,7 @@ jobs:
           ECOMATE_BINARY_NAME: ${{ matrix.artifact }}
           ECOMATE_PRODUCT_NAME: ${{ matrix.display }}
         run: |
-          flutter build windows --release -t "lib/main_$env:APP.dart"
+          flutter build windows --release -t "lib/main_$env:APP.dart" --dart-define=APP_ENV=$env:APP_ENV
           New-Item -ItemType Directory -Force ../../mobile-builds | Out-Null
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "../../mobile-builds/$env:ARTIFACT-Windows.zip" -Force
 
@@ -243,20 +341,23 @@ jobs:
         run: |
           # Per-app title/manifest in the disposable checkout.
           sed -i "s/EcoMate Packing/$DISPLAY/g" web/index.html web/manifest.json
-          flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/"
+          flutter build web --release -t "lib/main_$APP.dart" --base-href "/$APP/" --dart-define=APP_ENV=$APP_ENV
           mkdir -p ../../mobile-builds
           (cd build/web && zip -r "../../../../mobile-builds/$ARTIFACT-Web.zip" .)
 
       - uses: actions/upload-artifact@v5
         with:
-          name: ${{ matrix.artifact }}-${{ matrix.platform }}
+          name: ${{ matrix.artifact }}-${{ matrix.platform }}-${{ github.event_name == 'workflow_dispatch' && inputs.app_env || 'staging' }}
           path: mobile-builds/*
           if-no-files-found: error
 
   publish-release:
     name: Publish rolling release (app-latest)
     needs: build
-    if: ${{ always() && needs.build.result == 'success' }}
+    # Rolling release/downloads are STAGING only. A prod dispatch
+    # stops at workflow artefacts — publishing production builds is
+    # a separate deliberate release decision.
+    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'push' || (inputs.app_env == 'staging' && inputs.app != 'orders' && inputs.app != 'pos')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -274,8 +375,8 @@ jobs:
           ls -la release-assets
           if ! gh release view app-latest >/dev/null 2>&1; then
             gh release create app-latest --target "${{ github.sha }}" \
-              --title "EcoMate Apps — Latest" \
-              --notes "Rolling builds of the EcoMate Flutter apps. Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
+              --title "EcoMate Apps — Latest (staging)" \
+              --notes "Rolling STAGING builds of the EcoMate Flutter apps (APP_ENV=staging, staging API — not production/client builds). Android APKs install directly. iOS zips hold unsigned Runner.app builds (dev use only; real iPhones need TestFlight/App Store)."
           fi
           gh release upload app-latest release-assets/* --clobber
           gh api "repos/${{ github.repository }}/git/refs/tags/app-latest" -X PATCH -f "sha=${{ github.sha }}" 2>/dev/null \
@@ -294,7 +395,8 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os, re
           from datetime import datetime, timezone
-          APPS = {'EcoMate': ('ecomate', 'EcoMate'), 'EcoMate-Packing': ('packing', 'EcoMate Packing'), 'EcoMate-Order-Management': ('orders', 'EcoMate Order Management'), 'EcoMate-POS': ('pos', 'EcoMate POS')}
+          # Orders/POS are unimplemented — never listed as downloadable apps.
+          APPS = {'EcoMate': ('ecomate', 'EcoMate'), 'EcoMate-Packing': ('packing', 'EcoMate Packing')}
           PLATFORMS = {'iOS': 'ios', 'macOS': 'macos', 'Windows': 'windows', 'Web': 'web'}
           version = ''
           for line in open('apps/packing/pubspec.yaml'):
@@ -305,7 +407,9 @@ jobs:
           if os.path.exists('existing-downloads.json'):
               try:
                   for b in json.load(open('existing-downloads.json')).get('builds', []):
-                      builds[(b['app'], b['platform'])] = b
+                      # Drop stale Orders/POS entries from older manifests.
+                      if b.get('app') in ('ecomate', 'packing'):
+                          builds[(b['app'], b['platform'])] = b
               except Exception:
                   pass
           for name in sorted(os.listdir('release-assets')):
@@ -323,12 +427,12 @@ jobs:
                   continue
               app, display = APPS[artifact]
               builds[(app, platform)] = {'app': app, 'display': display, 'platform': platform, 'file': name, 'url': f'https://github.com/MahmudulHasanRiaz/EcoMate-Downloads/releases/download/app-latest/{name}', 'size': os.path.getsize(path), 'sha256': hashlib.sha256(open(path, 'rb').read()).hexdigest(), 'builtAt': now}
-          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
+          manifest = {'generatedAt': now, 'commit': os.environ['COMMIT_SHA'], 'version': version, 'environment': 'staging', 'builds': sorted(builds.values(), key=lambda b: (b['app'], b['platform']))}
           json.dump(manifest, open('downloads.json', 'w'), indent=2)
           print(f"manifest: {len(manifest['builds'])} builds, version {version}")
           PY
           export GH_TOKEN="$DOWNLOADS_TOKEN"
-          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest)" --notes "Latest EcoMate app builds. Updated automatically by CI."
+          gh release view app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads >/dev/null 2>&1 || gh release create app-latest --repo MahmudulHasanRiaz/EcoMate-Downloads --title "EcoMate app downloads (latest, staging)" --notes "Latest EcoMate STAGING app builds (staging API, not production). Updated automatically by CI."
           gh release upload app-latest release-assets/* --repo MahmudulHasanRiaz/EcoMate-Downloads --clobber
           export SHA=$(gh api repos/MahmudulHasanRiaz/EcoMate-Downloads/contents/downloads.json --jq .sha 2>/dev/null || true)
           python3 -c "import base64,json,os; d={'message':'ci: update downloads manifest','content':base64.b64encode(open('downloads.json','rb').read()).decode()}; s=os.environ.get('SHA',''); d.update({'sha':s} if s else {}); json.dump(d, open('manifest-put.json','w'))"

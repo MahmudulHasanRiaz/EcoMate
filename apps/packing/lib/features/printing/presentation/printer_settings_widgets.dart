@@ -8,6 +8,7 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/printing/sticker_printer.dart';
 import 'printer_settings_cubit.dart';
 
@@ -82,7 +83,7 @@ class SavedPrinterCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    'Saved printer',
+                    context.strings.savedPrinter,
                     style: theme.textTheme.titleMedium,
                   ),
                 ),
@@ -92,8 +93,8 @@ class SavedPrinterCard extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               saved == null
-                  ? 'No printer saved yet.'
-                  : '${saved.name} (${_typeLabel(saved.type)})',
+                  ? context.strings.noPrinterSaved
+                  : '${saved.name} (${_typeLabel(context, saved.type)})',
               style: theme.textTheme.bodyMedium,
             ),
             if (saved != null) ...[
@@ -115,7 +116,7 @@ class SavedPrinterCard extends StatelessWidget {
                               BorderRadius.circular(PrinterSizes.radius),
                         ),
                       ),
-                      child: const Text('Connect'),
+                      child: Text(context.strings.connect),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -134,7 +135,7 @@ class SavedPrinterCard extends StatelessWidget {
                               BorderRadius.circular(PrinterSizes.radius),
                         ),
                       ),
-                      child: const Text('Disconnect'),
+                      child: Text(context.strings.disconnect),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -144,7 +145,7 @@ class SavedPrinterCard extends StatelessWidget {
                         : () => context
                             .read<PrinterSettingsCubit>()
                             .clearDefault(),
-                    child: const Text('Forget'),
+                    child: Text(context.strings.forget),
                   ),
                 ],
               ),
@@ -155,14 +156,15 @@ class SavedPrinterCard extends StatelessWidget {
     );
   }
 
-  static String _typeLabel(PrinterType type) {
+  static String _typeLabel(BuildContext context, PrinterType type) {
+    final strings = context.strings;
     switch (type) {
       case PrinterType.ble:
-        return 'Bluetooth LE';
+        return strings.bluetoothLe;
       case PrinterType.classic:
-        return 'Bluetooth Classic';
+        return strings.bluetoothClassic;
       case PrinterType.network:
-        return 'Wi-Fi';
+        return strings.wifi;
     }
   }
 }
@@ -176,11 +178,12 @@ class ConnectionChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final connected = state.isConnected;
+    final strings = context.strings;
     final label = switch (state.connectionState) {
-      PrinterConnectionState.connected => 'Connected',
-      PrinterConnectionState.connecting => 'Connecting…',
-      PrinterConnectionState.error => 'Error',
-      PrinterConnectionState.disconnected => 'Disconnected',
+      PrinterConnectionState.connected => strings.connected,
+      PrinterConnectionState.connecting => strings.connecting,
+      PrinterConnectionState.error => strings.errorLabel,
+      PrinterConnectionState.disconnected => strings.disconnected,
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -223,9 +226,9 @@ class PrinterTile extends StatelessWidget {
       child: ListTile(
         title: Text(printer.name),
         subtitle: Text(switch (printer.type) {
-          PrinterType.ble => 'Bluetooth LE',
-          PrinterType.classic => 'Bluetooth Classic',
-          PrinterType.network => 'Wi-Fi',
+          PrinterType.ble => context.strings.bluetoothLe,
+          PrinterType.classic => context.strings.bluetoothClassic,
+          PrinterType.network => context.strings.wifi,
         }),
         trailing: isConnected
             ? Icon(Icons.check_circle,
@@ -253,9 +256,7 @@ class IosClassicNote extends StatelessWidget {
         borderRadius: BorderRadius.circular(PrinterSizes.radius),
       ),
       child: Text(
-        'Note: Bluetooth Classic printers do not work on iOS — Apple '
-        'only allows BLE or MFi-certified printers. Use a BLE or Wi-Fi '
-        'printer on this device.',
+        context.strings.iosClassicNote,
         style: theme.textTheme.bodyMedium,
       ),
     );

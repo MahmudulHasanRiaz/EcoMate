@@ -3,20 +3,25 @@ import { closeSession } from '../api/client'
 import { useSessionStore } from '../stores/session-store'
 import { toast } from 'sonner'
 import { Landmark, ArrowLeft, Loader2, FileText, AlertTriangle } from 'lucide-react'
+import { fromPaisa, parseMoneyInput } from '../lib/money'
 
-interface Props { onClosed: () => void }
+interface Props { onClosed: () => void; onBack: () => void }
 
-export function SessionClosePage({ onClosed }: Props) {
+export function SessionClosePage({ onClosed, onBack }: Props) {
   const { sessionId, showroomName, clearSession } = useSessionStore()
   const [closingBalance, setClosingBalance] = useState('')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(false)
 
   const handleClose = async () => {
-    if (!closingBalance) return
+    const closingPaisa = parseMoneyInput(closingBalance)
+    if (closingPaisa === null) {
+      toast.error('Enter the closing drawer balance (0 if the drawer is empty).')
+      return
+    }
     setLoading(true)
     try {
-      await closeSession(sessionId!, parseFloat(closingBalance), notes || undefined)
+      await closeSession(sessionId!, fromPaisa(closingPaisa), notes || undefined)
       toast.success('Session closed successfully')
       clearSession()
       onClosed()
@@ -27,8 +32,10 @@ export function SessionClosePage({ onClosed }: Props) {
     }
   }
 
+  // Back returns to the terminal with the drawer still open — it must
+  // never sign the cashier out (only a completed close does that).
   const handleCancel = () => {
-    onClosed() // Go back to POS
+    onBack()
   }
 
   return (
@@ -104,7 +111,7 @@ export function SessionClosePage({ onClosed }: Props) {
 
         <button
           onClick={handleClose}
-          disabled={loading || !closingBalance}
+          disabled={loading || parseMoneyInput(closingBalance) === null}
           className="mt-8 flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 py-3.5 text-sm font-bold text-slate-950 transition hover:bg-orange-400 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
         >
           {loading ? (

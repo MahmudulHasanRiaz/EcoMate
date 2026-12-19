@@ -9,6 +9,9 @@ const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
+  // A hung API must surface as an error the cashier can retry, not a
+  // checkout spinner that never ends.
+  timeout: 30_000,
 });
 
 /**
@@ -18,8 +21,9 @@ const api = axios.create({
  * via the same-origin `/api/better-auth/*` proxy, sent with
  * `withCredentials`). There is NO Bearer token anymore, and NO refresh
  * machinery: the BA session refreshes server-side (`updateAge`), so a
- * 401/403 means the session is gone — sign out and return to the login
- * screen. The request is never replayed.
+ * 401 means the session is gone — sign out and return to the login
+ * screen. A 403 is only a per-call permission/plan refusal and must
+ * never sign the cashier out. The request is never replayed.
  *
  * UNTOUCHED: the `x-pos-session-id` header below is the BUSINESS POS
  * session (open drawer), not an auth session — it stays on every request
@@ -36,20 +40,26 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   async (error) => {
-    // Not a 401/403 → let error propagate
-    if (error.response?.status !== 401 && error.response?.status !== 403) {
+    // ONLY a 401 means the BA session is gone. A 403 is a permission /
+    // plan / feature refusal for THIS call (analytics without
+    // view_pos_analytics, a gateway list, branding…) — signing the
+    // cashier out mid-cart for it ended shifts over one forbidden
+    // call. 403s propagate to the caller, which shows its own error
+    // state; the session and cart stay exactly as they are.
+    if (error.response?.status !== 401) {
       return Promise.reject(error);
     }
 
     // Already handled → give up (no replay: there is no client-side
-    // refresh under BA — a 401/403 means the session is gone).
+    // refresh under BA — a 401 means the session is gone).
     if (error.config?._retry) {
       return Promise.reject(error);
     }
     if (error.config) error.config._retry = true
 
     // End the BA session (best-effort — the cookie may already be dead)
-    // and return to the login screen.
+    // and return to the login screen. The cart/session stores persist,
+    // so the same cashier signing back in resumes the sale.
     await authClient.signOut().catch(() => {});
     window.location.href = '/pos/';
     return Promise.reject(error);

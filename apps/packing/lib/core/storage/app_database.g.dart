@@ -18,6 +18,18 @@ class $OutboxEntriesTable extends OutboxEntries
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _tenantIdMeta = const VerificationMeta(
+    'tenantId',
+  );
+  @override
+  late final GeneratedColumn<String> tenantId = GeneratedColumn<String>(
+    'tenant_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _kindMeta = const VerificationMeta('kind');
   @override
   late final GeneratedColumn<String> kind = GeneratedColumn<String>(
@@ -86,6 +98,7 @@ class $OutboxEntriesTable extends OutboxEntries
   @override
   List<GeneratedColumn> get $columns => [
     id,
+    tenantId,
     kind,
     orderId,
     payload,
@@ -109,6 +122,12 @@ class $OutboxEntriesTable extends OutboxEntries
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     } else if (isInserting) {
       context.missing(_idMeta);
+    }
+    if (data.containsKey('tenant_id')) {
+      context.handle(
+        _tenantIdMeta,
+        tenantId.isAcceptableOrUnknown(data['tenant_id']!, _tenantIdMeta),
+      );
     }
     if (data.containsKey('kind')) {
       context.handle(
@@ -167,6 +186,10 @@ class $OutboxEntriesTable extends OutboxEntries
         DriftSqlType.string,
         data['${effectivePrefix}id'],
       )!,
+      tenantId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tenant_id'],
+      )!,
       kind: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}kind'],
@@ -202,6 +225,7 @@ class $OutboxEntriesTable extends OutboxEntries
 
 class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
   final String id;
+  final String tenantId;
   final String kind;
   final String orderId;
   final String payload;
@@ -215,6 +239,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
   final String? lastError;
   const OutboxEntry({
     required this.id,
+    required this.tenantId,
     required this.kind,
     required this.orderId,
     required this.payload,
@@ -226,6 +251,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<String>(id);
+    map['tenant_id'] = Variable<String>(tenantId);
     map['kind'] = Variable<String>(kind);
     map['order_id'] = Variable<String>(orderId);
     map['payload'] = Variable<String>(payload);
@@ -240,6 +266,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
   OutboxEntriesCompanion toCompanion(bool nullToAbsent) {
     return OutboxEntriesCompanion(
       id: Value(id),
+      tenantId: Value(tenantId),
       kind: Value(kind),
       orderId: Value(orderId),
       payload: Value(payload),
@@ -258,6 +285,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return OutboxEntry(
       id: serializer.fromJson<String>(json['id']),
+      tenantId: serializer.fromJson<String>(json['tenantId']),
       kind: serializer.fromJson<String>(json['kind']),
       orderId: serializer.fromJson<String>(json['orderId']),
       payload: serializer.fromJson<String>(json['payload']),
@@ -271,6 +299,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<String>(id),
+      'tenantId': serializer.toJson<String>(tenantId),
       'kind': serializer.toJson<String>(kind),
       'orderId': serializer.toJson<String>(orderId),
       'payload': serializer.toJson<String>(payload),
@@ -282,6 +311,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
 
   OutboxEntry copyWith({
     String? id,
+    String? tenantId,
     String? kind,
     String? orderId,
     String? payload,
@@ -290,6 +320,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
     Value<String?> lastError = const Value.absent(),
   }) => OutboxEntry(
     id: id ?? this.id,
+    tenantId: tenantId ?? this.tenantId,
     kind: kind ?? this.kind,
     orderId: orderId ?? this.orderId,
     payload: payload ?? this.payload,
@@ -300,6 +331,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
   OutboxEntry copyWithCompanion(OutboxEntriesCompanion data) {
     return OutboxEntry(
       id: data.id.present ? data.id.value : this.id,
+      tenantId: data.tenantId.present ? data.tenantId.value : this.tenantId,
       kind: data.kind.present ? data.kind.value : this.kind,
       orderId: data.orderId.present ? data.orderId.value : this.orderId,
       payload: data.payload.present ? data.payload.value : this.payload,
@@ -313,6 +345,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
   String toString() {
     return (StringBuffer('OutboxEntry(')
           ..write('id: $id, ')
+          ..write('tenantId: $tenantId, ')
           ..write('kind: $kind, ')
           ..write('orderId: $orderId, ')
           ..write('payload: $payload, ')
@@ -325,12 +358,13 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
 
   @override
   int get hashCode =>
-      Object.hash(id, kind, orderId, payload, createdAt, attempts, lastError);
+      Object.hash(id, tenantId, kind, orderId, payload, createdAt, attempts, lastError);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is OutboxEntry &&
           other.id == this.id &&
+          other.tenantId == this.tenantId &&
           other.kind == this.kind &&
           other.orderId == this.orderId &&
           other.payload == this.payload &&
@@ -341,6 +375,7 @@ class OutboxEntry extends DataClass implements Insertable<OutboxEntry> {
 
 class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
   final Value<String> id;
+  final Value<String> tenantId;
   final Value<String> kind;
   final Value<String> orderId;
   final Value<String> payload;
@@ -350,6 +385,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
   final Value<int> rowid;
   const OutboxEntriesCompanion({
     this.id = const Value.absent(),
+    this.tenantId = const Value.absent(),
     this.kind = const Value.absent(),
     this.orderId = const Value.absent(),
     this.payload = const Value.absent(),
@@ -360,6 +396,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
   });
   OutboxEntriesCompanion.insert({
     required String id,
+    this.tenantId = const Value.absent(),
     required String kind,
     required String orderId,
     required String payload,
@@ -374,6 +411,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
        createdAt = Value(createdAt);
   static Insertable<OutboxEntry> custom({
     Expression<String>? id,
+    Expression<String>? tenantId,
     Expression<String>? kind,
     Expression<String>? orderId,
     Expression<String>? payload,
@@ -384,6 +422,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
+      if (tenantId != null) 'tenant_id': tenantId,
       if (kind != null) 'kind': kind,
       if (orderId != null) 'order_id': orderId,
       if (payload != null) 'payload': payload,
@@ -396,6 +435,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
 
   OutboxEntriesCompanion copyWith({
     Value<String>? id,
+    Value<String>? tenantId,
     Value<String>? kind,
     Value<String>? orderId,
     Value<String>? payload,
@@ -406,6 +446,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
   }) {
     return OutboxEntriesCompanion(
       id: id ?? this.id,
+      tenantId: tenantId ?? this.tenantId,
       kind: kind ?? this.kind,
       orderId: orderId ?? this.orderId,
       payload: payload ?? this.payload,
@@ -421,6 +462,9 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
     final map = <String, Expression>{};
     if (id.present) {
       map['id'] = Variable<String>(id.value);
+    }
+    if (tenantId.present) {
+      map['tenant_id'] = Variable<String>(tenantId.value);
     }
     if (kind.present) {
       map['kind'] = Variable<String>(kind.value);
@@ -450,6 +494,7 @@ class OutboxEntriesCompanion extends UpdateCompanion<OutboxEntry> {
   String toString() {
     return (StringBuffer('OutboxEntriesCompanion(')
           ..write('id: $id, ')
+          ..write('tenantId: $tenantId, ')
           ..write('kind: $kind, ')
           ..write('orderId: $orderId, ')
           ..write('payload: $payload, ')
@@ -468,6 +513,18 @@ class $CachedQueuesTable extends CachedQueues
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $CachedQueuesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _tenantIdMeta = const VerificationMeta(
+    'tenantId',
+  );
+  @override
+  late final GeneratedColumn<String> tenantId = GeneratedColumn<String>(
+    'tenant_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<String> id = GeneratedColumn<String>(
@@ -500,7 +557,7 @@ class $CachedQueuesTable extends CachedQueues
     requiredDuringInsert: true,
   );
   @override
-  List<GeneratedColumn> get $columns => [id, payload, cachedAt];
+  List<GeneratedColumn> get $columns => [tenantId, id, payload, cachedAt];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -517,6 +574,12 @@ class $CachedQueuesTable extends CachedQueues
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     } else if (isInserting) {
       context.missing(_idMeta);
+    }
+    if (data.containsKey('tenant_id')) {
+      context.handle(
+        _tenantIdMeta,
+        tenantId.isAcceptableOrUnknown(data['tenant_id']!, _tenantIdMeta),
+      );
     }
     if (data.containsKey('payload')) {
       context.handle(
@@ -538,11 +601,15 @@ class $CachedQueuesTable extends CachedQueues
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {id};
+  Set<GeneratedColumn> get $primaryKey => {tenantId, id};
   @override
   CachedQueue map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return CachedQueue(
+      tenantId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}tenant_id'],
+      )!,
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}id'],
@@ -565,12 +632,14 @@ class $CachedQueuesTable extends CachedQueues
 }
 
 class CachedQueue extends DataClass implements Insertable<CachedQueue> {
+  final String tenantId;
   final String id;
   final String payload;
 
   /// Epoch milliseconds, UTC.
   final int cachedAt;
   const CachedQueue({
+    required this.tenantId,
     required this.id,
     required this.payload,
     required this.cachedAt,
@@ -578,6 +647,7 @@ class CachedQueue extends DataClass implements Insertable<CachedQueue> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['tenant_id'] = Variable<String>(tenantId);
     map['id'] = Variable<String>(id);
     map['payload'] = Variable<String>(payload);
     map['cached_at'] = Variable<int>(cachedAt);
@@ -586,6 +656,7 @@ class CachedQueue extends DataClass implements Insertable<CachedQueue> {
 
   CachedQueuesCompanion toCompanion(bool nullToAbsent) {
     return CachedQueuesCompanion(
+      tenantId: Value(tenantId),
       id: Value(id),
       payload: Value(payload),
       cachedAt: Value(cachedAt),
@@ -598,6 +669,7 @@ class CachedQueue extends DataClass implements Insertable<CachedQueue> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return CachedQueue(
+      tenantId: serializer.fromJson<String>(json['tenantId']),
       id: serializer.fromJson<String>(json['id']),
       payload: serializer.fromJson<String>(json['payload']),
       cachedAt: serializer.fromJson<int>(json['cachedAt']),
@@ -607,20 +679,27 @@ class CachedQueue extends DataClass implements Insertable<CachedQueue> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'tenantId': serializer.toJson<String>(tenantId),
       'id': serializer.toJson<String>(id),
       'payload': serializer.toJson<String>(payload),
       'cachedAt': serializer.toJson<int>(cachedAt),
     };
   }
 
-  CachedQueue copyWith({String? id, String? payload, int? cachedAt}) =>
-      CachedQueue(
+  CachedQueue copyWith({
+    String? tenantId,
+    String? id,
+    String? payload,
+    int? cachedAt,
+  }) => CachedQueue(
+        tenantId: tenantId ?? this.tenantId,
         id: id ?? this.id,
         payload: payload ?? this.payload,
         cachedAt: cachedAt ?? this.cachedAt,
       );
   CachedQueue copyWithCompanion(CachedQueuesCompanion data) {
     return CachedQueue(
+      tenantId: data.tenantId.present ? data.tenantId.value : this.tenantId,
       id: data.id.present ? data.id.value : this.id,
       payload: data.payload.present ? data.payload.value : this.payload,
       cachedAt: data.cachedAt.present ? data.cachedAt.value : this.cachedAt,
@@ -630,6 +709,7 @@ class CachedQueue extends DataClass implements Insertable<CachedQueue> {
   @override
   String toString() {
     return (StringBuffer('CachedQueue(')
+          ..write('tenantId: $tenantId, ')
           ..write('id: $id, ')
           ..write('payload: $payload, ')
           ..write('cachedAt: $cachedAt')
@@ -638,28 +718,32 @@ class CachedQueue extends DataClass implements Insertable<CachedQueue> {
   }
 
   @override
-  int get hashCode => Object.hash(id, payload, cachedAt);
+  int get hashCode => Object.hash(tenantId, id, payload, cachedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is CachedQueue &&
+          other.tenantId == this.tenantId &&
           other.id == this.id &&
           other.payload == this.payload &&
           other.cachedAt == this.cachedAt);
 }
 
 class CachedQueuesCompanion extends UpdateCompanion<CachedQueue> {
+  final Value<String> tenantId;
   final Value<String> id;
   final Value<String> payload;
   final Value<int> cachedAt;
   final Value<int> rowid;
   const CachedQueuesCompanion({
+    this.tenantId = const Value.absent(),
     this.id = const Value.absent(),
     this.payload = const Value.absent(),
     this.cachedAt = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CachedQueuesCompanion.insert({
+    this.tenantId = const Value.absent(),
     required String id,
     required String payload,
     required int cachedAt,
@@ -668,12 +752,14 @@ class CachedQueuesCompanion extends UpdateCompanion<CachedQueue> {
        payload = Value(payload),
        cachedAt = Value(cachedAt);
   static Insertable<CachedQueue> custom({
+    Expression<String>? tenantId,
     Expression<String>? id,
     Expression<String>? payload,
     Expression<int>? cachedAt,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (tenantId != null) 'tenant_id': tenantId,
       if (id != null) 'id': id,
       if (payload != null) 'payload': payload,
       if (cachedAt != null) 'cached_at': cachedAt,
@@ -682,12 +768,14 @@ class CachedQueuesCompanion extends UpdateCompanion<CachedQueue> {
   }
 
   CachedQueuesCompanion copyWith({
+    Value<String>? tenantId,
     Value<String>? id,
     Value<String>? payload,
     Value<int>? cachedAt,
     Value<int>? rowid,
   }) {
     return CachedQueuesCompanion(
+      tenantId: tenantId ?? this.tenantId,
       id: id ?? this.id,
       payload: payload ?? this.payload,
       cachedAt: cachedAt ?? this.cachedAt,
@@ -698,6 +786,9 @@ class CachedQueuesCompanion extends UpdateCompanion<CachedQueue> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (tenantId.present) {
+      map['tenant_id'] = Variable<String>(tenantId.value);
+    }
     if (id.present) {
       map['id'] = Variable<String>(id.value);
     }
@@ -716,6 +807,7 @@ class CachedQueuesCompanion extends UpdateCompanion<CachedQueue> {
   @override
   String toString() {
     return (StringBuffer('CachedQueuesCompanion(')
+          ..write('tenantId: $tenantId, ')
           ..write('id: $id, ')
           ..write('payload: $payload, ')
           ..write('cachedAt: $cachedAt, ')

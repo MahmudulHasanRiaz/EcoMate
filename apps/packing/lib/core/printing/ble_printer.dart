@@ -15,6 +15,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import '../l10n/locale_controller.dart';
 import '../utils/logger.dart';
 import 'sticker_printer.dart';
 
@@ -72,8 +73,14 @@ class BlePrinterTransport extends PrinterTransport {
           .timeout(timeout + const Duration(seconds: 5));
     } on TimeoutException {
       Logger.debug(_logTag, 'scan wait timed out; stopping scan');
-    } on Exception catch (e) {
-      throw PrinterException('Bluetooth scan failed: $e', retryable: true);
+    } on Object catch (e) {
+      // UnsupportedError (no plugin on this platform) is an Error,
+      // not an Exception — it must still surface as a printer error,
+      // never wedge the settings UI in a scanning state.
+      throw PrinterException(
+        LocaleController.instance.strings.bluetoothScanFailed('$e'),
+        retryable: true,
+      );
     } finally {
       await subscription.cancel();
       await FlutterBluePlus.stopScan().catchError((_) {});
@@ -98,7 +105,7 @@ class BlePrinterTransport extends PrinterTransport {
     }
     return DiscoveredPrinter(
       id: id,
-      name: name.isEmpty ? 'BLE Printer ($id)' : name,
+      name: name.isEmpty ? LocaleController.instance.strings.blePrinterName(id) : name,
       type: PrinterType.ble,
       address: id,
     );
@@ -107,9 +114,7 @@ class BlePrinterTransport extends PrinterTransport {
   @override
   Future<void> connect(DiscoveredPrinter printer) async {
     if (printer.type != PrinterType.ble) {
-      throw const PrinterException(
-        'BLE transport cannot connect to a non-BLE printer.',
-      );
+      throw PrinterException(LocaleController.instance.strings.bleTransportMismatch);
     }
     await disconnect();
     final device = BluetoothDevice.fromId(printer.address ?? printer.id);
@@ -129,7 +134,7 @@ class BlePrinterTransport extends PrinterTransport {
     } on Exception catch (e) {
       await _safeDisconnect(device);
       throw PrinterException(
-        'Could not connect to ${printer.name}: $e',
+        LocaleController.instance.strings.couldNotConnectPrinter(printer.name, '$e'),
         retryable: true,
       );
     }
@@ -143,7 +148,7 @@ class BlePrinterTransport extends PrinterTransport {
       services = await device.discoverServices();
     } on Exception catch (e) {
       throw PrinterException(
-        'Could not read printer services: $e',
+        LocaleController.instance.strings.couldNotReadPrinterServices('$e'),
         retryable: true,
       );
     }
@@ -176,10 +181,7 @@ class BlePrinterTransport extends PrinterTransport {
     if (withoutResponse != null) {
       return withoutResponse;
     }
-    throw const PrinterException(
-      'Printer has no writable Bluetooth characteristic. '
-      'This printer model may need its own SDK.',
-    );
+    throw PrinterException(LocaleController.instance.strings.printerNoWritableCharacteristic);
   }
 
   @override
@@ -187,8 +189,8 @@ class BlePrinterTransport extends PrinterTransport {
     final characteristic = _writeCharacteristic;
     final device = _device;
     if (characteristic == null || device == null || !device.isConnected) {
-      throw const PrinterException(
-        'BLE printer is not connected. Reconnect and try again.',
+      throw PrinterException(
+        LocaleController.instance.strings.blePrinterNotConnected,
         retryable: true,
       );
     }
@@ -209,7 +211,7 @@ class BlePrinterTransport extends PrinterTransport {
         }
       }
     } on Exception catch (e) {
-      throw PrinterException('BLE write failed: $e', retryable: true);
+      throw PrinterException(LocaleController.instance.strings.bleWriteFailed('$e'), retryable: true);
     }
   }
 

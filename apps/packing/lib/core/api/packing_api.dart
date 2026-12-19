@@ -1,3 +1,4 @@
+import '../../app/app_config.dart';
 import '../api/api_client.dart';
 import '../api/api_exceptions.dart';
 import '../auth/session_store.dart';
@@ -69,9 +70,14 @@ class HttpPackingApi implements PackingApi {
     Map<String, String>? query,
   }) async {
     final org = await sessionStore.getActiveOrg();
-    final host = org?.host ?? '';
+    final host = AppConfig.selectTenantApiHost(
+      slug: org?.slug ?? '',
+      returnedHost: org?.host ?? '',
+    );
     if (host.isEmpty) {
-      throw const ApiException('No active store selected. Pick a store first.');
+      throw const ApiException(
+        'No active organization selected. Pick an organization first.',
+      );
     }
     final origin = host.startsWith('http') ? host : 'https://$host';
     var uri = Uri.parse('$origin/api$path');

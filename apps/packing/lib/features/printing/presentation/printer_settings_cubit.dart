@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/printing/network_printer.dart';
 import '../../../core/printing/printer_service.dart';
 import '../../../core/printing/printer_settings.dart';
@@ -139,8 +140,7 @@ class PrinterSettingsCubit extends Cubit<PrinterSettingsState> {
       emit(state.copyWith(discovered: found, isScanning: false));
       if (found.isEmpty) {
         emit(state.copyWith(
-          error: 'No printers found. Make sure the printer is on and '
-              'in pairing mode, then scan again.',
+          error: LocaleController.instance.strings.noPrintersFoundScanAgain,
         ));
       }
     } on PrinterException catch (e) {
@@ -172,7 +172,9 @@ class PrinterSettingsCubit extends Cubit<PrinterSettingsState> {
         isBusy: false,
         savedPrinter: saveAsDefault ? printer : state.savedPrinter,
         connectedPrinter: printer,
-        notice: 'Connected to ${printer.name}.',
+        notice: LocaleController.instance.strings.connectedToPrinter(
+          printer.name,
+        ),
       ));
     } on PrinterException catch (e) {
       emit(state.copyWith(isBusy: false, error: e.message));
@@ -201,7 +203,7 @@ class PrinterSettingsCubit extends Cubit<PrinterSettingsState> {
     emit(state.copyWith(
       clearSavedPrinter: true,
       clearConnectedPrinter: true,
-      notice: 'Saved printer cleared.',
+      notice: LocaleController.instance.strings.savedPrinterCleared,
     ));
   }
 
@@ -210,7 +212,11 @@ class PrinterSettingsCubit extends Cubit<PrinterSettingsState> {
   Future<void> addNetworkPrinter(String address) async {
     final trimmed = address.trim();
     if (trimmed.isEmpty) {
-      emit(state.copyWith(error: 'Enter the printer IP address first.'));
+      emit(
+        state.copyWith(
+          error: LocaleController.instance.strings.enterPrinterIpFirst,
+        ),
+      );
       return;
     }
     try {
@@ -231,18 +237,23 @@ class PrinterSettingsCubit extends Cubit<PrinterSettingsState> {
   Future<void> printTestPage() async {
     if (!state.isConnected) {
       emit(state.copyWith(
-        error: 'No printer connected. Connect a printer first.',
+        error: LocaleController.instance.strings.noPrinterConnectedFirst,
       ));
       return;
     }
     emit(state.copyWith(isBusy: true, clearError: true, clearNotice: true));
     try {
       await _printerService.printTestPage();
-      emit(state.copyWith(isBusy: false, notice: 'Test page sent.'));
+      emit(
+        state.copyWith(
+          isBusy: false,
+          notice: LocaleController.instance.strings.testPageSent,
+        ),
+      );
     } on PrinterException catch (e) {
       emit(state.copyWith(
         isBusy: false,
-        error: '${e.message} Tap "Print test page" to try again.',
+        error: LocaleController.instance.strings.testPageRetryHint(e.message),
       ));
     }
   }

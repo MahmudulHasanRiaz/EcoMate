@@ -11,6 +11,7 @@ import { validateStock } from '../api/client'
 import { toast } from 'sonner'
 import { Trash2, Percent, ShoppingCart, X, CreditCard, ChevronDown, Award, FileText, AlertTriangle, Loader2 } from 'lucide-react'
 import { SafeImage } from './safe-image'
+import { canGiveFullDiscount } from '../lib/pos-access'
 
 interface Props {
   onCloseSession: () => void
@@ -65,7 +66,7 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
   // from the order list (recent/past orders).
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
   const [receiptOpen, setReceiptOpen] = useState(false)
-  const { showroomId, showroomName, cashierName } = useSessionStore()
+  const { showroomId, showroomName, cashierName, role, permissions } = useSessionStore()
 
   // Validate stock before opening payment modal.
   // Returns 'ok' (proceed), 'oos' (popup opened) or 'error' (validation
@@ -384,7 +385,7 @@ export function CartPanel({ onCloseSession, isMobileDrawer = false, onCloseDrawe
         </div>
       </div>
 
-      <DiscountModal open={discountOpen} onOpenChange={setDiscountOpen} currentDiscount={orderDiscount} currentType={orderDiscountType} onApply={setOrderDiscount} maxFlat={subtotal()} />
+      <DiscountModal open={discountOpen} onOpenChange={setDiscountOpen} currentDiscount={orderDiscount} currentType={orderDiscountType} onApply={setOrderDiscount} maxFlat={subtotal()} canFullDiscount={canGiveFullDiscount({ role: role ?? undefined, permissions })} />
       <AlternativeSourcesModal
         key={oosResetKey}
         open={oosModalOpen}

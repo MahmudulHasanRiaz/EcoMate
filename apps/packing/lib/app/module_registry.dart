@@ -39,6 +39,7 @@ class AppModuleDescriptor {
     required this.featureKey,
     this.sections = const <ModuleSection>[],
     this.pageBuilder,
+    this.isImplemented = false,
   });
 
   /// `'packing'`, `'orders'`, `'pos'`.
@@ -59,13 +60,20 @@ class AppModuleDescriptor {
   /// Bottom-nav sections of a live module (empty = one page).
   final List<ModuleSection> sections;
 
-  /// Page for a module with no sections. Null → placeholder screen
-  /// (Orders/POS until their feature slices land; gating is already
-  /// real, only the feature UI is pending).
+  /// Page for a module with no sections.
   final WidgetBuilder? pageBuilder;
 
+  /// Whether the feature UI actually exists in this build. An
+  /// unimplemented module (Orders/POS today) is NEVER enterable and
+  /// never shown as a chip leading to a "Coming soon" dead end: the
+  /// all-in-one app hides it, and its single-module flavour lands on
+  /// an honest not-available screen. Flip this only when the real
+  /// feature slice lands.
+  final bool isImplemented;
+
   bool isAllowedFor(ModuleAccess access) {
-    return access.hasFeature(featureKey) &&
+    return isImplemented &&
+        access.hasFeature(featureKey) &&
         access.hasAnyPermission(permissionKeys);
   }
 }
@@ -95,6 +103,7 @@ const List<AppModuleDescriptor> allModules = <AppModuleDescriptor>[
     permissionKeys: <String>['manage_packing'],
     featureKey: 'admin_packing',
     sections: packingSections,
+    isImplemented: true,
   ),
   AppModuleDescriptor(
     id: 'orders',
@@ -136,5 +145,56 @@ List<AppModuleDescriptor> allowedModules({
 }) {
   return modulesForFlavor(flavor)
       .where((module) => module.isAllowedFor(access))
+      .toList(growable: false);
+}
+
+/// Why one registered module is denied, for the no-access screen.
+class ModuleDenial {
+  const ModuleDenial({
+    required this.module,
+    required this.featureMissing,
+    required this.permissionMissing,
+    required this.notImplemented,
+  });
+
+  final AppModuleDescriptor module;
+  final bool featureMissing;
+  final bool permissionMissing;
+
+  /// The module's feature UI does not exist in this build yet.
+  final bool notImplemented;
+
+  /// Diagnostic fragment naming the exact missing keys.
+  String get diagnostic {
+    final parts = <String>[
+      module.id,
+      if (notImplemented) 'not implemented in this app',
+      if (featureMissing) 'feature ${module.featureKey} missing',
+      if (permissionMissing)
+        'permission ${module.permissionKeys.join('|')} missing',
+    ];
+    return parts.join(' · ');
+  }
+}
+
+/// Denials for every module this flavour registers that [access]
+/// does not allow. Empty when at least the allowed set is non-empty
+/// is the caller's concern; this lists all denied modules so the
+/// no-access screen can give the per-module reason (package vs
+/// permission) instead of a generic message.
+List<ModuleDenial> moduleDenials({
+  required AppFlavor flavor,
+  required ModuleAccess access,
+}) {
+  return modulesForFlavor(flavor)
+      .where((module) => !module.isAllowedFor(access))
+      .map(
+        (module) => ModuleDenial(
+          module: module,
+          featureMissing: !access.hasFeature(module.featureKey),
+          permissionMissing: !access.hasAnyPermission(module.permissionKeys),
+          notImplemented: !module.isImplemented,
+        ),
+      )
       .toList(growable: false);
 }

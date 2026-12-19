@@ -181,7 +181,32 @@ void main() {
     expect(find.text('Pack'), findsNothing);
   });
 
-  testWidgets('offline product scan surfaces an error, never a fake verify', (
+  testWidgets(
+    'offline product scan queues + local-verifies, labelled pending sync',
+    (tester) async {
+      repository.scanError = const OfflineException();
+      repository.offlineQueueEnabled = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OrderPage(
+            order: sampleOrder(),
+            repository: repository,
+            printer: printer,
+            enableCamera: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await scanSku(tester, 'SKU-A');
+
+      // Queued for replay and honestly labelled — not server-confirmed.
+      expect(repository.queuedScanCodes, ['SKU-A']);
+      expect(find.textContaining('pending sync'), findsWidgets);
+      expect(find.text('1/1'), findsWidgets);
+    },
+  );
+
+  testWidgets('offline scan without outbox wiring never fakes a verify', (
     tester,
   ) async {
     repository.scanError = const OfflineException();
@@ -198,6 +223,7 @@ void main() {
     await tester.pumpAndSettle();
     await scanSku(tester, 'SKU-A');
 
+    expect(repository.queuedScanCodes, isEmpty);
     expect(find.text('You are offline.'), findsWidgets);
     expect(find.text('1/1'), findsNothing);
   });

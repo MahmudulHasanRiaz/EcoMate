@@ -1,0 +1,7 @@
+# Copy to android/key.properties (gitignored) and fill in — or let CI
+# write it from the ANDROID_KEYSTORE_* GitHub secrets. The keystore
+# file itself is Boss-held; never commit it or this filled-in file.
+storePassword=<keystore password>
+keyPassword=<key password>
+keyAlias=<key alias>
+storeFile=<path to upload-keystore.jks>

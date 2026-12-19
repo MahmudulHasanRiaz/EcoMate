@@ -3,15 +3,17 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
+import '../../../core/l10n/app_strings.dart';
 import '../../../shared/widgets/brand_mark.dart';
+import '../../../shared/widgets/desktop_content.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/error_view.dart';
 
 /// Lists the user's orgs (tenants). Tap one to set it active, resolve
 /// its tenant host, persist both, and go to `/app`.
 ///
-/// The same page is reused for switching stores: when [isSwitching] is
-/// true the header reads "Switch store" and the back button is shown.
+/// The same page is reused for switching organizations: when [isSwitching]
+/// is true the header reads "Switch organization" and the back button is shown.
 class OrgPickerPage extends StatefulWidget {
   const OrgPickerPage({
     super.key,
@@ -23,7 +25,7 @@ class OrgPickerPage extends StatefulWidget {
   final AuthRepository authRepository;
   final TenantApi tenantApi;
 
-  /// True when opened from inside the app to switch stores.
+  /// True when opened from inside the app to switch organizations.
   final bool isSwitching;
 
   @override
@@ -41,10 +43,14 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
   }
 
   void _reload() {
+    if (_activatingId != null) return;
     setState(() => _orgsFuture = widget.authRepository.listOrganizations());
   }
 
   Future<void> _pick(OrgItem org) async {
+    // One activation at a time: every tile disables while any org
+    // is activating, so two taps cannot race set-active.
+    if (_activatingId != null) return;
     setState(() => _activatingId = org.id);
     try {
       final host = await widget.tenantApi.resolveTenantHost(org.id);
@@ -54,7 +60,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+          .showSnackBar(SnackBar(content: Text(e.localizedMessage)));
     } finally {
       if (mounted) setState(() => _activatingId = null);
     }
@@ -62,9 +68,12 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.strings;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.isSwitching ? 'Switch store' : 'Choose your store'),
+        title: Text(
+          widget.isSwitching ? strings.switchOrganization : strings.chooseYourOrganization,
+        ),
         automaticallyImplyLeading: widget.isSwitching,
       ),
       body: SafeArea(
@@ -80,19 +89,22 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
               final error = snapshot.error;
               return ErrorView(
                 message: error is ApiException
-                    ? error.message
-                    : 'Could not load your stores.',
+                    ? error.localizedMessage
+                    : strings.couldNotLoadOrganizations,
                 onRetry: _reload,
               );
             }
             final orgs = snapshot.data ?? const <OrgItem>[];
             if (orgs.isEmpty) {
-              return const EmptyState(
-                message: 'No store is assigned to this account yet.',
-              );
+              return EmptyState(message: strings.noOrganizationAssigned);
             }
             return ListView.separated(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.fromLTRB(
+                16 + desktopGutter(context),
+                16,
+                16 + desktopGutter(context),
+                16,
+              ),
               itemCount: orgs.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
@@ -105,7 +117,7 @@ class _OrgPickerPageState extends State<OrgPickerPage> {
                     trailing: activating
                         ? const EcoMateLoader(size: EcoMateLoader.small)
                         : const Icon(Icons.chevron_right),
-                    onTap: activating ? null : () => _pick(org),
+                    onTap: _activatingId != null ? null : () => _pick(org),
                   ),
                 );
               },

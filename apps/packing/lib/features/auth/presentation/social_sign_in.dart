@@ -2,6 +2,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api/social_providers_api.dart';
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/theme/design_tokens.dart';
 import '../../../shared/widgets/brand_mark.dart';
 
@@ -43,7 +44,7 @@ class SocialSignInRow extends StatelessWidget {
           (provider) => _SocialButton(
             provider: provider,
             label: single
-                ? 'Continue with ${provider.label}'
+                ? context.strings.continueWith(provider.label)
                 : provider.label,
             busy: busyProvider == provider,
             enabled: busyProvider == null,

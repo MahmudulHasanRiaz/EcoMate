@@ -6,6 +6,8 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/l10n/app_strings.dart';
+
 import '../domain/hold_reasons.dart';
 import 'packing_tokens.dart';
 
@@ -25,11 +27,12 @@ Future<HoldSubmission?> showHoldSheet(
   return showModalBottomSheet<HoldSubmission>(
     context: context,
     isScrollControlled: true,
+    // Desktop: cap width so the reason grid stays compact and
+    // Confirm stays on screen at short window heights.
+    constraints: const BoxConstraints(maxWidth: 560),
     backgroundColor: PackingTokens.card(context),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(
-        top: Radius.circular(PackingTokens.radius * 2),
-      ),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(6)),
     ),
     builder: (context) => HoldSheet(displayId: displayId),
   );
@@ -84,7 +87,7 @@ class _HoldSheetState extends State<HoldSheet> {
               const SizedBox(width: PackingTokens.gap),
               Expanded(
                 child: Text(
-                  'Put ${widget.displayId} on hold',
+                  context.strings.putOnHoldTitle(widget.displayId),
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
@@ -96,7 +99,7 @@ class _HoldSheetState extends State<HoldSheet> {
           ),
           const SizedBox(height: PackingTokens.gap),
           Text(
-            'Select Reason *',
+            context.strings.selectReason,
             style: TextStyle(
               fontWeight: FontWeight.w600,
               color: PackingTokens.text(context),
@@ -110,7 +113,7 @@ class _HoldSheetState extends State<HoldSheet> {
               crossAxisCount: 2,
               mainAxisSpacing: PackingTokens.gap,
               crossAxisSpacing: PackingTokens.gap,
-              childAspectRatio: 2.6,
+              mainAxisExtent: 48,
             ),
             itemCount: holdReasons.length,
             itemBuilder: (context, index) {
@@ -138,7 +141,7 @@ class _HoldSheetState extends State<HoldSheet> {
                   children: [
                     Expanded(
                       child: Text(
-                        reason,
+                        context.strings.holdReasonLabel(reason),
                         style: TextStyle(
                           color: PackingTokens.text(context),
                         ),
@@ -157,7 +160,7 @@ class _HoldSheetState extends State<HoldSheet> {
           ),
           const SizedBox(height: PackingTokens.padding),
           Text(
-            'Notes (optional)',
+            context.strings.notesOptional,
             style: TextStyle(
               fontWeight: FontWeight.w600,
               color: PackingTokens.text(context),
@@ -172,7 +175,7 @@ class _HoldSheetState extends State<HoldSheet> {
                 fontSize: PackingTokens.fieldFontSize,
               ),
               decoration: InputDecoration(
-                hintText: 'Provide context or details about the issue...',
+                hintText: context.strings.notesHint,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(PackingTokens.radius),
                 ),
@@ -193,7 +196,7 @@ class _HoldSheetState extends State<HoldSheet> {
               ),
               // Confirm Hold stays disabled until a reason is chosen.
               onPressed: _reason == null ? null : _confirm,
-              child: const Text('Confirm Hold'),
+              child: Text(context.strings.confirmHold),
             ),
           ),
         ],

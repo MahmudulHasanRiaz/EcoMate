@@ -1,13 +1,23 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter_localizations/flutter_localizations.dart'
+    hide GlobalMaterialLocalizations;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/auth/auth_repository.dart';
+import '../core/l10n/app_strings.dart';
+import '../core/l10n/locale_controller.dart';
 import '../core/theme/app_theme.dart';
 import '../core/utils/logger.dart';
 import '../shared/widgets/brand_mark.dart';
 import 'app_flavor.dart';
 import 'router.dart';
+
+/// Root navigator key — the desktop close guard shows its
+/// pending-sync dialog through this (native close has no context).
+final GlobalKey<NavigatorState> rootNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 /// [MaterialApp] wiring: token-driven light/dark themes + router.
 ///
@@ -54,7 +64,20 @@ class _AppState extends State<App> {
   @override
   void initState() {
     super.initState();
+    // Instant language switching: rebuild the whole app (one
+    // MaterialApp, new locale + strings) on controller change.
+    LocaleController.instance.addListener(_onLanguageChanged);
     _restore();
+  }
+
+  @override
+  void dispose() {
+    LocaleController.instance.removeListener(_onLanguageChanged);
+    super.dispose();
+  }
+
+  void _onLanguageChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _restore() async {
@@ -89,11 +112,26 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
+    final language = LocaleController.instance.language;
     return MaterialApp(
       title: widget.flavor.displayName,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
+      theme: AppTheme.lightFor(bangla: language == AppLanguage.bn),
+      darkTheme: AppTheme.darkFor(bangla: language == AppLanguage.bn),
       themeMode: ThemeMode.system,
+      scrollBehavior: const _AppScrollBehavior(),
+      navigatorKey: rootNavigatorKey,
+      locale: language.locale,
+      supportedLocales: const [Locale('en'), Locale('bn')],
+      // material_ui ships GlobalMaterialLocalizations (incl.
+      // Bangla); flutter_localizations provides the Widgets one.
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ],
+      builder: (context, child) => StringsScope(
+        strings: language.strings,
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: _StartupGate(restored: _restored, initialRoute: _initialRoute),
       onGenerateRoute: widget.router.onGenerateRoute,
     );
@@ -145,4 +183,17 @@ class _StartupGateState extends State<_StartupGate> {
       body: Center(child: EcoMateLoader(size: EcoMateLoader.large)),
     );
   }
+}
+
+/// Desktop: mouse/trackpad drag scrolling everywhere (Flutter desktop
+/// disables mouse drag by default); touch/stylus unchanged.
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  const _AppScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => <PointerDeviceKind>{
+    ...super.dragDevices,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+  };
 }

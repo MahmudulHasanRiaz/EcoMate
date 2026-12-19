@@ -43,5 +43,9 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>EcoMate connects to Bluetooth receipt/sticker printers.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>EcoMate scans order stickers and product barcodes.</string>
 </dict>
 </plist>

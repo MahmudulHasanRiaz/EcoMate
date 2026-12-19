@@ -1,27 +1,33 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/api/packing_api.dart';
 import '../core/auth/auth_repository.dart';
+import '../core/l10n/app_strings.dart';
 import '../core/printing/printer_service.dart';
 import '../core/printing/printer_settings.dart';
 import '../core/printing/sticker_printer.dart';
 import '../core/theme/design_tokens.dart';
 import '../features/packing/data/packing_models.dart';
 import '../features/packing/data/packing_repository.dart';
+import '../features/packing/data/packing_sync.dart';
 import '../features/packing/presentation/history_page.dart';
 import '../features/packing/presentation/home_page.dart';
 import '../features/packing/presentation/more_page.dart';
 import '../features/packing/presentation/order_page.dart';
 import '../features/packing/presentation/queue_page.dart';
+import '../shared/widgets/brand_mark.dart';
 import 'module_registry.dart';
 
-/// Placeholder body for a module whose feature screen has not landed
-/// yet. Future modules use this until their feature slice wires its
-/// page in; the shell itself is complete and module-driven.
-class ModulePlaceholderPage extends StatelessWidget {
-  const ModulePlaceholderPage({super.key, required this.title, this.message});
+/// Honest body for a module whose feature UI does not exist in this
+/// build. Unimplemented modules are filtered out by the access gate
+/// (see module_registry), so this is defence-in-depth only — it must
+/// never read as a "Coming soon" promise inside a shipped app.
+class ModuleNotAvailablePage extends StatelessWidget {
+  const ModuleNotAvailablePage({super.key, required this.title, this.message});
 
   final String title;
   final String? message;
@@ -46,7 +52,7 @@ class ModulePlaceholderPage extends StatelessWidget {
               Text(title, style: theme.textTheme.titleMedium),
               const SizedBox(height: 6),
               Text(
-                message ?? 'This screen lands with the packing feature slice.',
+                message ?? context.strings.moduleNotAvailable(title),
                 style: theme.textTheme.bodySmall,
                 textAlign: TextAlign.center,
               ),
@@ -59,78 +65,122 @@ class ModulePlaceholderPage extends StatelessWidget {
 }
 
 /// Shown when the signed-in user may enter no module in this app for
-/// the active store (missing permission and/or package feature), or
-/// when access could not be verified. No module content is rendered.
+/// the active organization (missing permission and/or package
+/// feature), or when access could not be verified. The [message]
+/// states the honest reason and [diagnostic] names the host / call /
+/// status so a screenshot self-diagnoses (Build 12). No module
+/// content is rendered. Content is capped at 400px and centered at
+/// every width; buttons size to their labels.
 class NoAccessPage extends StatelessWidget {
   const NoAccessPage({
     super.key,
     required this.appName,
     this.message,
+    this.diagnostic,
     this.onRetry,
+    this.retrying = false,
     this.authRepository,
   });
 
   final String appName;
   final String? message;
+
+  /// Language-neutral diagnostic line (host · endpoint · status).
+  final String? diagnostic;
   final VoidCallback? onRetry;
+
+  /// True while a retry is in flight: progress shows, buttons lock.
+  final bool retrying;
   final AuthRepository? authRepository;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final strings = context.strings;
     return Scaffold(
       appBar: AppBar(title: Text(appName)),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(DesignTokens.pagePadding),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.lock_outline,
-                size: 40,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(height: 12),
-              Text('No access', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 6),
-              Text(
-                message ??
-                    'Your account cannot use this app for this store. '
-                        'Ask the store owner for access, or switch store.',
-                style: theme.textTheme.bodySmall,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  if (onRetry != null)
-                    OutlinedButton(
-                      onPressed: onRetry,
-                      child: const Text('Retry'),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.lock_outline,
+                  size: 40,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(strings.noAccess, style: theme.textTheme.titleMedium),
+                const SizedBox(height: 6),
+                Text(
+                  message ?? strings.noAccessMessage,
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+                if (diagnostic != null && diagnostic!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '${strings.diagnosticLabel}: $diagnostic',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
-                  OutlinedButton(
-                    onPressed: () => Navigator.of(context).pushNamed(
-                      '/orgs',
-                      arguments: const <String, dynamic>{'switching': true},
-                    ),
-                    child: const Text('Switch store'),
+                    textAlign: TextAlign.center,
                   ),
-                  if (authRepository != null)
-                    TextButton(
-                      onPressed: () async {
-                        await authRepository!.signOut();
-                        if (context.mounted) {
-                          Navigator.of(context).pushReplacementNamed('/login');
-                        }
-                      },
-                      child: const Text('Sign out'),
-                    ),
                 ],
-              ),
-            ],
+                if (retrying) ...[
+                  const SizedBox(height: 12),
+                  const EcoMateLoader(size: EcoMateLoader.small),
+                  const SizedBox(height: 6),
+                  Text(
+                    strings.checkingAccess,
+                    style: theme.textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (onRetry != null)
+                      OutlinedButton(
+                        onPressed: retrying ? null : onRetry,
+                        child: Text(strings.retry),
+                      ),
+                    OutlinedButton(
+                      onPressed: retrying
+                          ? null
+                          : () => Navigator.of(context).pushNamed(
+                              '/orgs',
+                              arguments: const <String, dynamic>{
+                                'switching': true,
+                              },
+                            ),
+                      child: Text(strings.switchOrganization),
+                    ),
+                    if (authRepository != null)
+                      TextButton(
+                        onPressed: retrying
+                            ? null
+                            : () async {
+                                await authRepository!.signOut();
+                                if (context.mounted) {
+                                  Navigator.of(
+                                    context,
+                                  ).pushReplacementNamed('/login');
+                                }
+                              },
+                        child: Text(strings.signOut),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -194,7 +244,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   late int _moduleIndex;
   int _sectionIndex = 0;
 
@@ -202,8 +252,68 @@ class _AppShellState extends State<AppShell> {
   /// shows the empty-state pane. Mobile never uses it.
   QueueItem? _paneOrder;
 
+  /// Verified progress in the pane, reported by OrderPage — drives
+  /// the leave veto for section/module switches and opening another
+  /// order (previously only the pane Close button asked).
+  int _paneVerified = 0;
+  int _paneTotal = 0;
+  bool _panePacked = false;
+
+  /// Stable per-order key so the pane State (verified progress, lock)
+  /// survives window resize across the 900px breakpoint via
+  /// reparenting, instead of remounting unverified + unlocked.
+  GlobalKey _paneKey = GlobalKey();
+  String? _paneKeyOrderId;
+
+  void _setPaneOrder(QueueItem? order) {
+    _paneOrder = order;
+    _paneVerified = 0;
+    _paneTotal = 0;
+    _panePacked = false;
+    if (order != null && order.id != _paneKeyOrderId) {
+      _paneKey = GlobalKey();
+      _paneKeyOrderId = order.id;
+    }
+    if (order == null) _paneKeyOrderId = null;
+  }
+
+  /// Same leave-with-verified veto as the pane Close button.
+  Future<bool> _confirmLeavePane() async {
+    if (_paneOrder == null || _paneVerified == 0 || _panePacked) {
+      return true;
+    }
+    final strings = context.strings;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(strings.leaveWithoutPackingTitle()),
+        content: Text(
+          strings.leaveWithoutPackingBody(_paneVerified, _paneTotal),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(strings.stay),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(strings.leave),
+          ),
+        ],
+      ),
+    );
+    return leave == true;
+  }
+
+  /// Sync service without forcing repository resolution (the
+  /// no-access shell must render even with nothing registered).
+  PackingSyncService? get _syncService =>
+      widget.repository?.syncService ?? _tryGet<PackingSyncService>();
+
   PackingRepository get _repository =>
-      widget.repository ?? PackingRepository(GetIt.instance<PackingApi>());
+      widget.repository ??
+      _tryGet<PackingRepository>() ??
+      PackingRepository(GetIt.instance<PackingApi>());
 
   StickerPrinter? get _printer => widget.printer ?? _tryGet<StickerPrinter>();
 
@@ -227,6 +337,27 @@ class _AppShellState extends State<AppShell> {
     _moduleIndex = widget.modules.isEmpty
         ? 0
         : widget.initialIndex.clamp(0, widget.modules.length - 1);
+    WidgetsBinding.instance.addObserver(this);
+    // Shell mount = login / org select / tenant switch: replay any
+    // queued work for the now-active tenant, then screens revalidate.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncService?.syncNow();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Resume: sync queued work first; syncCompleted then makes the
+    // visible screens revalidate online (online-first freshness).
+    if (state == AppLifecycleState.resumed) {
+      _syncService?.syncNow();
+    }
   }
 
   AppModuleDescriptor get _module => widget.modules[_moduleIndex];
@@ -235,27 +366,29 @@ class _AppShellState extends State<AppShell> {
 
   void _goToSection(String id) {
     final index = _sections.indexWhere((s) => s.id == id);
-    if (index >= 0) _selectSection(index);
+    if (index >= 0) unawaited(_selectSection(index));
   }
 
-  void _selectSection(int index) {
+  Future<void> _selectSection(int index) async {
+    if (index == _sectionIndex) return;
+    if (!await _confirmLeavePane() || !mounted) return;
     setState(() {
       _sectionIndex = index;
       // Leaving the queue discards the detail pane; OrderPage's dispose
       // releases the pack lock best-effort when it had no finish path.
-      _paneOrder = null;
+      _setPaneOrder(null);
     });
   }
 
-  void _selectModule(String id) {
+  Future<void> _selectModule(String id) async {
     final index = widget.modules.indexWhere((m) => m.id == id);
-    if (index >= 0) {
-      setState(() {
-        _moduleIndex = index;
-        _sectionIndex = 0;
-        _paneOrder = null;
-      });
-    }
+    if (index < 0 || index == _moduleIndex) return;
+    if (!await _confirmLeavePane() || !mounted) return;
+    setState(() {
+      _moduleIndex = index;
+      _sectionIndex = 0;
+      _setPaneOrder(null);
+    });
   }
 
   static const List<LogicalKeyboardKey> _digitKeys = <LogicalKeyboardKey>[
@@ -280,9 +413,9 @@ class _AppShellState extends State<AppShell> {
     for (var i = 0; i < sections.length && i < _digitKeys.length; i++) {
       final index = i;
       bindings[LogicalKeySet(LogicalKeyboardKey.control, _digitKeys[i])] =
-          () => _selectSection(index);
+          () => unawaited(_selectSection(index));
       bindings[LogicalKeySet(LogicalKeyboardKey.meta, _digitKeys[i])] =
-          () => _selectSection(index);
+          () => unawaited(_selectSection(index));
     }
     return bindings;
   }
@@ -298,17 +431,20 @@ class _AppShellState extends State<AppShell> {
     }
     final module = _module;
     final sections = _sections;
+    final strings = context.strings;
     final navItems = sections.isEmpty
         ? <BottomNavigationBarItem>[
             BottomNavigationBarItem(
               icon: Icon(module.icon),
-              label: module.title,
+              label: strings.moduleTitle(module.id, module.title),
             ),
           ]
         : sections
               .map(
-                (s) =>
-                    BottomNavigationBarItem(icon: Icon(s.icon), label: s.title),
+                (s) => BottomNavigationBarItem(
+                  icon: Icon(s.icon),
+                  label: strings.sectionTitle(s.id, s.title),
+                ),
               )
               .toList(growable: false);
     final currentNavIndex = sections.isEmpty
@@ -356,19 +492,22 @@ class _AppShellState extends State<AppShell> {
       bottom: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-        child: Row(
-          children: [
-            for (final item in modules)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  avatar: Icon(item.icon, size: 16),
-                  label: Text(item.title),
-                  selected: item.id == module.id,
-                  onSelected: (_) => _selectModule(item.id),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final item in modules)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    avatar: Icon(item.icon, size: 16),
+                    label: Text(context.strings.moduleTitle(item.id, item.title)),
+                    selected: item.id == module.id,
+                    onSelected: (_) => unawaited(_selectModule(item.id)),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -379,6 +518,17 @@ class _AppShellState extends State<AppShell> {
     List<ModuleSection> sections,
     int currentNavIndex,
   ) {
+    // Resized below the breakpoint with an order open: keep the same
+    // pane (GlobalKey reparenting preserves verified progress + lock)
+    // full-screen instead of discarding it.
+    if (_paneOrder != null && module.id == 'packing') {
+      return Column(
+        children: [
+          _moduleChipsRow(),
+          Expanded(child: _paneWidget()),
+        ],
+      );
+    }
     return Column(
       children: [
         _moduleChipsRow(),
@@ -386,6 +536,24 @@ class _AppShellState extends State<AppShell> {
           child: _moduleBody(module, sections, currentNavIndex, openInPane: false),
         ),
       ],
+    );
+  }
+
+  Widget _paneWidget() {
+    final paneOrder = _paneOrder!;
+    return OrderPage(
+      key: _paneKey,
+      order: paneOrder,
+      repository: _repository,
+      printer: _printer,
+      enableCamera: widget.enableCamera,
+      embedded: true,
+      onClose: () => setState(() => _setPaneOrder(null)),
+      onProgressChanged: (verified, total, packed) {
+        _paneVerified = verified;
+        _paneTotal = total;
+        _panePacked = packed;
+      },
     );
   }
 
@@ -400,9 +568,9 @@ class _AppShellState extends State<AppShell> {
       module,
       sections,
       currentNavIndex,
-      openInPane: module.id == 'packing' &&
-          sections.isNotEmpty &&
-          sections[currentNavIndex].id == 'queue',
+      // Build 11: every packing section opens orders into the pane
+      // on wide windows (Home/My Hold included), not just Queue.
+      openInPane: module.id == 'packing' && sections.isNotEmpty,
     );
     return Column(
       children: [
@@ -423,7 +591,13 @@ class _AppShellState extends State<AppShell> {
                         NavigationRailDestination(
                           icon: Icon(s.icon),
                           selectedIcon: Icon(s.icon),
-                          label: Text(s.title),
+                          label: Text(
+                            context.strings.sectionTitle(s.id, s.title),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ),
                     ],
                   ),
@@ -443,44 +617,68 @@ class _AppShellState extends State<AppShell> {
     int currentNavIndex, {
     required bool openInPane,
   }) {
-    if (module.id == 'packing' &&
-        openInPane &&
-        sections.isNotEmpty &&
-        sections[currentNavIndex].id == 'queue') {
-      // Desktop master-detail: queue list pane + order detail pane.
+    if (module.id == 'packing' && openInPane && sections.isNotEmpty) {
+      // Desktop master-detail for EVERY packing section: section
+      // list/hub on the left, order detail pane on the right. Queue
+      // always shows the (possibly empty) pane; Home/My Hold/Done/
+      // More take the full width until an order opens, then split.
+      // The Row/SizedBox structure never changes shape, so section
+      // state (scroll, loaded data) survives the split.
       final paneOrder = _paneOrder;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: DesignTokens.desktopListPaneWidth,
-            child: QueuePage(
-              repository: _repository,
-              printer: _printer,
-              enableCamera: widget.enableCamera,
-              embedded: true,
-              openInPane: true,
-              onOrderOpened: (order) => setState(() => _paneOrder = order),
-            ),
-          ),
-          const VerticalDivider(width: 1, thickness: 1),
-          Expanded(
-            child: paneOrder == null
-                ? const _EmptyDetailPane(key: ValueKey('queue-detail-empty'))
-                : OrderPage(
-                    // Rebuild the page when a different order opens.
-                    key: ValueKey(paneOrder.id),
-                    order: paneOrder,
-                    repository: _repository,
-                    printer: _printer,
-                    enableCamera: widget.enableCamera,
-                    embedded: true,
-                    onClose: () => setState(() => _paneOrder = null),
-                  ),
-          ),
-        ],
+      final sectionId = sections[currentNavIndex].id;
+      final isQueue = sectionId == 'queue';
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final split = isQueue || paneOrder != null;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: split
+                    ? DesignTokens.desktopListPaneWidth(
+                        MediaQuery.sizeOf(context).width,
+                      )
+                    : constraints.maxWidth,
+                child: isQueue
+                    ? QueuePage(
+                        repository: _repository,
+                        printer: _printer,
+                        enableCamera: widget.enableCamera,
+                        embedded: true,
+                        openInPane: true,
+                        // One wedge listener at a time: pane open =
+                        // SKU verify.
+                        wedgeEnabled: paneOrder == null,
+                        activeOrderId: paneOrder?.id,
+                        onBeforeOpen: _confirmLeavePane,
+                        onOrderOpened: (order) =>
+                            setState(() => _setPaneOrder(order)),
+                      )
+                    : _sectionBody(module, sections, currentNavIndex),
+              ),
+              if (split) ...[
+                const VerticalDivider(width: 1, thickness: 1),
+                Expanded(
+                  child: paneOrder == null
+                      ? const _EmptyDetailPane(
+                          key: ValueKey('queue-detail-empty'),
+                        )
+                      : _paneWidget(),
+                ),
+              ],
+            ],
+          );
+        },
       );
     }
+    return _sectionBody(module, sections, currentNavIndex);
+  }
+
+  Widget _sectionBody(
+    AppModuleDescriptor module,
+    List<ModuleSection> sections,
+    int currentNavIndex,
+  ) {
     return _ModuleBody(
       module: module,
       sectionId: sections.isEmpty ? null : sections[currentNavIndex].id,
@@ -493,6 +691,9 @@ class _AppShellState extends State<AppShell> {
       onGoToQueue: () => _goToSection('queue'),
       onSelectModule: _selectModule,
       modules: widget.modules,
+      onOrderOpened: (order) => setState(() => _setPaneOrder(order)),
+      onBeforeOpen: _confirmLeavePane,
+      activeOrderId: _paneOrder?.id,
     );
   }
 }
@@ -517,12 +718,12 @@ class _EmptyDetailPane extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              'Pick an order from the queue',
+              context.strings.pickOrderFromQueue,
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: 6),
             Text(
-              'The order opens here — the list stays put.',
+              context.strings.pickOrderFromQueueHint,
               style: theme.textTheme.bodySmall,
               textAlign: TextAlign.center,
             ),
@@ -546,6 +747,9 @@ class _ModuleBody extends StatelessWidget {
     required this.onGoToQueue,
     required this.onSelectModule,
     required this.modules,
+    this.onOrderOpened,
+    this.onBeforeOpen,
+    this.activeOrderId,
   });
 
   final AppModuleDescriptor module;
@@ -562,8 +766,20 @@ class _ModuleBody extends StatelessWidget {
   final void Function(String moduleId) onSelectModule;
   final List<AppModuleDescriptor> modules;
 
+  /// Desktop pane hosting for Home/My Hold order opens. The shell
+  /// only splits wide; narrow sections receive these too but the
+  /// pages check width via [openInPane] computed here.
+  final void Function(QueueItem order)? onOrderOpened;
+  final Future<bool> Function()? onBeforeOpen;
+  final String? activeOrderId;
+
   @override
   Widget build(BuildContext context) {
+    // Pane hosting only at/above the desktop breakpoint; below it
+    // Home/My Hold keep the mobile full-screen push.
+    final openInPane =
+        MediaQuery.sizeOf(context).width >=
+        DesignTokens.desktopRailMinWidth;
     if (module.id == 'packing') {
       return switch (sectionId) {
         'queue' => QueuePage(
@@ -578,6 +794,10 @@ class _ModuleBody extends StatelessWidget {
           enableCamera: enableCamera,
           embedded: true,
           initialTab: 1,
+          openInPane: openInPane,
+          onOrderOpened: onOrderOpened,
+          onBeforeOpen: onBeforeOpen,
+          activeOrderId: activeOrderId,
         ),
         'done' => HistoryPage(
           repository: repository,
@@ -590,6 +810,7 @@ class _ModuleBody extends StatelessWidget {
           printerService: printerService,
           settingsStore: settingsStore,
           authRepository: authRepository,
+          syncService: repository.syncService,
         ),
         _ => HomePage(
           repository: repository,
@@ -600,12 +821,20 @@ class _ModuleBody extends StatelessWidget {
           onSelectModule: onSelectModule,
           modules: modules,
           enableCamera: enableCamera,
+          openInPane: openInPane,
+          onOrderOpened: onOrderOpened,
+          onBeforeOpen: onBeforeOpen,
+          activeOrderId: activeOrderId,
         ),
       };
     }
     if (module.pageBuilder != null) {
       return Builder(builder: module.pageBuilder!);
     }
-    return ModulePlaceholderPage(title: module.title, message: 'Coming soon.');
+    final title = context.strings.moduleTitle(module.id, module.title);
+    return ModuleNotAvailablePage(
+      title: title,
+      message: context.strings.moduleNotAvailable(title),
+    );
   }
 }

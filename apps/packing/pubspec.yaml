@@ -4,13 +4,17 @@ description: "EcoMate apps — one Flutter codebase: EcoMate, EcoMate Packing, E
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none'
 
-version: 1.0.1+7
+version: 1.0.9+15
 
 environment:
   sdk: ^3.14.0
 
 dependencies:
   flutter:
+    sdk: flutter
+  # Widgets localization delegate for EN/BN (Material delegate
+  # comes from material_ui).
+  flutter_localizations:
     sdk: flutter
   material_ui: ^1.1.0
 
@@ -74,3 +78,19 @@ flutter:
     - assets/social/provider_github.svg
     - assets/social/provider_github_white.svg
     - assets/social/provider_facebook.svg
+
+  # Bundled Bangla UI font (Boss 2026-12-14): Anek Bangla static
+  # instances (400/500/600/700) from the OFL variable font; license
+  # in assets/fonts/AnekBangla-OFL.txt. Bengali digits ০-৯ verified
+  # correct in this family, so BN counts stay in-font.
+  fonts:
+    - family: AnekBangla
+      fonts:
+        - asset: assets/fonts/AnekBangla-400.ttf
+          weight: 400
+        - asset: assets/fonts/AnekBangla-500.ttf
+          weight: 500
+        - asset: assets/fonts/AnekBangla-600.ttf
+          weight: 600
+        - asset: assets/fonts/AnekBangla-700.ttf
+          weight: 700

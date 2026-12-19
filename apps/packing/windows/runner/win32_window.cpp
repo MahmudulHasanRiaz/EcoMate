@@ -150,7 +150,11 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  return ShowWindow(window_handle_, show_command_);
+}
+
+void Win32Window::SetShowCommand(int show_command) {
+  show_command_ = show_command;
 }
 
 // static
@@ -195,6 +199,18 @@ Win32Window::MessageHandler(HWND hwnd,
       SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
                    newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
 
+      return 0;
+    }
+    case WM_GETMINMAXINFO: {
+      // Minimum usable size (logical px, DPI-scaled): below this the
+      // packing queue/order layout stops being workable. The app's
+      // responsive shell switches to the compact layout under 900px,
+      // so 800x560 keeps every control reachable.
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      UINT dpi = GetDpiForWindow(hwnd);
+      double scale_factor = (dpi == 0 ? 96 : dpi) / 96.0;
+      info->ptMinTrackSize.x = Scale(800, scale_factor);
+      info->ptMinTrackSize.y = Scale(560, scale_factor);
       return 0;
     }
     case WM_SIZE: {

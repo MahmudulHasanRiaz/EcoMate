@@ -4,8 +4,20 @@
 // * [OutboxEntries] — pending mutations (pack / hold / scan) waiting to
 //   sync. Never silently dropped: entries stay until the server confirms
 //   them, and entries that exhausted their retries stay for manual retry.
-// * [CachedQueues] — the last fetched packing queue, shown when offline
-//   with an "offline — showing cached" state.
+// * [CachedQueues] — the last fetched packing payloads. Online-first:
+//   served ONLY when the online fetch fails on connectivity, always
+//   labelled stale with the cached-at time; a successful fetch
+//   overwrites them.
+//
+// Tenant scoping (schema v2): every row carries `tenantId` (the Better
+// Auth organization id, identical to the tenant UUID). Reads, writes
+// and sync are always scoped to the active tenant, so one tenant's
+// pending mutations or cached queue can never surface or sync under
+// another tenant after an org switch. Rows are partitioned, never
+// cleared on switch/sign-out: pending mutations must not be dropped,
+// and they sync when the user returns to that tenant. Pre-v2 outbox
+// rows migrate with tenantId '' (unknown tenant) and are therefore
+// never listed or synced under a real tenant — retained, fail-closed.
 //
 // The database file lives in the app documents directory
 // (`ecomate_packing.db`, see `database_connection.dart`). On web the
@@ -26,6 +38,10 @@ part 'app_database.g.dart';
 class OutboxEntries extends Table {
   TextColumn get id => text()();
 
+  /// Owning tenant (organization id). '' only for pre-v2 migrated rows
+  /// whose tenant is unknown; such rows never sync (fail-closed).
+  TextColumn get tenantId => text().withDefault(const Constant(''))();
+
   TextColumn get kind => text()();
 
   TextColumn get orderId => text()();
@@ -45,8 +61,11 @@ class OutboxEntries extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-/// One cached payload per key (e.g. key `queue` → the queue JSON).
+/// One cached payload per (tenant, key) (e.g. key `queue` → queue JSON).
 class CachedQueues extends Table {
+  /// Owning tenant (organization id).
+  TextColumn get tenantId => text().withDefault(const Constant(''))();
+
   TextColumn get id => text()();
 
   TextColumn get payload => text()();
@@ -55,7 +74,7 @@ class CachedQueues extends Table {
   IntColumn get cachedAt => integer()();
 
   @override
-  Set<Column> get primaryKey => {id};
+  Set<Column> get primaryKey => {tenantId, id};
 }
 
 @DriftDatabase(tables: [OutboxEntries, CachedQueues])
@@ -67,15 +86,31 @@ class AppDatabase extends _$AppDatabase {
       : super(executor ?? createDatabaseExecutor());
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onUpgrade: (migrator, from, to) async {
+          if (from < 2) {
+            // Outbox: add tenantId (existing rows get '' = unknown
+            // tenant, retained but never synced under a real tenant).
+            await migrator.addColumn(outboxEntries, outboxEntries.tenantId);
+            // Cached queues are disposable and their primary key gains
+            // tenantId, which SQLite cannot alter in place — recreate.
+            await customStatement('DROP TABLE IF EXISTS cached_queues');
+            await migrator.createTable(cachedQueues);
+          }
+        },
+      );
 
   // --- Queue cache -------------------------------------------------------
 
-  /// Stores [payload] (already JSON-encoded) under [id], replacing any
-  /// previous entry.
-  Future<void> cachePayload(String id, String payload) async {
+  /// Stores [payload] (already JSON-encoded) under ([tenantId], [id]),
+  /// replacing any previous entry for that tenant and key.
+  Future<void> cachePayload(String tenantId, String id, String payload) async {
     await into(cachedQueues).insertOnConflictUpdate(
       CachedQueuesCompanion.insert(
+        tenantId: Value(tenantId),
         id: id,
         payload: payload,
         cachedAt: DateTime.now().millisecondsSinceEpoch,
@@ -83,13 +118,23 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  /// Returns the cached payload for [id], or null when nothing is cached.
-  Future<String?> readCachedPayload(String id) async {
-    final row = await (select(cachedQueues)
-          ..where((t) => t.id.equals(id)))
-        .getSingleOrNull();
+  /// Returns [tenantId]'s cached payload for [id], or null. Another
+  /// tenant's payload under the same key is never returned.
+  Future<String?> readCachedPayload(String tenantId, String id) async {
+    final row = await readCachedEntry(tenantId, id);
     return row?.payload;
   }
+
+  /// Full cached row (payload + cachedAt) for stale labelling.
+  Future<CachedQueue?> readCachedEntry(String tenantId, String id) =>
+      (select(cachedQueues)
+            ..where((t) => t.tenantId.equals(tenantId) & t.id.equals(id)))
+          .getSingleOrNull();
+
+  /// Drops one tenant's cached payloads. The cache is disposable; the
+  /// outbox is never cleared this way (pending mutations are kept).
+  Future<void> clearCacheForTenant(String tenantId) =>
+      (delete(cachedQueues)..where((t) => t.tenantId.equals(tenantId))).go();
 
   /// Drops all cached payloads (e.g. on sign-out).
   Future<void> clearCache() => delete(cachedQueues).go();

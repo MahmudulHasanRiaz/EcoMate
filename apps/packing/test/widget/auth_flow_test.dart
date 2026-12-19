@@ -5,6 +5,7 @@ import 'package:ecomate_packing/core/api/tenant_api.dart';
 import 'package:ecomate_packing/core/auth/auth_repository.dart';
 import 'package:ecomate_packing/core/auth/social_auth_service.dart';
 import 'package:ecomate_packing/core/theme/app_theme.dart';
+import 'package:ecomate_packing/core/utils/app_version.dart';
 import 'package:ecomate_packing/features/auth/presentation/login_page.dart';
 import 'package:ecomate_packing/features/auth/presentation/org_picker_page.dart';
 import 'package:ecomate_packing/features/auth/presentation/otp_page.dart';
@@ -176,7 +177,7 @@ void main() {
     await tester.pumpWidget(
       wrap(LoginPage(authRepository: repo, tenantApi: tenantApi)),
     );
-    expect(find.textContaining('Build 7'), findsOneWidget);
+    expect(find.textContaining(AppVersion.label), findsOneWidget);
 
     await tester.pumpWidget(
       wrap(
@@ -189,7 +190,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.textContaining('Build 7'), findsOneWidget);
+    expect(find.textContaining(AppVersion.label), findsOneWidget);
   });
 
   testWidgets('login page stays usable with the keyboard open', (tester) async {
@@ -231,6 +232,7 @@ void main() {
     ).thenAnswer(
       (_) async => const SessionUser(id: 'u1', email: 'packer@example.com'),
     );
+    when(() => repo.currentUser).thenReturn(null);
     when(() => repo.fetchSession()).thenAnswer((_) async => null);
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 2.0;
@@ -318,14 +320,14 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('Choose your store'), findsOneWidget);
+    expect(find.text('Choose your organization'), findsOneWidget);
     expect(find.text('Canary Store'), findsOneWidget);
     expect(find.text('canary'), findsOneWidget);
     expect(find.text('Features Store'), findsOneWidget);
     expect(find.text('features'), findsOneWidget);
   });
 
-  testWidgets('org picker shows the Switch store header when switching', (tester) async {
+  testWidgets('org picker shows the Switch organization header when switching', (tester) async {
     when(() => repo.listOrganizations()).thenAnswer((_) async => const <OrgItem>[]);
 
     await tester.pumpWidget(
@@ -333,8 +335,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('Switch store'), findsOneWidget);
-    expect(find.text('No store is assigned to this account yet.'), findsOneWidget);
+    expect(find.text('Switch organization'), findsOneWidget);
+    expect(find.text('No organization is assigned to this account yet.'), findsOneWidget);
   });
 
   group('social sign-in row', () {
@@ -462,6 +464,7 @@ void main() {
       ).thenAnswer(
         (_) async => const SessionUser(id: 'u1', email: 'packer@example.com'),
       );
+      when(() => repo.currentUser).thenReturn(null);
       when(() => repo.fetchSession()).thenAnswer(
         (_) async => const SessionUser(id: 'u1', email: 'packer@example.com'),
       );
@@ -491,7 +494,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(find.text('Choose your store'), findsOneWidget);
+      expect(find.text('Choose your organization'), findsOneWidget);
       expect(find.text('Canary Store'), findsOneWidget);
     });
   });

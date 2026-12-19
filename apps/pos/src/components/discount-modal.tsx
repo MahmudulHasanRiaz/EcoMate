@@ -10,13 +10,20 @@ interface Props {
   onApply: (discount: number, type: 'flat' | 'percentage') => void
   /** Upper bound for flat discounts (cart subtotal) — mirrors the backend cap. */
   maxFlat?: number
+  /**
+   * A whole-cart discount (100% / flat = subtotal) makes the sale
+   * free. Only admin/superadmin or an explicit apply_discounts grant
+   * may do that — the backend enforces the same rule; this stops the
+   * cashier building a cart that fails (or worse, succeeds) at pay.
+   */
+  canFullDiscount?: boolean
 }
 
 const QUICK_PERCENTAGES = [5, 10, 15, 20]
 const QUICK_FLATS = [50, 100, 200, 500]
 const MAX_PERCENT = 100
 
-export function DiscountModal({ open, onOpenChange, currentDiscount, currentType, onApply, maxFlat }: Props) {
+export function DiscountModal({ open, onOpenChange, currentDiscount, currentType, onApply, maxFlat, canFullDiscount = false }: Props) {
   const [amount, setAmount] = useState(String(currentDiscount))
   const [type, setType] = useState<'flat' | 'percentage'>(currentType)
 
@@ -38,8 +45,17 @@ export function DiscountModal({ open, onOpenChange, currentDiscount, currentType
   const parsed = parseFloat(amount) || 0
   const capped = cap !== undefined ? Math.min(parsed, cap) : parsed
   const isCapped = capped < parsed
+  const isFullDiscount =
+    capped > 0 &&
+    (type === 'percentage'
+      ? capped >= MAX_PERCENT
+      : maxFlat !== undefined && maxFlat > 0 && capped >= maxFlat)
+  const fullDiscountBlocked = isFullDiscount && !canFullDiscount
 
-  const handleApply = () => onApply(capped < 0 ? 0 : capped, type)
+  const handleApply = () => {
+    if (fullDiscountBlocked) return
+    onApply(capped < 0 ? 0 : capped, type)
+  }
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -96,7 +112,12 @@ export function DiscountModal({ open, onOpenChange, currentDiscount, currentType
               autoFocus
             />
           </div>
-          {isCapped && (
+          {fullDiscountBlocked && (
+            <p className="mt-2 text-center text-[11px] font-bold text-rose-500" role="alert">
+              A full discount needs an admin or the Apply Discounts permission.
+            </p>
+          )}
+          {isCapped && !fullDiscountBlocked && (
             <p className="mt-2 text-center text-[11px] font-bold text-orange-500">
               Capped at {type === 'percentage' ? `${MAX_PERCENT}%` : `৳${cap?.toLocaleString()}`} (backend limit)
             </p>
@@ -128,13 +149,15 @@ export function DiscountModal({ open, onOpenChange, currentDiscount, currentType
               Cancel
             </Dialog.Close>
             
-            <Dialog.Close
-              onClick={handleApply}
-              className="flex-1 rounded-xl bg-emerald-500 py-3 text-xs font-bold text-slate-950 hover:bg-emerald-400 shadow-md border border-emerald-400 transition cursor-pointer flex items-center justify-center gap-1.5"
+            <button
+              type="button"
+              disabled={fullDiscountBlocked}
+              onClick={() => { handleApply(); if (!fullDiscountBlocked) onOpenChange(false) }}
+              className="flex-1 rounded-xl bg-emerald-500 py-3 text-xs font-bold text-slate-950 hover:bg-emerald-400 shadow-md border border-emerald-400 transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check size={14} />
               <span>Apply Discount</span>
-            </Dialog.Close>
+            </button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

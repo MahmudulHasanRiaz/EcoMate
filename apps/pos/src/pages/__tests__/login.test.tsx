@@ -31,8 +31,9 @@ import { LoginPage } from '../../pages/login'
 /**
  * POS login tests (Phase 3 central Better Auth cutover).
  *
- * Email sign-in goes through `authClient.signIn.email()`; the role gate
- * (cashier/admin/superadmin) is enforced after `GET /auth/me`; a
+ * Email sign-in goes through `authClient.signIn.email()`; the gate
+ * (role + manage_pos_sessions, mirroring the backend) is enforced
+ * after `GET /auth/me`; a
  * TOTP-enabled user is challenged instead of erroring; social buttons
  * navigate to the CENTRAL start page (central-redirect OAuth) for the
  * providers actually configured on the central service — the branding
@@ -121,17 +122,57 @@ describe('POS LoginPage (Phase 3)', () => {
     expect(apiGet).not.toHaveBeenCalled()
   })
 
-  it('refuses employee/packing_assistant/customer roles and signs back out', async () => {
-    apiGet.mockResolvedValue({ data: { id: 'p1', role: 'employee' } })
+  it('refuses an employee WITHOUT manage_pos_sessions and signs back out', async () => {
+    apiGet.mockResolvedValue({
+      data: { id: 'p1', role: 'employee', permissions: ['view_orders'] },
+    })
     const onSuccess = vi.fn()
     render(<LoginPage onSuccess={onSuccess} />)
     fillLoginForm()
     await waitFor(() =>
       expect(
-        screen.getByText('Access denied. Cashier or admin role required.'),
+        screen.getByText(
+          'Access denied. This account does not have POS permission.',
+        ),
       ).toBeInTheDocument(),
     )
     expect(signOut).toHaveBeenCalledTimes(1)
+    expect(onSuccess).not.toHaveBeenCalled()
+  })
+
+  it('admits an employee WITH manage_pos_sessions (POS Manager toggle)', async () => {
+    apiGet.mockResolvedValue({
+      data: {
+        id: 'p1',
+        role: 'employee',
+        permissions: ['manage_pos_sessions'],
+      },
+    })
+    const onSuccess = vi.fn()
+    render(<LoginPage onSuccess={onSuccess} />)
+    fillLoginForm()
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1))
+    expect(signOut).not.toHaveBeenCalled()
+  })
+
+  it('refuses a customer session even with stray permissions', async () => {
+    apiGet.mockResolvedValue({
+      data: {
+        id: 'p1',
+        role: 'customer',
+        permissions: ['manage_pos_sessions'],
+      },
+    })
+    const onSuccess = vi.fn()
+    render(<LoginPage onSuccess={onSuccess} />)
+    fillLoginForm()
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'Access denied. This account does not have POS permission.',
+        ),
+      ).toBeInTheDocument(),
+    )
     expect(onSuccess).not.toHaveBeenCalled()
   })
 

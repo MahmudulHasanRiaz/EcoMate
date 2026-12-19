@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import '../../../core/api/api_exceptions.dart';
 import '../../../core/api/tenant_api.dart';
 import '../../../core/auth/auth_repository.dart';
+import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/theme/design_tokens.dart';
 import '../../../core/utils/app_version.dart';
 import '../../../shared/widgets/app_button.dart';
@@ -54,6 +56,7 @@ class _OtpPageState extends State<OtpPage> {
   int _secondsLeft = 60;
   bool _busy = false;
   String? _error;
+  String? _progress;
 
   bool get _isReset => widget.mode == 'reset';
 
@@ -88,9 +91,11 @@ class _OtpPageState extends State<OtpPage> {
   }
 
   Future<void> _verify() async {
+    // Busy guard: Enter re-firing must not verify twice.
+    if (_busy) return;
     final code = _codeController.text.trim();
     if (code.length != 6) {
-      setState(() => _error = 'Enter the 6-digit code.');
+      setState(() => _error = LocaleController.instance.strings.enterSixDigitCode);
       return;
     }
     setState(() {
@@ -106,7 +111,9 @@ class _OtpPageState extends State<OtpPage> {
         );
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Password changed. Sign in with the new password.')),
+          SnackBar(
+            content: Text(LocaleController.instance.strings.passwordChanged),
+          ),
         );
         Navigator.of(
           context,
@@ -115,16 +122,28 @@ class _OtpPageState extends State<OtpPage> {
       }
       await widget.authRepository.signInWithEmailOtp(widget.email, code);
       if (!mounted) return;
-      await handlePostLogin(context, widget.authRepository, widget.tenantApi);
+      await handlePostLogin(
+        context,
+        widget.authRepository,
+        widget.tenantApi,
+        onProgress: (message) {
+          if (mounted) setState(() => _progress = message);
+        },
+      );
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
   Future<void> _resend() async {
-    if (_secondsLeft > 0) return;
+    if (_busy || _secondsLeft > 0) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -139,11 +158,18 @@ class _OtpPageState extends State<OtpPage> {
       _startCooldown();
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('A new code was sent.')));
+      ).showSnackBar(
+        SnackBar(content: Text(LocaleController.instance.strings.newCodeSent)),
+      );
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      setState(() => _error = e.localizedMessage);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -154,6 +180,7 @@ class _OtpPageState extends State<OtpPage> {
   /// is the password step, whose email field is disabled, so a typo
   /// could not be fixed without restarting the app.
   void _changeEmail() {
+    if (_busy) return;
     Navigator.of(context).pushReplacementNamed(
       '/login',
       arguments: {'email': widget.email},
@@ -163,8 +190,11 @@ class _OtpPageState extends State<OtpPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final strings = context.strings;
     return Scaffold(
-      appBar: AppBar(title: Text(_isReset ? 'Reset password' : 'Enter code')),
+      appBar: AppBar(
+        title: Text(_isReset ? strings.resetPassword : strings.enterCode),
+      ),
       body: AuthScrollLayout(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -179,13 +209,13 @@ class _OtpPageState extends State<OtpPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        'We sent a 6-digit code to ${widget.email}.',
+                        strings.codeSentTo(widget.email),
                         style: theme.textTheme.bodyMedium,
                       ),
                       const SizedBox(height: 16),
                       AppTextField(
                         controller: _codeController,
-                        labelText: 'Code',
+                        labelText: strings.code,
                         keyboardType: TextInputType.number,
                         textInputAction: TextInputAction.done,
                         autofocus: true,
@@ -195,7 +225,7 @@ class _OtpPageState extends State<OtpPage> {
                         onSubmitted: (_) => _verify(),
                       ),
                       const SizedBox(height: 12),
-                      AppButton(label: 'Verify', loading: _busy, onPressed: _verify),
+                      AppButton(label: strings.verify, loading: _busy, onPressed: _verify),
                       const SizedBox(height: 8),
                       Align(
                         alignment: Alignment.centerRight,
@@ -203,8 +233,8 @@ class _OtpPageState extends State<OtpPage> {
                           onPressed: (_secondsLeft > 0 || _busy) ? null : _resend,
                           child: Text(
                             _secondsLeft > 0
-                                ? 'Resend code in ${_secondsLeft}s'
-                                : 'Resend code',
+                                ? strings.resendCodeIn(_secondsLeft)
+                                : strings.resendCode,
                           ),
                         ),
                       ),
@@ -212,9 +242,13 @@ class _OtpPageState extends State<OtpPage> {
                         alignment: Alignment.center,
                         child: TextButton(
                           onPressed: _busy ? null : _changeEmail,
-                          child: const Text('Change email'),
+                          child: Text(strings.changeEmail),
                         ),
                       ),
+                      if (_progress != null) ...[
+                        const SizedBox(height: 8),
+                        Text(_progress!, style: theme.textTheme.bodySmall),
+                      ],
                       if (_error != null) ...[
                         const SizedBox(height: 8),
                         Text(

@@ -172,12 +172,15 @@ class QueueItem extends Equatable {
     } else if (rawAddress is Map<String, dynamic>) {
       final parts = <String>[
         _asString(rawAddress['address']),
+        // BD snapshots may carry thana/district instead of city/state.
+        _asString(rawAddress['thana'] ?? rawAddress['upazila']),
+        _asString(rawAddress['district']),
         _asString(rawAddress['city']),
         _asString(rawAddress['state']),
-        _asString(rawAddress['zip']),
+        _asString(rawAddress['zip'] ?? rawAddress['postalCode']),
         _asString(rawAddress['country']),
       ].where((part) => part.isNotEmpty).toList();
-      if (parts.isNotEmpty) address = parts.join(', ');
+      if (parts.isNotEmpty) address = parts.toSet().join(', ');
     }
     address ??= json['address'] as String?;
 
@@ -265,7 +268,12 @@ class QueueItem extends Equatable {
 /// Queue page: the orders plus the total count (total counts ALL matches,
 /// the page is capped at 100 server-side).
 class QueueResult extends Equatable {
-  const QueueResult({required this.orders, required this.total});
+  const QueueResult({
+    required this.orders,
+    required this.total,
+    this.isStale = false,
+    this.cachedAt,
+  });
 
   factory QueueResult.fromJson(Map<String, dynamic> json) {
     final orders = _asMapList(json['orders']).map(QueueItem.fromJson).toList();
@@ -278,22 +286,35 @@ class QueueResult extends Equatable {
   final List<QueueItem> orders;
   final int total;
 
+  /// True when this came from the offline cache because the online
+  /// fetch failed. Must be labelled stale in the UI — cached data is
+  /// never presented as live (online-first accuracy rule).
+  final bool isStale;
+
+  /// When the cached copy was stored; null for live results.
+  final DateTime? cachedAt;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'orders': orders.map((order) => order.toJson()).toList(),
         'total': total,
       };
 
   @override
-  List<Object?> get props => [orders, total];
+  List<Object?> get props => [orders, total, isStale, cachedAt];
 }
 
-/// Per-packer today stats. `packed`/`held` are Dhaka-day scoped;
-/// `pending` is the whole `Confirmed` backlog.
+/// Per-packer stats: `packed`/`held` are Dhaka-day scoped and
+/// `pending` counts `Confirmed` orders assigned to this packer
+/// (backend `getStats(userId)` filters `assignedToId`). The queue
+/// list total is tenant-wide (Confirmed + Packing Hold), so the
+/// two numbers legitimately differ — the stat is labelled
+/// "Assigned to me", never "Queue".
 class PackingStats extends Equatable {
   const PackingStats({
     required this.packed,
     required this.held,
     required this.pending,
+    this.isStale = false,
   });
 
   factory PackingStats.fromJson(Map<String, dynamic> json) {
@@ -308,6 +329,9 @@ class PackingStats extends Equatable {
   final int held;
   final int pending;
 
+  /// True when served from cache after an online failure.
+  final bool isStale;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'packed': packed,
         'held': held,
@@ -315,7 +339,7 @@ class PackingStats extends Equatable {
       };
 
   @override
-  List<Object?> get props => [packed, held, pending];
+  List<Object?> get props => [packed, held, pending, isStale];
 }
 
 /// One history row (`Packed` or `Packing Hold`), packer-scoped server-side.

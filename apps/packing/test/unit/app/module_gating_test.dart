@@ -64,14 +64,24 @@ void main() {
     expect(ids(AppFlavor.pos, value), isEmpty);
   });
 
-  test('orders and POS permissions open their modules', () {
+  test('unimplemented Orders/POS never open (no Coming-soon dead end)', () {
     final value = access(
-      permissions: <String>{'book_courier_orders', 'manage_pos_sessions'},
-      features: <String>{'admin_orders', 'pos_system'},
+      permissions: <String>{
+        'manage_packing',
+        'book_courier_orders',
+        'manage_pos_sessions',
+      },
+      features: <String>{'admin_packing', 'admin_orders', 'pos_system'},
     );
-    expect(ids(AppFlavor.ecomate, value), <String>['orders', 'pos']);
-    expect(ids(AppFlavor.orders, value), <String>['orders']);
-    expect(ids(AppFlavor.pos, value), <String>['pos']);
+    // All-in-one hides them; single-module flavours open nothing and
+    // land on the honest not-available screen via moduleDenials.
+    expect(ids(AppFlavor.ecomate, value), <String>['packing']);
+    expect(ids(AppFlavor.orders, value), isEmpty);
+    expect(ids(AppFlavor.pos, value), isEmpty);
+    final denials = moduleDenials(flavor: AppFlavor.pos, access: value);
+    expect(denials.single.notImplemented, isTrue);
+    expect(denials.single.featureMissing, isFalse);
+    expect(denials.single.permissionMissing, isFalse);
   });
 
   test('no permissions (customer) opens nothing', () {

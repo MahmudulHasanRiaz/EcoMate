@@ -68,10 +68,18 @@ class DesignTokens {
   /// on purpose — mobile-shell tests keep their bottom-nav path.
   static const double desktopRailMinWidth = 900.0;
 
-  /// Fixed width of the queue list pane in the desktop master-detail
-  /// layout (order detail fills the rest).
-  static const double desktopListPaneWidth = 420.0;
+  /// Queue list pane width in master-detail: proportional, clamped —
+  /// at 900px the detail pane must not starve, at ultrawide the list
+  /// must not stay a narrow strip.
+  static double desktopListPaneWidth(double windowWidth) =>
+      (windowWidth * 0.34).clamp(320.0, 460.0);
+
+  /// Content cap for non-master-detail screens on wide windows.
+  static const double desktopContentMaxWidth = 880.0;
+
+  /// Dialog / bottom-sheet corner radius (6px max).
+  static const double dialogRadius = 6.0;
 
   /// Width of the desktop rail sidebar.
-  static const double desktopRailWidth = 112.0;
+  static const double desktopRailWidth = 136.0;
 }

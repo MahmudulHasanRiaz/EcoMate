@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
@@ -11,12 +12,20 @@ import '../core/api/tenant_api.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/auth/session_store.dart';
 import '../core/auth/social_auth_service.dart';
+import '../core/l10n/locale_controller.dart';
 import '../core/printing/printer_service.dart';
 import '../core/realtime/tenant_realtime_client.dart';
+import '../core/storage/app_database.dart';
+import '../core/storage/outbox_store.dart';
+import '../core/storage/queue_cache.dart';
+import '../core/utils/connectivity.dart';
+import '../features/packing/data/packing_repository.dart';
+import '../features/packing/data/packing_sync.dart';
 import '../core/printing/printer_settings.dart';
 import '../core/printing/sticker_printer.dart';
 import '../core/utils/logger.dart';
 import 'app.dart';
+import 'desktop_close_guard.dart';
 import 'app_config.dart';
 import 'app_flavor.dart';
 import 'error_handling.dart';
@@ -29,6 +38,12 @@ Future<void> bootstrap(AppFlavor flavor) async {
   // of a blank grey screen.
   installGlobalErrorHandling();
   WidgetsFlutterBinding.ensureInitialized();
+  // Persisted manual language wins over the device-locale default.
+  // Bounded: a hung secure-storage read must never block startup.
+  await LocaleController.instance.loadPersisted().timeout(
+    const Duration(seconds: 3),
+    onTimeout: () {},
+  );
   Logger.info(
     flavor.id,
     '${flavor.displayName} starting (env: ${AppConfig.appEnv})',
@@ -38,12 +53,34 @@ Future<void> bootstrap(AppFlavor flavor) async {
   final apiClient = ApiClient(
     httpClient: http.Client(),
     sessionCookieProvider: sessionStore.getSessionCookie,
+    // Session cookie only to env hosts + the active organization's
+    // tenant host (custom domains included via the active org).
+    cookieHostsProvider: () async {
+      String hostOf(String value) =>
+          Uri.tryParse(value)?.host.isNotEmpty == true
+          ? Uri.parse(value).host
+          : value.split('/').first;
+      final org = await sessionStore.getActiveOrg();
+      return <String>{
+        hostOf(AppConfig.authHost),
+        hostOf(AppConfig.platformApiHost),
+        hostOf(AppConfig.consoleHost),
+        if (org != null)
+          hostOf(
+            AppConfig.selectTenantApiHost(
+              slug: org.slug,
+              returnedHost: org.host,
+            ),
+          ),
+      };
+    },
   );
   final authApi = AuthApi(apiClient);
   final tenantApi = TenantApi(apiClient);
   final authRepository = AuthRepository(
     authApi: authApi,
     sessionStore: sessionStore,
+    tenantApi: tenantApi,
   );
   final socialAuthService = SocialAuthService(
     providersApi: SocialProvidersApi(),
@@ -60,8 +97,34 @@ Future<void> bootstrap(AppFlavor flavor) async {
   final printerService = PrinterService();
   final printerSettingsStore = PrinterSettingsStore();
 
+  // Online-first offline fallback: tenant-scoped outbox + read cache.
+  // Native/desktop share one Drift database; web uses in-memory
+  // stores (queued work does not survive a page reload on web —
+  // stated in ARCHITECTURE.md and the sync banner copy stays honest:
+  // web is not the offline packing surface).
+  final connectivity = ConnectivityService();
+  final AppDatabase? database = kIsWeb ? null : AppDatabase();
+  final outbox = database == null
+      ? OutboxStore.memory(connectivity: connectivity)
+      : OutboxStore(DriftOutboxBackend(database), connectivity: connectivity);
+  final queueCache = database == null
+      ? InMemoryQueueCache()
+      : DriftQueueCache(database);
+  final packingSync = PackingSyncService(
+    outbox: outbox,
+    api: packingApi,
+    tenantIdProvider: () async => (await sessionStore.getActiveOrg())?.id,
+    connectivity: connectivity,
+  );
+  final packingRepository = PackingRepository(
+    packingApi,
+    syncService: packingSync,
+    cache: queueCache,
+  );
+
   final getIt = GetIt.instance;
   getIt.registerSingleton<AppFlavor>(flavor);
+  getIt.registerSingleton<LocaleController>(LocaleController.instance);
   getIt.registerSingleton<SessionStore>(sessionStore);
   getIt.registerSingleton<ApiClient>(apiClient);
   getIt.registerSingleton<AuthApi>(authApi);
@@ -81,6 +144,16 @@ Future<void> bootstrap(AppFlavor flavor) async {
   getIt.registerSingleton<PrinterService>(printerService);
   getIt.registerSingleton<StickerPrinter>(printerService);
   getIt.registerSingleton<PrinterSettingsStore>(printerSettingsStore);
+  getIt.registerSingleton<ConnectivityService>(connectivity);
+  getIt.registerSingleton<PackingSyncService>(packingSync);
+  getIt.registerSingleton<PackingRepository>(packingRepository);
+
+  // Desktop: warn before closing with unsynced work (native runners
+  // ask over the ecomate/window channel; no-op on mobile/web).
+  DesktopCloseGuard(
+    syncService: packingSync,
+    navigatorKey: rootNavigatorKey,
+  ).install();
 
   final router = AppRouter(
     flavor: flavor,

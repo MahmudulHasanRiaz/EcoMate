@@ -27,16 +27,21 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../../../core/scanning/keyboard_wedge.dart';
+import '../../../core/scanning/scan_matcher.dart';
 import '../../../core/scanning/scan_router.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../data/order_sticker.dart';
 import '../data/packing_models.dart';
 import '../data/packing_repository.dart';
+import '../data/packing_sync.dart' show MutationOutcome;
 import '../domain/verify_checklist.dart';
 import 'hold_sheet.dart';
 import 'packing_tokens.dart';
+import 'sync_status_banner.dart';
 import 'scan_view.dart';
 
 /// `strict_scan` (default) or `manual_allowed` — sent to `markDone`.
@@ -191,9 +196,9 @@ class OrderCubit extends Cubit<OrderState> {
     emit(
       state.copyWith(
         verificationMode: mode,
-        feedback: mode == strictScanMode
-            ? 'Verification mode set to: Strict Scan'
-            : 'Verification mode set to: Manual',
+        feedback: LocaleController.instance.strings.verificationModeSet(
+          mode == strictScanMode,
+        ),
         feedbackKind: OrderFeedbackKind.info,
         feedbackSeq: state.feedbackSeq + 1,
       ),
@@ -209,8 +214,9 @@ class OrderCubit extends Cubit<OrderState> {
       if (!result.matched) {
         emit(
           state.copyWith(
-            feedback:
-                'Wrong Product! SKU "$code" does not belong to this order!',
+            feedback: LocaleController.instance.strings.wrongProductSku(
+              code,
+            ),
             feedbackKind: OrderFeedbackKind.wrongSku,
             feedbackSeq: state.feedbackSeq + 1,
           ),
@@ -226,7 +232,8 @@ class OrderCubit extends Cubit<OrderState> {
       if (item == null) {
         emit(
           state.copyWith(
-            feedback: 'Scanned product is not on this order.',
+            feedback:
+              LocaleController.instance.strings.scannedProductNotOnOrder,
             feedbackKind: OrderFeedbackKind.warning,
             feedbackSeq: state.feedbackSeq + 1,
           ),
@@ -236,8 +243,8 @@ class OrderCubit extends Cubit<OrderState> {
       if (result.alreadyComplete) {
         emit(
           state.copyWith(
-            feedback:
-                'Product "${item.productName}" is already fully verified.',
+            feedback: LocaleController.instance.strings
+                .productAlreadyVerified(item.productName),
             feedbackKind: OrderFeedbackKind.alreadyComplete,
             feedbackSeq: state.feedbackSeq + 1,
           ),
@@ -250,8 +257,74 @@ class OrderCubit extends Cubit<OrderState> {
         state.copyWith(
           verified: _checklist.toMap(),
           currentIndex: index,
-          feedback: 'Verified ${item.productName}',
+          feedback: LocaleController.instance.strings.verifiedProduct(
+            item.productName,
+          ),
           feedbackKind: OrderFeedbackKind.scanned,
+          feedbackSeq: state.feedbackSeq + 1,
+          clearError: true,
+        ),
+      );
+      if (_checklist.isItemComplete(item)) {
+        _scheduleAutoAdvance(index);
+      }
+    } on OfflineException {
+      // Online attempt failed on connectivity. Local-match against
+      // the open (locked-by-me) order and queue the scan for replay
+      // ONLY on a local match — wrong SKUs never enter the outbox.
+      // The verify is labelled pending sync, never server-confirmed;
+      // if the server later rejects the queued scan it surfaces as
+      // a sync conflict.
+      final item = order.items
+          .where((candidate) => matchesSku(candidate.sku, code))
+          .firstOrNull;
+      if (item == null) {
+        emit(
+          state.copyWith(
+            feedback: LocaleController.instance.strings.wrongProductSku(
+              code,
+            ),
+            feedbackKind: OrderFeedbackKind.wrongSku,
+            feedbackSeq: state.feedbackSeq + 1,
+          ),
+        );
+        return;
+      }
+      if (_checklist.verifiedQty(item.id) >= item.quantity) {
+        emit(
+          state.copyWith(
+            feedback: LocaleController.instance.strings
+                .productAlreadyVerified(item.productName),
+            feedbackKind: OrderFeedbackKind.alreadyComplete,
+            feedbackSeq: state.feedbackSeq + 1,
+          ),
+        );
+        return;
+      }
+      final queued = await repository.enqueueScan(order.id, code);
+      if (!queued) {
+        // No outbox wiring: never fake a verify.
+        emit(
+          state.copyWith(
+            errorMessage: LocaleController.instance.strings.offlineError,
+            feedback: LocaleController.instance.strings.offlineError,
+            feedbackKind: OrderFeedbackKind.warning,
+            feedbackSeq: state.feedbackSeq + 1,
+          ),
+        );
+        return;
+      }
+      _checklist.verifyOne(item);
+      final index = order.items.indexOf(item);
+      emit(
+        state.copyWith(
+          verified: _checklist.toMap(),
+          currentIndex: index,
+          feedback: LocaleController.instance.strings
+              .verifiedProductPendingSync(item.productName),
+          // info (snackbar), not scanned (vibrate-only): the
+          // pending-sync label must be visible, never silent.
+          feedbackKind: OrderFeedbackKind.info,
           feedbackSeq: state.feedbackSeq + 1,
           clearError: true,
         ),
@@ -262,8 +335,8 @@ class OrderCubit extends Cubit<OrderState> {
     } on ApiException catch (error) {
       emit(
         state.copyWith(
-          errorMessage: error.message,
-          feedback: error.message,
+          errorMessage: error.localizedMessage,
+          feedback: error.localizedMessage,
           feedbackKind: OrderFeedbackKind.warning,
           feedbackSeq: state.feedbackSeq + 1,
         ),
@@ -277,7 +350,7 @@ class OrderCubit extends Cubit<OrderState> {
     if (state.verificationMode == strictScanMode) {
       emit(
         state.copyWith(
-          feedback: 'Strict Scan Mode is enabled. Scan the product barcode/SKU to verify.',
+          feedback: LocaleController.instance.strings.strictScanTapBlocked,
           feedbackKind: OrderFeedbackKind.warning,
           feedbackSeq: state.feedbackSeq + 1,
         ),
@@ -322,7 +395,11 @@ class OrderCubit extends Cubit<OrderState> {
     emit(state.copyWith(isPacking: true, clearError: true));
     final order = state.order;
     try {
-      await repository.markDone(order.id, state.verificationMode);
+      final outcome = await repository.markDone(
+        order.id,
+        state.verificationMode,
+      );
+      final queuedOffline = outcome == MutationOutcome.queued;
       _checklist.clear();
       _lockReleased = true;
 
@@ -333,6 +410,15 @@ class OrderCubit extends Cubit<OrderState> {
             verified: const {},
             packed: true,
             shouldPop: true,
+            feedback: queuedOffline
+                ? LocaleController.instance.strings.packedOfflinePendingSync
+                : state.feedback,
+            feedbackKind: queuedOffline
+                ? OrderFeedbackKind.info
+                : state.feedbackKind,
+            feedbackSeq: queuedOffline
+                ? state.feedbackSeq + 1
+                : state.feedbackSeq,
           ),
         );
         return;
@@ -344,14 +430,20 @@ class OrderCubit extends Cubit<OrderState> {
         try {
           await printer!.printSticker(orderStickerDataFromQueueItem(order));
         } catch (_) {
-          printNotice = 'Packed — print from Printer settings';
+          printNotice =
+              LocaleController.instance.strings.packedPrintFromSettings;
         }
       } else {
-        printNotice = 'Packed — print from Printer settings';
+        printNotice =
+            LocaleController.instance.strings.packedPrintFromSettings;
       }
 
       // Auto-advance to the next queue order; if none, back to queue.
-      final next = await _openNextOrder(excludingId: order.id);
+      // Queued offline: opening the next order needs a server lock,
+      // so go back to the (cached, stale-labelled) queue instead.
+      final next = queuedOffline
+          ? null
+          : await _openNextOrder(excludingId: order.id);
       if (next == null) {
         emit(
           state.copyWith(
@@ -360,6 +452,15 @@ class OrderCubit extends Cubit<OrderState> {
             printNotice: printNotice,
             packed: true,
             shouldPop: true,
+            feedback: queuedOffline
+                ? LocaleController.instance.strings.packedOfflinePendingSync
+                : state.feedback,
+            feedbackKind: queuedOffline
+                ? OrderFeedbackKind.info
+                : state.feedbackKind,
+            feedbackSeq: queuedOffline
+                ? state.feedbackSeq + 1
+                : state.feedbackSeq,
           ),
         );
         return;
@@ -368,13 +469,15 @@ class OrderCubit extends Cubit<OrderState> {
         OrderState(
           order: next,
           printNotice: printNotice,
-          feedback: printNotice == null ? 'Packed ${order.displayId}' : null,
+          feedback: printNotice == null
+              ? LocaleController.instance.strings.packedOrder(order.displayId)
+              : null,
           feedbackKind: printNotice == null ? OrderFeedbackKind.info : null,
           feedbackSeq: state.feedbackSeq + 1,
         ),
       );
     } on ApiException catch (error) {
-      emit(state.copyWith(isPacking: false, errorMessage: error.message));
+      emit(state.copyWith(isPacking: false, errorMessage: error.localizedMessage));
     }
   }
 
@@ -389,13 +492,18 @@ class OrderCubit extends Cubit<OrderState> {
       emit(
         state.copyWith(
           clearPrintNotice: true,
-          feedback: 'Sticker reprinted.',
+          feedback: LocaleController.instance.strings.stickerReprinted,
           feedbackKind: OrderFeedbackKind.info,
           feedbackSeq: state.feedbackSeq + 1,
         ),
       );
     } catch (_) {
-      emit(state.copyWith(printNotice: 'Packed — print from Printer settings'));
+      emit(
+        state.copyWith(
+          printNotice:
+              LocaleController.instance.strings.packedPrintFromSettings,
+        ),
+      );
     }
   }
 
@@ -404,7 +512,11 @@ class OrderCubit extends Cubit<OrderState> {
     if (state.isHolding) return;
     emit(state.copyWith(isHolding: true, clearError: true));
     try {
-      await repository.markHold(state.order.id, reason, notes);
+      final outcome = await repository.markHold(
+        state.order.id,
+        reason,
+        notes,
+      );
       _checklist.clear();
       _lockReleased = true;
       emit(
@@ -412,13 +524,15 @@ class OrderCubit extends Cubit<OrderState> {
           isHolding: false,
           verified: const {},
           shouldPop: true,
-          feedback: 'Order placed on hold.',
+          feedback: outcome == MutationOutcome.queued
+              ? LocaleController.instance.strings.holdOfflinePendingSync
+              : LocaleController.instance.strings.orderPlacedOnHold,
           feedbackKind: OrderFeedbackKind.info,
           feedbackSeq: state.feedbackSeq + 1,
         ),
       );
     } on ApiException catch (error) {
-      emit(state.copyWith(isHolding: false, errorMessage: error.message));
+      emit(state.copyWith(isHolding: false, errorMessage: error.localizedMessage));
     }
   }
 
@@ -470,6 +584,7 @@ class OrderPage extends StatefulWidget {
     this.entry = PackEntry.list,
     this.embedded = false,
     this.onClose,
+    this.onProgressChanged,
   });
 
   final QueueItem order;
@@ -491,6 +606,11 @@ class OrderPage extends StatefulWidget {
 
   /// Called when the embedded page finished (packed/held/closed).
   final VoidCallback? onClose;
+
+  /// Reports verified progress to the pane host so section switches /
+  /// opening another order can run the same leave veto as Close.
+  final void Function(int verified, int total, bool packed)?
+  onProgressChanged;
 
   @override
   State<OrderPage> createState() => _OrderPageState();
@@ -580,23 +700,25 @@ class _OrderPageState extends State<OrderPage> {
     final canLeave =
         _leaveConfirmed || state.verifiedCount == 0 || state.packed;
     if (!canLeave) {
+      final strings = context.strings;
       final leave = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Leave without packing?'),
+          title: Text(strings.leaveWithoutPackingTitle()),
           content: Text(
-            'You have verified ${state.verifiedCount} of '
-            '${state.totalCount} items. Leaving releases the '
-            'lock and discards this progress.',
+            strings.leaveWithoutPackingBody(
+              state.verifiedCount,
+              state.totalCount,
+            ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Stay'),
+              child: Text(strings.stay),
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Leave'),
+              child: Text(strings.leave),
             ),
           ],
         ),
@@ -620,8 +742,15 @@ class _OrderPageState extends State<OrderPage> {
         child: BlocListener<OrderCubit, OrderState>(
           listenWhen: (previous, current) =>
               current.feedbackSeq != previous.feedbackSeq ||
-              current.shouldPop != previous.shouldPop,
+              current.shouldPop != previous.shouldPop ||
+              current.verifiedCount != previous.verifiedCount ||
+              current.packed != previous.packed,
           listener: (context, state) {
+            widget.onProgressChanged?.call(
+              state.verifiedCount,
+              state.totalCount,
+              state.packed,
+            );
             if (state.feedback != null) _showFeedback(context, state);
             if (state.shouldPop && mounted) {
               if (state.printNotice != null) {
@@ -662,24 +791,27 @@ class _OrderPageState extends State<OrderPage> {
                   // Capture the navigator before the async gap — no
                   // BuildContext use after an await.
                   final navigator = Navigator.of(context);
+                  final strings = context.strings;
                   final leave = await showDialog<bool>(
                     context: context,
                     builder: (dialogContext) => AlertDialog(
-                      title: const Text('Leave without packing?'),
+                      title: Text(strings.leaveWithoutPackingTitle()),
                       content: Text(
-                        'You have verified ${state.verifiedCount} of '
-                        '${state.totalCount} items. Leaving releases the '
-                        'lock and discards this progress.',
+                        strings.leaveWithoutPackingBody(
+                          state.verifiedCount,
+                          state.totalCount,
+                        ),
                       ),
                       actions: [
                         TextButton(
                           onPressed: () =>
                               Navigator.of(dialogContext).pop(false),
-                          child: const Text('Stay'),
+                          child: Text(strings.stay),
                         ),
                         TextButton(
-                          onPressed: () => Navigator.of(dialogContext).pop(true),
-                          child: const Text('Leave'),
+                          onPressed: () =>
+                              Navigator.of(dialogContext).pop(true),
+                          child: Text(strings.leave),
                         ),
                       ],
                     ),
@@ -707,7 +839,7 @@ class _OrderPageState extends State<OrderPage> {
         leading: widget.embedded
             ? IconButton(
                 icon: const Icon(Icons.close),
-                tooltip: 'Close',
+                tooltip: context.strings.closeOrder,
                 onPressed: () => unawaited(_requestEmbeddedClose()),
               )
             : null,
@@ -717,7 +849,7 @@ class _OrderPageState extends State<OrderPage> {
           if (widget.entry == PackEntry.sticker && widget.printer != null)
             IconButton(
               icon: const Icon(Icons.print_outlined, size: 20),
-              tooltip: 'Reprint sticker',
+              tooltip: context.strings.reprintSticker,
               onPressed: () => _cubit.reprint(),
             ),
         ],
@@ -727,6 +859,9 @@ class _OrderPageState extends State<OrderPage> {
                     final order = state.order;
                     return Column(
                       children: [
+                        SyncStatusBanner(
+                          service: widget.repository.syncService,
+                        ),
                         Padding(
                           padding: const EdgeInsets.all(PackingTokens.padding),
                           child: ScanView(
@@ -734,6 +869,11 @@ class _OrderPageState extends State<OrderPage> {
                             onOrder: (_) async {},
                             onProduct: (code) => _cubit.scanProduct(code),
                             enableCamera: widget.enableCamera,
+                            // Desktop: USB wedge is the scanner; the
+                            // 220px camera box starves the item list
+                            // at short window heights.
+                            compact:
+                                MediaQuery.sizeOf(context).width >= 900,
                           ),
                         ),
                         Padding(
@@ -746,13 +886,18 @@ class _OrderPageState extends State<OrderPage> {
                                 child: Text(
                                   '${order.customerName}'
                                   '${order.customerPhone == null ? '' : ' · ${order.customerPhone}'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: PackingTokens.text(context),
                                   ),
                                 ),
                               ),
                               Text(
-                                '${state.verifiedCount}/${state.totalCount} verified',
+                                context.strings.verifiedOf(
+                                  state.verifiedCount,
+                                  state.totalCount,
+                                ),
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   color: state.isAllVerified
@@ -763,20 +908,56 @@ class _OrderPageState extends State<OrderPage> {
                             ],
                           ),
                         ),
+                        // Customer address (packing scope: where the
+                        // parcel goes; no prices/payment). Compact,
+                        // wraps to 2 lines max for long addresses.
+                        if (order.address != null &&
+                            order.address!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: PackingTokens.padding,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.location_on_outlined,
+                                  size: 16,
+                                  color: PackingTokens.mutedText(context),
+                                ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    order.address!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: PackingTokens.mutedText(
+                                        context,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: PackingTokens.gap),
                         Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: PackingTokens.padding,
                           ),
                           child: SegmentedButton<VerificationMode>(
-                            segments: const [
+                            segments: [
                               ButtonSegment(
                                 value: strictScanMode,
-                                label: Text('Strict Scan'),
+                                label: Text(context.strings.strictScan),
                               ),
                               ButtonSegment(
                                 value: manualAllowedMode,
-                                label: Text('Manual'),
+                                label: Text(context.strings.manual),
                               ),
                             ],
                             selected: {state.verificationMode},
@@ -816,7 +997,7 @@ class _OrderPageState extends State<OrderPage> {
                                   onPressed: _cubit.printer == null
                                       ? null
                                       : () => _cubit.reprint(),
-                                  child: const Text('Reprint'),
+                                  child: Text(context.strings.reprint),
                                 ),
                               ],
                             ),
@@ -860,11 +1041,14 @@ class _OrderPageState extends State<OrderPage> {
                                     [
                                       if (item.variantName.isNotEmpty)
                                         item.variantName,
-                                      if (item.sku != null) 'SKU: ${item.sku}',
+                                      if (item.sku != null) context.strings.skuLine(item.sku!),
                                     ].join(' · '),
                                   ),
                                   trailing: Text(
-                                    '$verified/${item.quantity}',
+                                    context.strings.qtyOf(
+                                      verified,
+                                      item.quantity,
+                                    ),
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: complete
@@ -902,7 +1086,7 @@ class _OrderPageState extends State<OrderPage> {
                                     onPressed: state.isHolding
                                         ? null
                                         : _onHoldPressed,
-                                    child: const Text('Hold'),
+                                    child: Text(context.strings.hold),
                                   ),
                                 ),
                               ),
@@ -935,7 +1119,7 @@ class _OrderPageState extends State<OrderPage> {
                                             size: EcoMateLoader.small,
                                             white: true,
                                           )
-                                        : const Text('Pack'),
+                                        : Text(context.strings.pack),
                                   ),
                                 ),
                               ),

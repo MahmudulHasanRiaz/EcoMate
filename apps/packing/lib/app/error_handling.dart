@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/l10n/locale_controller.dart';
+
 /// Global error handling: make startup/runtime failures VISIBLE instead
 /// of a blank grey screen.
 ///
@@ -50,8 +52,8 @@ class _StartupErrorScreen extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'EcoMate could not start',
+              Text(
+                LocaleController.instance.strings.couldNotStart,
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
@@ -59,9 +61,8 @@ class _StartupErrorScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Please close and reopen the app. If this keeps happening, '
-                'contact support.',
+              Text(
+                LocaleController.instance.strings.couldNotStartHint,
                 style: TextStyle(fontSize: 14, color: Color(0xFF101613)),
               ),
               const SizedBox(height: 12),
@@ -80,7 +81,7 @@ class _StartupErrorScreen extends StatelessWidget {
     try {
       return exception.toString();
     } catch (_) {
-      return 'Unknown error';
+      return LocaleController.instance.strings.unknownError;
     }
   }
 }

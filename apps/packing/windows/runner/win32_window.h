@@ -13,9 +13,11 @@
 class Win32Window {
  public:
   struct Point {
-    unsigned int x;
-    unsigned int y;
-    Point(unsigned int x, unsigned int y) : x(x), y(y) {}
+    // Signed: multi-monitor setups can place windows at negative
+    // coordinates (monitor left of / above the primary).
+    int x;
+    int y;
+    Point(int x, int y) : x(x), y(y) {}
   };
 
   struct Size {
@@ -51,6 +53,10 @@ class Win32Window {
 
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
+
+  // Show command used by Show() (SW_SHOWNORMAL default;
+  // SW_SHOWMAXIMIZED restores a maximized window, Build 11).
+  void SetShowCommand(int show_command);
 
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
@@ -91,6 +97,7 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  int show_command_ = SW_SHOWNORMAL;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

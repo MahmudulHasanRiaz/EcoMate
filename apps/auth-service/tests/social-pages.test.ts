@@ -19,6 +19,9 @@ interface StubElement {
   style: Record<string, string>;
   disabled: boolean;
   value: string;
+  attrs: Record<string, string>;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
   handlers: Record<string, (e?: unknown) => void>;
   addEventListener(event: string, handler: (e?: unknown) => void): void;
 }
@@ -44,6 +47,13 @@ function makeHarness(): PageHarness {
         style: {},
         disabled: false,
         value: '654321',
+        attrs: {},
+        setAttribute(name: string, value: string) {
+          this.attrs[name] = value;
+        },
+        getAttribute(name: string) {
+          return this.attrs[name] ?? null;
+        },
         handlers: {},
         addEventListener(event, handler) {
           this.handlers[event] = handler;
@@ -288,7 +298,7 @@ test('2FA page: INVALID_TWO_FACTOR_COOKIE shows session-expired, not invalid cod
   );
 });
 
-test('2FA page: INVALID_CODE still shows Invalid code', async () => {
+test('2FA page: INVALID_CODE shows our invalid-code copy, not raw server text', async () => {
   const page = makeHarness();
   page.run(extractScript(renderTwoFactorPage({ returnTo: '/' })), async () => ({
     ok: false,
@@ -299,5 +309,68 @@ test('2FA page: INVALID_CODE still shows Invalid code', async () => {
   const totpForm = page.elements['totp-form'];
   await totpForm.handlers['submit']?.({ preventDefault: () => {} });
   await page.flush();
-  assert.equal(page.elements['error'].textContent, 'Invalid code');
+  assert.equal(page.elements['error'].textContent, 'Invalid code. Please check and try again.');
+});
+
+test('pages carry the EN/বাংলা switch and Bangla strings', () => {
+  const start = renderStartPage();
+  assert.match(start, /id="lang-bn"/);
+  assert.match(start, /বাংলা/);
+  assert.match(start, /রিডাইরেক্ট হচ্ছে/);
+  const twoFactor = renderTwoFactorPage({ returnTo: '/' });
+  assert.match(twoFactor, /id="lang-en"/);
+  assert.match(twoFactor, /অথেনটিকেটর অ্যাপের/);
+  assert.match(twoFactor, /data-i18n="verifyContinue"/);
+});
+
+test('start page: raw server message is never surfaced', async () => {
+  const page = makeHarness();
+  page.run(
+    extractScript(renderStartPage()),
+    async () => ({
+      ok: false,
+      status: 500,
+      text: async () =>
+        JSON.stringify({ code: 'SOMETHING_INTERNAL', message: 'pg connection refused at 10.0.0.1' }),
+    }),
+  );
+  await page.flush();
+  assert.equal(
+    page.elements['error'].textContent,
+    'Sign-in failed. Please try again in a moment.',
+  );
+  assert.doesNotMatch(page.elements['error'].textContent, /pg connection/);
+});
+
+test('start page: network failure shows the offline message', async () => {
+  const page = makeHarness();
+  page.run(extractScript(renderStartPage()), async () => {
+    const err = new Error('Failed to fetch');
+    err.name = 'TypeError';
+    throw err;
+  });
+  await page.flush();
+  assert.equal(
+    page.elements['error'].textContent,
+    'You appear to be offline. Check your connection and try again.',
+  );
+  assert.equal(page.elements['retry']?.style.display, '');
+});
+
+test('2FA page: backup submit is disabled while verifying (no double-submit)', async () => {
+  const page = makeHarness();
+  let resolveFetch: ((v: unknown) => void) | undefined;
+  page.run(
+    extractScript(renderTwoFactorPage({ returnTo: '/' })),
+    () => new Promise((resolve) => { resolveFetch = resolve as (v: unknown) => void; }),
+  );
+  const backupForm = page.elements['backup-form'];
+  const pending = backupForm.handlers['submit']?.({ preventDefault: () => {} });
+  assert.equal(page.elements['submit'].disabled, true);
+  assert.equal(page.elements['backup-submit'].disabled, true);
+  resolveFetch?.({ ok: false, status: 500, text: async () => '' });
+  await pending;
+  await page.flush();
+  assert.equal(page.elements['submit'].disabled, false);
+  assert.equal(page.elements['backup-submit'].disabled, false);
 });

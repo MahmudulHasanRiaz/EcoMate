@@ -169,4 +169,26 @@ void main() {
     await tester.pump();
     expect(scans, isEmpty);
   });
+
+  testWidgets('human-paced typing + Enter never scans', (tester) async {
+    await pumpListener(tester);
+    for (final char in 'ORD2612010001'.split('')) {
+      nowMs += 120; // fast human, still >60ms average
+      await tester.sendKeyDownEvent(keyFor(char));
+      await tester.sendKeyUpEvent(keyFor(char));
+    }
+    nowMs += 120;
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(scans, isEmpty);
+  });
+
+  testWidgets('stray short burst + Enter never scans', (tester) async {
+    await pumpListener(tester);
+    await type(tester, 'OR');
+    nowMs += 5;
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(scans, isEmpty);
+  });
 }

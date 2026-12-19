@@ -8,6 +8,7 @@
 
 import 'dart:async';
 
+import '../l10n/locale_controller.dart';
 import 'sticker_printer.dart';
 
 /// Web stand-in for [NetworkSocketWriter]: every operation reports the
@@ -16,17 +17,11 @@ class NetworkSocketWriter {
   bool get isOpen => false;
 
   Future<void> open(String host, int port, {required Duration timeout}) async {
-    throw const PrinterException(
-      'Wi-Fi printing is not available on web. '
-      'Use the Android or iOS app.',
-    );
+    throw PrinterException(LocaleController.instance.strings.wifiPrintingNotOnWeb);
   }
 
   Future<void> send(List<int> bytes) async {
-    throw const PrinterException(
-      'Wi-Fi printing is not available on web. '
-      'Use the Android or iOS app.',
-    );
+    throw PrinterException(LocaleController.instance.strings.wifiPrintingNotOnWeb);
   }
 
   Future<void> close() async {}

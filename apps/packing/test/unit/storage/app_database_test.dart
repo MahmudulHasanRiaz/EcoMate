@@ -4,6 +4,8 @@ import 'package:drift/native.dart';
 import 'package:ecomate_packing/core/storage/app_database.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+const _tenant = 'tenant-1';
+
 void main() {
   group('AppDatabase queue cache', () {
     late AppDatabase db;
@@ -17,26 +19,26 @@ void main() {
     });
 
     test('readCachedPayload returns null when nothing is cached', () async {
-      expect(await db.readCachedPayload('queue'), isNull);
+      expect(await db.readCachedPayload(_tenant, 'queue'), isNull);
     });
 
     test('cachePayload round-trips', () async {
-      await db.cachePayload('queue', '{"orders":[]}');
-      expect(await db.readCachedPayload('queue'), '{"orders":[]}');
+      await db.cachePayload(_tenant, 'queue', '{"orders":[]}');
+      expect(await db.readCachedPayload(_tenant, 'queue'), '{"orders":[]}');
     });
 
     test('cachePayload replaces the previous entry', () async {
-      await db.cachePayload('queue', '{"orders":[]}');
-      await db.cachePayload('queue', '{"orders":[1]}');
-      expect(await db.readCachedPayload('queue'), '{"orders":[1]}');
+      await db.cachePayload(_tenant, 'queue', '{"orders":[]}');
+      await db.cachePayload(_tenant, 'queue', '{"orders":[1]}');
+      expect(await db.readCachedPayload(_tenant, 'queue'), '{"orders":[1]}');
     });
 
     test('clearCache drops all cached payloads', () async {
-      await db.cachePayload('queue', '{"orders":[]}');
-      await db.cachePayload('stats', '{"packed":1}');
+      await db.cachePayload(_tenant, 'queue', '{"orders":[]}');
+      await db.cachePayload(_tenant, 'stats', '{"packed":1}');
       await db.clearCache();
-      expect(await db.readCachedPayload('queue'), isNull);
-      expect(await db.readCachedPayload('stats'), isNull);
+      expect(await db.readCachedPayload(_tenant, 'queue'), isNull);
+      expect(await db.readCachedPayload(_tenant, 'stats'), isNull);
     });
   });
 }

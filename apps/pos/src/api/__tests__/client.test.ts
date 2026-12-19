@@ -116,11 +116,11 @@ describe('POS api client (Phase 3)', () => {
     expect(calls).toBe(1)
   })
 
-  it('on 403: signs out and redirects the same way', async () => {
+  it('on 403: propagates WITHOUT signing out or redirecting (mid-cart safe)', async () => {
     next = 403
-    await expect(api.get('/pos/products')).rejects.toThrow()
-    expect(signOut).toHaveBeenCalledTimes(1)
-    expect(window.location.href).toBe('/pos/')
+    await expect(api.get('/pos/analytics/overview')).rejects.toThrow()
+    expect(signOut).not.toHaveBeenCalled()
+    expect(window.location.href).toBe('http://localhost/pos/')
     expect(calls).toBe(1)
   })
 

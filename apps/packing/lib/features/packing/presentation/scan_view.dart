@@ -24,6 +24,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:vibration/vibration.dart';
 
+import '../../../core/l10n/app_strings.dart';
 import '../../../core/scanning/scan_router.dart';
 import 'packing_tokens.dart';
 
@@ -61,6 +62,7 @@ class ScanView extends StatefulWidget {
     this.paused = false,
     this.cameraDenied = false,
     this.large = false,
+    this.compact = false,
   });
 
   final bool orderOpen;
@@ -82,6 +84,10 @@ class ScanView extends StatefulWidget {
   /// available space. False (default) keeps the compact 220px box
   /// used inside the order page.
   final bool large;
+
+  /// Desktop order pane: no camera box (USB wedge + manual row only),
+  /// so the item list keeps the height at short window sizes.
+  final bool compact;
 
   @override
   State<ScanView> createState() => _ScanViewState();
@@ -218,8 +224,10 @@ class _ScanViewState extends State<ScanView>
     return Column(
       mainAxisSize: widget.large ? MainAxisSize.max : MainAxisSize.min,
       children: [
-        cameraBox,
-        const SizedBox(height: PackingTokens.gap),
+        if (!widget.compact) ...[
+          cameraBox,
+          const SizedBox(height: PackingTokens.gap),
+        ],
         Row(
           children: [
             Expanded(
@@ -230,8 +238,8 @@ class _ScanViewState extends State<ScanView>
                   style: const TextStyle(fontSize: PackingTokens.fieldFontSize),
                   decoration: InputDecoration(
                     hintText: widget.orderOpen
-                        ? 'Type SKU manually'
-                        : 'Type order ID manually',
+                        ? context.strings.typeSkuManually
+                        : context.strings.typeOrderIdManually,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: PackingTokens.padding,
                     ),
@@ -256,7 +264,7 @@ class _ScanViewState extends State<ScanView>
                   ),
                 ),
                 onPressed: _submitManual,
-                child: const Text('Scan'),
+                child: Text(context.strings.scan),
               ),
             ),
           ],
@@ -275,7 +283,7 @@ class _ScanViewState extends State<ScanView>
           border: Border.all(color: PackingTokens.border(context)),
         ),
         child: Text(
-          'Camera off — type the code below',
+          context.strings.cameraOffTypeCode,
           style: TextStyle(color: PackingTokens.mutedText(context)),
         ),
       );
@@ -310,7 +318,9 @@ class _ScanViewState extends State<ScanView>
                       color: Colors.white,
                       size: 20,
                     ),
-                    tooltip: torchOn ? 'Turn torch off' : 'Turn torch on',
+                    tooltip: torchOn
+                        ? context.strings.torchOff
+                        : context.strings.torchOn,
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.black45,
                     ),
@@ -325,8 +335,8 @@ class _ScanViewState extends State<ScanView>
             right: 0,
             child: Text(
               widget.orderOpen
-                  ? 'Point the camera at a product barcode'
-                  : 'Point the camera at an order sticker',
+                  ? context.strings.pointCameraAtProduct
+                  : context.strings.pointCameraAtSticker,
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,
@@ -480,18 +490,15 @@ class _CameraBlockedPanel extends StatelessWidget {
             color: PackingTokens.danger,
           ),
           const SizedBox(height: PackingTokens.gap),
-          const Text(
-            'Camera blocked',
-            style: TextStyle(fontWeight: FontWeight.bold),
+          Text(
+            context.strings.cameraBlocked,
+            style: const TextStyle(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Text(
             isPermissionDenied
-                ? 'Allow camera access to scan: open Settings, go to Apps, '
-                      'tap EcoMate, open Permissions, then turn on Camera. '
-                      'You can type the code below until then.'
-                : 'The camera could not be started. Check that no other app '
-                      'is using it, then try again — or type the code below.',
+                ? context.strings.cameraPermissionHelp
+                : context.strings.cameraStartFailedHelp,
             textAlign: TextAlign.center,
             style: TextStyle(color: PackingTokens.mutedText(context)),
           ),

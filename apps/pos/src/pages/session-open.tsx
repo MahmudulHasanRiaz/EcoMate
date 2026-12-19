@@ -2,19 +2,25 @@ import { useState, FormEvent } from 'react'
 import { openSession, getActiveSession } from '../api/client'
 import { useSessionStore } from '../stores/session-store'
 import { Calculator, ArrowLeft, Loader2, Landmark } from 'lucide-react'
+import { fromPaisa, parseMoneyInput } from '../lib/money'
 
 interface Props { onOpened: () => void }
 
 const QUICK_DENOMINATIONS = [0, 500, 1000, 2000, 5000]
 
 export function SessionOpenPage({ onOpened }: Props) {
-  const [openingBalance, setOpeningBalance] = useState('1000')
+  const [openingBalance, setOpeningBalance] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const { showroomId, showroomName, setSession, clearSession } = useSessionStore()
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    const openingPaisa = parseMoneyInput(openingBalance)
+    if (openingPaisa === null) {
+      setError('Enter the opening drawer balance (0 if the drawer is empty).')
+      return
+    }
     setLoading(true)
     setError('')
     try {
@@ -31,7 +37,7 @@ export function SessionOpenPage({ onOpened }: Props) {
         return
       }
 
-      const res = await openSession(showroomId!, parseFloat(openingBalance) || 0)
+      const res = await openSession(showroomId!, fromPaisa(openingPaisa))
       const session = res.data
       setSession({
         id: session.id,
@@ -97,6 +103,7 @@ export function SessionOpenPage({ onOpened }: Props) {
                 type="number"
                 min="0"
                 step="any"
+                placeholder="Count the drawer, then type the amount"
                 value={openingBalance}
                 onChange={(e) => setOpeningBalance(e.target.value)}
                 required
@@ -130,7 +137,7 @@ export function SessionOpenPage({ onOpened }: Props) {
 
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || parseMoneyInput(openingBalance) === null}
           className="mt-8 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
         >
           {loading ? (

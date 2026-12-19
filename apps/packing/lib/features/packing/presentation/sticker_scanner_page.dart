@@ -11,6 +11,8 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/api/api_exceptions.dart';
+import '../../../core/l10n/app_strings.dart';
+import '../../../core/l10n/locale_controller.dart';
 import '../../../core/printing/sticker_printer.dart';
 import '../data/packing_repository.dart';
 import 'order_page.dart';
@@ -56,11 +58,19 @@ class _StickerScannerPageState extends State<StickerScannerPage> {
     try {
       final check = await widget.repository.checkOrder(trimmed);
       if (!check.exists || check.id == null) {
-        setState(() => _error = 'Order $trimmed not found.');
+        setState(
+          () => _error = LocaleController.instance.strings.orderNotFound(
+            trimmed,
+          ),
+        );
         return;
       }
       if (check.status == 'Packed') {
-        setState(() => _error = 'Order $trimmed is already packed.');
+        setState(
+          () => _error = LocaleController.instance.strings.orderAlreadyPacked(
+            trimmed,
+          ),
+        );
         return;
       }
       final order = await widget.repository.openOrder(check.id!);
@@ -82,14 +92,18 @@ class _StickerScannerPageState extends State<StickerScannerPage> {
       if (packed == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Packed ${order.displayId} — scan the next sticker.'),
+            content: Text(
+              LocaleController.instance.strings.packedScanNext(
+                order.displayId,
+              ),
+            ),
           ),
         );
       }
     } on ApiException catch (error) {
       // 409 (locked by another packer) lands here too — the message
       // names the packer, and the page stays on the scanner.
-      setState(() => _error = error.message);
+      setState(() => _error = error.localizedMessage);
     } finally {
       if (mounted) setState(() => _opening = false);
     }
@@ -99,7 +113,7 @@ class _StickerScannerPageState extends State<StickerScannerPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: PackingTokens.background(context),
-      appBar: AppBar(title: const Text('Scan sticker')),
+      appBar: AppBar(title: Text(context.strings.scanSticker)),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(PackingTokens.padding),
@@ -140,7 +154,7 @@ class _StickerScannerPageState extends State<StickerScannerPage> {
                       ),
                       IconButton(
                         icon: const Icon(Icons.close, size: 18),
-                        tooltip: 'Dismiss',
+                        tooltip: context.strings.dismiss,
                         onPressed: () => setState(() => _error = null),
                       ),
                     ],
@@ -148,8 +162,7 @@ class _StickerScannerPageState extends State<StickerScannerPage> {
                 )
               else
                 Text(
-                  'Scan a sticker to open its order. The camera stays '
-                  'open — scan the next sticker right after packing.',
+                  context.strings.scanStickerHint,
                   style: TextStyle(color: PackingTokens.mutedText(context)),
                   textAlign: TextAlign.center,
                 ),

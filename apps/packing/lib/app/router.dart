@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/api/access_failure.dart';
 import '../core/api/module_access_api.dart';
 import '../core/api/tenant_api.dart';
 import '../core/auth/auth_repository.dart';
 import '../core/auth/social_auth_service.dart';
+import '../core/l10n/locale_controller.dart';
 import '../features/auth/presentation/login_page.dart';
 import '../features/auth/presentation/org_picker_page.dart';
 import '../features/auth/presentation/otp_page.dart';
@@ -35,7 +37,7 @@ class AppRouter {
   final TenantApi tenantApi;
 
   /// Loads effective permissions + package features for the active
-  /// store. Null (tests without wiring) fails closed to no-access.
+  /// organization. Null (tests without wiring) fails closed to no-access.
   final ModuleAccessApi? moduleAccessApi;
 
   /// Social sign-in (optional: null keeps the login email-only).
@@ -56,6 +58,7 @@ class AppRouter {
             authRepository: authRepository,
             tenantApi: tenantApi,
             initialEmail: args['email'] as String?,
+            initialMessage: args['message'] as String?,
             socialAuthService: socialAuthService,
           ),
           settings: settings,
@@ -92,28 +95,26 @@ class AppRouter {
         );
       default:
         if (path.startsWith('/packing/')) {
-          // Feature-slice routes (order detail, help, printers) — the
-          // packing feature slice owns the real pages; until they are
-          // wired in, guarded placeholders keep the routes valid.
-          final title = _titleForPackingSubroute(path);
-          return _guarded(ModulePlaceholderPage(title: title), settings);
+          // Packing sub-screens (order detail, help, printers) are
+          // reached by imperative pushes inside the shell; a deep
+          // link to one lands in the real guarded app instead of a
+          // placeholder trap.
+          return _guarded(
+            _ModuleAccessGate(
+              flavor: flavor,
+              moduleAccessApi: moduleAccessApi,
+              authRepository: authRepository,
+            ),
+            settings,
+          );
         }
+        // Unknown route: say so honestly instead of silently
+        // rendering the login page.
         return MaterialPageRoute(
-          builder: (_) => LoginPage(
-            authRepository: authRepository,
-            tenantApi: tenantApi,
-            socialAuthService: socialAuthService,
-          ),
+          builder: (_) => const _NotFoundPage(),
           settings: settings,
         );
     }
-  }
-
-  static String _titleForPackingSubroute(String path) {
-    if (path == '/packing/help') return 'Help';
-    if (path == '/packing/printers') return 'Printers';
-    if (path.startsWith('/packing/order/')) return 'Order';
-    return 'Packing';
   }
 
   Route<dynamic> _guarded(Widget child, RouteSettings settings) {
@@ -147,7 +148,17 @@ class _RouteGuardState extends State<_RouteGuard> {
     super.initState();
     _subscription = widget.authRepository.authState.listen((state) {
       if (state == AuthState.unauthenticated && mounted) {
-        Navigator.of(context).pushReplacementNamed('/login');
+        final expired =
+            widget.authRepository.consumeSessionExpiredNotice();
+        Navigator.of(context).pushReplacementNamed(
+          '/login',
+          arguments: expired
+              ? <String, dynamic>{
+                  'message':
+                      LocaleController.instance.strings.sessionExpired,
+                }
+              : null,
+        );
       }
     });
     _check();
@@ -198,10 +209,17 @@ class _RouteGuardState extends State<_RouteGuard> {
   }
 }
 
-/// Loads server-truth module access for the active store, then shows
-/// only the modules this flavour registers that the package includes
-/// and the user is permitted to use. Any failure fails closed to the
-/// no-access screen (with retry / switch store / sign out).
+/// Loads server-truth module access for the active organization,
+/// then shows only the modules this flavour registers that the
+/// package includes and the user is permitted to use.
+///
+/// Failures are honest and self-diagnosing (Build 12): the
+/// no-access screen states the reason category (network / timeout /
+/// server + status / forbidden / package / permission) plus a
+/// diagnostic line naming host + failing call + status. A 401
+/// clears the session and the guard redirects to login with the
+/// session-expired message — never an endless no-access loop.
+/// Retry shows progress and then the new outcome in place.
 class _ModuleAccessGate extends StatefulWidget {
   const _ModuleAccessGate({
     required this.flavor,
@@ -218,55 +236,157 @@ class _ModuleAccessGate extends StatefulWidget {
 }
 
 class _ModuleAccessGateState extends State<_ModuleAccessGate> {
-  late Future<ModuleAccess> _accessFuture;
+  ModuleAccess? _access;
+  AccessFailure? _failure;
+  bool _loading = true;
+  bool _retrying = false;
 
   @override
   void initState() {
     super.initState();
-    _accessFuture = _load();
+    _load(isRetry: false);
   }
 
-  Future<ModuleAccess> _load() {
-    final api = widget.moduleAccessApi;
-    if (api == null) {
-      return Future<ModuleAccess>.value(
-        const ModuleAccess(permissions: <String>{}, features: <String>{}),
-      );
+  Future<void> _load({required bool isRetry}) async {
+    if (isRetry) {
+      if (_retrying) return;
+      setState(() => _retrying = true);
     }
-    return api.loadAccess();
+    final api = widget.moduleAccessApi;
+    try {
+      final access = api == null
+          ? const ModuleAccess(
+              permissions: <String>{},
+              features: <String>{},
+            )
+          : await api.loadAccess();
+      if (!mounted) return;
+      setState(() {
+        _access = access;
+        _failure = null;
+        _loading = false;
+        _retrying = false;
+      });
+    } catch (error) {
+      final failure = AccessFailure.fromError(error);
+      if (failure.reason == AccessFailureReason.sessionExpired) {
+        // Dead session: clear it; the route guard redirects to
+        // login with the session-expired message.
+        await widget.authRepository.expireSession();
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _failure = failure;
+        _access = null;
+        _loading = false;
+        _retrying = false;
+      });
+    }
   }
 
-  void _retry() {
-    setState(() => _accessFuture = _load());
-  }
+  void _retry() => _load(isRetry: true);
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<ModuleAccess>(
-      future: _accessFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(child: EcoMateLoader(size: EcoMateLoader.large)),
-          );
-        }
-        if (snapshot.hasError || !snapshot.hasData) {
-          return NoAccessPage(
-            appName: widget.flavor.displayName,
-            message: 'Could not verify your access. Please try again.',
-            onRetry: _retry,
-            authRepository: widget.authRepository,
-          );
-        }
-        return AppShell(
-          appName: widget.flavor.displayName,
-          modules: allowedModules(
-            flavor: widget.flavor,
-            access: snapshot.data!,
+    final strings = LocaleController.instance.strings;
+    if (_loading) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const EcoMateLoader(size: EcoMateLoader.large),
+              const SizedBox(height: 12),
+              Text(strings.checkingAccess),
+            ],
           ),
-          authRepository: widget.authRepository,
+        ),
+      );
+    }
+    final failure = _failure;
+    if (failure != null) {
+      return NoAccessPage(
+        appName: widget.flavor.displayName,
+        message: failure.localizedMessage(strings),
+        diagnostic: failure.diagnosticLine,
+        onRetry: _retry,
+        retrying: _retrying,
+        authRepository: widget.authRepository,
+      );
+    }
+    final access = _access!;
+    final modules = allowedModules(flavor: widget.flavor, access: access);
+    if (modules.isEmpty) {
+      final denials = moduleDenials(flavor: widget.flavor, access: access);
+      final String message;
+      if (denials.length == 1) {
+        final denial = denials.single;
+        final title = strings.moduleTitle(
+          denial.module.id,
+          denial.module.title,
         );
-      },
+        // Unimplemented module first: no package/permission change
+        // can open a feature UI that does not exist in this build.
+        // Then package before permission; diagnostic names all keys.
+        message = denial.notImplemented
+            ? strings.moduleNotAvailable(title)
+            : denial.featureMissing
+            ? strings.accessNoModuleFeature(title)
+            : strings.accessNoPermission(title);
+      } else {
+        message = strings.noAccessMessage;
+      }
+      final diagnostic = <String>[
+        if (access.host.isNotEmpty) access.host,
+        ...denials.map((d) => d.diagnostic),
+      ].join('\n');
+      return NoAccessPage(
+        appName: widget.flavor.displayName,
+        message: message,
+        diagnostic: diagnostic,
+        onRetry: _retry,
+        retrying: _retrying,
+        authRepository: widget.authRepository,
+      );
+    }
+    return AppShell(
+      appName: widget.flavor.displayName,
+      modules: modules,
+      authRepository: widget.authRepository,
+    );
+  }
+}
+
+/// Unknown deep link: honest not-found with a way back into the app.
+class _NotFoundPage extends StatelessWidget {
+  const _NotFoundPage();
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = LocaleController.instance.strings;
+    return Scaffold(
+      appBar: AppBar(title: Text(strings.pageNotFound)),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                strings.pageNotFoundMessage,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(context).pushReplacementNamed('/app'),
+                child: Text(strings.goToApp),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -2,10 +2,21 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// The currently active tenant (organization) for this device.
 class ActiveOrg {
-  const ActiveOrg({required this.id, required this.name, this.host = '', this.role});
+  const ActiveOrg({
+    required this.id,
+    required this.name,
+    this.slug = '',
+    this.host = '',
+    this.role,
+  });
 
   final String id;
   final String name;
+
+  /// Tenant slug — derives the platform subdomain API host
+  /// (AppConfig.selectTenantApiHost), so a stored custom-domain
+  /// host from an older build can never strand the app.
+  final String slug;
 
   /// Tenant host (no scheme), e.g. `canary.staging.faah.net`.
   /// Empty until [TenantApi] resolves it after org pick.
@@ -67,6 +78,7 @@ class SessionStore {
   static const _sessionCookieNameKey = 'better_auth_session_cookie_name';
   static const _orgIdKey = 'active_org_id';
   static const _orgNameKey = 'active_org_name';
+  static const _orgSlugKey = 'active_org_slug';
   static const _orgHostKey = 'active_org_host';
   static const _orgRoleKey = 'active_org_role';
   static const _userEmailKey = 'user_email';
@@ -99,11 +111,13 @@ class SessionStore {
   Future<void> saveActiveOrg({
     required String id,
     required String name,
+    String slug = '',
     String host = '',
     String? role,
   }) async {
     await _storage.write(key: _orgIdKey, value: id);
     await _storage.write(key: _orgNameKey, value: name);
+    await _storage.write(key: _orgSlugKey, value: slug);
     await _storage.write(key: _orgHostKey, value: host);
     if (role == null) {
       await _storage.delete(key: _orgRoleKey);
@@ -116,14 +130,16 @@ class SessionStore {
     final id = await _storage.read(key: _orgIdKey);
     if (id == null || id.isEmpty) return null;
     final name = await _storage.read(key: _orgNameKey) ?? '';
+    final slug = await _storage.read(key: _orgSlugKey) ?? '';
     final host = await _storage.read(key: _orgHostKey) ?? '';
     final role = await _storage.read(key: _orgRoleKey);
-    return ActiveOrg(id: id, name: name, host: host, role: role);
+    return ActiveOrg(id: id, name: name, slug: slug, host: host, role: role);
   }
 
   Future<void> clearActiveOrg() async {
     await _storage.delete(key: _orgIdKey);
     await _storage.delete(key: _orgNameKey);
+    await _storage.delete(key: _orgSlugKey);
     await _storage.delete(key: _orgHostKey);
     await _storage.delete(key: _orgRoleKey);
   }
