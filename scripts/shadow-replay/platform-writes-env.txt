@@ -1,0 +1,71 @@
+# Platform batch2 proof env — one part at a time.
+# Apply ONLY the section for the part being run (script STOPs if a
+# non-part batch closure is ON), restart saas-api, then in-container:
+#   REPLAY_PART=<n> node platform-writes.js
+# No cohort, no shadow companions (platform has neither).
+# Master gate for every part:
+PLATFORM_DRIZZLE_DATABASE_ENABLED=true
+
+# --- part 1: blog.writes, case-studies.writes, client-reviews.writes, landing.writes, media.writes, features.writes ---
+PLATFORM_DRIZZLE_CLOSURE_BLOG_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_CASE_STUDIES_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_CLIENT_REVIEWS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_LANDING_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_MEDIA_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_FEATURES_WRITES=true
+
+# --- part 2: settings.writes, config.writes, plans.writes, pricing.writes, pricing-config.writes, domains.writes ---
+PLATFORM_DRIZZLE_CLOSURE_SETTINGS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_CONFIG_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_PLANS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_PRICING_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_PRICING_CONFIG_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_DOMAINS_WRITES=true
+
+# --- part 3: ad-dispatch.writes, audit.writes, auth.writes, billing.writes, console-inbox.writes, external-stores.writes ---
+PLATFORM_DRIZZLE_CLOSURE_AD_DISPATCH_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_AUDIT_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_AUTH_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_BILLING_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_CONSOLE_INBOX_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_EXTERNAL_STORES_WRITES=true
+
+# --- part 4: internal.writes, jobs.writes, leads.writes, plan-change-requests.writes, tenants.writes, usage.writes, users.writes ---
+PLATFORM_DRIZZLE_CLOSURE_INTERNAL_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_JOBS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_LEADS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_TENANTS_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_USAGE_WRITES=true
+PLATFORM_DRIZZLE_CLOSURE_USERS_WRITES=true
+
+# --- part 5: billing.money, email-balance.money, plan-change-requests.money, pricing.money, pricing-config.money, sms-balance.money, tenants.money ---
+PLATFORM_DRIZZLE_CLOSURE_BILLING_MONEY=true
+PLATFORM_DRIZZLE_CLOSURE_EMAIL_BALANCE_MONEY=true
+PLATFORM_DRIZZLE_CLOSURE_PLAN_CHANGE_REQUESTS_MONEY=true
+PLATFORM_DRIZZLE_CLOSURE_PRICING_MONEY=true
+PLATFORM_DRIZZLE_CLOSURE_PRICING_CONFIG_MONEY=true
+PLATFORM_DRIZZLE_CLOSURE_SMS_BALANCE_MONEY=true
+PLATFORM_DRIZZLE_CLOSURE_TENANTS_MONEY=true
+
+# --- part 6: domains.secret, provisioning.secret, settings.secret, signup.secret, users.secrets, auth.mfa.secrets ---
+PLATFORM_DRIZZLE_CLOSURE_DOMAINS_SECRET=true
+PLATFORM_DRIZZLE_CLOSURE_PROVISIONING_SECRET=true
+PLATFORM_DRIZZLE_CLOSURE_SETTINGS_SECRET=true
+PLATFORM_DRIZZLE_CLOSURE_SIGNUP_SECRET=true
+PLATFORM_DRIZZLE_CLOSURE_USERS_SECRETS=true
+PLATFORM_DRIZZLE_CLOSURE_AUTH_MFA_SECRETS=true
+
+# --- part 7: leads.public-capture, usage.balances, tenants.provisioning, jobs.sweeps, tenants.lifecycle ---
+PLATFORM_DRIZZLE_CLOSURE_LEADS_PUBLIC_CAPTURE=true
+PLATFORM_DRIZZLE_CLOSURE_USAGE_BALANCES=true
+PLATFORM_DRIZZLE_CLOSURE_TENANTS_PROVISIONING=true
+PLATFORM_DRIZZLE_CLOSURE_JOBS_SWEEPS=true
+PLATFORM_DRIZZLE_CLOSURE_TENANTS_LIFECYCLE=true
+
+# --- part 8: audit.export, auth.identity, auth.login, auth.session, auth.password ---
+PLATFORM_DRIZZLE_CLOSURE_AUDIT_EXPORT=true
+PLATFORM_DRIZZLE_CLOSURE_AUTH_IDENTITY=true
+PLATFORM_DRIZZLE_CLOSURE_AUTH_LOGIN=true
+PLATFORM_DRIZZLE_CLOSURE_AUTH_SESSION=true
+PLATFORM_DRIZZLE_CLOSURE_AUTH_PASSWORD=true
