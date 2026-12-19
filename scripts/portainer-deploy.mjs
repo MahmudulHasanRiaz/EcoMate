@@ -50,6 +50,7 @@
 // genuine DNS/reachability failure is visible in the log.
 import { pathToFileURL } from 'node:url';
 import dns from 'node:dns/promises';
+import { readFileSync } from 'node:fs';
 
 // Compose service -> stack env var pinning its image tag. `tenant-worker`
 // shares the tenant-api image, so it shares BACKEND_IMAGE_TAG.
@@ -67,6 +68,9 @@ export const SERVICE_TAG_VARS = {
   // Go inbox front door (Round 2): own image, own tag var, deploys dark
   // until the Caddy canary flips route traffic to it.
   'go-api': 'INBOX_INTAKE_IMAGE_TAG',
+  // Go SSE fanout sidecar: own image/tag; stack runs 0 replicas (dark)
+  // until REALTIME_FANOUT_REPLICAS is raised in the stack env.
+  'realtime-fanout': 'REALTIME_FANOUT_IMAGE_TAG',
   'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
 };
 
@@ -90,8 +94,26 @@ export function validateTag(tag, { allowLatest = false } = {}) {
   return tag;
 }
 
+export function parseEnvPair(pair) {
+  const eq = pair.indexOf('=');
+  if (eq < 1) throw new Error(`--env expects NAME=VALUE, got "${pair}"`);
+  const name = pair.slice(0, eq).trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Invalid env name "${name}"`);
+  return [name, pair.slice(eq + 1)];
+}
+export function parseEnvFile(text) {
+  const out = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const [k, v] = parseEnvPair(t);
+    out.set(k, v);
+  }
+  return out;
+}
 export function parseArgs(argv) {
   const updates = new Map(); // service -> tag
+  const envUpdates = new Map(); // NAME -> value (generic stack env)
   let tag = null;
   let services = null;
   let dryRun = false;
@@ -110,7 +132,9 @@ export function parseArgs(argv) {
       const eq = pair.indexOf('=');
       if (eq < 1) throw new Error(`--set expects service=tag, got "${pair}"`);
       updates.set(pair.slice(0, eq), pair.slice(eq + 1));
-    } else if (arg === '--dry-run') dryRun = true;
+    } else if (arg === '--env') { const [k, v] = parseEnvPair(next()); envUpdates.set(k, v); }
+    else if (arg === '--env-file') { for (const [k, v] of parseEnvFile(readFileSync(next(), 'utf8'))) envUpdates.set(k, v); }
+    else if (arg === '--dry-run') dryRun = true;
     else if (arg === '--allow-latest') allowLatest = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -120,9 +144,9 @@ export function parseArgs(argv) {
     }
     for (const service of services) updates.set(service, tag);
   }
-  if (updates.size === 0) {
+  if (updates.size === 0 && envUpdates.size === 0) {
     throw new Error(
-      'Nothing to deploy: pass --tag <sha> --services a,b or --set service=<sha>',
+      'Nothing to deploy: pass --tag <sha> --services a,b, --set service=<sha>, or --env NAME=VALUE / --env-file <path>',
     );
   }
   for (const [service, value] of updates) {
@@ -133,7 +157,7 @@ export function parseArgs(argv) {
     }
     validateTag(value, { allowLatest });
   }
-  return { updates, dryRun, allowLatest };
+  return { updates, envUpdates, dryRun, allowLatest };
 }
 
 // Merge tag updates into the stack's existing env, preserving every
@@ -141,7 +165,7 @@ export function parseArgs(argv) {
 // tags may carry the legacy whole-stack IMAGE_TAG; seed any missing
 // per-service var from it so switching compose files never silently
 // moves a service back to :latest.
-export function mergeStackEnv(existingEnv, updates) {
+export function mergeStackEnv(existingEnv, updates, envUpdates = new Map()) {
   const env = (existingEnv ?? []).map((item) => ({
     name: item.name ?? item.Name,
     value: item.value ?? item.Value ?? '',
@@ -175,7 +199,13 @@ export function mergeStackEnv(existingEnv, updates) {
     setVar(varName, tag);
     changes.push({ service, varName, previous, next: tag });
   }
-  return { env, changes, seeded };
+  const envChanges = [];
+  for (const [name, value] of envUpdates) {
+    const previous = byName.get(name)?.value ?? null;
+    setVar(name, value);
+    envChanges.push({ name, previous, next: value });
+  }
+  return { env, changes, seeded, envChanges };
 }
 
 export function buildRedeployPayload(env) {
@@ -331,7 +361,8 @@ export async function deploy({
   stackId,
   endpointId,
   expectedStackName = null,
-  updates,
+  updates = new Map(),
+  envUpdates = new Map(),
   dryRun = false,
   fetchImpl = fetch,
   log = console.log,
@@ -360,7 +391,7 @@ export async function deploy({
     );
   }
 
-  const { env, changes, seeded } = mergeStackEnv(stack.Env, updates);
+  const { env, changes, seeded, envChanges } = mergeStackEnv(stack.Env, updates, envUpdates);
   for (const varName of seeded) {
     log(`seeded ${varName} from legacy IMAGE_TAG (migration, no image change)`);
   }
@@ -374,10 +405,14 @@ export async function deploy({
     .map((change) => `--set ${change.service}=${change.previous}`)
     .join(' ');
   if (rollback) log(`rollback: node scripts/portainer-deploy.mjs ${rollback}`);
+  for (const c of envChanges) {
+    const show = c.name.startsWith('DRIZZLE_') ? c.next : '***';
+    log(`env ${c.name}: ${c.previous === null ? '(unset)' : '(set)'} -> ${show}`);
+  }
 
   if (dryRun) {
     log('dry-run: no redeploy sent');
-    return { changes, seeded, dryRun: true };
+    return { changes, seeded, envChanges, dryRun: true };
   }
 
   await portainerFetch(
@@ -388,17 +423,21 @@ export async function deploy({
     { method: 'PUT', body: JSON.stringify(buildRedeployPayload(env)) },
     { log, sleep },
   );
+  if (changes.length === 0) {
+    log('env-only redeploy accepted (no image change to verify)');
+    return { changes, seeded, envChanges, dryRun: false };
+  }
   log('redeploy accepted; verifying rollout (accepted is not live)…');
   await verifyRollout({
     fetchImpl, baseUrl, apiKey, endpointId,
     stackName: stack.Name, changes, log, sleep,
     timeoutMs: rolloutTimeoutMs, intervalMs: rolloutIntervalMs,
   });
-  return { changes, seeded, dryRun: false };
+  return { changes, seeded, envChanges, dryRun: false };
 }
 
 async function main() {
-  const { updates, dryRun } = parseArgs(process.argv.slice(2));
+  const { updates, envUpdates, dryRun } = parseArgs(process.argv.slice(2));
   const required = [
     'PORTAINER_URL',
     'PORTAINER_API_KEY',
@@ -426,6 +465,7 @@ async function main() {
     endpointId: process.env.PORTAINER_ENDPOINT_ID,
     expectedStackName: process.env.PORTAINER_STACK_NAME || null,
     updates,
+    envUpdates,
     dryRun,
   });
 }

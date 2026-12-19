@@ -1,0 +1,81 @@
+name: Shadow Replay (staging)
+
+# Push-triggered Drizzle shadow replay: no manual Portainer console.
+# Push a replay script / env file under scripts/shadow-replay/ on staging
+# (or dispatch manually) -> set stack env via Portainer API -> redeploy ->
+# exec the replay inside tenant-api -> gates in the run log.
+# Staging only. Production never touched by this workflow.
+
+on:
+  push:
+    branches: [staging]
+    paths:
+      - 'scripts/shadow-replay/**'
+      - 'scripts/portainer-deploy.mjs'
+      - 'scripts/portainer-exec.mjs'
+      - '.github/workflows/shadow-replay.yml'
+  workflow_dispatch:
+    inputs:
+      script:
+        description: 'Replay script in scripts/shadow-replay/'
+        required: true
+        default: shadow-replay-next10.js
+        type: choice
+        options:
+          - shadow-replay-next10.js
+          - shadow-replay-batchA50.js
+          - shadow-replay-batchB.js
+      env_file:
+        description: 'Env file in scripts/shadow-replay/ (blank = none)'
+        required: false
+        default: next10-env.txt
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shadow-replay-staging
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    name: Shadow replay on staging tenant-api
+    if: github.repository == 'MahmudulHasanRiaz/EcoMate' && vars.SAAS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PORTAINER_URL: ${{ vars.PORTAINER_URL }}
+      PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+      PORTAINER_STACK_ID: ${{ vars.STACK_ID }}
+      PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
+      PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
+      PORTAINER_TLS_INSECURE: "1"
+      REPLAY_SCRIPT: ${{ inputs.script || 'shadow-replay-next10.js' }}
+      REPLAY_ENV_FILE: ${{ inputs.env_file || 'next10-env.txt' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Set shadow env on stack (generic env-set, redeploys)
+        if: env.REPLAY_ENV_FILE != ''
+        run: node scripts/portainer-deploy.mjs --env-file "scripts/shadow-replay/${REPLAY_ENV_FILE}"
+
+      - name: Wait for tenant-api to settle after redeploy
+        if: env.REPLAY_ENV_FILE != ''
+        run: sleep 60
+
+      - name: Exec replay inside tenant-api
+        run: |
+          {
+            echo "cat > /app/replay.js <<'REPLAY_EOF'"
+            cat "scripts/shadow-replay/${REPLAY_SCRIPT}"
+            echo "REPLAY_EOF"
+            echo "node /app/replay.js"
+          } > /tmp/run-replay.sh
+          node scripts/portainer-exec.mjs \
+            --stack "${PORTAINER_STACK_NAME:-ecomate-staging}" \
+            --service tenant-api \
+            --cmd-file /tmp/run-replay.sh

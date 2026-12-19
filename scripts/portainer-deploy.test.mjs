@@ -277,3 +277,32 @@ test('verifyRollout fails when old task keeps serving past timeout', async () =>
     /rollout not live.*old code may still be serving/,
   );
 });
+
+test('generic env-set: --env/--env-file parse, merge preserves, env-only deploy', async () => {
+  const { envUpdates, updates } = parseArgs(['--env', 'DRIZZLE_SHADOW_ENABLED=true', '--env', 'EMPTY=']);
+  assert.equal(updates.size, 0);
+  assert.equal(envUpdates.get('DRIZZLE_SHADOW_ENABLED'), 'true');
+  assert.equal(envUpdates.get('EMPTY'), '');
+  assert.throws(() => parseArgs(['--env', 'NOEQUALS']), /NAME=VALUE/);
+  const merged = mergeStackEnv(
+    [{ name: 'JWT_SECRET', value: 'keep' }, { name: 'DRIZZLE_X', value: 'old' }],
+    new Map(), new Map([['DRIZZLE_X', 'new'], ['DRIZZLE_Y', '1']]));
+  assert.equal(merged.env.find((i) => i.name === 'JWT_SECRET').value, 'keep');
+  assert.deepEqual(merged.envChanges, [
+    { name: 'DRIZZLE_X', previous: 'old', next: 'new' },
+    { name: 'DRIZZLE_Y', previous: null, next: '1' },
+  ]);
+  // env-only deploy: GET stack + PUT redeploy, no rollout poll
+  let calls = 0;
+  const fetchImpl = async (url, init = {}) => {
+    calls += 1;
+    if ((init.method ?? 'GET') === 'GET') return { ok: true, json: async () => ({ Name: 'ecomate-staging', EndpointId: 6, Env: [] }) };
+    const body = JSON.parse(init.body);
+    assert.equal(body.Env.find((i) => i.name === 'DRIZZLE_X').value, 'new');
+    return { ok: true, text: async () => '' };
+  };
+  const r = await deploy({ baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    envUpdates: new Map([['DRIZZLE_X', 'new']]), fetchImpl, log: () => {}, sleep: () => Promise.resolve() });
+  assert.equal(calls, 2);
+  assert.equal(r.envChanges.length, 1);
+});
