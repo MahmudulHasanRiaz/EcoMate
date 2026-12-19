@@ -341,6 +341,13 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
             const link='shadow-replay-'+randomUUID();
             prof=await prisma.userProfile.create({data:{tenantId:TENANT,firstName:'Shadow',lastName:'Replay',username:'shadow-replay-'+Date.now().toString(36),email:'shadow-replay-'+Date.now().toString(36)+'@example.invalid',phoneNumber:'+8801000000000',betterAuthUserId:link},select:{betterAuthUserId:true}});
           }
+          // Staging tenant DB still carries the FK to legacy
+          // better_auth_users (migration 20261207160000 drops it —
+          // not applied there, drift). Insert the legacy row first
+          // if the table exists; ignore failure if it was dropped.
+          try{ await prisma.$executeRawUnsafe(
+            'INSERT INTO "better_auth_users" ("tenant_id","id","name","email","updatedAt") VALUES ($1::uuid,$2,$3,$4,NOW()) ON CONFLICT ("id") DO NOTHING',
+            TENANT, prof.betterAuthUserId, 'Shadow Replay', 'shadow-replay@example.invalid'); }catch(e){ out('employee-legacy-user-insert',String(e?.message||e).slice(0,160)); }
           row=await prisma.employee.create({data:{tenantId:TENANT,
             betterAuthUserId:prof.betterAuthUserId,
             employeeId:'SHADOW-REPLAY-'+Date.now().toString(36).toUpperCase(),
