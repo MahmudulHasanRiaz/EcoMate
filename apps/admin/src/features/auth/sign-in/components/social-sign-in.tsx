@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import {
   SOCIAL_PROVIDERS,
@@ -97,6 +97,11 @@ export function SocialSignIn({
   mode?: 'sign-in' | 'sign-up'
 }) {
   const [pendingProvider, setPendingProvider] = useState<SocialProviderId | null>(null)
+  useEffect(() => {
+    const reset = () => setPendingProvider(null)
+    window.addEventListener('pageshow', reset)
+    return () => window.removeEventListener('pageshow', reset)
+  }, [])
   // Configured providers only (login round 3) — same cached branding
   // query as the rest of the widget, no extra request. While it loads
   // (or the backend sends none) nothing renders: an unconfigured
@@ -160,6 +165,7 @@ export function SocialSignIn({
               type='button'
               variant='outline'
               disabled={pendingProvider !== null}
+              aria-busy={pending}
               aria-label={single ? label : `Continue with ${p.label}`}
               title={single ? label : `Continue with ${p.label}`}
               className='auth-social'
@@ -170,11 +176,16 @@ export function SocialSignIn({
               ) : (
                 <Mark />
               )}
-              <span className='truncate text-sm font-medium'>{label}</span>
+              <span className='truncate text-sm font-medium'>{pending ? `Redirecting to ${p.label}…` : label}</span>
             </Button>
           )
         })}
       </div>
+      {pendingProvider && (
+        <p role='status' aria-live='polite' className='text-center text-xs text-muted-foreground'>
+          Redirecting — please wait…
+        </p>
+      )}
       <div className='flex items-center gap-3 text-xs text-muted-foreground'>
         <span className='h-px flex-1 bg-border' aria-hidden />
         <span>or</span>

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { EcoMateLoader } from './ecomate-loader';
 import {
   socialProviderLabel,
@@ -89,6 +89,12 @@ export function SocialSignIn({
 }) {
   const [pendingProvider, setPendingProvider] =
     useState<SocialProviderId | null>(null);
+  // Back-button (bfcache) return must not leave buttons stuck disabled.
+  useEffect(() => {
+    const reset = () => setPendingProvider(null);
+    window.addEventListener('pageshow', reset);
+    return () => window.removeEventListener('pageshow', reset);
+  }, []);
 
   // Zero configured providers (or no central host): no row, no "or"
   // divider, nothing — an unconfigured provider must never flash.
@@ -124,6 +130,7 @@ export function SocialSignIn({
               type="button"
               className="button auth-btn button--ghost auth-social-btn"
               disabled={pendingProvider !== null}
+              aria-busy={pending}
               aria-label={single ? label : `Continue with ${socialProviderLabel(id)}`}
               title={single ? label : `Continue with ${socialProviderLabel(id)}`}
               onClick={() => handleSocial(id)}
@@ -133,11 +140,16 @@ export function SocialSignIn({
               ) : (
                 <Mark />
               )}
-              <span className="auth-social-label">{label}</span>
+              <span className="auth-social-label">{pending ? `Redirecting to ${socialProviderLabel(id)}…` : label}</span>
             </button>
           );
         })}
       </div>
+      {pendingProvider && (
+        <p role="status" aria-live="polite" className="auth-social-status">
+          Redirecting to {socialProviderLabel(pendingProvider)} — please wait…
+        </p>
+      )}
       <div className="auth-social-divider" aria-hidden>
         <span>or</span>
       </div>
