@@ -1,6 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 export type CompensationSourceType =
   | 'payroll'
@@ -60,7 +62,18 @@ const CATEGORY_FALLBACKS: Record<
 export class CompensationExpenseService {
   private readonly logger = new Logger(CompensationExpenseService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
+  ) {}
+
+  /** WS-first (ADR-010): system-posted expenses move the same
+   * dashboard/analytics aggregates as manual ones. Action only. */
+  private publishExpense(action: string): void {
+    publishTenantTopics(this.tenantEvents, ['dashboard'], { action });
+  }
 
   async postCompensationExpense(
     input: PostCompensationExpenseInput,
@@ -88,6 +101,7 @@ export class CompensationExpenseService {
       }
       throw err;
     }
+    this.publishExpense('expense_created');
   }
 
   async reverseCompensationExpense(
@@ -121,6 +135,7 @@ export class CompensationExpenseService {
       if (isUniqueViolation(err)) return;
       throw err;
     }
+    this.publishExpense('expense_created');
   }
 
   private async resolveCategory(

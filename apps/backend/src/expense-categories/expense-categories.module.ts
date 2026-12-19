@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ExpenseCategoriesController } from './expense-categories.controller';
 import { ExpenseCategoriesService } from './expense-categories.service';
 import { PrismaModule } from '../prisma/prisma.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
@@ -25,7 +26,7 @@ import { ShadowModule } from '../database/shadow';
  * CacheModule, as before.
  */
 @Module({
-  imports: [PrismaModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
+  imports: [PrismaModule, RealtimeModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [ExpenseCategoriesController],
   providers: [ExpenseCategoriesService],
   exports: [ExpenseCategoriesService],

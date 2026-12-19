@@ -4,6 +4,7 @@ import { ProductsService } from './products.service';
 import { MediaModule } from '../media/media.module';
 import { CustomizationService } from '../customization/customization.service';
 import { StoresModule } from '../stores/stores.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
@@ -26,7 +27,7 @@ import { ShadowModule } from '../database/shadow';
 @Module({
   // P5: product writers notify StockStatusSyncService post-commit (acyclic:
   // StoresModule imports only PrismaModule + its own queues).
-  imports: [MediaModule, StoresModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
+  imports: [MediaModule, StoresModule, RealtimeModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [ProductsController],
   providers: [ProductsService, CustomizationService],
   // ImportModule injects ProductsService to refresh the persisted PLP

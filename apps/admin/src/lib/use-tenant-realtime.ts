@@ -53,6 +53,17 @@ const DASHBOARD_KEYS: QueryKey[] = [
   ['dashboard-pending-refunds-alerts'],
   ['dashboard-stats-kpi'],
   ['operational-kpis'],
+  // Expenses publish on the dashboard topic (no topic of their own):
+  // the expenses list/summary and the expense analytics aggregates
+  // move with every expense create/update/delete.
+  ['expenses'],
+  ['expenses-summary'],
+  ['expense-categories'],
+  ['business-analytics-overview'],
+  ['business-analytics-expenses-summary'],
+  ['business-analytics-expenses-trend'],
+  ['business-analytics-expenses-categories'],
+  ['business-analytics-expenses-list'],
 ]
 
 /** Prefix keys: invalidateQueries matches by prefix by default. */
@@ -69,7 +80,35 @@ export const TOPIC_QUERY_KEYS: Record<TenantTopic, QueryKey[]> = {
     ['dashboard-pending-refunds-alerts'],
   ],
   dispatch: [['dispatches'], ['dispatch-metrics'], ['dispatches-flagged']],
-  inventory: [['dashboard-low-stock']],
+  // Stock writes anywhere (order deduct, POS, purchases, returns,
+  // inventory adjustments) publish here; refresh the inventory
+  // surfaces themselves, not only the dashboard low-stock widget.
+  // First key elements are enumerated because prefix matching does
+  // not span the hyphenated variants.
+  inventory: [
+    ['dashboard-low-stock'],
+    ['inventory'],
+    ['inventory-stock-overview'],
+    ['inventory-physical-list'],
+    ['inventory-history-logs'],
+    ['inventory-adjustment-logs'],
+    ['inventory-valuation-physical'],
+    ['inventory-valuation-managed'],
+    ['inventory-reports'],
+    ['inventory-stock-detail'],
+    ['inventory-physical-detail'],
+    ['inventory-reservations-detail'],
+    ['inventory-ledger'],
+    ['inventory-physical'],
+    ['inventory-reservations'],
+    ['inventory-transfers'],
+    ['inventory-transfer-requests'],
+    ['inventory-logs'],
+    ['business-analytics-inventory-value'],
+    ['business-analytics-inventory-movement'],
+    ['business-analytics-inventory-stockouts'],
+    ['business-analytics-inventory-ledger'],
+  ],
   entitlements: [['entitlements', 'me']],
 }
 

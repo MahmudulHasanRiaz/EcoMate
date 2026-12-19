@@ -10,6 +10,7 @@ import { ProductsModule } from '../products/products.module';
 import { StoresModule } from '../stores/stores.module';
 import { ImportJobManager } from './import-job-manager';
 import { EntitlementsModule } from '../entitlements/entitlements.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
@@ -44,6 +45,7 @@ import { ShadowModule } from '../database/shadow';
     ProductsModule,
     StoresModule,
     EntitlementsModule,
+    RealtimeModule,
     DatabaseModule,
     ClosureFlagsModule,
     ShadowModule,

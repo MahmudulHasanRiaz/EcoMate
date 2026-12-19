@@ -6,6 +6,7 @@ import { CancelReturnStockService } from './cancel-return-stock.service';
 import { OrderStockDeductService } from './order-stock-deduct.service';
 import { StockReconciliationService } from './stock-reconciliation.service';
 import { StoresModule } from '../stores/stores.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
@@ -18,7 +19,7 @@ import { ShadowModule } from '../database/shadow';
   // packet10 'stock.reads' dual-path read cluster (flag-off by
   // default; DatabaseService construction never connects — the
   // pg pool is lazy — so flag-off boot is unchanged).
-  imports: [StoresModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
+  imports: [StoresModule, RealtimeModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
   providers: [
     StockService,
     StockRouterService,

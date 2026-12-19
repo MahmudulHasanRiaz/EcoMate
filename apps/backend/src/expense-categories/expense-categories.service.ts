@@ -26,6 +26,8 @@ import {
   CreateExpenseCategoryDto,
   UpdateExpenseCategoryDto,
 } from './dto/expense-category.dto';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 @Injectable()
 export class ExpenseCategoriesService {
@@ -49,6 +51,10 @@ export class ExpenseCategoriesService {
     @Optional()
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
+    // WS-first topic publisher (ADR-010), appended last so positional
+    // manual constructions keep their meaning. Optional so unit
+    // constructions without RealtimeModule keep working; fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
     this.drizzleRepo = database
       ? new ExpenseCategoriesDrizzleRepository(database)
@@ -166,6 +172,11 @@ export class ExpenseCategoriesService {
    * category kind, so kind changes drop `analytics:*`. No-op without cache.
    */
   private async invalidateAnalytics(): Promise<void> {
+    // WS-first (ADR-010): category kind/name moves expense analytics
+    // groupings; dashboard co-publish, action only.
+    publishTenantTopics(this.tenantEvents, ['dashboard'], {
+      action: 'expense_category_changed',
+    });
     try {
       await this.cache?.invalidateByPrefix('analytics:');
     } catch {
