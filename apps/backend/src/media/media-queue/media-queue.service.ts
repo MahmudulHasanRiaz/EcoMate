@@ -72,7 +72,11 @@ export class MediaQueueService implements OnModuleInit {
     }
     // Bull's queue pause is global. A second backend replica must not resume it
     // while another replica is taking a full snapshot or restoring one.
-    const maintenance = await this.cache.get(BACKUP_MAINTENANCE_CACHE_KEY);
+    const maintenanceRaw = await this.cache.get<{ mode?: string }>(
+      BACKUP_MAINTENANCE_CACHE_KEY,
+    );
+    // Online backup does not pause media; only restore does.
+    const maintenance = maintenanceRaw?.mode === 'restore' ? maintenanceRaw : null;
     let durableOwner = true;
     try {
       const hasControlTable = await this.prisma.rawQuery<{ exists: boolean }>(
@@ -101,12 +105,7 @@ export class MediaQueueService implements OnModuleInit {
         sessionRows[0]?.active === true || durableRestoring ||
         Boolean(
           await this.prisma.backupJob.findFirst({
-            where: {
-              OR: [
-                { status: 'restoring' },
-                { status: 'running', scope: 'db_files' },
-              ],
-            },
+            where: { status: 'restoring' },
             select: { id: true },
           }),
         );

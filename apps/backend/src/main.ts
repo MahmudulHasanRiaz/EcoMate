@@ -270,13 +270,11 @@ async function bootstrap() {
                     AND application_name = 'ecomate-backup-restore'
                 ) AS "active"`,
               ),
+              // Online backup: a running full backup must NOT become a
+              // maintenance block (pg_dump is MVCC-consistent; login/order
+              // writes continue). Only a restore blocks traffic.
               prismaService.backupJob.findFirst({
-                where: {
-                  OR: [
-                    { status: 'restoring' },
-                    { status: 'running', scope: 'db_files' },
-                  ],
-                },
+                where: { status: 'restoring' },
                 select: { status: true },
               }),
             ]);
@@ -299,10 +297,7 @@ async function bootstrap() {
               expiresAt: Date.now() + 1000,
               value: durableOwner
                 ? {
-                    mode:
-                      durableOwner.status === 'restoring'
-                        ? 'restore'
-                        : 'full_backup',
+                    mode: 'restore' as const,
                   }
                 : undefined,
             };
@@ -323,20 +318,19 @@ async function bootstrap() {
         const isBackupRead = isRead && pathname.startsWith('/api/admin/backup');
         const apiOrMediaRequest =
           pathname.startsWith('/api/') || pathname.startsWith('/uploads/');
+        // Only restore blocks. Full backup is online (MVCC snapshot):
+        // blocking writes 503'd login/order for the whole snapshot.
         const shouldBlock =
           apiOrMediaRequest &&
           !isBackupRead &&
           !isHealthRead &&
-          (maintenance.mode === 'restore' || !isRead);
+          maintenance.mode === 'restore';
 
         if (shouldBlock) {
           reply.header('Retry-After', '30');
           return reply.code(503).send({
             statusCode: 503,
-            message:
-              maintenance.mode === 'restore'
-                ? 'Restore in progress; retry shortly'
-                : 'Full backup snapshot in progress; writes are temporarily paused',
+            message: 'Restore in progress; retry shortly',
           });
         }
       }
