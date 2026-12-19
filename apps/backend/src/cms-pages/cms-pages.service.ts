@@ -24,7 +24,16 @@ export class CmsPagesService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    await this.ensureTemplatePages();
+    // Boot seeding has no tenant context; with DEFAULT_TENANT_ID
+    // fail-closed in production this must never crash the process
+    // (2026-12-20 staging crash loop).
+    try {
+      await this.ensureTemplatePages();
+    } catch (err) {
+      this.logger.error(
+        `Template page boot seeding skipped: ${err instanceof Error ? err.message : err}`,
+      );
+    }
   }
 
   /**

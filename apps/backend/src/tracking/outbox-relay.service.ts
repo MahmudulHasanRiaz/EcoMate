@@ -200,7 +200,14 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       );
       return;
     }
-    await this.start();
+    // Settings read has no tenant context at boot and now fails
+    // closed in production; never crash-loop the api for it
+    // (2026-12-20 staging).
+    await this.start().catch((err) =>
+      this.logger.error(
+        `Outbox relay boot start skipped: ${err instanceof Error ? err.message : err}`,
+      ),
+    );
   }
 
   async onModuleDestroy(): Promise<void> {
