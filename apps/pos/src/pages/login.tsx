@@ -56,6 +56,11 @@ export function LoginPage({ onSuccess }: Props) {
   const [otpEmail, setOtpEmail] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [pendingProvider, setPendingProvider] = useState<SocialProviderId | null>(null)
+  useEffect(() => {
+    const reset = () => setPendingProvider(null)
+    window.addEventListener('pageshow', reset)
+    return () => window.removeEventListener('pageshow', reset)
+  }, [])
   // Central-redirect OAuth: which providers the central service has
   // configured + the central auth host — from the same PUBLIC branding
   // fetch as the store logo. An old backend sends none → no social
@@ -565,6 +570,7 @@ export function LoginPage({ onSuccess }: Props) {
                       key={p.id}
                       type="button"
                       disabled={pendingProvider !== null || loading}
+                      aria-busy={pendingProvider === p.id}
                       onClick={() => handleSocial(p.id)}
                       className="rounded-xl border border-slate-800 bg-slate-900/50 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-emerald-500/50 hover:text-white disabled:opacity-50 cursor-pointer"
                     >

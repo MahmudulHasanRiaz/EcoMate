@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EcoMateLoader } from '../EcoMateLoader';
 import {
   SOCIAL_PROVIDERS,
@@ -98,6 +98,11 @@ export function SocialSignIn({
   onNavigate?: (url: string) => void;
 }) {
   const [pendingProvider, setPendingProvider] = useState<SocialProviderId | null>(null);
+  useEffect(() => {
+    const reset = () => setPendingProvider(null);
+    window.addEventListener('pageshow', reset);
+    return () => window.removeEventListener('pageshow', reset);
+  }, []);
   const configured = SOCIAL_PROVIDERS.filter((p) => providers.includes(p.id));
 
   function handleSocial(provider: SocialProviderId) {
@@ -140,21 +145,27 @@ export function SocialSignIn({
               key={p.id}
               type="button"
               disabled={disabled || pendingProvider !== null}
+              aria-busy={pending}
               aria-label={single ? label : `Continue with ${p.label}`}
               title={single ? label : `Continue with ${p.label}`}
               onClick={() => handleSocial(p.id)}
-              className="flex h-[34px] items-center justify-center gap-2 rounded-[3px] border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700 transition hover:border-brand-blue hover:text-brand-blue disabled:cursor-not-allowed disabled:opacity-60 active:scale-[0.98]"
+              className="flex h-[38px] sm:h-10 items-center justify-center gap-2 rounded-[3px] border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700 transition hover:border-brand-blue hover:text-brand-blue disabled:cursor-not-allowed disabled:opacity-60 active:scale-[0.98]"
             >
               {pending ? (
                 <EcoMateLoader size="sm" tone="current" />
               ) : (
                 <Mark />
               )}
-              <span className="truncate">{label}</span>
+              <span className="truncate">{pending ? `Redirecting to ${p.label}…` : label}</span>
             </button>
           );
         })}
       </div>
+      {pendingProvider && (
+        <p role="status" aria-live="polite" className="text-center text-xs text-gray-500">
+          Redirecting — please wait…
+        </p>
+      )}
       <div className="flex items-center gap-3 text-xs text-gray-400">
         <span className="h-px flex-1 bg-gray-100" aria-hidden />
         <span>or</span>
