@@ -5,7 +5,7 @@ import {
   Navigate,
   Outlet,
 } from '@tanstack/react-router';
-import { lazy, Suspense, type ComponentType } from 'react';
+import { lazy, Suspense, type ComponentType, type FunctionComponent } from 'react';
 import { SessionSplash } from './components/session-splash';
 
 /**
@@ -15,12 +15,12 @@ import { SessionSplash } from './components/session-splash';
  * on first navigation; Login stays eager.
  */
 function lazyPage(
-  load: () => Promise<unknown>,
+  load: () => Promise<Record<string, unknown>>,
   exportName: string,
-): ComponentType {
+): FunctionComponent<any> {
   const Lazy = lazy(async () => {
-    const mod = (await load()) as Record<string, unknown>;
-    return { default: mod[exportName] as ComponentType };
+    const mod = await load();
+    return { default: mod[exportName] as ComponentType<any> };
   });
   return function LazyPage() {
     return (
