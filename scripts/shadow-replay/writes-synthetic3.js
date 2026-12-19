@@ -608,7 +608,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const logBefore=await inCtx(c.key+' log-before',()=>prisma.orderSmsLog.count());
     await inCtx(c.key+' updateSetting',()=>svc.updateSetting('order_confirmed',
       {enabled:false,template:'Closure probe {{order_id}} '+S}));
-    const views=rowsOf(await inCtx(c.key+' getSettings',()=>svc2.getSettings()));
+    const views=rowsOf(await inCtx(c.key+' getSettings',()=>svc.getSettings()));
     out(c.key+'-views',{count:views.length});
     await inCtx(c.key+' updateSetting2',()=>svc.updateSetting('order_confirmed',
       {enabled:false,template:'Closure probe v2 {{order_id}} '+S}));
