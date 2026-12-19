@@ -2,7 +2,10 @@
 // Fast-mode gates (Boss 2026-12-19): TARGET=20 shadowRuns>=15 diff0 dropped<=0.05 shadowErrors0, no p95 gate (p95 reported only).
 // Blocker/seed-missing closures SKIP (reported, not pass). Run tenant-api /app.
 require('reflect-metadata');
-const {NestFactory}=require('@nestjs/core'); const {Module}=require('@nestjs/common');
+const {NestFactory}=require('@nestjs/core'); const {Module,Global}=require('@nestjs/common');
+const {ConfigService}=require('@nestjs/config');
+const {CacheModule}=require('./dist/src/cache/cache.module');
+const {FeatureFlagsModule}=require('./dist/src/feature-flags/feature-flags.module');
 const {PrismaModule}=require('./dist/src/prisma/prisma.module');
 const {PermissionsModule}=require('./dist/src/permissions/permissions.module');
 const {SHADOW_COMPARE}=require('./dist/src/database/shadow');
@@ -76,7 +79,9 @@ const DEFS=[
 ];
 const live=DEFS.filter(d=>!d[6].startsWith('blocker'));
 const mods=[...new Map(live.map(d=>[d[1],require('./dist/src/'+d[1])[d[2]]])).values()];
-class EvidenceModule{} Module({imports:[PrismaModule,PermissionsModule,...mods]})(EvidenceModule);
+class ConfigStubModule{} Global()(ConfigStubModule);
+Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
+class EvidenceModule{} Module({imports:[PrismaModule,PermissionsModule,ConfigStubModule,CacheModule,FeatureFlagsModule,...mods]})(EvidenceModule);
 (async()=>{
  for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
   if(process.env[k]!=='true') throw new Error('ENV MISMATCH '+k);

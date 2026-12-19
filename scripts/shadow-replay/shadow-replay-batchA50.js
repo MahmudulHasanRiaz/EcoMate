@@ -7,6 +7,8 @@ require('reflect-metadata');
 const { NestFactory } = require('@nestjs/core');
 const { Module, Global } = require('@nestjs/common');
 const { ConfigService } = require('@nestjs/config');
+const { CacheModule } = require('./dist/src/cache/cache.module');
+const { FeatureFlagsModule } = require('./dist/src/feature-flags/feature-flags.module');
 const { PrismaModule } = require('./dist/src/prisma/prisma.module');
 const { PermissionsModule } = require('./dist/src/permissions/permissions.module');
 const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
@@ -76,7 +78,7 @@ class ConfigStubModule {}
 Global()(ConfigStubModule);
 Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
 class EvidenceModule {}
-Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
+Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,CacheModule,FeatureFlagsModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
 (async()=>{
   for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
     if(process.env[k]!=='true') throw new Error(`ENV MISMATCH ${k} — STOP`);
