@@ -28,6 +28,13 @@ export interface TrustedPostpaidStatus {
   grantedAt: Date | null;
 }
 
+/** Per-tenant billing state the tenant registry publishes. */
+export interface RegistryBillingState {
+  /** ACTIVE postpaid grant for the requested meter (or '*'). */
+  postpaid: boolean;
+  trusted: TrustedPostpaidStatus;
+}
+
 /**
  * Prepaid/postpaid billing mode (amendment §3.0, 2C).
  *
@@ -221,6 +228,93 @@ export class BillingModeService {
       reason: grant?.reason ?? null,
       grantedAt: grant?.createdAt ?? null,
     };
+  }
+
+
+  /**
+   * Batched registry billing state (audit P1 N+1, 2026-12-20): the
+   * tenant registry polls every 60 s and used to call isPostpaid +
+   * getTrustedStatus per tenant (2-3 queries x N tenants). This is
+   * a constant 2 queries total (grants for all tenants, then OPEN
+   * trusted-deposit invoices for tenants holding a '*' grant; 1
+   * query when none do, 0 for an empty tenant list) with identical
+   * per-tenant semantics: postpaid = ACTIVE grant for the meter or
+   * '*'; trusted = the '*' grant status exactly as getTrustedStatus.
+   */
+  async registryBillingState(
+    tenantIds: string[],
+    metric: string,
+  ): Promise<Map<string, RegistryBillingState>> {
+    const ids = [...new Set(tenantIds)];
+    if (ids.length === 0) return new Map();
+    const grants = await this.prisma.postpaidGrant.findMany({
+      where: {
+        tenantId: { in: ids },
+        metric: { in: [...new Set([metric, '*'])] },
+      },
+    });
+    const starTenantIds = [
+      ...new Set(
+        grants.filter((g: any) => g.metric === '*').map((g: any) => g.tenantId),
+      ),
+    ];
+    const openInvoices =
+      starTenantIds.length === 0
+        ? []
+        : await this.prisma.invoice.findMany({
+            where: {
+              tenantId: { in: starTenantIds },
+              status: 'OPEN',
+              OR: [
+                { metadata: { path: ['trustedDepositKind'], equals: 'initial' } },
+                { metadata: { path: ['trustedDepositKind'], equals: 'topup' } },
+              ],
+            },
+            select: { tenantId: true, metadata: true },
+          });
+    return this.buildRegistryBillingState(ids, metric, grants, openInvoices);
+  }
+
+  private buildRegistryBillingState(
+    ids: string[],
+    metric: string,
+    grants: any[],
+    openInvoices: Array<{ tenantId: string; metadata: unknown }>,
+  ): Map<string, RegistryBillingState> {
+    const unpaidByTenant = new Map<string, number>();
+    for (const row of openInvoices) {
+      const meta = (row.metadata ?? {}) as Record<string, unknown>;
+      if (meta.trustedDepositAppliedAt) continue;
+      unpaidByTenant.set(
+        row.tenantId,
+        (unpaidByTenant.get(row.tenantId) ?? 0) +
+          Math.max(0, Number(meta.trustedDepositAmount) || 0),
+      );
+    }
+    const result = new Map<string, RegistryBillingState>();
+    for (const tenantId of ids) {
+      const own = grants.filter((g) => g.tenantId === tenantId);
+      const star = own.find((g) => g.metric === '*') ?? null;
+      const peakMonthly = round2(Number(star?.peakMonthlyAmount ?? 0));
+      result.set(tenantId, {
+        postpaid: own.some(
+          (g) => !g.revokedAt && (g.metric === metric || g.metric === '*'),
+        ),
+        trusted: {
+          enabled: !!star && !star.revokedAt,
+          depositHeld: round2(Number(star?.depositHeldAmount ?? 0)),
+          peakMonthly,
+          requiredDeposit: peakMonthly,
+          unpaidDepositDue: star
+            ? round2(unpaidByTenant.get(tenantId) ?? 0)
+            : 0,
+          currency: 'BDT',
+          reason: star?.reason ?? null,
+          grantedAt: star?.createdAt ?? null,
+        },
+      });
+    }
+    return result;
   }
 
   /**

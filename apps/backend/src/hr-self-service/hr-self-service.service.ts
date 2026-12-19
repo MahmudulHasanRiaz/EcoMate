@@ -145,34 +145,70 @@ export class HrSelfServiceService {
     let recentOrders: any[] = [];
 
     if (userId) {
-      const orders = await this.prisma.order.findMany({
-        where: { assignedToId: userId, trashedAt: null },
-        include: {
-          status: { select: { id: true, name: true, color: true } },
-          customer: { select: { name: true, phone: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      totalAssignedOrders = orders.length;
-      for (const ord of orders) {
-        const statusName = (ord.status?.name || '').toLowerCase();
-        const amt = Number(ord.total || 0);
+      // Audit P1 unbounded scan: bucket counts/sums in the DB
+      // (groupBy statusId, bounded by the tenant's status count)
+      // and fetch only the 10 recent orders shown, instead of
+      // loading every assigned order with relations to count.
+      // Classification precedence is unchanged (deliver > cancel/
+      // fail/return > processing), applied per status group.
+      const [statusGroups, recent] = await Promise.all([
+        this.prisma.order.groupBy({
+          by: ['statusId'],
+          where: { assignedToId: userId, trashedAt: null },
+          _count: { _all: true },
+          _sum: { total: true },
+        }),
+        this.prisma.order.findMany({
+          where: { assignedToId: userId, trashedAt: null },
+          select: {
+            id: true,
+            displayId: true,
+            total: true,
+            guestName: true,
+            guestPhone: true,
+            createdAt: true,
+            status: { select: { name: true, color: true } },
+            customer: { select: { name: true, phone: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+        }),
+      ]);
+      const statusIds = statusGroups
+        .map((g) => g.statusId)
+        .filter((id): id is string => !!id);
+      const statusNames = new Map(
+        statusIds.length === 0
+          ? []
+          : (
+              await this.prisma.orderStatus.findMany({
+                where: { id: { in: statusIds } },
+                select: { id: true, name: true },
+              })
+            ).map((st) => [st.id, st.name] as const),
+      );
+      for (const group of statusGroups) {
+        const count = group._count._all;
+        totalAssignedOrders += count;
+        const statusName = (
+          (group.statusId && statusNames.get(group.statusId)) ||
+          ''
+        ).toLowerCase();
         if (statusName.includes('deliver')) {
-          deliveredOrders++;
-          totalDeliveredAmount += amt;
+          deliveredOrders += count;
+          totalDeliveredAmount += Number(group._sum.total || 0);
         } else if (
           statusName.includes('cancel') ||
           statusName.includes('fail') ||
           statusName.includes('return')
         ) {
-          cancelledOrders++;
+          cancelledOrders += count;
         } else {
-          processingOrders++;
+          processingOrders += count;
         }
       }
 
-      recentOrders = orders.slice(0, 10).map((o) => ({
+      recentOrders = recent.map((o) => ({
         id: o.id,
         displayId: o.displayId,
         customerName: o.customer?.name || o.guestName || 'Customer',

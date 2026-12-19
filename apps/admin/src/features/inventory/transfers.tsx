@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiClient } from '@/lib/api-client'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { invalidateInventoryStockQueries } from './utils/invalidate-inventory'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -137,7 +138,8 @@ export function Transfers() {
             },
           })
           .then(r => r.data),
-      refetchInterval: 30_000,
+      // WS 'inventory' topic invalidates this key; safety poll only.
+      refetchInterval: SAFETY_POLL_MS,
     })
 
   // Debounce so typing doesn't fire a query per keystroke.
@@ -223,7 +225,8 @@ export function Transfers() {
       apiClient
         .get('/inventory/transfer-requests', { params: { page: requestsPage, perPage: 50 } })
         .then(r => r.data),
-    refetchInterval: 30_000,
+    // WS 'inventory' topic invalidates this key; safety poll only.
+      refetchInterval: SAFETY_POLL_MS,
   })
 
   // Backend returns a paginated envelope `{ data, meta }`; older builds returned
