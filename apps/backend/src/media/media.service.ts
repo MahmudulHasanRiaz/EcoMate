@@ -434,26 +434,32 @@ export class MediaService {
   }
 
   async foldersForOperator(tenantId: string) {
-    const [tree, rows] = await Promise.all([
+    // Audit round2-B: aggregate in the DB (one row per distinct
+    // mimeType) instead of loading every Media row to count kinds.
+    const [tree, groups] = await Promise.all([
       this.listFolders(),
-      this.prisma.media.findMany({
+      this.prisma.media.groupBy({
+        by: ['mimeType'],
         where: { tenantId },
-        select: { mimeType: true, size: true },
+        _count: { _all: true },
+        _sum: { size: true },
       }),
     ]);
     const byKind = { image: 0, video: 0, audio: 0, other: 0 };
     let totalBytes = 0;
-    for (const row of rows) {
-      totalBytes += row.size;
-      if (row.mimeType.startsWith('image/')) byKind.image += 1;
-      else if (row.mimeType.startsWith('video/')) byKind.video += 1;
-      else if (row.mimeType.startsWith('audio/')) byKind.audio += 1;
-      else byKind.other += 1;
+    let totalFiles = 0;
+    for (const group of groups) {
+      totalBytes += group._sum.size ?? 0;
+      totalFiles += group._count._all;
+      if (group.mimeType.startsWith('image/')) byKind.image += group._count._all;
+      else if (group.mimeType.startsWith('video/')) byKind.video += group._count._all;
+      else if (group.mimeType.startsWith('audio/')) byKind.audio += group._count._all;
+      else byKind.other += group._count._all;
     }
     return {
       folders: tree.folders,
       rootFileCount: tree.rootFileCount,
-      totalFiles: rows.length,
+      totalFiles,
       totalBytes,
       byKind,
     };
@@ -1359,20 +1365,24 @@ export class MediaService {
     rootFileCount: number;
   }> {
     const tenantId = requireTenantId();
-    const [folderRows, mediaRows] = await Promise.all([
+    // Audit round2-B: one grouped row per distinct folder (served by
+    // the [tenantId, folder] index) instead of one row per Media file
+    // plus an O(folders x files) filter pass below.
+    const [folderRows, folderCounts] = await Promise.all([
       this.prisma.mediaFolder.findMany({
         where: { tenantId },
         select: { path: true },
       }),
-      this.prisma.media.findMany({
+      this.prisma.media.groupBy({
+        by: ['folder'],
         where: { tenantId },
-        select: { folder: true },
+        _count: { _all: true },
       }),
     ]);
     const paths = new Set<string>([
       ...BUILTIN_CATEGORY_IDS,
       ...folderRows.map((r: any) => r.path as string),
-      ...mediaRows.map((r: any) => r.folder as string),
+      ...folderCounts.map((r) => r.folder as string),
     ]);
     // A nested folder implies its ancestors (a row for `a/b` without a
     // row for `a` still shows `a` in the tree).
@@ -1387,10 +1397,16 @@ export class MediaService {
       .sort()
       .map((path) => {
         const parts = path.split('/');
-        const direct = mediaRows.filter((r: any) => r.folder === path).length;
-        const total = mediaRows.filter(
-          (r: any) => r.folder === path || r.folder.startsWith(`${path}/`),
-        ).length;
+        let direct = 0;
+        let total = 0;
+        for (const row of folderCounts) {
+          if (row.folder === path) {
+            direct += row._count._all;
+            total += row._count._all;
+          } else if (row.folder.startsWith(`${path}/`)) {
+            total += row._count._all;
+          }
+        }
         return {
           path,
           name: parts[parts.length - 1],
@@ -1404,7 +1420,8 @@ export class MediaService {
       });
     return {
       folders,
-      rootFileCount: mediaRows.filter((r: any) => r.folder === '').length,
+      rootFileCount:
+        folderCounts.find((r) => r.folder === '')?._count._all ?? 0,
     };
   }
 

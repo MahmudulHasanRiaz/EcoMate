@@ -169,11 +169,25 @@ export class ChannelEntitiesService {
     });
     const roles = await this.memberRoles();
     const start = startOfDhakaDay();
-    return Promise.all(rows.map(async (w) => {
-      const agg = await this.prisma.order.aggregate({
-        where: { showroomId: w.id, createdAt: { gte: start } },
-        _count: true, _sum: { total: true },
-      });
+    // Audit round2-B: one groupBy for every showroom instead of one
+    // aggregate query per showroom (N+1 on the POS list).
+    const todayByShowroom = new Map(
+      (
+        rows.length
+          ? await this.prisma.order.groupBy({
+              by: ['showroomId'],
+              where: {
+                showroomId: { in: rows.map((w) => w.id) },
+                createdAt: { gte: start },
+              },
+              _count: { _all: true },
+              _sum: { total: true },
+            })
+          : []
+      ).map((g) => [g.showroomId, g]),
+    );
+    return rows.map((w) => {
+      const agg = todayByShowroom.get(w.id);
       return {
         ...w,
         // Identity collapse: role comes from org membership, not the
@@ -189,9 +203,9 @@ export class ChannelEntitiesService {
               }
             : s.user,
         })),
-        isOpenNow: w.isActive && isOpenNowHours(w.hours), ordersToday: agg._count, salesToday: Number(agg._sum.total ?? 0),
+        isOpenNow: w.isActive && isOpenNowHours(w.hours), ordersToday: agg?._count._all ?? 0, salesToday: Number(agg?._sum.total ?? 0),
       };
-    }));
+    });
   }
   listWarehouses() {
     return this.prisma.warehouse.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, type: true, city: true } });

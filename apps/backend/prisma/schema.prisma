@@ -218,6 +218,7 @@ model UserProfile {
   @@unique([tenantId, username])
   @@unique([tenantId, email])
   @@unique([tenantId, betterAuthUserId])
+  @@index([phoneNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "UserProfile_phoneNumber_trgm_idx")
 }
 
 /// HR-only custom permission deltas (owner Q2/Q3): additions widen the
@@ -369,6 +370,7 @@ model CustomerPhone {
 
   @@index([tenantId, customerProfileId])
   @@unique([tenantId, phone])
+  @@index([phone(ops: raw("gin_trgm_ops"))], type: Gin, map: "CustomerPhone_phone_trgm_idx")
 }
 
 model Task {
@@ -557,6 +559,7 @@ model Category {
   sizeChart SizeChart?        @relation(fields: [sizeChartId], references: [id], onDelete: SetNull)
   @@unique([tenantId, slug])
   @@index([tenantId])
+  @@index([tenantId, parentId, sortOrder])
 }
 
 model ProductCategory {
@@ -2448,6 +2451,7 @@ model PhysicalReservation {
   @@unique([orderItemId, cycleId])
   @@index([tenantId, orderId])
   @@index([tenantId, status])
+  @@index([tenantId, productId, status])
 }
 
 model PhysicalReservationAllocation {
@@ -2767,6 +2771,7 @@ model BlockedIp {
   @@index([tenantId, isActive, autoBlocked])
   @@index([tenantId, isActive, expiresAt])
   @@unique([tenantId, ip])
+  @@index([tenantId, blockedAt])
 }
 
 model BlockedPhone {
@@ -2788,6 +2793,7 @@ model BlockedPhone {
   @@index([tenantId, isActive, autoBlocked])
   @@index([tenantId, isActive, expiresAt])
   @@unique([tenantId, phone])
+  @@index([tenantId, blockedAt])
 }
 
 model BlockSettings {
@@ -4135,6 +4141,8 @@ model GoodsReceiptNoteItem {
 
   grn       GoodsReceiptNote @relation(fields: [grnId], references: [id], onDelete: Cascade)
   @@index([tenantId])
+  @@index([tenantId, grnId])
+  @@index([tenantId, purchaseItemId])
 }
 
 model SupplierPayment {
@@ -4266,6 +4274,7 @@ model OrderItemComboComponent {
 
   @@unique([orderItemId, comboItemId])
   @@index([tenantId, orderItemId])
+  @@index([tenantId, productId, variantId])
 }
 
 model ComboComponentPhysicalReservation {
@@ -4290,6 +4299,7 @@ model ComboComponentPhysicalReservation {
   @@unique([componentId, cycleId])
   @@index([tenantId, orderId])
   @@index([tenantId, status])
+  @@index([tenantId, productId, status])
 }
 
 model ComboComponentPhysicalReservationAllocation {
