@@ -1006,8 +1006,11 @@ export class BackupService implements OnModuleInit {
       await this.backupWorkRoot(),
       `ecomate-backup-${backupId}`,
     );
-    const ownsMaintenance =
-      record.scope === 'db_files' && !options.allowDuringRestore;
+    // Online backup: pg_dump takes an MVCC snapshot, so login/order
+    // writes and background queues keep running during a full backup.
+    // Admission above still serialises backup vs restore. Only restore
+    // enters maintenance (enterMaintenance('restore')).
+    const ownsMaintenance = false;
     let mediaPaused = false;
     let backgroundQueuesPaused = false;
     let publishedStorageKey: string | null = null;
