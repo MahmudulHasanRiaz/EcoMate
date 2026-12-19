@@ -133,3 +133,4 @@ jobs:
 # singleton retry2
 # singleton retry3
 # singleton after compose passthrough fix
+# singleton retry portainer
