@@ -12,8 +12,9 @@ interface SectionShellProps {
   isSaving: boolean
   dirtyCount: number
   lastSavedAt: Date | null
-  onSave: () => void
-  onReset: () => void
+  // Omit both for sections with their own action button (no save bar).
+  onSave?: () => void
+  onReset?: () => void
   children: ReactNode
 }
 
@@ -42,14 +43,16 @@ export function SectionShell({
       <div className='border-t border-border/40 pt-4 space-y-4'>
         {children}
       </div>
-      <SaveBar
-        isDirty={isDirty}
-        isSaving={isSaving}
-        dirtyCount={dirtyCount}
-        lastSavedAt={lastSavedAt}
-        onSave={onSave}
-        onReset={onReset}
-      />
+      {onSave && onReset ? (
+        <SaveBar
+          isDirty={isDirty}
+          isSaving={isSaving}
+          dirtyCount={dirtyCount}
+          lastSavedAt={lastSavedAt}
+          onSave={onSave}
+          onReset={onReset}
+        />
+      ) : null}
     </div>
   )
 }

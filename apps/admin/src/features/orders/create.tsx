@@ -2263,11 +2263,6 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                             onRowsChange={setCollectedRows}
                             txnRequired={txnRequiredFor}
                             total={exMoney.dueAfterCredit}
-                            creditBalance={0}
-                            applyCredit={false}
-                            onApplyCreditChange={() => {}}
-                            creditAmount=''
-                            onCreditAmountChange={() => {}}
                           />
                         )}
                       </>

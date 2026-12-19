@@ -42,6 +42,7 @@ export function TagInput({
   const [query, setQuery] = React.useState('')
   const [tags, setTags] = React.useState<TagOption[]>([])
   const [loading, setLoading] = React.useState(false)
+  const [fetchError, setFetchError] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
 
   const fetchTags = React.useCallback(async (search: string) => {
@@ -52,8 +53,13 @@ export function TagInput({
       })
       const data = Array.isArray(res.data) ? res.data : res.data?.data || []
       setTags(data)
-    } catch {
+      setFetchError(false)
+    } catch (err) {
+      // Surface the failure instead of showing an empty list that
+      // looks like "no tags exist".
+      console.error('Failed to load tags', err)
       setTags([])
+      setFetchError(true)
     } finally {
       setLoading(false)
     }
@@ -158,6 +164,17 @@ export function TagInput({
               <div className='py-4 flex items-center justify-center gap-2 text-xs text-muted-foreground'>
                 <EcoMateLoader size='sm' />
                 Searching...
+              </div>
+            ) : fetchError ? (
+              <div className='py-4 text-center text-xs text-muted-foreground'>
+                <p className='text-destructive'>Failed to load tags.</p>
+                <button
+                  type='button'
+                  onClick={() => fetchTags(query)}
+                  className='mt-1 font-medium text-primary-ink hover:text-primary-ink/80'
+                >
+                  Retry
+                </button>
               </div>
             ) : noResults ? (
               <div className='py-4 text-center text-xs text-muted-foreground'>

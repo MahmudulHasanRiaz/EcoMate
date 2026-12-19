@@ -38,8 +38,9 @@ export function HomepageSettings() {
   const [sections, setSections] = useState<HomepageSection[]>([])
   const [isDirty, setIsDirty] = useState(false)
   const [ready, setReady] = useState(false)
+  const [loadError, setLoadError] = useState(false)
 
-  const { data: settings, isLoading: settingsLoading } = useQuery({
+  const { data: settings, isLoading: settingsLoading, isError: settingsError, refetch: refetchSettings } = useQuery({
     queryKey: ['system-settings'],
     queryFn: () => systemSettingsApi.getAll().then(r => r.data),
   })
@@ -58,23 +59,17 @@ export function HomepageSettings() {
     if (settings && !ready) {
       try {
         const saved = JSON.parse(settings.homepage_sections || '[]')
-        if (Array.isArray(saved) && saved.length > 0) {
-          setSections(saved)
-        } else {
-          setSections([
-            { id: '1', title: 'Featured Gadgets', type: 'featured', limit: 4, enabled: true },
-            { id: '2', title: 'New Arrivals', type: 'new_arrivals', limit: 4, enabled: true },
-            { id: '3', title: 'Popular Items', type: 'popular', limit: 4, enabled: true },
-          ])
-        }
-      } catch {
-        setSections([
-          { id: '1', title: 'Featured Gadgets', type: 'featured', limit: 4, enabled: true },
-          { id: '2', title: 'New Arrivals', type: 'new_arrivals', limit: 4, enabled: true },
-          { id: '3', title: 'Popular Items', type: 'popular', limit: 4, enabled: true },
-        ])
+        if (!Array.isArray(saved)) throw new Error('homepage_sections is not a list')
+        // Empty means nothing configured yet — show the honest empty
+        // state, never invented sections presented as real config.
+        setSections(saved)
+        setReady(true)
+      } catch (err) {
+        // Corrupt saved config: block editing/saving so a save cannot
+        // overwrite the real value with invented/default sections.
+        console.error('Failed to parse homepage_sections', err)
+        setLoadError(true)
       }
-      setReady(true)
     }
   }, [settings, ready])
 
@@ -128,6 +123,17 @@ export function HomepageSettings() {
       return next
     })
     setIsDirty(true)
+  }
+
+  if (settingsError || loadError) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 min-h-[400px] text-center">
+        <p className="text-sm text-destructive">Failed to load homepage configuration.</p>
+        <Button variant="outline" size="sm" onClick={() => { setLoadError(false); refetchSettings() }}>
+          Retry
+        </Button>
+      </div>
+    )
   }
 
   if (settingsLoading || !ready) {
