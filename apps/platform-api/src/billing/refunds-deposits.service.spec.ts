@@ -69,6 +69,11 @@ function makeServices(
         return { count: 1 };
       }),
     },
+    subscription: {
+      findUnique: jest.fn(async ({ where }: any) =>
+        where.id === 'sub-1' ? { id: 'sub-1', tenantId: 'tenant-1' } : null,
+      ),
+    },
     invoice: {
       findUnique: jest.fn(async ({ where }: any) =>
         where.id === 'inv-1'
@@ -166,6 +171,45 @@ describe('RefundService (G7/G8)', () => {
     await expect(
       refunds.review(first.id, 'APPROVED', 'op-1'),
     ).rejects.toThrow('already been decided');
+  });
+});
+
+describe('RefundService cumulative cap (money audit r2)', () => {
+  it('repeated refunds against one invoice cannot exceed its total in sum', async () => {
+    const { refunds } = makeServices({ enabled: true, periodDays: 30 });
+    const first = await refunds.requestRefund('tenant-1', {
+      invoiceId: 'inv-1',
+      amount: 4000,
+      reason: 'Partial',
+    });
+    await refunds.review(first.id, 'APPROVED', 'op-1');
+    await expect(
+      refunds.requestRefund('tenant-1', {
+        invoiceId: 'inv-1',
+        amount: 1000.01,
+        reason: 'Too much in sum',
+      }),
+    ).rejects.toThrow('cannot exceed the invoice total');
+    const second = await refunds.requestRefund('tenant-1', {
+      invoiceId: 'inv-1',
+      amount: 1000,
+      reason: 'Remainder',
+    });
+    expect(second.status).toBe('PENDING');
+  });
+
+  it('rejects >2dp amounts and another tenant subscription', async () => {
+    const { refunds } = makeServices({ enabled: true, periodDays: 30 });
+    await expect(
+      refunds.requestRefund('tenant-1', { amount: 10.999, reason: 'x' }),
+    ).rejects.toThrow('2 decimal places');
+    await expect(
+      refunds.requestRefund('tenant-1', {
+        subscriptionId: 'sub-other',
+        amount: 10,
+        reason: 'x',
+      }),
+    ).rejects.toThrow('Subscription not found for this tenant');
   });
 });
 

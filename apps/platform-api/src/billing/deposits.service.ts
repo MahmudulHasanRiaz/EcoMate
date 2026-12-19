@@ -73,10 +73,11 @@ export class DepositService {
     if (
       typeof input.amount !== 'number' ||
       !Number.isFinite(input.amount) ||
-      input.amount < min
+      input.amount < min ||
+      Math.abs(input.amount * 100 - Math.round(input.amount * 100)) >= 1e-9
     ) {
       throw new BadRequestException(
-        `Deposit amount must be at least ৳${min.toLocaleString('en-US')}`,
+        `Deposit amount must be at least ৳${min.toLocaleString('en-US')} with at most 2 decimal places`,
       );
     }
     // Packet52-E whole-op: payment method FOR UPDATE, exact

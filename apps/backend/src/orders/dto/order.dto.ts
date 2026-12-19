@@ -69,7 +69,7 @@ export class CreateOrderDto {
   @ValidateNested({ each: true })
   @Type(() => OrderItemDto)
   items: OrderItemDto[];
-  @IsOptional() @IsNumber() shippingCharge?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) shippingCharge?: number;
   @IsOptional() @IsString() selectedShippingOptionId?: string;
   @IsOptional() @IsNumber() discount?: number;
   @IsOptional() @IsIn(['flat', 'percentage']) discountType?: string;
@@ -103,7 +103,7 @@ export class CreateOrderDto {
   @IsOptional() @IsString() gatewayCode?: string;
   /** Eligible CoA asset leaf; omitted = stamp from the gateway mapping. */
   @IsOptional() @IsString() accountId?: string;
-  @IsOptional() @IsNumber() partialAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) partialAmount?: number;
   @IsOptional() @IsString() district?: string;
   @IsOptional() @IsString() thana?: string;
   @IsOptional()
@@ -174,7 +174,7 @@ export class CustomerInfoDto {
 }
 
 export class UpdateOrderDto {
-  @IsOptional() @IsNumber() shippingCharge?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) shippingCharge?: number;
   @IsOptional() @IsString() selectedShippingOptionId?: string;
   @IsOptional() @IsNumber() discount?: number;
   @IsOptional() @IsIn(['flat', 'percentage']) discountType?: string;
@@ -214,7 +214,7 @@ export class UpdateOrderDto {
   @IsOptional() @IsString() gatewayCode?: string;
   /** Eligible CoA asset leaf; omitted = stamp from the gateway mapping. */
   @IsOptional() @IsString() accountId?: string;
-  @IsOptional() @IsNumber() partialAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) partialAmount?: number;
   /** Actual fulfillment/courier cost (BDT). Absent = not recorded (NULL). */
   @IsOptional() @IsNumber() @Min(0) shippingCost?: number;
   /** 'manual' (staff-entered, actual) | 'courier_default' (estimated). */
@@ -242,7 +242,7 @@ export class UpdateOrderItemDto {
 
 export class CreatePaymentDto {
   @IsString() gatewayCode: string;
-  @IsNumber() amount: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) amount: number;
   @IsOptional() @IsString() transactionId?: string;
   @IsOptional() @IsString() screenshot?: string;
   @IsOptional() @IsString() notes?: string;

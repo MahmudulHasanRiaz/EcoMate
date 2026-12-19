@@ -44,6 +44,15 @@ import {
  * the reason. Refunds are decided one at a time: a second PENDING
  * request for the same subscription is a 409.
  */
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/** Money is 2dp: 10.999 must never silently store/round to 11.00. */
+function hasMoneyPrecision(value: number): boolean {
+  return Math.abs(value * 100 - Math.round(value * 100)) < 1e-9;
+}
+
 @Injectable()
 export class RefundService {
   constructor(
@@ -85,9 +94,12 @@ export class RefundService {
     if (
       typeof input.amount !== 'number' ||
       !Number.isFinite(input.amount) ||
-      input.amount <= 0
+      input.amount <= 0 ||
+      !hasMoneyPrecision(input.amount)
     ) {
-      throw new BadRequestException('Refund amount must be a positive number');
+      throw new BadRequestException(
+        'Refund amount must be a positive amount with at most 2 decimal places',
+      );
     }
     // Packet51-E whole-op: subscription + invoice FOR UPDATE,
     // exact amountText shared by cap check, row and D1 audit in
@@ -114,6 +126,17 @@ export class RefundService {
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
     if (input.subscriptionId) {
+      // The subscription must belong to THIS tenant — otherwise a refund
+      // request could be pinned to another tenant's subscription.
+      const subscription = await this.prisma.subscription.findUnique({
+        where: { id: input.subscriptionId },
+        select: { id: true, tenantId: true },
+      });
+      if (!subscription || subscription.tenantId !== tenantId) {
+        throw new BadRequestException(
+          'Subscription not found for this tenant',
+        );
+      }
       const pending = await this.prisma.refundRequest.findFirst({
         where: {
           subscriptionId: input.subscriptionId,
@@ -135,9 +158,30 @@ export class RefundService {
       if (!invoice || invoice.tenantId !== tenantId) {
         throw new BadRequestException('Invoice not found for this tenant');
       }
-      if (input.amount > Number(invoice.total)) {
+      // Cumulative cap: prior PENDING/APPROVED refunds against this
+      // invoice already claim part of its total. Capping each request
+      // alone let repeated approve→request cycles mint open credit
+      // well past what the invoice ever collected.
+      const prior = await this.prisma.refundRequest.findMany({
+        where: {
+          invoiceId: input.invoiceId,
+          status: { in: ['PENDING', 'APPROVED'] },
+        },
+        select: { amount: true, status: true, invoiceId: true },
+      });
+      const claimed = round2(
+        prior
+          .filter(
+            (r: any) =>
+              r.invoiceId === input.invoiceId &&
+              ['PENDING', 'APPROVED'].includes(r.status),
+          )
+          .reduce((sum: number, r: any) => sum + Number(r.amount), 0),
+      );
+      const remaining = round2(Number(invoice.total) - claimed);
+      if (input.amount > remaining) {
         throw new BadRequestException(
-          'Refund amount cannot exceed the invoice total',
+          `Refund amount cannot exceed the invoice total less prior refunds (remaining refundable: ${remaining})`,
         );
       }
     }
@@ -292,6 +336,39 @@ export class RefundService {
         throw new ConflictException(
           'This refund request has already been decided',
         );
+      }
+      if (decision === 'APPROVED' && request.invoiceId) {
+        // Re-check the cumulative cap inside the transaction: requests
+        // created before the cap (or racing approvals) must not mint
+        // credit past the invoice total. Throwing rolls the claim back.
+        const invoice = await tx.invoice.findUnique({
+          where: { id: request.invoiceId },
+          select: { total: true },
+        });
+        if (invoice) {
+          const others = await tx.refundRequest.findMany({
+            where: { invoiceId: request.invoiceId, status: 'APPROVED' },
+            select: { id: true, amount: true, status: true, invoiceId: true },
+          });
+          const approvedOthers = round2(
+            others
+              .filter(
+                (r: any) =>
+                  r.id !== id &&
+                  r.invoiceId === request.invoiceId &&
+                  r.status === 'APPROVED',
+              )
+              .reduce((sum: number, r: any) => sum + Number(r.amount), 0),
+          );
+          if (
+            round2(approvedOthers + Number(request.amount)) >
+            round2(Number(invoice.total))
+          ) {
+            throw new BadRequestException(
+              'Approving this refund would exceed the invoice total less prior approved refunds',
+            );
+          }
+        }
       }
       const note =
         decision === 'APPROVED'

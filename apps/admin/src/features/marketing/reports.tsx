@@ -40,23 +40,23 @@ function MarketingReportsPage() {
     year: 'Yearly',
   }
 
-  const { data: overview, isLoading } = useQuery({
+  const { data: overview, isLoading, isError: overviewError, refetch: refetchOverview } = useQuery({
     queryKey: ['marketing-analysis-overview', period, range],
     queryFn: () => apiClient.get('/marketing/analysis/overview', { params: { period, ...range } }).then(r => r.data as any),
   })
-  const { data: kpis } = useQuery({
+  const { data: kpis, isError: kpisError, refetch: refetchKpis } = useQuery({
     queryKey: ['marketing-analysis-kpis', range],
     queryFn: () => marketingApi.analysis.kpis(range).then(r => r.data as any),
   })
-  const { data: perf } = useQuery({
+  const { data: perf, isError: perfError, refetch: refetchPerf } = useQuery({
     queryKey: ['marketing-analysis-campaign-performance', range],
     queryFn: () => marketingApi.campaigns.list({ page: 1, perPage: 50, ...range }).then(r => r.data),
   })
-  const { data: profitability } = useQuery({
+  const { data: profitability, isError: profitabilityError, refetch: refetchProfitability } = useQuery({
     queryKey: ['marketing-analysis-profitability', range],
     queryFn: () => marketingApi.analysis.profitability(range).then(r => r.data as any),
   })
-  const { data: fundingPnl } = useQuery({
+  const { data: fundingPnl, isError: fundingError, refetch: refetchFunding } = useQuery({
     queryKey: ['marketing-funding-pnl', range],
     queryFn: () => marketingApi.analysis.fundingPnL(range).then(r => r.data as any),
   })
@@ -103,13 +103,19 @@ function MarketingReportsPage() {
         <div className="mb-3">
           <DateRangeFilter value={range} onChange={setRange} />
         </div>
+        {(overviewError || kpisError || perfError || profitabilityError || fundingError) && (
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2">
+            <p className="text-sm text-destructive">Some report data could not be loaded — affected figures show “—”, not zero.</p>
+            <Button variant="outline" size="sm" onClick={() => { refetchOverview(); refetchKpis(); refetchPerf(); refetchProfitability(); refetchFunding() }}>Retry</Button>
+          </div>
+        )}
         {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
         {!isLoading && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {stat('Campaign spend', money(Number(kpis?.platform?.spend ?? 0)), `${Number(kpis?.platform?.impressions ?? 0).toLocaleString()} impressions`)}
-            {stat('Platform revenue', money(Number(kpis?.platform?.purchaseValue ?? 0)), `${Number(kpis?.platform?.purchases ?? 0)} purchases`)}
-            {stat('Order revenue', money(Number(kpis?.store?.revenue ?? 0)), `${kpis?.store?.orders ?? 0} attributed orders`)}
-            {stat('Net profit', money(Number(kpis?.store?.grossProfit ?? 0)), `ROAS ${Number(kpis?.store?.roas ?? 0).toFixed(2)}`)}
+            {stat('Campaign spend', kpis ? money(Number(kpis.platform?.spend ?? 0)) : '—', kpis ? `${Number(kpis.platform?.impressions ?? 0).toLocaleString()} impressions` : undefined)}
+            {stat('Platform revenue', kpis ? money(Number(kpis.platform?.purchaseValue ?? 0)) : '—', kpis ? `${Number(kpis.platform?.purchases ?? 0)} purchases` : undefined)}
+            {stat('Order revenue', kpis ? money(Number(kpis.store?.revenue ?? 0)) : '—', kpis ? `${kpis.store?.orders ?? 0} attributed orders` : undefined)}
+            {stat('Net profit', kpis ? money(Number(kpis.store?.grossProfit ?? 0)) : '—', kpis ? `ROAS ${Number(kpis.store?.roas ?? 0).toFixed(2)}` : undefined)}
           </div>
         )}
 
@@ -129,7 +135,7 @@ function MarketingReportsPage() {
             </select>
           </CardHeader>
           <CardContent>
-            {series.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">No daily data yet — sync an ad account to populate.</p>}
+            {series.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">{overview ? 'No daily data yet — sync an ad account to populate.' : 'Daily data unavailable.'}</p>}
             <div className="flex h-44 items-end gap-1">
               {series.map((d) => (
                 <div key={String(d.date)} className="flex flex-1 flex-col items-center gap-1">
@@ -172,7 +178,7 @@ function MarketingReportsPage() {
                     <TableBody>
                       {(perf?.data ?? []).length === 0 && (
                         <TableRow><TableCell colSpan={7} className="py-6 text-center text-sm text-muted-foreground">
-                          No campaigns yet. Connect an ad account and run a sync.
+                          {perf ? 'No campaigns yet. Connect an ad account and run a sync.' : 'Campaign data unavailable.'}
                         </TableCell></TableRow>
                       )}
                       {(perf?.data ?? []).map((c) => (
@@ -213,12 +219,12 @@ function MarketingReportsPage() {
                     </Button>
                   </div>
                   <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                    {stat('Store revenue', money(Number(profitability?.storeRevenue ?? 0)))}
-                    {stat('Marketing cost', money(Number(profitability?.marketingCost ?? 0)))}
-                    {stat('Gross profit', money(Number(profitability?.grossProfit ?? 0)),
-                      `${Number(profitability?.grossMargin ?? 0).toFixed(1)}% margin`)}
-                    {stat('Attributed orders', String(profitability?.attributedOrders ?? 0),
-                      `${money(Number(profitability?.platformSpend ?? 0))} platform spend`)}
+                    {stat('Store revenue', profitability ? money(Number(profitability.storeRevenue ?? 0)) : '—')}
+                    {stat('Marketing cost', profitability ? money(Number(profitability.marketingCost ?? 0)) : '—')}
+                    {stat('Gross profit', profitability ? money(Number(profitability.grossProfit ?? 0)) : '—',
+                      profitability ? `${Number(profitability.grossMargin ?? 0).toFixed(1)}% margin` : undefined)}
+                    {stat('Attributed orders', profitability ? String(profitability.attributedOrders ?? 0) : '—',
+                      profitability ? `${money(Number(profitability.platformSpend ?? 0))} platform spend` : undefined)}
                   </div>
                 </CardContent>
               </Card>
@@ -239,7 +245,7 @@ function MarketingReportsPage() {
                     <TableBody>
                       {((fundingPnl?.entries ?? []) as any[]).length === 0 && (
                         <TableRow><TableCell colSpan={4} className="py-6 text-center text-sm text-muted-foreground">
-                          No funding journal entries yet — post confirmed funding to accounting.
+                          {fundingPnl ? 'No funding journal entries yet — post confirmed funding to accounting.' : 'Funding data unavailable.'}
                         </TableCell></TableRow>
                       )}
                       {((fundingPnl?.entries ?? []) as any[]).map((e) => (
@@ -253,7 +259,7 @@ function MarketingReportsPage() {
                     </TableBody>
                   </Table>
                   <div className="flex justify-end border-t px-4 py-2">
-                    <p className="text-sm font-semibold tabular-nums">Total {money(Number(fundingPnl?.total ?? 0))}</p>
+                    <p className="text-sm font-semibold tabular-nums">Total {fundingPnl ? money(Number(fundingPnl.total ?? 0)) : '—'}</p>
                   </div>
                 </CardContent>
               </Card>

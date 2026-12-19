@@ -12,7 +12,7 @@ import {
 
 export class CreateRefundDto {
   @IsUUID() orderId: string;
-  @IsNumber() @Min(1) amount: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) amount: number;
   /**
    * Task 9 (D5): where the money went back (gateway code / account label,
    * e.g. 'bkash'). Required — a refund without a destination is an
