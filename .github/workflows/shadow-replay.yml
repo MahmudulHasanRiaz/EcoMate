@@ -30,7 +30,7 @@ on:
       env_file:
         description: 'Env file in scripts/shadow-replay/ (blank = none)'
         required: false
-        default: final56-on-env.txt
+        default: final456-on-env.txt
         type: string
       parts:
         description: 'REPLAY_PART list space-separated (blank = auto 1 2 3 4 5 for batchA50)'
@@ -59,7 +59,7 @@ jobs:
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
       REPLAY_SCRIPT: ${{ inputs.script || 'verify-on.js' }}
-      REPLAY_ENV_FILE: ${{ inputs.env_file || 'final56-on-env.txt' }}
+      REPLAY_ENV_FILE: ${{ inputs.env_file || 'final456-on-env.txt' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
