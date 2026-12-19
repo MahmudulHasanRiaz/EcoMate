@@ -345,9 +345,19 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
           // better_auth_users (migration 20261207160000 drops it —
           // not applied there, drift). Insert the legacy row first
           // if the table exists; ignore failure if it was dropped.
-          try{ await prisma.$executeRawUnsafe(
-            'INSERT INTO "better_auth_users" ("tenant_id","id","name","email","updatedAt") VALUES ($1::uuid,$2,$3,$4,NOW()) ON CONFLICT ("id") DO NOTHING',
-            TENANT, prof.betterAuthUserId, 'Shadow Replay', 'shadow-replay@example.invalid'); }catch(e){ out('employee-legacy-user-insert',String(e?.message||e).slice(0,160)); }
+          try{
+            const cols=await prisma.$queryRawUnsafe(
+              "SELECT column_name FROM information_schema.columns WHERE table_name='better_auth_users'");
+            const names=cols.map(c=>c.column_name);
+            out('employee-legacy-user-columns',names);
+            const vals={id:prof.betterAuthUserId,name:'Shadow Replay',email:'shadow-replay@example.invalid'};
+            const use=Object.keys(vals).filter(k=>names.includes(k));
+            const extra=names.includes('updatedAt')?',"updatedAt"':'';
+            const extraVal=names.includes('updatedAt')?',NOW()':'';
+            await prisma.$executeRawUnsafe(
+              'INSERT INTO "better_auth_users" ('+use.map(k=>'"'+k+'"').join(',')+extra+') VALUES ('+use.map((k,i)=>'$'+(i+1)).join(',')+extraVal+') ON CONFLICT ("id") DO NOTHING',
+              ...use.map(k=>vals[k]));
+          }catch(e){ out('employee-legacy-user-insert',String(e?.message||e).slice(0,200)); }
           row=await prisma.employee.create({data:{tenantId:TENANT,
             betterAuthUserId:prof.betterAuthUserId,
             employeeId:'SHADOW-REPLAY-'+Date.now().toString(36).toUpperCase(),
