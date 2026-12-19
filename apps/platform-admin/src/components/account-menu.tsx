@@ -16,6 +16,7 @@ import {
   LogOut,
   Settings as SettingsIcon,
   SunMoon,
+  Languages,
   User,
   type LucideIcon,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import {
   type ThemeChoice,
 } from '../lib/theme';
 import { roleLabel } from '../lib/users';
+import { useLanguage } from '../lib/i18n';
 import { Avatar } from './avatar';
 import { ChangePasswordDialog, ProfileDialog } from './account-dialogs';
 
@@ -250,7 +252,7 @@ export function MenuSub({
         aria-haspopup="menu"
         aria-expanded={open}
         className="menu-item"
-        onClick={() => (open ? scheduleClose() : openSub())}
+        onClick={openSub} /* hover already opens; click must not toggle-close (Boss bug) */
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -330,6 +332,7 @@ function useApiStatus(): ApiStatus {
 export function AccountMenu() {
   const { session, logout } = useAuth();
   const navigate = useNavigate();
+  const { lang, setLang, t } = useLanguage();
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() =>
     resolveThemeChoice(),
   );
@@ -348,7 +351,7 @@ export function AccountMenu() {
   return (
     <>
       <Menu
-        triggerLabel="Account menu"
+        triggerLabel={t('Account menu')}
         triggerClassName="account-btn"
         trigger={
           <>
@@ -394,7 +397,7 @@ export function AccountMenu() {
       >
         Settings
       </MenuItem>
-      <MenuSub icon={SunMoon} label="Theme">
+      <MenuSub icon={SunMoon} label={t('Theme')}>
         {THEME_CHOICES.map((choice) => (
           <MenuItem
             key={choice.key}
@@ -402,18 +405,22 @@ export function AccountMenu() {
             checked={themeChoice === choice.key}
             onClick={() => chooseTheme(choice.key)}
           >
-            {choice.label}
+            {t(choice.label)}
           </MenuItem>
         ))}
       </MenuSub>
+      <MenuSub icon={Languages} label={t('Language')}>
+        <MenuItem role="menuitemradio" checked={lang==='en'} onClick={()=>setLang('en')}>English</MenuItem>
+        <MenuItem role="menuitemradio" checked={lang==='bn'} onClick={()=>setLang('bn')}>বাংলা</MenuItem>
+      </MenuSub>
       <div className="menu-status-row" role="status">
-        <span className="menu-item-label">Status</span>
+        <span className="menu-item-label">{t('Status')}</span>
         {apiStatus === 'ok' ? (
-          <span className="badge badge--accent">All OK</span>
+          <span className="badge badge--accent">{t('All OK')}</span>
         ) : apiStatus === 'down' ? (
-          <span className="badge badge--danger">Unavailable</span>
+          <span className="badge badge--danger">{t('Unavailable')}</span>
         ) : (
-          <span className="badge badge--muted">Checking…</span>
+          <span className="badge badge--muted">{t('Checking…')}</span>
         )}
       </div>
       <MenuDivider />
