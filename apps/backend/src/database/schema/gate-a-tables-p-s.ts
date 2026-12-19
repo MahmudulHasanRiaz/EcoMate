@@ -1242,6 +1242,11 @@ export const physicalReservation = pgTable(
       table.tenantId,
       table.status,
     ),
+    index('PhysicalReservation_tenant_id_productId_status_idx').on(
+      table.tenantId,
+      table.productId,
+      table.status,
+    ),
     foreignKey({
       name: 'PhysicalReservation_cycleId_fkey',
       columns: [table.cycleId],

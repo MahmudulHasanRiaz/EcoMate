@@ -47,14 +47,18 @@ function makeService() {
   ];
   const prisma: any = {
     media: {
-      findMany: jest.fn().mockImplementation(async (opts: any) => {
-        if (opts?.select?.folder)
-          return [state, { folder: '' }].map((r: any) => ({
-            folder: r.folder,
-          }));
-        if (opts?.select?.mimeType)
-          return rows.map((r) => ({ mimeType: r.mimeType, size: r.size }));
-        return [row(), rows[1]];
+      findMany: jest.fn().mockImplementation(async () => [row(), rows[1]]),
+      groupBy: jest.fn().mockImplementation(async (opts: any) => {
+        if (opts?.by?.includes('folder'))
+          return [
+            { folder: state.folder, _count: { _all: 1 } },
+            { folder: '', _count: { _all: 1 } },
+          ];
+        return rows.map((r) => ({
+          mimeType: r.mimeType,
+          _count: { _all: 1 },
+          _sum: { size: r.size },
+        }));
       }),
       count: jest.fn().mockResolvedValue(2),
       findFirst: jest.fn().mockImplementation(async (opts: any) => {

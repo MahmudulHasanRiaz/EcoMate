@@ -86,6 +86,11 @@ export const category = pgTable(
   },
   (table) => [
     index('Category_tenant_id_idx').on(table.tenantId),
+    index('Category_tenant_id_parentId_sortOrder_idx').on(
+      table.tenantId,
+      table.parentId,
+      table.sortOrder,
+    ),
     uniqueIndex('Category_tenant_id_slug_key').on(
       table.tenantId,
       table.slug,

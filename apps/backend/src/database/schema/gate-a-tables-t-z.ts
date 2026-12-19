@@ -95,6 +95,10 @@ export const userProfile = pgTable(
       'gin',
       table.lastName.op('gin_trgm_ops'),
     ),
+    index('UserProfile_phoneNumber_trgm_idx').using(
+      'gin',
+      table.phoneNumber.op('gin_trgm_ops'),
+    ),
     pgPolicy('tenant_isolation', {
       using: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,
       withCheck: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,

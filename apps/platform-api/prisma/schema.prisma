@@ -1449,6 +1449,8 @@ model AuditLog {
   @@index([tenantId, createdAt])
   @@index([actorId, createdAt])
   @@index([action, createdAt])
+  @@index([createdAt])
+  @@index([entityId, createdAt])
 }
 
 model ImpersonationSession {

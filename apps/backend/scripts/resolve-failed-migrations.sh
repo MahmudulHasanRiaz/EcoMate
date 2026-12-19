@@ -74,6 +74,9 @@
 #     heal its recorded checksum old->new or migrate deploy refuses
 #     (modified-after-applied). Staging failed/rolled back: no heal,
 #     fixed file re-applies via v19 probe.
+# v21: Probe for 20261220010000_audit_round2b_indexes (10 additive
+#     indexes, all IF NOT EXISTS; all present -> applied, anything
+#     missing -> rolled back so re-apply fills the rest).
 # v19: Probe for 20261211210000_payment_option_tenant_scope
 #     (PaymentOption tenant_id + per-tenant backfill + composite FKs +
 #     RLS; all DDL idempotent, backfill guarded by NOT EXISTS and
@@ -987,6 +990,21 @@ probe_ddl() {
         echo "NOT_APPLIED"
       else
         echo "UNKNOWN"
+      fi
+      ;;
+
+    20261220010000_audit_round2b_indexes)
+      # DDL: 10 CREATE INDEX IF NOT EXISTS only. All present ->
+      # APPLIED; anything missing -> NOT_APPLIED (idempotent
+      # re-apply creates only the missing indexes).
+      idx="$(
+        psql "$DATABASE_URL" -tAc \
+          "SELECT count(*) FROM pg_indexes WHERE indexname IN ('Category_tenant_id_parentId_sortOrder_idx','OrderItemComboComponent_tenant_id_productId_variantId_idx','GoodsReceiptNoteItem_tenant_id_grnId_idx','GoodsReceiptNoteItem_tenant_id_purchaseItemId_idx','BlockedIp_tenant_id_blockedAt_idx','BlockedPhone_tenant_id_blockedAt_idx','PhysicalReservation_tenant_id_productId_status_idx','ComboComponentPhysicalReservation_tenant_id_productId_status_idx','UserProfile_phoneNumber_trgm_idx','CustomerPhone_phone_trgm_idx');"
+      )"
+      if [ "$idx" = "10" ]; then
+        echo "APPLIED"
+      else
+        echo "NOT_APPLIED"
       fi
       ;;
 

@@ -32,6 +32,15 @@ import {
 import { normalizePhone } from '../common/utils/phone-utils';
 import { schedulersEnabled } from '../common/worker-mode';
 
+/**
+ * Audit round2-B: admin list cap per entry type. Auto-blocks can grow
+ * this table without bound; the list previously returned every row
+ * and filtered `search` in memory. Search is now pushed into both
+ * query legs and each leg is capped (newest first, truncation
+ * logged) — narrow with search/type to see older entries.
+ */
+export const BLOCKED_ENTRIES_LIST_CAP = 1000;
+
 @Injectable()
 export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BlockedEntriesService.name);
@@ -148,6 +157,11 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     if (type && type !== 'all' && type !== 'phone') {
       phoneWhere.id = '__none__';
     }
+    const needle = search?.trim();
+    if (needle) {
+      ipWhere.ip = { contains: needle, mode: 'insensitive' };
+      phoneWhere.phone = { contains: needle, mode: 'insensitive' };
+    }
 
     const drizzle = this.drizzle();
     // Packet63-G shadow (OFF): findAll list dual-read compare
@@ -165,11 +179,13 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       const [ip, phone] = await Promise.all([
         this.prisma.blockedIp.findMany({
           where: ipWhere,
-          orderBy: { blockedAt: 'desc' },
+          orderBy: [{ blockedAt: 'desc' }, { id: 'desc' }],
+          take: BLOCKED_ENTRIES_LIST_CAP + 1,
         }),
         this.prisma.blockedPhone.findMany({
           where: phoneWhere,
-          orderBy: { blockedAt: 'desc' },
+          orderBy: [{ blockedAt: 'desc' }, { id: 'desc' }],
+          take: BLOCKED_ENTRIES_LIST_CAP + 1,
         }),
       ]);
       return {
@@ -184,6 +200,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
           drizzle.tenantId,
           ipWhere.id === undefined,
           phoneWhere.id === undefined,
+          needle,
         )
       : await (shadowReadOrNull(
           this.shadow,
@@ -196,12 +213,22 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
                   tenantId,
                   ipWhere.id === undefined,
                   phoneWhere.id === undefined,
+                  needle,
                 )
             : null,
         ) ?? prismaLeg());
 
+    if (
+      ipBlocks.length > BLOCKED_ENTRIES_LIST_CAP ||
+      phoneBlocks.length > BLOCKED_ENTRIES_LIST_CAP
+    ) {
+      this.logger.warn(
+        `blocked-entries list truncated at ${BLOCKED_ENTRIES_LIST_CAP} per type ` +
+          `(ip=${ipBlocks.length}, phone=${phoneBlocks.length}); narrow with search/type`,
+      );
+    }
     let entries = [
-      ...ipBlocks.map((b) => ({
+      ...ipBlocks.slice(0, BLOCKED_ENTRIES_LIST_CAP).map((b) => ({
         id: b.id,
         entryType: 'ip' as const,
         ip: b.ip,
@@ -215,7 +242,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         autoBlocked: b.autoBlocked,
         expiresAt: b.expiresAt,
       })),
-      ...phoneBlocks.map((b) => ({
+      ...phoneBlocks.slice(0, BLOCKED_ENTRIES_LIST_CAP).map((b) => ({
         id: b.id,
         entryType: 'phone' as const,
         value: b.phone,

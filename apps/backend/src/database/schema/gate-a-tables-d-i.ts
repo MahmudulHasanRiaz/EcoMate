@@ -796,6 +796,14 @@ export const goodsReceiptNoteItem = pgTable(
   },
   (table) => [
     index('GoodsReceiptNoteItem_tenant_id_idx').on(table.tenantId),
+    index('GoodsReceiptNoteItem_tenant_id_grnId_idx').on(
+      table.tenantId,
+      table.grnId,
+    ),
+    index('GoodsReceiptNoteItem_tenant_id_purchaseItemId_idx').on(
+      table.tenantId,
+      table.purchaseItemId,
+    ),
     foreignKey({
       name: 'GoodsReceiptNoteItem_grnId_fkey',
       columns: [table.grnId],

@@ -191,6 +191,10 @@ export const customerPhone = pgTable(
       table.tenantId,
       table.phone,
     ),
+    index('CustomerPhone_phone_trgm_idx').using(
+      'gin',
+      table.phone.op('gin_trgm_ops'),
+    ),
     foreignKey({
       name: 'CustomerPhone_customerProfileId_fkey',
       columns: [table.customerProfileId],
@@ -1239,6 +1243,10 @@ export const blockedIp = pgTable(
       table.whitelisted,
     ),
     uniqueIndex('BlockedIp_tenant_id_ip_key').on(table.tenantId, table.ip),
+    index('BlockedIp_tenant_id_blockedAt_idx').on(
+      table.tenantId,
+      table.blockedAt,
+    ),
     index('BlockedIp_tenant_id_isActive_autoBlocked_idx').on(
       table.tenantId,
       table.isActive,
@@ -1310,6 +1318,10 @@ export const blockedPhone = pgTable(
     uniqueIndex('BlockedPhone_tenant_id_phone_key').on(
       table.tenantId,
       table.phone,
+    ),
+    index('BlockedPhone_tenant_id_blockedAt_idx').on(
+      table.tenantId,
+      table.blockedAt,
     ),
     pgPolicy('tenant_isolation', {
       using: sql`tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid`,
@@ -1755,6 +1767,11 @@ export const comboComponentPhysicalReservation = pgTable(
     ),
     index('ComboComponentPhysicalReservation_tenant_id_status_idx').on(
       table.tenantId,
+      table.status,
+    ),
+    index('ComboComponentPhysicalReservation_tenant_id_productId_status_idx').on(
+      table.tenantId,
+      table.productId,
       table.status,
     ),
     foreignKey({

@@ -637,15 +637,18 @@ export class MediaDrizzleRepository {
   }
 
   /**
-   * listFolders source rows: explicit MediaFolder paths + every
-   * Media folder value. Tree/count shaping stays in the service,
-   * shared by both paths. Row order is unobservable (paths go
-   * into a Set, counts are filters); no ORDER BY is added so the
-   * scan stays a plain tenant-index walk.
+   * listFolders source rows: explicit MediaFolder paths + one
+   * grouped row per distinct Media folder with its file count
+   * (audit round2-B; was one row per Media file). Tree/count
+   * shaping stays in the service, shared by both paths. Row
+   * order is unobservable (paths go into a Set, counts sum).
    */
   async listFolderRows(
     tenantId: string,
-  ): Promise<{ folderPaths: string[]; mediaFolders: string[] }> {
+  ): Promise<{
+    folderPaths: string[];
+    folderCounts: { folder: string; count: number }[];
+  }> {
     return this.database.withTenant(
       tenantId,
       async (tx) => {
@@ -654,12 +657,16 @@ export class MediaDrizzleRepository {
           [tenantId],
         );
         const mediaRows = await tx.query(
-          'SELECT m.folder FROM "Media" m WHERE m.tenant_id = $1',
+          'SELECT m.folder, COUNT(*)::int AS count FROM "Media" m ' +
+            'WHERE m.tenant_id = $1 GROUP BY m.folder',
           [tenantId],
         );
         return {
           folderPaths: folderRows.map((r) => r.path as string),
-          mediaFolders: mediaRows.map((r) => r.folder as string),
+          folderCounts: mediaRows.map((r) => ({
+            folder: r.folder as string,
+            count: r.count as number,
+          })),
         };
       },
       READ_OPTIONS,
@@ -667,24 +674,29 @@ export class MediaDrizzleRepository {
   }
 
   /**
-   * foldersForOperator library totals source rows (mimeType +
-   * size for every media row); byKind/totalBytes shaping stays
-   * in the service. size is INTEGER — no Decimal mapping.
+   * foldersForOperator library totals: one grouped row per
+   * distinct mimeType with file count + byte sum (audit
+   * round2-B; was mimeType + size for every media row).
+   * byKind/totalBytes shaping stays in the service. size is
+   * INTEGER; SUM widens to bigint, cast back — a tenant library
+   * past 2^53 bytes is not a real case.
    */
   async operatorMediaStats(
     tenantId: string,
-  ): Promise<{ mimeType: string; size: number }[]> {
+  ): Promise<{ mimeType: string; files: number; bytes: number }[]> {
     return this.database.withTenant(
       tenantId,
       async (tx) => {
         const rows = await tx.query(
-          'SELECT m."mimeType", m.size FROM "Media" m ' +
-            'WHERE m.tenant_id = $1',
+          'SELECT m."mimeType", COUNT(*)::int AS files, ' +
+            'COALESCE(SUM(m.size), 0)::bigint AS bytes FROM "Media" m ' +
+            'WHERE m.tenant_id = $1 GROUP BY m."mimeType"',
           [tenantId],
         );
         return rows.map((r) => ({
           mimeType: r.mimeType as string,
-          size: r.size as number,
+          files: r.files as number,
+          bytes: Number(r.bytes),
         }));
       },
       READ_OPTIONS,

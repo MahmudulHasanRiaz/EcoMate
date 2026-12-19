@@ -139,6 +139,9 @@ function makePrisma() {
         },
       ]),
       count: jest.fn().mockResolvedValue(41),
+      groupBy: jest.fn().mockResolvedValue([
+        { folder: 'products', _count: { _all: 1 } },
+      ]),
       findFirst: jest.fn().mockResolvedValue({
         ...rawMediaRow,
         attachments: [rawAttachmentRow],
@@ -828,7 +831,6 @@ describe('MediaService closure-flag read selection', () => {
     });
     expect(prisma.combo.findMany).not.toHaveBeenCalled();
 
-    prisma.media.findMany.mockResolvedValue([{ folder: 'products' }]);
     const tree = await inTenant(() => service.listFolders());
     expect(prisma.mediaFolder.findMany).toHaveBeenCalledWith({
       where: { tenantId: TENANT_ID },
@@ -842,16 +844,24 @@ describe('MediaService closure-flag read selection', () => {
     const prisma = makePrisma();
     const { database, withTenant, query } = makeDatabase([
       [{ path: 'custom/nested' }],
-      [{ folder: 'products' }, { folder: 'custom/nested' }, { folder: '' }],
+      [
+        { folder: 'products', count: 1 },
+        { folder: 'custom/nested', count: 1 },
+        { folder: '', count: 1 },
+      ],
       // foldersForOperator Promise.all interleave: folderPaths,
-      // stats, then mediaFolders.
+      // stats, then folderCounts.
       [{ path: 'custom/nested' }],
       [
-        { mimeType: 'image/png', size: 100 },
-        { mimeType: 'video/mp4', size: 250 },
-        { mimeType: 'application/pdf', size: 7 },
+        { mimeType: 'image/png', files: 1, bytes: 100 },
+        { mimeType: 'video/mp4', files: 1, bytes: 250 },
+        { mimeType: 'application/pdf', files: 1, bytes: 7 },
       ],
-      [{ folder: 'products' }, { folder: 'custom/nested' }, { folder: '' }],
+      [
+        { folder: 'products', count: 1 },
+        { folder: 'custom/nested', count: 1 },
+        { folder: '', count: 1 },
+      ],
     ]);
     const service = makeService(prisma, database, listEnabledFlags());
 

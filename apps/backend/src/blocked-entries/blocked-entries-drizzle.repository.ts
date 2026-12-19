@@ -200,7 +200,16 @@ export class BlockedEntriesDrizzleRepository {
     tenantId: string,
     includeIp: boolean,
     includePhone: boolean,
+    search?: string,
   ): Promise<{ ipBlocks: BlockedIpRow[]; phoneBlocks: BlockedPhoneRow[] }> {
+    // Audit round2-B: search pushed into SQL (ILIKE, wildcards
+    // escaped — same substring semantics as the service filter) and
+    // each leg capped at BLOCKED_ENTRIES_LIST_CAP + 1 (the +1 lets
+    // the service detect + log truncation). Keep the literal in
+    // sync with blocked-entries.service.ts.
+    const pattern = search
+      ? `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+      : null;
     return this.database.withTenant(
       tenantId,
       async (tx) => {
@@ -209,8 +218,9 @@ export class BlockedEntriesDrizzleRepository {
               await tx.query(
                 `SELECT ${IP_COLUMNS} FROM "BlockedIp" b ` +
                   `WHERE b.tenant_id = $1 ` +
-                  `ORDER BY b."blockedAt" DESC, b.id DESC`,
-                [tenantId],
+                  (pattern ? `AND b.ip ILIKE $2 ` : ``) +
+                  `ORDER BY b."blockedAt" DESC, b.id DESC LIMIT 1001`,
+                pattern ? [tenantId, pattern] : [tenantId],
               )
             ).map(mapBlockedIpRow)
           : [];
@@ -219,8 +229,9 @@ export class BlockedEntriesDrizzleRepository {
               await tx.query(
                 `SELECT ${PHONE_COLUMNS} FROM "BlockedPhone" b ` +
                   `WHERE b.tenant_id = $1 ` +
-                  `ORDER BY b."blockedAt" DESC, b.id DESC`,
-                [tenantId],
+                  (pattern ? `AND b.phone ILIKE $2 ` : ``) +
+                  `ORDER BY b."blockedAt" DESC, b.id DESC LIMIT 1001`,
+                pattern ? [tenantId, pattern] : [tenantId],
               )
             ).map(mapBlockedPhoneRow)
           : [];

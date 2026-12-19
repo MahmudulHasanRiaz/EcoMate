@@ -1220,6 +1220,11 @@ export const orderItemComboComponent = pgTable(
       table.tenantId,
       table.orderItemId,
     ),
+    index('OrderItemComboComponent_tenant_id_productId_variantId_idx').on(
+      table.tenantId,
+      table.productId,
+      table.variantId,
+    ),
     foreignKey({
       name: 'OrderItemComboComponent_orderItemId_fkey',
       columns: [table.orderItemId],

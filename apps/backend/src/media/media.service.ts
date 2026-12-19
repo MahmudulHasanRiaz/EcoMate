@@ -649,28 +649,42 @@ export class MediaService {
 
   async foldersForOperator(tenantId: string) {
     const drizzle = this.drizzleRead(tenantId);
-    const [tree, rows] = await Promise.all([
+    // Audit round2-B: aggregate in the DB (one row per distinct
+    // mimeType) instead of loading every Media row to count kinds.
+    const [tree, groups] = await Promise.all([
       this.listFolders(),
       drizzle
         ? drizzle.operatorMediaStats(tenantId)
-        : this.prisma.media.findMany({
-            where: { tenantId },
-            select: { mimeType: true, size: true },
-          }),
+        : this.prisma.media
+            .groupBy({
+              by: ['mimeType'],
+              where: { tenantId },
+              _count: { _all: true },
+              _sum: { size: true },
+            })
+            .then((rows) =>
+              rows.map((r) => ({
+                mimeType: r.mimeType,
+                files: r._count._all,
+                bytes: r._sum.size ?? 0,
+              })),
+            ),
     ]);
     const byKind = { image: 0, video: 0, audio: 0, other: 0 };
     let totalBytes = 0;
-    for (const row of rows) {
-      totalBytes += row.size;
-      if (row.mimeType.startsWith('image/')) byKind.image += 1;
-      else if (row.mimeType.startsWith('video/')) byKind.video += 1;
-      else if (row.mimeType.startsWith('audio/')) byKind.audio += 1;
-      else byKind.other += 1;
+    let totalFiles = 0;
+    for (const group of groups) {
+      totalBytes += group.bytes;
+      totalFiles += group.files;
+      if (group.mimeType.startsWith('image/')) byKind.image += group.files;
+      else if (group.mimeType.startsWith('video/')) byKind.video += group.files;
+      else if (group.mimeType.startsWith('audio/')) byKind.audio += group.files;
+      else byKind.other += group.files;
     }
     return {
       folders: tree.folders,
       rootFileCount: tree.rootFileCount,
-      totalFiles: rows.length,
+      totalFiles,
       totalBytes,
       byKind,
     };
@@ -1648,22 +1662,29 @@ export class MediaService {
   }> {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead(tenantId);
-    const { folderPaths, mediaFolders } = drizzle
+    // Audit round2-B: one grouped row per distinct folder (served by
+    // the [tenantId, folder] index) instead of one row per Media file
+    // plus an O(folders x files) filter pass below.
+    const { folderPaths, folderCounts } = drizzle
       ? await drizzle.listFolderRows(tenantId)
       : await Promise.all([
           this.prisma.mediaFolder.findMany({
             where: { tenantId },
             select: { path: true },
           }),
-          this.prisma.media.findMany({
+          this.prisma.media.groupBy({
+            by: ['folder'],
             where: { tenantId },
-            select: { folder: true },
+            _count: { _all: true },
           }),
-        ]).then(([folderRows, mediaRows]) => ({
+        ]).then(([folderRows, grouped]) => ({
           folderPaths: folderRows.map((r: any) => r.path as string),
-          mediaFolders: mediaRows.map((r: any) => r.folder as string),
+          folderCounts: grouped.map((r) => ({
+            folder: r.folder as string,
+            count: r._count._all,
+          })),
         }));
-    const mediaRows = mediaFolders.map((folder) => ({ folder }));
+    const mediaFolders = folderCounts.map((r) => r.folder);
     const paths = new Set<string>([
       ...BUILTIN_CATEGORY_IDS,
       ...folderPaths,
@@ -1680,10 +1701,16 @@ export class MediaService {
     paths.delete('');
     const folders = [...paths].sort().map((path) => {
       const parts = path.split('/');
-      const direct = mediaRows.filter((r: any) => r.folder === path).length;
-      const total = mediaRows.filter(
-        (r: any) => r.folder === path || r.folder.startsWith(`${path}/`),
-      ).length;
+      let direct = 0;
+      let total = 0;
+      for (const row of folderCounts) {
+        if (row.folder === path) {
+          direct += row.count;
+          total += row.count;
+        } else if (row.folder.startsWith(`${path}/`)) {
+          total += row.count;
+        }
+      }
       return {
         path,
         name: parts[parts.length - 1],
@@ -1696,7 +1723,8 @@ export class MediaService {
     });
     return {
       folders,
-      rootFileCount: mediaRows.filter((r: any) => r.folder === '').length,
+      rootFileCount:
+        folderCounts.find((r) => r.folder === '')?.count ?? 0,
     };
   }
 

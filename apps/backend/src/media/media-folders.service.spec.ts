@@ -29,6 +29,7 @@ describe('MediaService folders + tenant scoping', () => {
       media: {
         findFirst: jest.fn(),
         findMany: jest.fn(),
+        groupBy: jest.fn(),
         count: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
@@ -133,14 +134,13 @@ describe('MediaService folders + tenant scoping', () => {
       { path: 'products/summer' },
       { path: 'my-folder' },
     ]);
-    prisma.media.findMany.mockResolvedValue([
-      { folder: 'products' },
-      { folder: 'products/summer' },
-      { folder: 'products/summer' },
-      { folder: '' },
-      { folder: 'branding' },
-      { folder: 'inbox/voice' },
-      { folder: 'my-folder' },
+    prisma.media.groupBy.mockResolvedValue([
+      { folder: 'products', _count: { _all: 1 } },
+      { folder: 'products/summer', _count: { _all: 2 } },
+      { folder: '', _count: { _all: 1 } },
+      { folder: 'branding', _count: { _all: 1 } },
+      { folder: 'inbox/voice', _count: { _all: 1 } },
+      { folder: 'my-folder', _count: { _all: 1 } },
     ]);
 
     const result = await withTenant(() => service.listFolders());

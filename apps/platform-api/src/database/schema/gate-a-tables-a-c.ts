@@ -350,6 +350,11 @@ export const auditLog = pgTable(
       table.tenantId,
       table.createdAt,
     ),
+    index('AuditLog_createdAt_idx').on(table.createdAt),
+    index('AuditLog_entityId_createdAt_idx').on(
+      table.entityId,
+      table.createdAt,
+    ),
     foreignKey({
       name: 'AuditLog_actorId_fkey',
       columns: [table.actorId],
