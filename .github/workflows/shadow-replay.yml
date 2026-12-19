@@ -117,3 +117,5 @@ jobs:
             if [ -n "$FAILED" ]; then echo "REPLAY FAILED PARTS:$FAILED"; exit 1; fi
             echo "REPLAY ALL PARTS PASS: $PARTS"
           fi
+
+# retry trigger: Portainer ETIMEDOUT run 15
