@@ -87,7 +87,7 @@ jobs:
               verify-on.js) PARTS="1" ;;
               writes-synthetic.js) PARTS="1 2" ;;
               writes-synthetic2.js) PARTS="1 2" ;;
-              shadow-replay-batchD1.js) PARTS="1 2" ;;
+              shadow-replay-batchD1.js) PARTS="2" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
             esac
           fi

@@ -25,12 +25,18 @@
 //   (:1332-1432); day-state getDayState(realEmployee,date)
 //   (:871-925, also fires settings-mode shadow extra, ignored).
 // - hr-leave.balances-calendar leaveBalances(realEmployee)
-//   (hr-leave.service.ts:662-749); overlap-gate createRequest with
-//   seeded pending 2099 request -> overlap shadow then 409 before
-//   create (:344-455). Seed type/request synthetic, never overwrite.
-// - hr-shifts.preset-assignment-gate setRotationDay(realEmployee,1,
-//   nonexistentPreset): ensureEmployee (existence ON) then preset
-//   gate shadow null -> 404 (hr-shifts.service.ts:575-642).
+//   (hr-leave.service.ts:662-749); overlap-gate: hr-leave.writes is
+//   ON (safe-22) and createRequest/approveRequest drizzleWrite()
+//   precedence bypasses assertNoOverlap entirely (run #35 shadowRuns
+//   0, code comment :350-357 'when ON this gate is not reached').
+//   Probe calls assertNoOverlap directly (TS-private only) with
+//   seeded pending 2099 request -> shadow then 409 (:344-414).
+//   Wrong tenant: exists=false, returns undefined (isolation).
+// - hr-shifts.preset-assignment-gate: hr-shifts.writes ON likewise
+//   bypasses ensureAssignablePreset via setRotationDay drizzleWrite
+//   (run #35 shadowRuns 0). Probe calls ensureAssignablePreset
+//   directly with real/seeded preset id -> shadow name+isActive
+//   compare (:575-642); wrong tenant 404 Shift preset not found.
 // - scanner.linked-return-candidates ReturnPurpose.resolve(order
 //   displayId): scanner.reads ON only affects identifier resolve;
 //   linked selector is this closure (OFF) so shadow fires
@@ -111,8 +117,8 @@ const DEFS=[
  ["hr-attendance.daily-overview","hr-attendance/hr-attendance.module","HrAttendanceModule","hr-attendance/hr-attendance.service","HrAttendanceService",async(s,E)=>s.dailyOverview('2026-01-01'),""],
  ["hr-attendance.day-state","hr-attendance/hr-attendance.module","HrAttendanceModule","hr-attendance/hr-attendance.service","HrAttendanceService",async(s,E)=>s.getDayState(E.REPLAY_EMPLOYEE_ID,'2026-01-01'),"seed:REPLAY_EMPLOYEE_ID"],
  ["hr-leave.balances-calendar","hr-leave/hr-leave.module","HrLeaveModule","hr-leave/hr-leave.service","HrLeaveService",async(s,E)=>s.leaveBalances(E.REPLAY_EMPLOYEE_ID),"seed:REPLAY_EMPLOYEE_ID"],
- ["hr-leave.overlap-gate","hr-leave/hr-leave.module","HrLeaveModule","hr-leave/hr-leave.service","HrLeaveService",async(s,E)=>s.createRequest({employeeId:E.REPLAY_EMPLOYEE_ID,typeId:E.REPLAY_LEAVE_TYPE_ID,startDate:'2099-01-01',endDate:'2099-01-02',reason:'shadow-replay'}),"seed:REPLAY_LEAVE_TYPE_ID"],
- ["hr-shifts.preset-assignment-gate","hr-shifts/hr-shifts.module","HrShiftsModule","hr-shifts/hr-shifts.service","ShiftService",async(s,E)=>s.setRotationDay(E.REPLAY_EMPLOYEE_ID,1,'shadow-replay-nonexistent'),"seed:REPLAY_EMPLOYEE_ID"],
+ ["hr-leave.overlap-gate","hr-leave/hr-leave.module","HrLeaveModule","hr-leave/hr-leave.service","HrLeaveService",async(s,E)=>s.assertNoOverlap(E.REPLAY_EMPLOYEE_ID,new Date('2099-01-01T00:00:00Z'),new Date('2099-01-02T00:00:00Z')),"seed:REPLAY_EMPLOYEE_ID"],
+ ["hr-shifts.preset-assignment-gate","hr-shifts/hr-shifts.module","HrShiftsModule","hr-shifts/hr-shifts.service","ShiftService",async(s,E)=>s.ensureAssignablePreset(E.REPLAY_SHIFT_PRESET_ID),"seed:REPLAY_SHIFT_PRESET_ID"],
  ["scanner.linked-return-candidates","scanner/scanner.module","ScannerModule","scanner/purposes/return.purpose","ReturnPurpose",async(s,E)=>s.resolve(E.REPLAY_ORDER_DISPLAY_ID),"seed:REPLAY_ORDER_DISPLAY_ID"],
  ["storage.external-config","media/media.module","MediaModule","storage/storage.service","StorageService",async(s,E)=>{const c=await s.getConfig();return {provider:c.provider,hasR2:Boolean(c.r2Bucket)};},""],
 ];
@@ -285,6 +291,7 @@ const CACHE_BUST = {};
       ['REPLAY_EMPLOYEE_ID',()=>prisma.employee.findFirst({orderBy:{createdAt:'asc'},select:{id:true}})],
       ['REPLAY_ORDER_DISPLAY_ID',()=>prisma.order.findFirst({where:{displayId:{startsWith:'ORD-'}},orderBy:{createdAt:'asc'},select:{displayId:true}})],
       ['REPLAY_LEAVE_TYPE_ID',()=>prisma.leaveType.findFirst({orderBy:{createdAt:'asc'},select:{id:true}})],
+      ['REPLAY_SHIFT_PRESET_ID',()=>prisma.shiftPreset.findFirst({orderBy:{createdAt:'asc'},select:{id:true}})],
     ];
     await runWithTenant(ctx,async()=>{
       for(const [name,fn] of seedSpecs){
@@ -321,6 +328,10 @@ const CACHE_BUST = {};
               out('seed-leave-overlap',{source:'seeded-pending-2099'});
             }else out('seed-leave-overlap',{source:'existing'});
           }
+        }
+        if(selectedKeys.has('hr-shifts.preset-assignment-gate')&&!E.REPLAY_SHIFT_PRESET_ID){
+          const pr=await withTimeout(prisma.shiftPreset.create({data:{tenantId:TENANT,name:'Shadow Replay Preset',code:'SHADOW-REPLAY',startTime:'09:00',endTime:'17:00',standardMinutes:420,isActive:false},select:{id:true}}),SEED_TIMEOUT_MS,'seed:shift-preset');
+          E.REPLAY_SHIFT_PRESET_ID=pr.id; out('seed-shift-preset',{source:'seeded-inactive'});
         }
       }catch(e){ out('seed-rows-error',String(e?.message||e).slice(0,200)); }
     });
@@ -414,11 +425,18 @@ const CACHE_BUST = {};
           'dispatch-cancel.evaluate':v=>v&&Array.isArray(v.dispatches)&&v.dispatches.length===0&&v.cancellable.length===0,
           'hr-attendance.settings-mode':v=>v&&['APP','MACHINE','BOTH'].includes(v.mode),
           'hr-attendance.daily-overview':v=>v&&v.total===0&&v.currentlyWorking===0&&Object.values(v.counts||{}).every(n=>n===0),
-          'scanner.linked-return-candidates':v=>v&&v.status==='not_found'&&Array.isArray(v.linked)&&v.linked.length===0,
+          'hr-leave.overlap-gate':v=>v===undefined,
+          // scanner not_found echoes caller identifier only
+          // (scanner-resolver.ts:220-226 base outcome + return.purpose
+          // :135 linked=[]); order null + dispatches/linked empty =
+          // no tenant data. containsSeed is that echo, handled below.
+          'scanner.linked-return-candidates':v=>v&&v.status==='not_found'&&v.identifier===seedVal&&v.order===null&&Array.isArray(v.dispatches)&&v.dispatches.length===0&&Array.isArray(v.linked)&&v.linked.length===0,
           'storage.external-config':v=>v&&v.provider==='local'&&v.hasR2===false,
         };
         if(WT_OK[key]) wt.shapeOk=Boolean(WT_OK[key](r));
-        if(wt.containsSeed||wt.containsTenant||leakedSeedIds.length||wt.shapeOk===false){ out('FAIL',key+' wrong-tenant LEAK/unproven'); fail=true; }
+        const seedEchoOnly=key==='scanner.linked-return-candidates'&&wt.shapeOk===true;
+        if(seedEchoOnly) wt.echoOnly=true;
+        if(((wt.containsSeed&&!seedEchoOnly))||wt.containsTenant||leakedSeedIds.length||wt.shapeOk===false){ out('FAIL',key+' wrong-tenant LEAK/unproven'); fail=true; }
       }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160),
           // Feature gate before data access (wrong tenant has no
           // plan record; e.g. job-postings/careers-feature.ts:23,
@@ -433,7 +451,7 @@ const CACHE_BUST = {};
               'hr-attendance.day-state':e?.status===404&&/Employee not found/.test(m),
               'hr-leave.balances-calendar':e?.status===404&&/Employee not found/.test(m),
               'hr-leave.overlap-gate':e?.status===404&&/Employee not found/.test(m),
-              'hr-shifts.preset-assignment-gate':e?.status===404&&/Employee not found/.test(m),
+              'hr-shifts.preset-assignment-gate':e?.status===404&&/Shift preset not found/.test(m),
             };
             return key in WT_THROW?Boolean(WT_THROW[key])
               :(e?.status===403&&/is not included in your plan/.test(m));})()};
