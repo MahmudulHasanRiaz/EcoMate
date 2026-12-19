@@ -28,8 +28,8 @@ export function BrandingSection({
   onError,
 }: SettingsSectionProps) {
   const { api } = useAuth();
-  const { refresh: refreshBranding } = useBranding();
-  const [platformName, setPlatformName] = useState('EcoMate');
+  const { refresh: refreshBranding, brandingError } = useBranding();
+  const [platformName, setPlatformName] = useState('');
   const [supportEmail, setSupportEmail] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [faviconUrl, setFaviconUrl] = useState('');
@@ -104,6 +104,12 @@ export function BrandingSection({
           </SxChip>
         </span>
       </div>
+      {brandingError ? (
+        <p className="notice notice--warning" role="alert">
+          Live branding could not be loaded ({brandingError}) — the
+          console is showing default branding until it recovers.
+        </p>
+      ) : null}
 
       <SxPanel
         glyph="B"

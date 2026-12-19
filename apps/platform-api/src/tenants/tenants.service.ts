@@ -279,11 +279,11 @@ export class TenantsService {
     const [data, total] = await this.prisma.$transaction([
       this.prisma.tenant.findMany({
         where,
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        orderBy: { createdAt: "desc" },
         skip: (page - 1) * limit,
         take: limit,
         include: {
-          domains: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
+          domains: true,
           planVersion: true,
           subscription: { include: { planVersion: true } },
         },
@@ -302,6 +302,35 @@ export class TenantsService {
     };
   }
 
+  /** Overview dashboard: status counts + recent tenants in one call. */
+  async summary() {
+    const where = { isSystem: false };
+    const [grouped, recent] = await Promise.all([
+      this.prisma.tenant.groupBy({
+        by: ["status"],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.tenant.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take: 8,
+        include: {
+          domains: true,
+          planVersion: true,
+          subscription: { include: { planVersion: true } },
+        },
+      }),
+    ]);
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const row of grouped) {
+      counts[row.status] = row._count._all;
+      total += row._count._all;
+    }
+    return { total, counts, recent };
+  }
+
   async detail(id: string, actor?: TenantActor) {
     if (this.tenantsReadsEnabled()) {
       const tenant = await this.sqlRead(actor, (tx) => detailTenant(tx, id));
@@ -311,24 +340,16 @@ export class TenantsService {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id },
       include: {
-        domains: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
+        domains: true,
         // External-store bindings drive the console's External Stores
         // panel (Phase 9 §6.2) — same shape as the domains include.
-        externalStoreBindings: {
-          orderBy: [{ createdAt: "asc" }, { storeId: "asc" }],
-        },
+        externalStoreBindings: { orderBy: { createdAt: "asc" } },
         planVersion: true,
         subscription: { include: { planVersion: true } },
-        invoices: {
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          take: 20,
-        },
+        invoices: { orderBy: { createdAt: "desc" }, take: 20 },
         // The latest provisioning job drives the console's provisioning
         // status banner + retry button (F1).
-        provisioningJobs: {
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          take: 1,
-        },
+        provisioningJobs: { orderBy: { createdAt: "desc" }, take: 1 },
         _count: { select: { invoices: true, payments: true } },
       },
     });

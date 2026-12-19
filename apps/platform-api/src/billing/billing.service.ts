@@ -235,6 +235,7 @@ export class BillingService {
       tenantId?: string;
       page?: string;
       limit?: string;
+      search?: string;
     },
     actor?: BillingActor,
   ) {
@@ -245,8 +246,19 @@ export class BillingService {
     }
     const where: any = { status };
     if (query.tenantId) where.tenantId = query.tenantId;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { transactionId: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { invoice: { number: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
-    if (billingReadsEnabled(this.readDeps())) {
+    // Search is served by the Prisma path; the shadow read does not
+    // take a search term yet (migration chat owns that file).
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
       const { data, total } = await withBillingRead(
         this.readDeps(),
         actor,
@@ -1364,7 +1376,12 @@ export class BillingService {
     }
     if (query.tenantId) where.tenantId = query.tenantId;
     if (query.search?.trim()) {
-      where.number = { contains: query.search.trim(), mode: 'insensitive' };
+      const q = query.search.trim();
+      where.OR = [
+        { number: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+      ];
     }
 
     if (billingReadsEnabled(this.readDeps())) {
@@ -1805,14 +1822,24 @@ export class BillingService {
       tenantId?: string;
       page?: string;
       limit?: string;
+      search?: string;
     },
     actor?: BillingActor,
   ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { reference: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { invoice: { number: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
-    if (billingReadsEnabled(this.readDeps())) {
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
       const { data, total } = await withBillingRead(
         this.readDeps(),
         actor,
@@ -2040,6 +2067,7 @@ export class BillingService {
       status?: string;
       page?: string;
       limit?: string;
+      search?: string;
     },
     actor?: BillingActor,
   ) {
@@ -2052,8 +2080,16 @@ export class BillingService {
       }
       where.status = status;
     }
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { planVersion: { plan: { name: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
 
-    if (billingReadsEnabled(this.readDeps())) {
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
       const { data, total } = await withBillingRead(
         this.readDeps(),
         actor,
@@ -2108,14 +2144,24 @@ export class BillingService {
       tenantId?: string;
       page?: string;
       limit?: string;
+      search?: string;
     },
     actor?: BillingActor,
   ) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { reason: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { appliedInvoice: { number: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
-    if (billingReadsEnabled(this.readDeps())) {
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
       const { data, total } = await withBillingRead(
         this.readDeps(),
         actor,
@@ -2360,6 +2406,7 @@ export class BillingService {
       active?: string;
       page?: string;
       limit?: string;
+      search?: string;
     },
     actor?: BillingActor,
   ) {
@@ -2367,8 +2414,11 @@ export class BillingService {
     const where: any = {};
     if (query.active === 'true') where.isActive = true;
     if (query.active === 'false') where.isActive = false;
+    if (query.search?.trim()) {
+      where.code = { contains: query.search.trim(), mode: 'insensitive' };
+    }
 
-    if (billingReadsEnabled(this.readDeps())) {
+    if (!query.search?.trim() && billingReadsEnabled(this.readDeps())) {
       const { data, total } = await withBillingRead(
         this.readDeps(),
         actor,
@@ -2581,6 +2631,7 @@ export class BillingService {
         openInvoices: summary.openInvoices,
         overdueInvoices: summary.overdueInvoices,
         collectedAmount: Number(summary.collectedAmountText),
+        collectedCurrency: null,
       };
     }
     const [pendingProofs, openInvoices, overdueInvoices, collected] =
@@ -2590,14 +2641,23 @@ export class BillingService {
         this.prisma.invoice.count({
           where: { status: 'OPEN', dueAt: { lt: now } },
         }),
-        this.prisma.payment.aggregate({ _sum: { amount: true } }),
+        this.prisma.payment.groupBy({
+          by: ['currency'],
+          _sum: { amount: true },
+        }),
       ]);
 
     return {
       pendingProofs,
       openInvoices,
       overdueInvoices,
-      collectedAmount: Number(collected._sum.amount ?? 0),
+      collectedAmount: collected.reduce(
+        (sum, row) => sum + Number(row._sum.amount ?? 0),
+        0,
+      ),
+      // Null when payments span currencies — never label a mixed sum BDT.
+      collectedCurrency:
+        collected.length === 1 ? collected[0].currency : null,
     };
   }
 }

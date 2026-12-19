@@ -104,6 +104,10 @@ export function UsagePage() {
     }
   }
 
+  const [tenantSearch, setTenantSearch] = useState('');
+  const visibleTenants = (overview?.tenants ?? []).filter((tenant) =>
+    `${tenant.name} ${tenant.slug ?? ''}`.toLowerCase().includes(tenantSearch.trim().toLowerCase()),
+  );
   const totals = overview?.totals;
 
   return (
@@ -183,8 +187,17 @@ export function UsagePage() {
             </span>
           ) : null}
         </div>
+      <div className="toolbar">
+        <label className="toolbar-search">
+          <span className="sr-only">Search tenants</span>
+          <input value={tenantSearch} onChange={(event) => setTenantSearch(event.target.value)} placeholder="Search tenants" aria-label="Search tenants" />
+        </label>
+      </div>
         {overview && overview.tenants.length === 0 ? (
           <p className="muted-note">No tenants yet.</p>
+        ) : null}
+        {overview && overview.tenants.length > 0 && visibleTenants.length === 0 ? (
+          <p className="muted-note">No tenants match this search.</p>
         ) : null}
         {overview && overview.tenants.length > 0 ? (
           <div className="table-wrap">
@@ -201,7 +214,7 @@ export function UsagePage() {
                 </tr>
               </thead>
               <tbody>
-                {overview.tenants.map((tenant) => (
+                {visibleTenants.map((tenant) => (
                   <tr
                     key={tenant.id}
                     className={tenant.over ? 'usage-row--over' : undefined}

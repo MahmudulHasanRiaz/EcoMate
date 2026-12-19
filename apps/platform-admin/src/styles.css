@@ -5060,3 +5060,18 @@ input[type='checkbox']:disabled{opacity:.45;cursor:not-allowed}
 /* Billing add-on summary strip (link, not a duplicate table). */
 .td-billing-addons{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;margin-bottom:12px;border:1px solid var(--em-border);border-radius:4px;background:linear-gradient(135deg,var(--em-stat-2-wash) 0%,transparent 75%),var(--em-surface);font-size:13.5px}
 .td-billing-addons>span{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+
+/* Deep-audit console round: info popovers instead of subtitles,
+   disabled states for tabs/link-buttons/searchable options. */
+.info-tip{position:relative;display:inline-flex;vertical-align:middle;margin-left:6px}
+.info-tip-btn{display:inline-grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:none;color:var(--em-text-muted);cursor:pointer}
+.info-tip-btn:hover{color:var(--em-text);background:var(--em-surface-muted)}
+.info-tip-pop{position:absolute;z-index:70;top:calc(100% + 6px);left:0;width:min(320px,80vw);padding:10px 12px;border:1px solid var(--em-border);border-radius:4px;background:var(--em-surface-raised);color:var(--em-text);font-size:13px;font-weight:400;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.35);white-space:normal;text-align:left}
+.tab:disabled,.link-button:disabled,.searchable-options button:disabled,.tabs-scroll-btn:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
+.notice--error{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+fieldset.readonly-fieldset{border:0;margin:0;padding:0;min-width:0}
+fieldset.readonly-fieldset:disabled{opacity:.75}
+.example-banner{border:1px dashed var(--em-warning,#d97706);border-radius:4px;padding:10px 12px;font-weight:600}
+.kanban-more{margin:8px 0 0;width:100%}
+.route-fallback{max-width:520px;margin:15vh auto;padding:24px;text-align:center}
+

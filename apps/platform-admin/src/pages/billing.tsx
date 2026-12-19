@@ -48,6 +48,8 @@ import {
   EmptyState,
   ErrorNote,
   PageHeader,
+  Pager,
+  ReadOnlyNotice,
   ScrollableTabs,
   SearchableSelect,
   Skeleton,
@@ -206,6 +208,9 @@ export function BillingPage() {
   const canDecideRequests = canDecidePlanChangeRequest(
     session?.user.role,
   );
+  const role = session?.user.role ?? '';
+  const canWrite = role === 'SUPERADMIN' || role === 'BILLING';
+  const canDecideProofs = canWrite || role === 'SUPPORT';
   const location = useLocation();
   const tabParam = (location.search as { tab?: unknown }).tab;
   const [tab, setTab] = useState<Tab>(() => tabFromParam(tabParam));
@@ -260,6 +265,20 @@ export function BillingPage() {
   const [couponMonths, setCouponMonths] = useState('1');
   const [couponMax, setCouponMax] = useState('');
   const [couponExpires, setCouponExpires] = useState('');
+  const [pages, setPages] = useState<Record<string, number>>({});
+  const [pageLimit, setPageLimit] = useState(20);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPages({});
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+  const pageOf = (key: string) => pages[key] ?? 1;
+  const setPageOf = (key: string, page: number) =>
+    setPages((current) => ({ ...current, [key]: page }));
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -268,56 +287,68 @@ export function BillingPage() {
   const load = useCallback(async () => {
     setBusy('load');
     setError(null);
-    try {
-      const [nextSummary, nextProofs, nextInvoices, nextPayments, nextSubscriptions, nextRequests, nextCredits, nextCoupons, nextPlans, nextTenants, nextJobs, nextMethods] =
-        await Promise.all([
-          api('/billing/summary').then((r) => readJson<BillingSummary>(r)),
-          api(`/billing/proofs?status=${proofStatus}&limit=50`).then((r) =>
-            readJson<Page<PaymentProof>>(r),
-          ),
-          api(
-            `/billing/invoices?limit=50${invoiceStatus ? `&status=${invoiceStatus}` : ''}${invoiceKind ? `&kind=${invoiceKind}` : ''}`,
-          ).then((r) => readJson<Page<Invoice>>(r)),
-          api('/billing/payments?limit=50').then((r) =>
-            readJson<Page<Payment>>(r),
-          ),
-          api('/billing/subscriptions?limit=50').then((r) =>
-            readJson<Page<Subscription>>(r),
-          ),
-          api(
-            requestStatus
-              ? `/plan-change-requests?status=${requestStatus}`
-              : '/plan-change-requests',
-          ).then((r) => readJson<PlanChangeRequest[]>(r)),
-          api('/billing/credit-notes?limit=50').then((r) =>
-            readJson<Page<CreditNote>>(r),
-          ),
-          api('/billing/coupons?limit=50').then((r) =>
-            readJson<Page<Coupon>>(r),
-          ),
-          api('/plans').then((r) => readJson<Plan[]>(r)),
-          api('/tenants?limit=100').then((r) => readJson<Page<Tenant>>(r)),
-          api('/jobs').then((r) => readJson<JobsStatus>(r)),
-          api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)),
-        ]);
-      setSummary(nextSummary);
-      setProofs(nextProofs);
-      setInvoices(nextInvoices);
-      setPayments(nextPayments);
-      setSubscriptions(nextSubscriptions);
-      setRequests(nextRequests);
-      setCreditNotes(nextCredits);
-      setCoupons(nextCoupons);
-      setPlans(nextPlans);
-      setTenants(nextTenants);
-      setJobs(nextJobs);
-      setMethods(nextMethods);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
+    const q = search ? `&search=${encodeURIComponent(search)}` : '';
+    const pg = (key: string) => `page=${pages[key] ?? 1}&limit=${pageLimit}`;
+    // allSettled: one failing list must not blank the whole page;
+    // failures are named, the rest still render.
+    const results = await Promise.allSettled([
+      api('/billing/summary').then((r) => readJson<BillingSummary>(r)),
+      api(`/billing/proofs?status=${proofStatus}&${pg('proofs')}${q}`).then((r) =>
+        readJson<Page<PaymentProof>>(r),
+      ),
+      api(
+        `/billing/invoices?${pg('invoices')}${invoiceStatus ? `&status=${invoiceStatus}` : ''}${invoiceKind ? `&kind=${invoiceKind}` : ''}${q}`,
+      ).then((r) => readJson<Page<Invoice>>(r)),
+      api(`/billing/payments?${pg('payments')}${q}`).then((r) =>
+        readJson<Page<Payment>>(r),
+      ),
+      api(`/billing/subscriptions?${pg('subscriptions')}${q}`).then((r) =>
+        readJson<Page<Subscription>>(r),
+      ),
+      api(
+        requestStatus
+          ? `/plan-change-requests?status=${requestStatus}`
+          : '/plan-change-requests',
+      ).then((r) => readJson<PlanChangeRequest[]>(r)),
+      api(`/billing/credit-notes?${pg('credits')}${q}`).then((r) =>
+        readJson<Page<CreditNote>>(r),
+      ),
+      api(`/billing/coupons?${pg('coupons')}${q}`).then((r) =>
+        readJson<Page<Coupon>>(r),
+      ),
+      api('/plans').then((r) => readJson<Plan[]>(r)),
+      api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)),
+      api('/jobs').then((r) => readJson<JobsStatus>(r)),
+      api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)),
+    ]);
+    const labels = [
+      'summary', 'proofs', 'invoices', 'payments', 'subscriptions',
+      'plan requests', 'credit notes', 'coupons', 'plans', 'tenants',
+      'jobs', 'payment methods',
+    ];
+    const setters = [
+      setSummary, setProofs, setInvoices, setPayments, setSubscriptions,
+      setRequests, setCreditNotes, setCoupons, setPlans, setTenants,
+      setJobs, setMethods,
+    ] as const;
+    const failed: string[] = [];
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        (setters[index] as (value: never) => void)(result.value as never);
+      } else {
+        failed.push(labels[index]);
+      }
+    });
+    if (failed.length > 0) {
+      const first = results.find((r) => r.status === 'rejected') as
+        | PromiseRejectedResult
+        | undefined;
+      setError(
+        `Could not load: ${failed.join(', ')}.${first ? ` ${errorMessage(first.reason)}` : ''}`,
+      );
     }
-  }, [api, invoiceStatus, invoiceKind, proofStatus, requestStatus]);
+    setBusy(null);
+  }, [api, invoiceStatus, invoiceKind, proofStatus, requestStatus, pages, pageLimit, search]);
 
   useEffect(() => {
     void load();
@@ -711,7 +742,7 @@ export function BillingPage() {
           </span>
           <span>Collected</span>
           <strong>
-            {summary ? formatMoney(summary.collectedAmount) : '—'}
+            {summary ? formatMoney(summary.collectedAmount, summary.collectedCurrency) : '—'}
           </strong>
           <small>All recorded payments</small>
         </article>
@@ -818,6 +849,23 @@ export function BillingPage() {
         </button>
       </ScrollableTabs>
 
+      {!canWrite ? (
+        <ReadOnlyNotice text={canDecideProofs ? 'Read-only for your role, except payment-proof decisions.' : 'Read-only for your role — SUPERADMIN or BILLING can change billing.'} />
+      ) : null}
+      {['proofs', 'invoices', 'payments', 'subscriptions', 'credits', 'coupons'].includes(tab) ? (
+        <div className="toolbar">
+          <label className="toolbar-search">
+            <span className="sr-only">Search</span>
+            <input
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Search tenant, invoice, reference or code"
+              aria-label="Search billing"
+            />
+          </label>
+        </div>
+      ) : null}
+
       {tab === 'proofs' ? (
         <>
           <div className="toolbar">
@@ -893,7 +941,7 @@ export function BillingPage() {
                         <td>
                           {formatMoney(
                             proof.amount,
-                            proof.invoice?.currency || 'BDT',
+                            proof.invoice?.currency,
                           )}
                         </td>
                         <td className="mono">{proof.transactionId}</td>
@@ -933,7 +981,7 @@ export function BillingPage() {
                 {selectedProof.invoice?.number} ·{' '}
                 {formatMoney(
                   selectedProof.amount,
-                  selectedProof.invoice?.currency || 'BDT',
+                  selectedProof.invoice?.currency,
                 )}
               </p>
             </div>
@@ -985,7 +1033,7 @@ export function BillingPage() {
                 type="button"
                 className="button button--accent"
                 onClick={() => setConfirmApprove(selectedProof)}
-                disabled={!!busy}
+                disabled={!!busy || !canDecideProofs}
               >
                 {busy === `approve:${selectedProof.id}`
                   ? 'Approving…'
@@ -1002,7 +1050,7 @@ export function BillingPage() {
                   type="button"
                   className="button button--danger"
                   onClick={() => rejectProof(selectedProof)}
-                  disabled={!!busy}
+                  disabled={!!busy || !canDecideProofs}
                 >
                   {busy === `reject:${selectedProof.id}`
                     ? 'Rejecting…'
@@ -1018,6 +1066,9 @@ export function BillingPage() {
                 : ''}
             </p>
           )}
+          {proofs ? (
+            <Pager page={pageOf('proofs')} totalPages={proofs.meta.totalPages} total={proofs.meta.total} limit={pageLimit} onPage={(page) => setPageOf('proofs', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
+          ) : null}
         </section>
       ) : null}
 
@@ -1065,7 +1116,7 @@ export function BillingPage() {
               <div className="form-row">
                 <label className="inline-field">
                   <span>Tenant</span>
-                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" options={(tenants?.data ?? []).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
+                <SearchableSelect value={invoiceTenantId} onChange={setInvoiceTenantId} ariaLabel="Invoice tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((page) => setTenants((current) => { const keep = (current?.data ?? []).filter((t) => t.id === invoiceTenantId && !page.data.some((p) => p.id === t.id)); return { ...page, data: [...keep, ...page.data] }; })).catch((err) => setError(errorMessage(err))); }} options={(tenants?.data ?? []).map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
               </label>
               <label className="inline-field">
                 <span>Description</span>
@@ -1101,7 +1152,7 @@ export function BillingPage() {
                 type="button"
                 className="button button--accent"
                 onClick={() => void createInvoice()}
-                disabled={!!busy}
+                disabled={!!busy || !canWrite}
               >
                   {busy === 'create-invoice' ? 'Creating…' : 'Create invoice'}
                 </button>
@@ -1402,11 +1453,14 @@ export function BillingPage() {
               type="button"
               className="button"
               onClick={issueCreditNote}
-              disabled={!!busy}
+              disabled={!!busy || !canWrite}
             >
               {busy === 'credit' ? 'Issuing…' : 'Issue credit note'}
             </button>
           </div>
+          {invoices ? (
+            <Pager page={pageOf('invoices')} totalPages={invoices.meta.totalPages} total={invoices.meta.total} limit={pageLimit} onPage={(page) => setPageOf('invoices', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
+          ) : null}
         </section>
       ) : null}
 
@@ -1463,6 +1517,9 @@ export function BillingPage() {
                 </tbody>
               </table>
             </div>
+          ) : null}
+          {payments ? (
+            <Pager page={pageOf('payments')} totalPages={payments.meta.totalPages} total={payments.meta.total} limit={pageLimit} onPage={(page) => setPageOf('payments', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
           ) : null}
         </section>
       ) : null}
@@ -1548,7 +1605,7 @@ export function BillingPage() {
                             type="button"
                             className="button button--ghost"
                             onClick={() => changeSubscriptionPlan(subscription)}
-                            disabled={!!busy}
+                            disabled={!!busy || !canWrite}
                           >
                             {busy === `plan:${subscription.id}`
                               ? 'Changing…'
@@ -1561,6 +1618,9 @@ export function BillingPage() {
                 </tbody>
               </table>
             </div>
+          ) : null}
+          {subscriptions ? (
+            <Pager page={pageOf('subscriptions')} totalPages={subscriptions.meta.totalPages} total={subscriptions.meta.total} limit={pageLimit} onPage={(page) => setPageOf('subscriptions', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
           ) : null}
         </section>
       ) : null}
@@ -1744,6 +1804,9 @@ export function BillingPage() {
               </table>
             </div>
           ) : null}
+          {creditNotes ? (
+            <Pager page={pageOf('credits')} totalPages={creditNotes.meta.totalPages} total={creditNotes.meta.total} limit={pageLimit} onPage={(page) => setPageOf('credits', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
+          ) : null}
         </section>
       ) : null}
 
@@ -1837,7 +1900,7 @@ export function BillingPage() {
                 type="button"
                 className="button button--accent"
                 onClick={createCoupon}
-                disabled={!!busy}
+                disabled={!!busy || !canWrite}
               >
                 {busy === 'coupon:create' ? 'Creating…' : 'Create coupon'}
               </button>
@@ -1905,7 +1968,7 @@ export function BillingPage() {
                             type="button"
                             className="button button--ghost"
                             onClick={() => setConfirmCoupon(coupon)}
-                            disabled={!!busy}
+                            disabled={!!busy || !canWrite}
                           >
                             {busy === `coupon:${coupon.id}`
                               ? 'Updating…'
@@ -1921,6 +1984,9 @@ export function BillingPage() {
               </div>
             ) : null}
           </section>
+          {coupons ? (
+            <Pager page={pageOf('coupons')} totalPages={coupons.meta.totalPages} total={coupons.meta.total} limit={pageLimit} onPage={(page) => setPageOf('coupons', page)} onLimit={(limit) => { setPageLimit(limit); setPages({}); }} />
+          ) : null}
         </>
       ) : null}
 
@@ -1940,7 +2006,7 @@ export function BillingPage() {
                 type="button"
                 className="button"
                 onClick={() => void runAllJobs()}
-                disabled={!!busy}
+                disabled={!!busy || !canWrite}
               >
                 {busy === 'job:all' ? 'Running…' : 'Run all jobs'}
               </button>
@@ -1984,7 +2050,7 @@ export function BillingPage() {
                             type="button"
                             className="button button--ghost"
                             onClick={() => void runJob(job.name)}
-                            disabled={!!busy}
+                            disabled={!!busy || !canWrite}
                           >
                             {busy === `job:${job.name}` ? 'Running…' : 'Run'}
                           </button>

@@ -374,6 +374,8 @@ export class MarginService {
   async exportCsv(days = 30): Promise<string> {
     const { rows, summary } = await this.computeFleet(days, {});
     const lines = [
+      '# EXAMPLE figures - not measured yet (G5). Do not quote as real.',
+      `# Generated ${new Date().toISOString()} - window ${days} days`,
       'tenant,plan,revenue_bdt,cost_bdt,margin_pct,loss_making',
       ...sortMarginRows(rows).map((r) =>
         [

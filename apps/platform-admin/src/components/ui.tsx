@@ -8,13 +8,36 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ChevronDown, type LucideIcon } from 'lucide-react';
+import { ChevronDown, Info, type LucideIcon } from 'lucide-react';
 import { formatStatus, statusTone } from '../lib/format';
 
 export function StatusBadge({ status }: { status: string }) {
   return (
     <span className={`badge badge--${statusTone(status)}`}>
       {formatStatus(status)}
+    </span>
+  );
+}
+
+/**
+ * Explanatory text lives behind an info button (Boss rule: no
+ * subtitle/description garbage under headings). Click toggles a
+ * small popover; the text is still reachable, never a wall.
+ */
+export function InfoTip({ text, label = 'More information' }: { text: string; label?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="info-tip">
+      <button
+        type="button"
+        className="info-tip-btn"
+        aria-label={label}
+        aria-expanded={open}
+        onClick={(event) => { event.stopPropagation(); setOpen(!open); }}
+      >
+        <Info size={14} aria-hidden="true" />
+      </button>
+      {open ? <span className="info-tip-pop" role="note">{text}</span> : null}
     </span>
   );
 }
@@ -34,8 +57,7 @@ export function PageHeader({
     <header className="page-head">
       <div>
         {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
-        <h1>{title}</h1>
-        {description ? <p className="page-sub">{description}</p> : null}
+        <h1>{title}{description ? <InfoTip text={description} /> : null}</h1>
       </div>
       {actions ? <div className="page-actions">{actions}</div> : null}
     </header>
@@ -151,11 +173,25 @@ export function Pager({
   );
 }
 
-export function ErrorNote({ message }: { message: string }) {
+export function ErrorNote({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="notice notice--error" role="alert">
-      {message}
+      <span>{message}</span>
+      {onRetry ? (
+        <button type="button" className="button button--sm" onClick={onRetry}>
+          Retry
+        </button>
+      ) : null}
     </div>
+  );
+}
+
+/** Shown when the operator's role can read but not write this surface. */
+export function ReadOnlyNotice({ text = 'Read-only for your role.' }: { text?: string }) {
+  return (
+    <p className="notice notice--warning" role="note">
+      {text}
+    </p>
   );
 }
 
@@ -202,8 +238,8 @@ export function CollapsibleCard({ title, description, defaultOpen = false, child
   return (
     <section className="card collapsible-card">
       <button type="button" className="collapsible-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span><span className="collapsible-title">{title}</span>
-        {description ? <span className="collapsible-desc">{description}</span> : null}</span>
+        <span><span className="collapsible-title">{title}</span></span>
+        {description ? <InfoTip text={description} /> : null}
         <ChevronDown size={18} className={open ? 'collapsible-chevron is-open' : 'collapsible-chevron'} aria-hidden="true" />
       </button>
       {open ? <div className="collapsible-body">{children}</div> : null}
@@ -213,9 +249,12 @@ export function CollapsibleCard({ title, description, defaultOpen = false, child
 
 export type SelectOption = { value: string; label: string };
 /** Native select for <=5 options; searchable combobox above that (Boss rule). */
-export function SearchableSelect({ value, onChange, options, placeholder = 'Select…', ariaLabel, disabled = false }: {
+export function SearchableSelect({ value, onChange, options, placeholder = 'Select…', ariaLabel, disabled = false, onSearch }: {
   value: string; onChange: (value: string) => void; options: SelectOption[];
   placeholder?: string; ariaLabel?: string; disabled?: boolean;
+  /** Server-side search: called (debounced) as the operator types, so
+   *  pickers are not capped at the first page of options. */
+  onSearch?: (query: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -231,7 +270,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [open ]);
-  if (options.length <= 5) {
+  if (options.length <= 5 && !onSearch) {
     return (
       <select value={value} disabled={disabled} aria-label={ariaLabel}
         onChange={(e) => onChange(e.target.value)}>
@@ -247,7 +286,15 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
         placeholder={selected ? selected.label : placeholder}
         value={open ? query : (selected?.label ?? '')}
         onFocus={() => { setOpen(true); setQuery(''); setHighlight(0); }}
-        onChange={(e) => { setQuery(e.target.value); setOpen(true); setHighlight(0); }}
+        onChange={(e) => {
+          setQuery(e.target.value); setOpen(true); setHighlight(0);
+          if (onSearch) {
+            const q = e.target.value;
+            window.clearTimeout((wrapRef.current as unknown as { _t?: number } | null)?._t);
+            const t = window.setTimeout(() => onSearch(q.trim()), 300);
+            if (wrapRef.current) (wrapRef.current as unknown as { _t?: number })._t = t;
+          }
+        }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setHighlight((h) => Math.min(h + 1, filtered.length - 1)); }
           else if (e.key === 'ArrowUp') { e.preventDefault(); setHighlight((h) => Math.max(h - 1, 0)); }

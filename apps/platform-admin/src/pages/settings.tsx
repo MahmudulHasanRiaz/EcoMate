@@ -1,8 +1,8 @@
 import { Navigate, useParams } from '@tanstack/react-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth';
 import { AppShell } from '../components/app-shell';
-import { ErrorNote, PageHeader, Skeleton } from '../components/ui';
+import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import type { PaymentMethod, PlatformSettings } from '../types';
 import {
@@ -26,7 +26,8 @@ import { SettingsNav, SettingsTabs } from './settings/settings-nav';
  */
 export function SettingsPage() {
   const { sectionId } = useParams({ from: '/settings/$sectionId' });
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -37,19 +38,28 @@ export function SettingsPage() {
   const load = useCallback(async () => {
     setBusy(true);
     setError(null);
-    try {
-      const [nextSettings, nextMethods] = await Promise.all([
-        api('/settings').then((r) => readJson<PlatformSettings>(r)),
-        api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r)),
-      ]);
-      setSettings(nextSettings);
-      setMethods(nextMethods);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
+    // Billing methods are only needed by the payment-methods section;
+    // do not fetch them for every section/save.
+    const [settingsResult, methodsResult] = await Promise.allSettled([
+      api('/settings').then((r) => readJson<PlatformSettings>(r)),
+      sectionId === 'payment-methods'
+        ? api('/billing/methods').then((r) => readJson<PaymentMethod[]>(r))
+        : Promise.resolve(null),
+    ]);
+    if (settingsResult.status === 'fulfilled') {
+      setSettings(settingsResult.value);
+    } else {
+      setError(errorMessage(settingsResult.reason));
     }
-  }, [api]);
+    if (methodsResult.status === 'fulfilled' && methodsResult.value) {
+      setMethods(methodsResult.value);
+    } else if (methodsResult.status === 'rejected') {
+      setError(
+        `Payment methods could not be loaded: ${errorMessage(methodsResult.reason)}`,
+      );
+    }
+    setBusy(false);
+  }, [api, sectionId]);
 
   useEffect(() => {
     void load();
@@ -61,6 +71,48 @@ export function SettingsPage() {
     setNotice(null);
     setError(null);
   }, [sectionId]);
+
+  // Dirty-only save: sections own their form state, so the shell
+  // watches for edits and keeps Save buttons disabled until something
+  // actually changed (re-saving unchanged settings also reloaded both
+  // endpoints). Buttons already disabled by a section (busy, role,
+  // unchanged driver) stay disabled — we only ever disable, and only
+  // re-enable buttons we disabled.
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    dirtyRef.current = false;
+    const root = contentRef.current;
+    if (!root) return;
+    const apply = () => {
+      root.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
+        if (!/^save\b/i.test(button.textContent?.trim() ?? '')) return;
+        if (!dirtyRef.current && !button.disabled) {
+          button.disabled = true;
+          button.dataset.dirtyGuard = '1';
+        } else if (dirtyRef.current && button.dataset.dirtyGuard === '1') {
+          button.disabled = false;
+          delete button.dataset.dirtyGuard;
+        }
+      });
+    };
+    const onEdit = () => {
+      dirtyRef.current = true;
+      apply();
+    };
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(root, { childList: true, subtree: true });
+    root.addEventListener('input', onEdit);
+    root.addEventListener('change', onEdit);
+    root.addEventListener('click', onEdit);
+    return () => {
+      observer.disconnect();
+      root.removeEventListener('input', onEdit);
+      root.removeEventListener('change', onEdit);
+      root.removeEventListener('click', onEdit);
+    };
+  }, [sectionId, refresh, settings]);
 
   const section = getSettingsSection(sectionId);
   if (!section) {
@@ -81,7 +133,12 @@ export function SettingsPage() {
         title="Platform settings"
       />
 
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? (
+        <ErrorNote message={error} onRetry={() => setRefresh((n) => n + 1)} />
+      ) : null}
+      {!isSuperadmin ? (
+        <ReadOnlyNotice text="Read-only for your role — only a superadmin can change platform settings." />
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}
@@ -100,16 +157,19 @@ export function SettingsPage() {
 
       <SettingsTabs activeId={section.id} />
 
-      <div className="settings-content">
-        <Section
-          settings={settings}
-          methods={methods}
-          onSaved={(message) => {
-            setNotice(message);
-            setRefresh((value) => value + 1);
-          }}
-          onError={(message) => setError(message || null)}
-        />
+      <div className="settings-content" ref={contentRef}>
+        <fieldset className="readonly-fieldset" disabled={!isSuperadmin}>
+          <Section
+            settings={settings}
+            methods={methods}
+            onSaved={(message) => {
+              setNotice(message);
+              dirtyRef.current = false;
+              setRefresh((value) => value + 1);
+            }}
+            onError={(message) => setError(message || null)}
+          />
+        </fieldset>
       </div>
     </AppShell>
   );

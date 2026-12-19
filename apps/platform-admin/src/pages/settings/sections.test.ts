@@ -57,7 +57,7 @@ describe('settings sections registry', () => {
 
   it('defaults to the first section and looks up by id', () => {
     expect(DEFAULT_SETTINGS_SECTION.id).toBe('branding');
-    expect(getSettingsSection('smtp')?.label).toBe('SMTP and email');
+    expect(getSettingsSection('smtp')?.label).toBe('Platform email (SMTP)');
     expect(getSettingsSection('nope')).toBeUndefined();
     expect(getSettingsSection(undefined)).toBeUndefined();
   });

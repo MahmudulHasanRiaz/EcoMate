@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
 import { errorMessage, readJson } from '../../lib/api';
+import { formatMoney } from '../../lib/format';
 import type { SettingsSectionProps } from './sections';
 import {
   SxChip,
@@ -258,9 +259,9 @@ export function SaasSmtpSection({
         </div>
         {priceNumber !== null && priceNumber > 0 ? (
           <SxNote tone="ready">
-            ৳500 buys {previewEmails.toLocaleString('en-US')} emails
+            ৳500 buys {previewEmails.toLocaleString('en-BD')} emails
             {minimumTopUp !== null
-              ? ` · smallest top-up ৳${minimumTopUp.toFixed(2)} (1 email)`
+              ? ` · smallest top-up ${formatMoney(minimumTopUp, 'BDT')} (1 email)`
               : ''}
             .
           </SxNote>

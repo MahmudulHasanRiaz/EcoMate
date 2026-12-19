@@ -64,10 +64,10 @@ export function MarginDashboardPage() {
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `margin-report-${windowDays}d.${format}`;
+      anchor.download = `margin-report-EXAMPLE-${windowDays}d.${format}`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setNotice(`Margin report (${windowDays}d, ${format.toUpperCase()}) downloaded.`);
+      setNotice(`Example margin report (${windowDays}d, ${format.toUpperCase()}) downloaded.`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -84,6 +84,10 @@ export function MarginDashboardPage() {
         title="Margin dashboard"
         description="Loss-making tenants and critical alerts first; fleet summary below. Example figures until the first measured rate card + Boss approval."
       />
+      <p className="notice notice--warning example-banner" role="note">
+        EXAMPLE figures — not measured yet. Do not quote these numbers
+        until the first measured rate card + Boss approval.
+      </p>
       {error ? <ErrorNote message={error} /> : null}
       {notice ? <p className="notice notice--success">{notice}</p> : null}
       <div className="inline-form">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
-import { ConfirmDialog, ErrorNote, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, Pager, Skeleton, StatusBadge } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatDateTime, formatMoney } from '../lib/format';
 import type {
@@ -52,10 +52,14 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
   const [balance, setBalance] = useState<EmailBalance | null>(null);
   const [rate, setRate] = useState<SaasSmtpSettings | null>(null);
   const [history, setHistory] = useState<TopUpHistoryRow[]>([]);
+  const [historyMeta, setHistoryMeta] = useState<{ page: number; limit: number; total: number; totalPages: number } | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerLimit, setLedgerLimit] = useState(20);
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpBusy, setTopUpBusy] = useState(false);
   const [adjustDelta, setAdjustDelta] = useState('');
@@ -67,14 +71,14 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
     let cancelled = false;
     setLoading(true);
     Promise.all([
-      api(`/tenants/${tenantId}/email-balance`).then((r) =>
+      api(`/tenants/${tenantId}/email-balance?ledgerPage=${ledgerPage}&ledgerLimit=${ledgerLimit}`).then((r) =>
         readJson<EmailBalance>(r),
       ),
       api('/settings/saas-smtp').then((r) =>
         readJson<SaasSmtpSettings>(r),
       ),
-      api(`/tenants/${tenantId}/email-topups?limit=5`).then((r) =>
-        readJson<{ data: TopUpHistoryRow[] }>(r),
+      api(`/tenants/${tenantId}/email-topups?page=${historyPage}&limit=5`).then((r) =>
+        readJson<{ data: TopUpHistoryRow[]; meta: { page: number; limit: number; total: number; totalPages: number } }>(r),
       ),
     ])
       .then(([balanceResult, rateResult, historyResult]) => {
@@ -82,6 +86,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
         setBalance(balanceResult);
         setRate(rateResult);
         setHistory(historyResult.data);
+        setHistoryMeta(historyResult.meta ?? null);
         setError(null);
       })
       .catch((err) => {
@@ -93,7 +98,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [api, tenantId, reload]);
+  }, [api, tenantId, reload, historyPage]);
 
   async function createTopUp() {
     const amount = Number(topUpAmount);
@@ -111,7 +116,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
       }).then((r) => readJson<{ invoiceNumber: string; emailsGranted: number }>(r));
       setTopUpAmount('');
       setNotice(
-        `Top-up invoice ${created.invoiceNumber} created for ${created.emailsGranted.toLocaleString('en-US')} emails. The emails land in the balance once the payment proof is approved.`,
+        `Top-up invoice ${created.invoiceNumber} created for ${created.emailsGranted.toLocaleString('en-BD')} emails. The emails land in the balance once the payment proof is approved.`,
       );
       setReload((n) => n + 1);
     } catch (err) {
@@ -143,7 +148,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
       setAdjustReason('');
       setConfirmAdjust(false);
       setNotice(
-        `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} emails (now ${result.balance.toLocaleString('en-US')}).`,
+        `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} emails (now ${result.balance.toLocaleString('en-BD')}).`,
       );
       setReload((n) => n + 1);
     } catch (err) {
@@ -173,7 +178,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
           <span
             className={`badge badge--${balance.lowBalance ? 'warn' : 'accent'}`}
           >
-            {balance.balance.toLocaleString('en-US')}{' '}
+            {balance.balance.toLocaleString('en-BD')}{' '}
             {balance.balance === 1 ? 'email' : 'emails'}
             {balance.lowBalance ? ' — low' : ''}
           </span>
@@ -195,7 +200,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
               {balance.expiringSoon
                 .map(
                   (lot) =>
-                    `${lot.emailsRemaining.toLocaleString('en-US')} on ${formatDate(lot.expiresAt)}`,
+                    `${lot.emailsRemaining.toLocaleString('en-BD')} on ${formatDate(lot.expiresAt)}`,
                 )
                 .join(', ')}
               .
@@ -217,8 +222,8 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                   {balance.lots.map((lot) => (
                     <tr key={lot.id}>
                       <td>{lot.source.toLowerCase().replace(/_/g, ' ')}</td>
-                      <td>{lot.emailsTotal.toLocaleString('en-US')}</td>
-                      <td>{lot.emailsRemaining.toLocaleString('en-US')}</td>
+                      <td>{lot.emailsTotal.toLocaleString('en-BD')}</td>
+                      <td>{lot.emailsRemaining.toLocaleString('en-BD')}</td>
                       <td>
                         {lot.expiresAt ? formatDate(lot.expiresAt) : 'Never'}
                       </td>
@@ -261,7 +266,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
               {topUpAmount.trim() !== '' && Number(topUpAmount) > 0 ? (
                 <p className="muted-note">
                   {rate?.pricePerUnit
-                    ? `This buys ${previewEmails.toLocaleString('en-US')} emails at the current rate. `
+                    ? `This buys ${previewEmails.toLocaleString('en-BD')} emails at the current rate. `
                     : 'No rate is set — top-ups are disabled until the rate is configured in Settings → SaaS SMTP. '}
                   Non-refundable — unused emails are not refunded.
                 </p>
@@ -324,7 +329,7 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                       This changes the tenant&apos;s sendable emails by{' '}
                       <strong>
                         {Number(adjustDelta) > 0 ? '+' : ''}
-                        {Number(adjustDelta).toLocaleString('en-US')}
+                        {Number(adjustDelta).toLocaleString('en-BD')}
                       </strong>{' '}
                       and writes an audited ledger row. The reason is{' '}
                       <strong>{adjustReason.trim()}</strong>.
@@ -367,10 +372,10 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                           </Link>
                         </td>
                         <td>
-                          {topUp.emailsGranted.toLocaleString('en-US')}
+                          {topUp.emailsGranted.toLocaleString('en-BD')}
                         </td>
-                        <td>{formatMoney(topUp.amountBDT)}</td>
-                        <td>{topUp.status}</td>
+                        <td>{formatMoney(topUp.amountBDT, 'BDT')}</td>
+                        <td><StatusBadge status={topUp.status} /></td>
                         <td>{formatDate(topUp.createdAt)}</td>
                       </tr>
                     ))}
@@ -378,6 +383,10 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                 </table>
               </div>
             </>
+          ) : null}
+
+          {historyMeta && historyMeta.total > historyMeta.limit ? (
+            <Pager page={historyPage} totalPages={historyMeta.totalPages} total={historyMeta.total} limit={historyMeta.limit} onPage={setHistoryPage} onLimit={() => undefined} />
           ) : null}
 
           {balance.ledger.data.length > 0 ? (
@@ -396,14 +405,14 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {balance.ledger.data.slice(0, 10).map((row) => (
+                    {balance.ledger.data.map((row) => (
                       <tr key={row.id}>
                         <td>{row.kind}</td>
                         <td>
                           {row.delta > 0 ? '+' : ''}
-                          {row.delta.toLocaleString('en-US')}
+                          {row.delta.toLocaleString('en-BD')}
                         </td>
-                        <td>{row.balanceAfter.toLocaleString('en-US')}</td>
+                        <td>{row.balanceAfter.toLocaleString('en-BD')}</td>
                         <td>{row.note ?? row.reference ?? '—'}</td>
                         <td>{formatDateTime(row.createdAt)}</td>
                       </tr>
@@ -411,6 +420,17 @@ export function TenantEmailBalanceCard({ tenantId }: { tenantId: string }) {
                   </tbody>
                 </table>
               </div>
+              <Pager
+                page={balance.ledger.meta.page}
+                totalPages={balance.ledger.meta.totalPages}
+                total={balance.ledger.meta.total}
+                limit={balance.ledger.meta.limit}
+                onPage={setLedgerPage}
+                onLimit={(limit) => {
+                  setLedgerLimit(limit);
+                  setLedgerPage(1);
+                }}
+              />
             </>
           ) : null}
         </>

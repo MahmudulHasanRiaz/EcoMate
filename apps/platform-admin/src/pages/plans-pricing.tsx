@@ -9,6 +9,7 @@ import { useAuth } from '../auth';
 import { readJson } from '../lib/api';
 import {
   BLOCKING_AREA_LABELS,
+  formatMoney2dp,
   meteringExampleLine,
   SELECTABLE_BLOCKING_AREAS,
 } from '../lib/pricing';
@@ -441,8 +442,7 @@ export function MarginPreview({
           key={line.label}
           className={line.check.result === 'FAIL' ? 'notice notice--error' : 'muted-note'}
         >
-          {line.label} — floor ৳{line.check.floorBdt.toFixed(2)} · headroom ৳
-          {line.check.headroomBdt.toFixed(2)} ({line.check.headroomPct.toFixed(1)}%) ·{' '}
+          {line.label} — floor {formatMoney2dp(line.check.floorBdt, 'BDT')} · headroom {formatMoney2dp(line.check.headroomBdt, 'BDT')} ({line.check.headroomPct.toFixed(1)}%) ·{' '}
           {line.check.result === 'FAIL'
             ? 'BELOW THE FLOOR — this price sells below cost. Raise it before publishing.'
             : 'above the floor.'}

@@ -94,7 +94,6 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
               ? 'Local server volume'
               : 'Cloudflare R2'}
           </SxChip>
-          <SxChip tone="off">R2 · coming soon</SxChip>
           {envLocked ? (
             <SxChip tone="incomplete">Env-locked</SxChip>
           ) : null}
@@ -138,9 +137,9 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
               aria-label="Storage driver"
             >
               <option value="local">Local server volume</option>
-              <option value="r2" disabled>
-                Cloudflare R2 (coming soon)
-              </option>
+              {storage.driver === 'r2' ? (
+                <option value="r2">Cloudflare R2</option>
+              ) : null}
             </select>
           </label>
           <label className="inline-field">
@@ -171,7 +170,6 @@ export function MediaSection({ onSaved, onError }: SettingsSectionProps) {
             steps={[
               'Switching affects new uploads only.',
               'Existing files keep serving from where they live — nothing is moved.',
-              'Cloudflare R2 is not available yet; the local volume is the active driver.',
             ]}
           />
         </SxDisclosure>

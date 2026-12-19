@@ -1,6 +1,6 @@
 export function formatLimit(value?: number | null): string {
   if (value === null || value === undefined) return 'Unlimited';
-  return value.toLocaleString('en-US');
+  return value.toLocaleString('en-BD');
 }
 
 export function formatUsagePercent(value?: number | null): string {

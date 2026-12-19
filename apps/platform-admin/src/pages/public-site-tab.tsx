@@ -70,11 +70,20 @@ export function PublicSiteTab({
 
   const load = () => {
     setLoading(true);
-    api(
-      `/landing-content${landingContentQueryString({ section: 'publicSite', limit: 100 })}`,
-    )
-      .then((r) => readJson<Page<LandingContentRow>>(r))
-      .then((result) => setRows(result.data))
+    (async () => {
+      const rows: LandingContentRow[] = [];
+      let page = 1;
+      for (;;) {
+        const result = await api(
+          `/landing-content${landingContentQueryString({ section: 'publicSite', limit: 100, page })}`,
+        ).then((r) => readJson<Page<LandingContentRow>>(r));
+        rows.push(...result.data);
+        if (page >= result.meta.totalPages || result.data.length === 0) break;
+        page += 1;
+      }
+      return rows;
+    })()
+      .then((rows) => setRows(rows))
       .catch((err) => onError(errorMessage(err)))
       .finally(() => setLoading(false));
   };

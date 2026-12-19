@@ -12,7 +12,7 @@
  *
  * Rules (StackMate tokens.css, adapted): no color/size/radius/shadow/
  * duration may be hardcoded anywhere else. Typography: Anek Bangla
- * (self-hosted via @fontsource-variable/inter). Money/dates use tabular
+ * (self-hosted woff2). Money/dates use tabular
  * sans — mono is reserved for IDs/keys/tokens. Contrast: body text
  * >= 4.5:1, UI >= 3:1 (both themes).
  *

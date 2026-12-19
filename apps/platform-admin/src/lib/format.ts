@@ -124,12 +124,26 @@ export function formatDateTime(value?: string | null): string {
   }).format(date);
 }
 
+export function formatCount(value?: string | number | null): string {
+  const amount = Number(value ?? 0);
+  if (!Number.isFinite(amount)) return '—';
+  return new Intl.NumberFormat('en-BD').format(amount);
+}
+
 export function formatMoney(
   value?: string | number | null,
-  currency = 'BDT',
+  currency?: string | null,
 ): string {
   const amount = Number(value ?? 0);
   if (!Number.isFinite(amount)) return '—';
+  // Missing currency must not silently render as BDT (invented truth):
+  // show the grouped amount and say the currency is unknown.
+  if (!currency) {
+    return `${new Intl.NumberFormat('en-BD', {
+      minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+      maximumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+    }).format(amount)} (currency unknown)`;
+  }
   // Whole amounts stay clean (no .00); a fractional amount keeps its
   // paise instead of being rounded away.
   const fractionDigits = Number.isInteger(amount) ? 0 : 2;

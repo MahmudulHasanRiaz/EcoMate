@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import {
   AlertTriangle,
@@ -48,12 +48,16 @@ import {
   Skeleton,
   StatusBadge,
 } from '../components/ui';
-import { TenantEmailBalanceCard } from './tenant-email-balance';
-import { TenantMediaRetentionCard } from './tenant-media-retention';
-import { TenantPricingCard } from './tenant-pricing';
-import { TenantDetailAddOnsSection } from './tenant-detail-addons-section';
-import { TenantSmsBalanceCard } from './tenant-sms-balance';
-import { TenantTrustedPostpaidCard } from './tenant-trusted-postpaid';
+const TenantEmailBalanceCard = lazy(() => import('./tenant-email-balance').then((m) => ({ default: m.TenantEmailBalanceCard })));
+const TenantMediaRetentionCard = lazy(() => import('./tenant-media-retention').then((m) => ({ default: m.TenantMediaRetentionCard })));
+const TenantPricingCard = lazy(() => import('./tenant-pricing').then((m) => ({ default: m.TenantPricingCard })));
+const TenantDetailAddOnsSection = lazy(() =>
+  import('./tenant-detail-addons-section').then((m) => ({
+    default: m.TenantDetailAddOnsSection,
+  })),
+);
+const TenantSmsBalanceCard = lazy(() => import('./tenant-sms-balance').then((m) => ({ default: m.TenantSmsBalanceCard })));
+const TenantTrustedPostpaidCard = lazy(() => import('./tenant-trusted-postpaid').then((m) => ({ default: m.TenantTrustedPostpaidCard })));
 
 type TabKey =
   | 'overview'
@@ -702,7 +706,7 @@ export function TenantDetailPage() {
     attention.push({ text: 'Provisioning failed — retry from the banner above.', tone: 'danger' });
   if (openInvoices.length > 0)
     attention.push({
-      text: `${openInvoices.length} open invoice${openInvoices.length === 1 ? '' : 's'} · ${formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')} due.`,
+      text: `${openInvoices.length} open invoice${openInvoices.length === 1 ? '' : 's'} · ${formatMoney(amountDue, openInvoices[0]?.currency)} due.`,
       tone: amountDue > 0 ? 'danger' : 'warning',
       tab: 'billing',
     });
@@ -1204,7 +1208,7 @@ export function TenantDetailPage() {
             </div>
             <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
               <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
-              <strong>{openInvoices.length ? formatMoney(amountDue, openInvoices[0]?.currency || 'BDT') : '৳0'}</strong>
+              <strong>{openInvoices.length ? formatMoney(amountDue, openInvoices[0]?.currency) : '৳0'}</strong>
               <div className="td-bar" aria-hidden="true">
                 <i style={{ width: amountDue > 0 ? '100%' : '0%' }} />
               </div>
@@ -1524,7 +1528,7 @@ export function TenantDetailPage() {
             </div>
             <div>
               <dt>Price</dt>
-              <dd>{formatMoney(version?.price, version?.currency || 'BDT')}</dd>
+              <dd>{formatMoney(version?.price, version?.currency)}</dd>
             </div>
             <div>
               <dt>Trial ends</dt>
@@ -1576,7 +1580,7 @@ export function TenantDetailPage() {
         </>
       ) : null}
       {tab === 'addons' ? (
-        <TenantDetailAddOnsSection
+        <Suspense fallback={<Skeleton />}><TenantDetailAddOnsSection
           tenantId={tenantId}
           rows={attachedAddOns}
           loading={addOnsLoading}
@@ -1584,7 +1588,7 @@ export function TenantDetailPage() {
           api={api}
           onChanged={() => setRefresh((n) => n + 1)}
           onNotice={setNotice}
-        />
+        /></Suspense>
       ) : null}
       {tab === 'domains' ? (
         <>
@@ -1818,22 +1822,24 @@ export function TenantDetailPage() {
         </p>
       </section>
 
-      <TenantEmailBalanceCard tenantId={tenantId} />
+      <Suspense fallback={null}><TenantEmailBalanceCard tenantId={tenantId} /></Suspense>
 
-      <TenantSmsBalanceCard tenantId={tenantId} />
+      <Suspense fallback={null}><TenantSmsBalanceCard tenantId={tenantId} /></Suspense>
 
         </>
       ) : null}
       {tab === 'billing' ? (
         <>
-      <TenantTrustedPostpaidCard tenantId={tenantId} />
+      <Suspense fallback={null}><TenantTrustedPostpaidCard tenantId={tenantId} /></Suspense>
 
-      <TenantMediaRetentionCard
-        tenant={tenant}
-        onChanged={() => setRefresh((value) => value + 1)}
-      />
+      <Suspense fallback={null}>
+        <TenantMediaRetentionCard
+          tenant={tenant}
+          onChanged={() => setRefresh((value) => value + 1)}
+        />
+      </Suspense>
 
-      <TenantPricingCard tenant={tenant} />
+      <Suspense fallback={null}><TenantPricingCard tenant={tenant} /></Suspense>
 
         </>
       ) : null}
@@ -1901,7 +1907,7 @@ export function TenantDetailPage() {
             <h2>Billing footprint</h2>
             <p>
               {openInvoices.length > 0
-                ? `${formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')} due across ${openInvoices.length} open invoice(s).`
+                ? `${formatMoney(amountDue, openInvoices[0]?.currency)} due across ${openInvoices.length} open invoice(s).`
                 : 'No open invoice in the tenant payload.'}{' '}
               <Link to="/billing">Open billing queue</Link>
             </p>

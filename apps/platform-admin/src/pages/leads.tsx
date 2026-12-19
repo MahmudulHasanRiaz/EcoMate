@@ -144,6 +144,30 @@ export function LeadsPage() {
   // existing list API — each call's meta.total is the column count.
   // The search + overdue filters apply to the board too; the status
   // dropdown does not (the board IS the status view).
+  const loadMoreKanban = (columnStatus: LeadStatus) => {
+    const column = kanban?.[columnStatus];
+    if (!column || column.data.length >= column.meta.total) return;
+    const nextPage = Math.floor(column.data.length / 100) + 1;
+    api(
+      `/leads${leadsQueryString({ status: columnStatus, search, page: nextPage, limit: 100, overdue: overdueOnly || undefined })}`,
+    )
+      .then((response) => readJson<Page<Lead>>(response))
+      .then((result) =>
+        setKanban((current) =>
+          current
+            ? {
+                ...current,
+                [columnStatus]: {
+                  ...result,
+                  data: [...(current[columnStatus]?.data ?? []), ...result.data],
+                },
+              }
+            : current,
+        ),
+      )
+      .catch((err) => setError(errorMessage(err)));
+  };
+
   const loadKanban = () => {
     setKanbanLoading(true);
     Promise.all(
@@ -822,9 +846,13 @@ export function LeadsPage() {
                       </ul>
                     )}
                     {column && column.meta.total > rows.length ? (
-                      <p className="muted-note">
-                        Showing first {rows.length} of {column.meta.total}.
-                      </p>
+                      <button
+                        type="button"
+                        className="button button--ghost button--sm kanban-more"
+                        onClick={() => loadMoreKanban(columnStatus)}
+                      >
+                        Load more ({rows.length} of {column.meta.total})
+                      </button>
                     ) : null}
                   </section>
                 );

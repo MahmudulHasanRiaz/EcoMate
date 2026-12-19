@@ -70,6 +70,7 @@ export function MetricsPage() {
     };
   }, [api, window]);
 
+  const [metricsSearch, setMetricsSearch] = useState('');
   const headline = overview ? primaryRevenueRow(overview.revenue.byCurrency) : null;
   const currency = headline?.currency ?? overview?.revenue.primaryCurrency ?? 'BDT';
   const outstanding = overview?.collections.outstanding;
@@ -105,6 +106,12 @@ export function MetricsPage() {
         }
       />
       {error ? <ErrorNote message={error} /> : null}
+      <div className="toolbar">
+        <label className="toolbar-search">
+          <span className="sr-only">Search plans and tenants</span>
+          <input value={metricsSearch} onChange={(event) => setMetricsSearch(event.target.value)} placeholder="Search plans or churned tenants" aria-label="Search plans and tenants" />
+        </label>
+      </div>
       {loading && !overview ? <Skeleton /> : null}
 
       {overview ? (
@@ -440,7 +447,9 @@ export function MetricsPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {overview.topPlans.map((row) => (
+                      {overview.topPlans
+                        .filter((row) => row.plan.toLowerCase().includes(metricsSearch.trim().toLowerCase()))
+                        .map((row) => (
                         <tr key={`${row.plan}-${row.version}-${row.currency}`}>
                           <td>
                             <strong>{row.plan}</strong>
@@ -475,7 +484,9 @@ export function MetricsPage() {
                 <p className="muted-note">No churn in this window.</p>
               ) : (
                 <ul className="churn-list">
-                  {overview.churn.tenants.map((row) => (
+                  {overview.churn.tenants
+                    .filter((row) => `${row.tenantName} ${row.planName ?? ''}`.toLowerCase().includes(metricsSearch.trim().toLowerCase()))
+                    .map((row) => (
                     <li key={`${row.tenantId}-${row.endedAt}`}>
                       <Link
                         to="/tenants/$tenantId"
