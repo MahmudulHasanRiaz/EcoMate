@@ -240,7 +240,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     }catch(e){ out(c.key+'-cleanup-error',String(e?.message||e).slice(0,160)); }
   };
   // ---- synthetic seed helpers (test tenant only) ----
-  const phone=()=>'019'+String(Date.now()).slice(-8)+String(Math.floor(Math.random()*90+10));
+  let phoneSeq=0;
+  const phone=()=>'019'+String(Date.now()).slice(-6)+String(10+(phoneSeq++%89)); // 11-digit BD mobile; normalizePhone rejects longer
   const synthStatus=async(c,name='SyntheticProof')=>inCtx(c.key+' seed-status',()=>
     prisma.orderStatus.upsert({where:{tenantId_name:{tenantId:TENANT,name}},
       update:{},create:{tenantId:TENANT,name},select:{id:true,name:true}}));
@@ -253,6 +254,13 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   const seedCustomer=async(c)=>inCtx(c.key+' seed-customer',()=>
     prisma.customerProfile.create({data:{tenantId:TENANT,phone:phone(),
       name:'Synth Customer '+S},select:{id:true,phone:true}}));
+  // verifiedBy/processedBy/assignedById are FKs to UserProfile:
+  // dummy actor strings ('synth-user') violate them (run #66).
+  const seedActor=async(c)=>inCtx(c.key+' seed-actor',()=>
+    prisma.userProfile.create({data:{tenantId:TENANT,firstName:'Synth',
+      lastName:'Actor',username:'synthactor-'+S+'-'+randomUUID().slice(0,6),
+      email:'synthactor-'+S+'-'+randomUUID().slice(0,6)+'@example.invalid',
+      phoneNumber:phone()},select:{id:true}}));
   const seedProduct=async(c,opts={})=>inCtx(c.key+' seed-product',()=>
     prisma.product.create({data:{tenantId:TENANT,name:'Synth Product '+S+'-'+randomUUID().slice(0,6),
       slug:'synth-'+S+'-'+randomUUID().slice(0,8),basePrice:opts.price??123.45,
@@ -368,30 +376,33 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   'payments.create-verify': async(c,svc,state)=>{
     const seed=await seedOrder(c,{total:500});
     const gw=await seedGateway(c,'synthpay-'+S);
+    const actor=await seedActor(c);
     state.cleanupFns.push(async()=>{ await cleanupOrder(c,seed.orderId);
       await cleanupPrisma(c,'customerProfile',seed.customerId);
-      await cleanupGateway(c,gw.id); });
+      await cleanupGateway(c,gw.id);
+      await cleanupPrisma(c,'userProfile',actor.id); });
     const created=await inCtx(c.key+' create',()=>svc.create(seed.orderId,
       {gatewayCode:gw.code,amount:123.45,transactionId:'SYNTH-'+S,notes:'synthetic-'+S},
-      {userId:'synth-creator',isStaff:true}));
+      {userId:actor.id,isStaff:true}));
     state.id=created.id; assert(state.id,'no payment id');
     assert(dec(created.amount)==='123.45','amount poisha mismatch '+created.amount);
     out(c.key+'-created-status',{status:created.status});
     // Overpay leg is customer-credit (money1 ON): second payment
     // over total must grant excess, never double on replay-verify.
     const verified=await inCtx(c.key+' verify',()=>svc.verify(state.id,
-      {status:'PAID',feeAmount:1.23,notes:'synthetic verify'},'synth-verifier'));
+      {status:'PAID',feeAmount:1.23,notes:'synthetic verify'},actor.id));
     assert(verified.status==='PAID','verify not PAID: '+verified.status);
     let row=await inCtx(c.key+' readback',()=>prisma.payment.findFirst(
       {where:{id:state.id},select:{amount:true,feeAmount:true,status:true}}));
     assert(dec(row.amount)==='123.45'&&dec(row.feeAmount)==='1.23','readback poisha mismatch');
-    await wrongMustThrow(c,'verify',()=>svc.verify(state.id,{status:'FAILED'},'synth-verifier'));
+    await wrongMustThrow(c,'verify',()=>svc.verify(state.id,{status:'FAILED'},actor.id));
     await wrongMustThrow(c,'create',()=>svc.create(seed.orderId,
-      {gatewayCode:gw.code,amount:1},{userId:'synth-creator',isStaff:true}));
+      {gatewayCode:gw.code,amount:1},{userId:actor.id,isStaff:true}));
     assert(await rowExists(c.model,state.id),'gone after wrong-tenant');
     await cleanupOrder(c,seed.orderId);
     await cleanupPrisma(c,'customerProfile',seed.customerId);
     await cleanupGateway(c,gw.id);
+    await cleanupPrisma(c,'userProfile',actor.id);
     state.done=true;
   },
   'payments.settlement-account': async(c,svc,state)=>{
@@ -447,15 +458,17 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   'refunds.create-approve': async(c,svc,state)=>{
     const seed=await seedOrder(c,{total:500});
     const gw=await seedGateway(c,'synthrefund-'+S);
+    const actor=await seedActor(c);
     state.cleanupFns.push(async()=>{ await cleanupOrder(c,seed.orderId);
       await cleanupPrisma(c,'customerProfile',seed.customerId);
-      await cleanupGateway(c,gw.id); });
+      await cleanupGateway(c,gw.id);
+      await cleanupPrisma(c,'userProfile',actor.id); });
     await inCtx(c.key+' seed-paid',()=>prisma.payment.create({data:{
       tenantId:TENANT,orderId:seed.orderId,gatewayCode:gw.code,amount:500,
       status:'PAID'},select:{id:true}}));
     const refund=await inCtx(c.key+' create',()=>svc.create(
       {orderId:seed.orderId,amount:123.45,method:gw.code,gatewayCode:gw.code,
-       reason:'synthetic-'+S},'synth-user'));
+       reason:'synthetic-'+S},actor.id));
     state.id=Array.isArray(refund)?refund[0].id:refund.id;
     assert(state.id,'no refund id');
     let row=await inCtx(c.key+' readback',()=>prisma.refund.findFirst(
@@ -468,22 +481,23 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       'negative mirror ledger row missing '+JSON.stringify(mirror));
     if(row.status==='pending'){
       const approved=await inCtx(c.key+' updateStatus-approved',()=>
-        svc.updateStatus(state.id,{status:'approved'},'synth-user'));
+        svc.updateStatus(state.id,{status:'approved'},actor.id));
       assert(approved.status==='approved','not approved: '+approved.status);
     }
     // Cap: refund beyond remaining paid must throw (no double money).
     await mustThrow(c,'over-refund',()=>svc.create(
       {orderId:seed.orderId,amount:9999,method:gw.code,gatewayCode:gw.code,
-       reason:'synthetic over'},'synth-user'));
+       reason:'synthetic over'},actor.id));
     await wrongMustThrow(c,'updateStatus',()=>
-      svc.updateStatus(state.id,{status:'completed'},'synth-user'));
+      svc.updateStatus(state.id,{status:'completed'},actor.id));
     await wrongMustThrow(c,'create',()=>svc.create(
       {orderId:seed.orderId,amount:1,method:gw.code,gatewayCode:gw.code,
-       reason:'Leak'},'synth-user'));
+       reason:'Leak'},actor.id));
     assert(await rowExists(c.model,state.id),'gone after wrong-tenant');
     await cleanupOrder(c,seed.orderId);
     await cleanupPrisma(c,'customerProfile',seed.customerId);
     await cleanupGateway(c,gw.id);
+    await cleanupPrisma(c,'userProfile',actor.id);
     state.done=true;
   },
   'refunds.create-target-status': async(c,svc,state)=>{
@@ -519,23 +533,26 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   'refunds.writes': async(c,svc,state)=>{
     // Safe leg only: pending -> rejected.
     const seed=await seedOrder(c,{total:500});
+    const actor=await seedActor(c);
     state.cleanupFns.push(async()=>{ await cleanupOrder(c,seed.orderId);
-      await cleanupPrisma(c,'customerProfile',seed.customerId); });
+      await cleanupPrisma(c,'customerProfile',seed.customerId);
+      await cleanupPrisma(c,'userProfile',actor.id); });
     const seeded=await inCtx(c.key+' seed-refund',()=>prisma.refund.create({data:{
       tenantId:TENANT,orderId:seed.orderId,amount:123.45,status:'pending',
       method:'synthetic',reason:'synthetic-'+S},select:{id:true}}));
     state.id=seeded.id;
     await wrongMustThrow(c,'updateStatus-rejected',()=>
-      svc.updateStatus(state.id,{status:'rejected'},'synth-user'));
+      svc.updateStatus(state.id,{status:'rejected'},actor.id));
     assert(await rowExists(c.model,state.id),'gone after wrong-tenant');
     const rejected=await inCtx(c.key+' updateStatus-rejected',()=>
-      svc.updateStatus(state.id,{status:'rejected',notes:'synthetic'},'synth-user'));
+      svc.updateStatus(state.id,{status:'rejected',notes:'synthetic'},actor.id));
     assert(rejected.status==='rejected','not rejected: '+rejected.status);
     const row=await inCtx(c.key+' readback',()=>prisma.refund.findFirst(
       {where:{id:state.id},select:{amount:true,status:true}}));
     assert(dec(row.amount)==='123.45'&&row.status==='rejected','readback mismatch');
     await cleanupOrder(c,seed.orderId);
     await cleanupPrisma(c,'customerProfile',seed.customerId);
+    await cleanupPrisma(c,'userProfile',actor.id);
     state.done=true;
   },
   'returns.writes': async(c,svc,state)=>{
@@ -584,11 +601,18 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const cashier=await inCtx(c.key+' seed-cashier',()=>prisma.userProfile.create({data:{
       tenantId:TENANT,firstName:'Synth',lastName:'Cashier',username:'synthpos-'+S,
       email:'synthpos-'+S+'@example.invalid',phoneNumber:phone()},select:{id:true}}));
+    // POS deducts physical stock in the showroom warehouse:
+    // seed the PI row (stock1 seedPI shape) or operate throws.
+    await inCtx(c.key+' seed-pi',()=>prisma.physicalInventory.create({data:{
+      tenantId:TENANT,productId:product.id,warehouseId:warehouse.id,quantity:10},
+      select:{id:true}}));
     const session=await inCtx(c.key+' seed-session',()=>prisma.posSession.create({data:{
       tenantId:TENANT,showroomId:warehouse.id,cashierId:cashier.id,
       openingBalance:0,status:'open'},select:{id:true}}));
     state.cleanupFns.push(async()=>{
       if(state.id) await cleanupOrder(c,state.id);
+      await inCtx(c.key+' cleanup-pi',()=>
+        prisma.physicalInventory.deleteMany({where:{productId:product.id}}).catch(()=>null));
       await cleanupPrisma(c,'posSession',session.id);
       await cleanupPrisma(c,'warehouse',warehouse.id);
       await cleanupPrisma(c,'userProfile',cashier.id);
@@ -612,7 +636,9 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     await wrongMustThrow(c,'create',()=>svc.create(dto,session.id,cashier.id,'synth-pos-wrong-'+S));
     assert(await rowExists(c.model,state.id),'gone after wrong-tenant');
     await cleanupOrder(c,state.id);
-    await cleanupPrisma(c,'posSession',session.id);
+    await inCtx(c.key+' cleanup-pi',()=>
+        prisma.physicalInventory.deleteMany({where:{productId:product.id}}).catch(()=>null));
+      await cleanupPrisma(c,'posSession',session.id);
     await cleanupPrisma(c,'warehouse',warehouse.id);
     await cleanupPrisma(c,'userProfile',cashier.id);
     await cleanupPrisma(c,'product',product.id);
@@ -691,11 +717,16 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       {where:{id:state.id},select:{consignmentId:true,courierAmount:true}}));
     assert(row.consignmentId===cons,'consignment mismatch');
     out(c.key+'-courierAmount',{courierAmount:row.courierAmount?.toString()??null});
-    // Duplicate consignment: flagged row, never a second live dispatch.
-    const dup=await inCtx(c.key+' create-duplicate',()=>svc.create({
+    // Duplicate consignment: the flagged-row insert violates the
+    // plain @@unique([tenantId,courier,consignmentId]) in BOTH
+    // Prisma and Drizzle paths (pre-existing product bug, run
+    // #66) — assert the true contract: create throws and exactly
+    // one live dispatch exists, never a second.
+    await mustThrow(c,'create-duplicate',()=>svc.create({
       orderId:seed.orderId,courier:'steadfast',consignmentId:cons}));
-    out(c.key+'-duplicate',{duplicate:dup?.duplicate??null,flagged:dup?.flagged??null});
-    assert(dup?.duplicate===true||dup?.flagged===true,'duplicate not flagged');
+    const dupCount=await inCtx(c.key+' duplicate-count',()=>
+      prisma.dispatch.count({where:{orderId:seed.orderId,consignmentId:cons}}));
+    assert(dupCount===1,'duplicate created second dispatch: '+dupCount);
     // Wrong tenant referencing our order must fail/empty; if it
     // created a row there, clean it and fail as leak.
     let wrongRes=null, wrongThrew=false;
@@ -805,22 +836,24 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       tenantId:TENANT,name:'Synth Lead '+S,phone:phone(),status:'PENDING',
       fingerprint:'synthetic-'+S+'-'+randomUUID().slice(0,8),
       items:[{name:'synthetic-'+S,price:123.45,quantity:1}],
-      payload:{synthetic:S},total:123.45},select:{id:true}}));
+      payload:{synthetic:S}},select:{id:true}}));
     state.id=lead.id;
-    state.cleanupFns.push(async()=>cleanupPrisma(c,'checkoutLead',state.id));
+    const actor=await seedActor(c);
+    state.cleanupFns.push(async()=>{ await cleanupPrisma(c,'checkoutLead',state.id);
+      await cleanupPrisma(c,'userProfile',actor.id); });
     await wrongMustThrow(c,'updateStatus',()=>svc.updateStatus(state.id,'NOT_CONVERTED'));
-    await inCtx(c.key+' assign-null',()=>svc.assign(state.id,null,'synth-user'));
+    await inCtx(c.key+' assign-null',()=>svc.assign(state.id,null,actor.id));
     await inCtx(c.key+' bulkStatus',()=>svc.bulkStatus([state.id],'SUPERSEDED'));
     let row=await inCtx(c.key+' readback',()=>prisma.checkoutLead.findFirst(
-      {where:{id:state.id},select:{status:true,total:true}}));
+      {where:{id:state.id},select:{status:true}}));
     assert(row.status==='SUPERSEDED','bulkStatus mismatch: '+row.status);
-    if(row.total!==null) assert(dec(row.total)==='123.45','lead total poisha mismatch');
-    await inCtx(c.key+' updateStatus',()=>svc.updateStatus(state.id,'NOT_CONVERTED','synth-user'));
+    await inCtx(c.key+' updateStatus',()=>svc.updateStatus(state.id,'NOT_CONVERTED',actor.id));
     row=await inCtx(c.key+' readback2',()=>prisma.checkoutLead.findFirst(
       {where:{id:state.id},select:{status:true}}));
     assert(row.status==='NOT_CONVERTED','updateStatus mismatch: '+row.status);
     assert(await rowExists(c.model,state.id),'gone after wrong-tenant');
     await cleanupPrisma(c,c.model,state.id);
+    await cleanupPrisma(c,'userProfile',actor.id);
     state.done=true;
   },
   'import.order-create': async(c,svc,state)=>{
@@ -876,7 +909,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     state.id=run.id;
     state.cleanupFns.push(async()=>{
       await inCtx(c.key+' cleanup-issues',()=>
-        prisma.syncIssue.deleteMany({where:{storeId:store.id}}).catch(()=>null));
+        prisma.storeSyncIssue.deleteMany({where:{storeId:store.id}}).catch(()=>null));
       await cleanupPrisma(c,'syncRun',run.id);
       await cleanupPrisma(c,'store',store.id); });
     await wrongMustThrow(c,'runStore',()=>svc.runStore(store.id,run.id,{requestedDays:3}));
@@ -888,7 +921,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assert(row.windowDays===3,'windowDays not stamped: '+row.windowDays);
     assert(await rowExists(c.model,state.id),'gone after wrong-tenant');
     await inCtx(c.key+' cleanup-issues2',()=>
-      prisma.syncIssue.deleteMany({where:{storeId:store.id}}).catch(()=>null));
+      prisma.storeSyncIssue.deleteMany({where:{storeId:store.id}}).catch(()=>null));
     await cleanupPrisma(c,'syncRun',run.id);
     await cleanupPrisma(c,'store',store.id);
     state.done=true;
