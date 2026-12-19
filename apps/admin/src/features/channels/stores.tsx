@@ -23,6 +23,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { MediaPicker } from '@/components/media-picker'
 import { SafeImage } from '@/components/safe-image'
 import { mediaUrl } from '@/features/media/api'
+import { useEntitlementsStore } from '@/stores/entitlements-store'
 
 const isProblem = (s: StoreResponse) => s.status !== 'CONNECTED' || s.healthState === 'ERROR' || s.healthState === 'ATTENTION_REQUIRED' || !s.autoSyncEnabled || (s.openIssues ?? 0) > 0 || isStoreSyncStale(s)
 const statusOf = (s: StoreResponse): { label: string; tone: 'g' | 'r' | 'a'; detail?: string } =>
@@ -49,8 +50,14 @@ export function ChannelsStores() {
   const [filter, setFilter] = useState('All'); const [q, setQ] = useState('')
   const [sort, setSort] = useState('problems'); const [shown, setShown] = useState(25)
   const [scope, setScope] = useState('PRODUCT')
-  const { data: stores, isLoading } = useStores()
-  const { data: issues, isLoading: issuesLoading } = useSyncIssues('OPEN')
+  // Internal storefront and external integration are separate entitlements:
+  // either one keeps the Website channel visible; external data/actions
+  // stay gated on admin_stores alone.
+  const hasInternal = useEntitlementsStore(st => st.hasFeature('storefront'))
+  const hasExternal = useEntitlementsStore(st => st.hasFeature('admin_stores'))
+  const { data: stores, isLoading: storesLoading } = useStores(hasExternal)
+  const isLoading = hasExternal && storesLoading
+  const { data: issues, isLoading: issuesLoading } = useSyncIssues('OPEN', hasExternal)
   const syncAll = useSyncAll()
   const external = (stores ?? []).filter(s => s.kind !== 'NATIVE')
   const problems = external.filter(isProblem)
@@ -91,7 +98,7 @@ export function ChannelsStores() {
           <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-destructive" />{isLoading ? <CountSkeleton /> : <b className="text-foreground">{problems.length}</b>} need attention</span>
           <span>{isLoading ? <CountSkeleton /> : `${external.length} stores total`}</span>
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        {hasExternal && <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="w-40 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={scope} onChange={setScope}
             options={[{ id: 'PRODUCT', label: 'Products' }, { id: 'ORDERS', label: 'Orders' }]} /></div>
           <Button variant="outline" className="h-9 rounded-[4px]" disabled={syncAll.isPending}
@@ -99,7 +106,7 @@ export function ChannelsStores() {
               onSuccess: () => toast.success('Sync started'), onError: (e: any) => toast.error(e?.response?.data?.message ?? 'Sync failed') })}>
             <RefreshCw className="mr-1 h-4 w-4" />Sync all</Button>
           <Button className="h-9 rounded-[4px]" onClick={() => setDialogOpen(true)}><Plus className="mr-1 h-4 w-4" />Connect store</Button>
-        </div>
+        </div>}
       </div>
       {!!problems.length && view === 'stores' && <div className="mb-3 flex items-center gap-2.5 rounded-[4px] border border-destructive bg-destructive/10 px-2.5 py-2 text-sm">
         <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[4px] bg-destructive text-white"><AlertTriangle className="h-4 w-4" /></span>
@@ -133,6 +140,21 @@ export function ChannelsStores() {
           <div className="w-44 shrink-0"><SearchableSelect triggerClassName="h-9 rounded-[4px] shadow-none" value={sort} onChange={setSort} options={[
             { id: 'problems', label: 'Problems first' }, { id: 'name', label: 'Name A–Z' }, { id: 'orders', label: 'Most orders today' }, { id: 'sync', label: 'Last sync' }]} /></div>
         </div>
+{hasInternal && view === 'stores' && (
+          <div className="flex min-h-[52px] flex-wrap items-center gap-2.5 border-b px-3 py-2 hover:bg-muted/40">
+            <span className="flex h-[34px] w-[34px] items-center justify-center rounded-[4px] bg-primary/10 text-primary-ink"><Globe className="h-5 w-5" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold">Internal Storefront</span>
+              <span className="block text-xs text-muted-foreground">{window.location.host} · EcoMate Storefront</span>
+            </span>
+            <Pill tone="g">Connected</Pill>
+            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" asChild>
+              <a href="/" target="_blank" rel="noreferrer"><ExternalLink className="mr-1 h-3.5 w-3.5" />Visit</a>
+            </Button>
+            <Button size="sm" variant="outline" className="h-8 rounded-[4px]" asChild>
+              <a href="/admin/mon/settings/storefront">Settings</a>
+            </Button>
+          </div>)}
         {isLoading && <p className="p-4 text-sm text-muted-foreground">Loading…</p>}
         {rows.slice(0, shown).map(store => { const st = statusOf(store); return (
           <div key={store.id} className="flex min-h-[52px] flex-wrap items-center gap-2.5 border-b px-3 py-2 last:border-0 hover:bg-muted/40">
@@ -175,7 +197,7 @@ export function ChannelsStores() {
               ? <Button size="sm" className="h-8 rounded-[4px]" onClick={() => setReconnectStore(store)}>Reconnect</Button>
               : <Button size="sm" variant="ghost" className="h-8 rounded-[4px] text-destructive" onClick={() => setDisconnectStore(store)}>Disconnect</Button>}
           </div>) })}
-        {!isLoading && !rows.length && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No stores match. Try a different search or filter.</p>}
+        {!isLoading && !rows.length && hasExternal && <p className="p-9 text-center text-[13px] font-semibold text-muted-foreground">No stores match. Try a different search or filter.</p>}
         {!!rows.length && <div className="flex items-center border-t px-3 py-2">
           <span className="text-xs font-semibold text-muted-foreground">{`Showing ${Math.min(shown, rows.length)} of ${rows.length}`}</span>
           <span className="flex-1" />

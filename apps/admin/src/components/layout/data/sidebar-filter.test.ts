@@ -421,6 +421,16 @@ describe('permission gating (journal, preset supremacy 2026-10-24)', () => {
     expect('items' in result[0] && result[0].items.map(i => i.title)).toEqual(['Overview', 'Phone Call'])
   })
 
+  it('Website shows with internal storefront only, external only, hidden with neither', () => {
+    const titles = (features: string[]) => {
+      const r = filterNavItems([salesChannels], features, [])
+      return r.length && 'items' in r[0] ? r[0].items.map(i => i.title) : []
+    }
+    expect(titles(['storefront'])).toContain('Website')
+    expect(titles(['admin_stores'])).toContain('Website')
+    expect(titles(['admin_products'])).not.toContain('Website')
+  })
+
   it('sidebarData shows Sales Channels with admin_stores', () => {
     const result = filterNavItems([salesChannels], ['admin_stores','admin_landing_pages'], [])
     expect(result).toHaveLength(1)
