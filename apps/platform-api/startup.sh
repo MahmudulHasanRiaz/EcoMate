@@ -57,6 +57,13 @@ echo "[Startup] Ensuring tenant export directory permissions..."
 EXPORT_DIR="${TENANT_EXPORT_DIR:-/app/data/tenant-exports}"
 mkdir -p "$EXPORT_DIR"
 chown -R 1001:1001 "$EXPORT_DIR"
+# Media library directory (MEDIA_LOCAL_PATH, compose mounts the
+# platform-media-data volume here). A fresh named volume is root-owned
+# and the server runs as nestjs (1001), so without this every media
+# upload fails EACCES -> 500 (console branding picker, 2026-12-19).
+MEDIA_DIR="${MEDIA_LOCAL_PATH:-/app/data/media}"
+mkdir -p "$MEDIA_DIR"
+chown -R 1001:1001 "$MEDIA_DIR"
 
 echo "[Startup] Starting server..."
 exec su -s /bin/sh nestjs -c "exec node dist/src/main"
