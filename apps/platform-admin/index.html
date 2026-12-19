@@ -18,6 +18,9 @@
             theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
           }
           document.documentElement.setAttribute('data-theme', theme);
+          var lang = window.localStorage.getItem('ecomate.platform.lang') === 'bn' ? 'bn' : 'en';
+          document.documentElement.setAttribute('lang', lang);
+          document.documentElement.setAttribute('data-lang', lang);
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'dark');
         }
