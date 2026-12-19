@@ -1,4 +1,5 @@
 import { tenantCompound } from '../tenancy/tenant-context';
+import { encryptGatewayCredentials } from './gateway-credentials';
 import {
   Controller,
   Get,
@@ -576,7 +577,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         mode: dto.mode || 'personal',
         phoneNumber,
         accountId: accountId ?? null,
-        credentials: dto.credentials || {},
+        credentials: encryptGatewayCredentials(dto.credentials) as any,
         sortOrder: dto.sortOrder || 0,
       },
     });
@@ -676,7 +677,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         mode: dto.mode || 'personal',
         phoneNumber,
         accountId: accountId ?? null,
-        credentials: mergedCreds as any,
+        credentials: encryptGatewayCredentials(mergedCreds) as any,
         sortOrder: dto.sortOrder || 0,
         ...overrideUpdate,
       },
@@ -688,7 +689,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
         mode: dto.mode,
         phoneNumber,
         ...(accountId !== undefined ? { accountId } : {}),
-        credentials: mergedCreds as any,
+        credentials: encryptGatewayCredentials(mergedCreds) as any,
         sortOrder: dto.sortOrder,
         ...overrideUpdate,
         ...surfaceUpdate,

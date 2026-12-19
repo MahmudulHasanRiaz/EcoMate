@@ -1,5 +1,6 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { decryptGatewayCredentials } from './gateway-credentials';
 
 @Injectable()
 export class BkashPgwService {
@@ -14,7 +15,7 @@ export class BkashPgwService {
     if (!config || !config.enabled)
       throw new BadRequestException('bKash PGW is not enabled');
 
-    const creds = (config.credentials as any) || {};
+    const creds = decryptGatewayCredentials<any>(config.credentials);
     const env = config.mode || 'sandbox';
     const baseUrl =
       env === 'production'

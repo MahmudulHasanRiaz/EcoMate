@@ -261,7 +261,7 @@ export class FeedService {
             product.shortDesc || product.description || '';
           const productType = product.productCategories?.[0]?.category?.name;
           const customLabels = this.computeCustomLabels(product);
-          const brand = product.brand?.name || storeName || 'Store Brand';
+          const brand = product.brand?.name || storeName || '';
 
           if (hasVariants) {
             for (const variant of product.variants) {
@@ -718,7 +718,7 @@ export class FeedService {
             availability: variant._availableStock === null || variant._availableStock > 0 ? 'in stock' : 'out of stock',
             price: Number(variant.price || product.basePrice),
             salePrice: variant.salePrice ? Number(variant.salePrice) : null,
-            brand: product.brand?.name || storeName || 'Store Brand',
+            brand: product.brand?.name || storeName || '',
             productType,
             color: attr.color, size: attr.size,
             gender: attr.gender, material: attr.material, pattern: attr.pattern,
@@ -737,7 +737,7 @@ export class FeedService {
           availability: product._availableStock === null || product._availableStock > 0 ? 'in stock' : 'out of stock',
           price: Number(product.basePrice),
           salePrice: product.salePrice ? Number(product.salePrice) : null,
-          brand: product.brand?.name || storeName || 'Store Brand',
+          brand: product.brand?.name || storeName || '',
           productType,
         });
       }

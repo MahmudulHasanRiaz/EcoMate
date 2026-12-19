@@ -53,6 +53,9 @@ export function isPipraPayConfigured(credentials: unknown): boolean {
   const baseUrl = typeof c.baseUrl === 'string' ? c.baseUrl.trim() : '';
   const apiKey = typeof c.apiKey === 'string' ? c.apiKey.trim() : '';
   if (!baseUrl || !apiKey) return false;
+  // Credentials are encrypted at rest (enc:v1:…); the URL itself is
+  // validated after decryption in PipraPayService, fail-closed there.
+  if (baseUrl.startsWith('enc:v1:')) return true;
   try {
     const url = new URL(baseUrl);
     return url.protocol === 'https:' || url.protocol === 'http:';

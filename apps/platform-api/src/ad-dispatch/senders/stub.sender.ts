@@ -47,6 +47,8 @@ export class StubAdSender implements AdSender {
         ? lead.tiktokEventId || dispatch.id
         : lead.eventId || dispatch.id;
     const hashed = hashContact(lead.contact, lead.contactType);
+    // Bounded record: stub mode must not grow memory without limit.
+    if (this.sent.length >= 1000) this.sent.splice(0, this.sent.length - 999);
     this.sent.push({
       platform: context.platform,
       eventName: dispatch.eventName,

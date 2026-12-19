@@ -109,6 +109,29 @@ export class MarketingWebhooksController {
       throw new UnauthorizedException('Invalid signature');
     }
 
+    // Replay dedupe: Meta retries/replays must not duplicate raw rows
+    // or force a sync per replay. Identical payload for the same
+    // object within 10 minutes is acknowledged without re-processing.
+    {
+      const recent = await this.prisma.marketingRawPayload.findMany({
+        where: {
+          provider: 'facebook',
+          endpoint: 'webhook',
+          objectId: typeof payload?.id === 'string' ? payload.id : null,
+          receivedAt: { gte: new Date(Date.now() - 10 * 60_000) },
+        },
+        orderBy: { receivedAt: 'desc' },
+        take: 20,
+        select: { payloadJson: true },
+      });
+      const fingerprint = JSON.stringify(payload);
+      if (
+        recent.some((row) => JSON.stringify(row.payloadJson) === fingerprint)
+      ) {
+        return { received: true, duplicate: true };
+      }
+    }
+
     await this.prisma.marketingRawPayload.create({
       data: {
         provider: 'facebook',

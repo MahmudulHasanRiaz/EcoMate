@@ -16,7 +16,11 @@ export class RolesGuard implements CanActivate {
       PLATFORM_ROLES_KEY,
       [context.getHandler(), context.getClass()],
     );
-    if (!roles || roles.length === 0) return true;
+    // Default-deny: applying this guard without @PlatformRoles must
+    // not silently admit every platform user.
+    if (!roles || roles.length === 0) {
+      throw new ForbiddenException('Insufficient platform role');
+    }
 
     const user = context.switchToHttp().getRequest().platformUser;
     if (!user || !roles.includes(user.role)) {
