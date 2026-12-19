@@ -249,7 +249,7 @@ export async function preflight(baseUrl, log = console.log) {
   }
 }
 
-const FETCH_ATTEMPTS = 20;
+const FETCH_ATTEMPTS = 8;
 const FETCH_TIMEOUT_MS = 30000; // per-attempt: a stalled response must fail+retry, never hang the job (run38)
 
 async function portainerFetch(

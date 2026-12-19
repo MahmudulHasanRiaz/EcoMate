@@ -73,7 +73,7 @@ jobs:
 
       - name: Wait for tenant-api to settle after redeploy
         if: env.REPLAY_ENV_FILE != ''
-        run: sleep 180
+        run: sleep 45
 
       - name: Exec replay inside tenant-api
         timeout-minutes: 20

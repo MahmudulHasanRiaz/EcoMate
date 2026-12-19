@@ -1,1 +1,1 @@
-# dec29 scan noop env
+DRIZZLE_DATABASE_ENABLED=true
