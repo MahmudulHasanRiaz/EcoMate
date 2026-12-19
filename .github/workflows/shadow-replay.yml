@@ -144,3 +144,4 @@ jobs:
 # stock1 retry
 # money2 retry
 # money3 retry
+# stock2 rerun after deploy
