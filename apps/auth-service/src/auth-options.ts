@@ -260,6 +260,21 @@ export function buildAuthOptions(deps: {
         clientSecret: config.social.facebook.clientSecret,
       },
     },
+    account: {
+      accountLinking: {
+        enabled: true,
+        // Existing EcoMate users are emailVerified=false by design
+        // (requireEmailVerification is false above; legacy registration
+        // never verified). BA 1.7 defaults requireLocalEmailVerified
+        // to true, so a first Google/GitHub sign-in for EVERY existing
+        // user was rejected `account_not_linked` and bounced back to
+        // the login page (live 2026-12-19). The provider must still
+        // assert a verified email (no trustedProviders), so linking
+        // only happens on a provider-verified email match; BA then
+        // marks the local email verified.
+        requireLocalEmailVerified: false,
+      },
+    },
     session: {
       expiresIn: 60 * 60 * 24 * 7, // 7d (D3=A)
       updateAge: 60 * 60 * 24, // 1d sliding refresh
