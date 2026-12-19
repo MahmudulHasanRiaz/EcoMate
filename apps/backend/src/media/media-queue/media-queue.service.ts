@@ -246,7 +246,13 @@ export class MediaQueueService implements OnModuleInit {
       // parser resolves all of them to the storage key.
       const found = storageKeyFromUrl(url, { r2PublicUrl: r2Base });
       if (!found) continue;
-      await this.storage.delete(found.key).catch(() => {});
+      await this.storage.delete(found.key).catch((err) => {
+        this.logger.warn(
+          `Failed to delete derivative ${found.key} for media ${mediaId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
     }
     this.logger.log(`Cleaned up derivatives for media ${mediaId}`);
   }
@@ -265,7 +271,13 @@ export class MediaQueueService implements OnModuleInit {
             })
           )?.value;
       if (value) return value.replace(/\/$/, '') + '/';
-    } catch {}
+    } catch (err) {
+      this.logger.warn(
+        `Failed to load R2 public base; derivative cleanup may miss R2 keys: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     return null;
   }
 

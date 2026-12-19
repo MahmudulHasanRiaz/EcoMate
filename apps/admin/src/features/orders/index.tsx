@@ -256,7 +256,7 @@ export function AssigneeCell({ assignee }: { assignee: { id: string; firstName?:
 }
 
 function CourierQuickView({ phone }: { phone: string }) {
-  const { data: courierData, isLoading } = useQuery({ 
+  const { data: courierData, isLoading, isError } = useQuery({ 
     queryKey: ['courier-search', phone], 
     queryFn: () => apiClient.get(`/courier/search?phone=${phone}`).then(r => r.data),
     enabled: !!phone
@@ -265,12 +265,13 @@ function CourierQuickView({ phone }: { phone: string }) {
   if (!phone) return null;
   if (isLoading) return <div className='text-xs text-muted-foreground flex items-center gap-1.5 py-1'><EcoMateLoader size="sm" /> Loading courier history...</div>
   
-  const isDummy = !!courierData?.error;
-  const summariesToUse = isDummy ? {
-    "Steadfast (Dummy)": { "Total Parcels": 15, "Delivered Parcels": 12, "Canceled Parcels": 3 },
-    "Pathao (Dummy)": { "Total Delivery": 8, "Successful Delivery": 5, "Canceled Delivery": 3 },
-    "RedX (Dummy)": { "Total Parcels": 22, "Delivered Parcels": 15, "Canceled Parcels": 7 }
-  } : courierData?.Summaries;
+  // Never invent courier history: a failed lookup used to render dummy
+  // Steadfast/Pathao/RedX parcel counts that staff could act on for COD
+  // decisions. Show the failure honestly instead.
+  if (isError || courierData?.error) {
+    return <div className='text-xs text-muted-foreground py-1'>Courier history unavailable right now.</div>
+  }
+  const summariesToUse = courierData?.Summaries;
 
   if (summariesToUse) {
     const entries = Object.entries(summariesToUse as Record<string, any>);
@@ -293,10 +294,9 @@ function CourierQuickView({ phone }: { phone: string }) {
       <div className='space-y-2 w-full mt-1.5'>
         <div className='flex items-center gap-2 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider'>
           <Truck className='h-3 w-3' /> Courier Analytics
-          {isDummy && <span className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 px-1.5 py-0.5 rounded-[4px] text-[9px] lowercase tracking-normal">dummy preview</span>}
         </div>
         
-        <div className={`rounded-xl border border-border/70 dark:border-border/60 bg-card text-card-foreground shadow-2xs overflow-hidden ${isDummy ? 'opacity-90' : ''}`}>
+        <div className='rounded-xl border border-border/70 dark:border-border/60 bg-card text-card-foreground shadow-2xs overflow-hidden'>
           <div className='bg-muted/40 dark:bg-muted/20 px-3 py-2 border-b border-border/60 flex items-center justify-between'>
              <div className='text-xs font-bold uppercase tracking-wider text-muted-foreground'>Overall Success Rate</div>
              <div className='text-[10px] font-semibold text-muted-foreground bg-background px-1.5 py-0.5 rounded border border-border/60 shadow-2xs'>Total Parcels: <span className='text-foreground'>{overallTotal}</span></div>
@@ -323,7 +323,7 @@ function CourierQuickView({ phone }: { phone: string }) {
                  const cancelled = stats['Canceled Parcels'] || stats['Canceled Delivery'] || 0;
                  return (
                    <div key={name} className='flex items-center gap-1.5 bg-muted/40 dark:bg-muted/20 rounded-md px-2 py-1 text-[10px] border border-border/60 shadow-2xs'>
-                     <span className='font-bold text-foreground'>{name.replace(' (Dummy)', '')}</span>
+                     <span className='font-bold text-foreground'>{name}</span>
                      <div className='flex items-center gap-1.5 bg-background px-1.5 py-0.5 rounded-sm border border-border/60'>
                        <span className='text-emerald-600 dark:text-emerald-400 font-bold' title='Delivered'>{delivered}</span>
                        <span className='text-muted-foreground/30'>/</span>

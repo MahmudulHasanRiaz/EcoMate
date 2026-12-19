@@ -1632,15 +1632,46 @@ export class ShopifyProvider extends BaseCommerceProvider {
     // Cost is push-only via inventory_item (BR-23 — never customer-facing,
     // never in the product payload, never read back as truth).
     if (fields.includes('costPrice') && rec.costPrice !== undefined && rec.costPrice !== null) {
-      tail.push(this.pushCost(store, productId, variantInventory, rec).catch(() => null));
+      tail.push(
+        this.pushCost(store, productId, variantInventory, rec).catch((err) => {
+          // Partial-success stays, silent does not: a swallowed tail
+          // failure leaves Shopify cost stale with no trace.
+          this.logger.warn(
+            `[shopify] cost push failed for product ${productId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          return null;
+        }),
+      );
     }
     // SEO via GraphQL productUpdate (native seo.title/description).
     if (fields.includes('seoTitle') || fields.includes('seoDescription')) {
-      tail.push(this.pushSeo(store, productId, rec).catch(() => null));
+      tail.push(
+        this.pushSeo(store, productId, rec).catch((err) => {
+          // Partial-success stays, silent does not: a swallowed tail
+          // failure leaves Shopify SEO stale with no trace.
+          this.logger.warn(
+            `[shopify] SEO push failed for product ${productId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          return null;
+        }),
+      );
     }
     // Allowlisted metafields only (never secrets — enforced by the allowlist).
     if (rec.customFields !== undefined && rec.customFields !== null && typeof rec.customFields === 'object') {
-      tail.push(this.pushMetafields(store, productId, rec.customFields as Record<string, unknown>).catch(() => null));
+      tail.push(
+        this.pushMetafields(store, productId, rec.customFields as Record<string, unknown>).catch((err) => {
+          this.logger.warn(
+            `[shopify] metafields push failed for product ${productId}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          return null;
+        }),
+      );
     }
     await Promise.all(tail);
 

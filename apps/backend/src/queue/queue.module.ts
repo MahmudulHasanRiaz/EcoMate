@@ -1,4 +1,4 @@
-import { Global, Module } from '@nestjs/common';
+import { Global, Logger, Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { EmailQueueModule } from './email-queue/email-queue.module';
 import { ImportQueueModule } from './import-queue/import-queue.module';
@@ -32,7 +32,16 @@ import { MediaQueueModule } from '../media/media-queue/media-queue.module';
               ? parsedDb
               : undefined;
             tls = url.protocol === 'rediss:' ? {} : undefined;
-          } catch {}
+          } catch (err) {
+            // Malformed REDIS_URL must not silently fall back to
+            // localhost — queues would connect nowhere (or to a local
+            // dev Redis) with no trace.
+            new Logger('QueueModule').error(
+              `Malformed REDIS_URL, falling back to REDIS_HOST/localhost: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
         }
         return {
           connection: {

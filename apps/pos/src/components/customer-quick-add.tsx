@@ -38,7 +38,13 @@ export function CustomerQuickAdd() {
         const created = await quickCreateCustomer(normalized, name || undefined)
         const d = created.data
         setCustomer(d.id, d.firstName || name, normalized)
-      } catch { /* fail silently */ }
+      } catch {
+        // Never fail silently and close the form: the cashier would
+        // believe the customer is assigned while the sale stays guest.
+        toast.error('Could not assign customer — check connection and try again')
+        setLoading(false)
+        return
+      }
     } finally {
       setLoading(false)
     }

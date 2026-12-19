@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { TrustTierService } from './trust-tier.service';
 import { TrustTier } from './trust-tier.enum';
 import type { FastifyRequest } from 'fastify';
+import * as crypto from 'crypto';
 
 const SECRET = 'test-ratelimit-secret-0123456789';
 
@@ -51,6 +52,21 @@ describe('Tier Resolution', () => {
     const result = service.determine(makeReq({ _rm_bt: token }));
     expect(result.tier).toBe(TrustTier.BROWSER_TRUST);
     expect(result.identity).toMatch(/^bt:/);
+  });
+
+  it('rejects a cookie forged with the pre-fix hardcoded fallback secret', () => {
+    // The legacy secret is public knowledge; verify-only acceptance let
+    // anyone mint a fresh trusted-tier cookie. It must not verify.
+    const ts = Math.floor(Date.now() / 1000).toString(36);
+    const nonce = 'forgednonce123';
+    const hmac = crypto
+      .createHmac('sha256', 'dev-ratelimit-cookie-secret-change-in-production')
+      .update(`${ts}.${nonce}`)
+      .digest('base64url');
+    const result = service.determine(
+      makeReq({ _rm_bt: `${ts}.${nonce}.${hmac}` }),
+    );
+    expect(result.tier).toBe(TrustTier.UNKNOWN);
   });
 
   it('returns SESSION with valid _rm_sess cookie', () => {
