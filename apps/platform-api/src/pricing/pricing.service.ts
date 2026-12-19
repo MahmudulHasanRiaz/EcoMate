@@ -64,6 +64,7 @@ import {
 import { SetBlockingOverrideDto } from './dto/blocking-override.dto';
 import { SetPricingOverrideDto } from './dto/pricing-override.dto';
 import { correlationHeaders } from '../observability/request-context';
+import { effectiveAddOnPricing } from './add-on-pricing-override';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -232,8 +233,24 @@ export class PricingService {
     const addOns: ResolvedAddOn[] = subscription.addOns
       .filter((row) => !(row.trialGranted && !row.confirmedAt))
       .map((row) => {
-        const metering = row.addOn.metering
-          ? parsePricingDocument({ metering: row.addOn.metering }).metering
+        // Per-tenant override wins field-by-field over catalog.
+        const effective = effectiveAddOnPricing(
+          {
+            price: Number(row.addOn.price),
+            interval: row.addOn.interval,
+            intervalDays: row.addOn.intervalDays,
+            metering: row.addOn.metering,
+          },
+          {
+            priceOverride:
+              row.priceOverride === null ? null : Number(row.priceOverride),
+            intervalOverride: row.intervalOverride,
+            intervalDaysOverride: row.intervalDaysOverride,
+            meteringOverride: row.meteringOverride,
+          },
+        );
+        const metering = effective.metering
+          ? parsePricingDocument({ metering: effective.metering }).metering
           : undefined;
         const planFeatures = planVersion.features ?? [];
         // Bought quantity (direct-purchase Inbox/POS units): renewal
@@ -243,14 +260,16 @@ export class PricingService {
         return {
           name:
             quantity > 1 ? `${row.addOn.name} x ${quantity}` : row.addOn.name,
-          baseFee: Number(row.addOn.price) * quantity,
+          baseFee: effective.price * quantity,
+          catalogFee: Number(row.addOn.price) * quantity,
+          priceOverridden: effective.priceOverridden,
           metering,
           features: row.addOn.features ?? [],
           period:
-            row.addOn.interval === 'CUSTOM'
+            effective.interval === 'CUSTOM'
               ? ('CUSTOM_DAYS' as const)
-              : row.addOn.interval,
-          periodDays: row.addOn.intervalDays ?? undefined,
+              : effective.interval,
+          periodDays: effective.intervalDays ?? undefined,
           // Package already includes every granted feature: the
           // engine charges 0 (no double charge for bundled features).
           includedInPackage:

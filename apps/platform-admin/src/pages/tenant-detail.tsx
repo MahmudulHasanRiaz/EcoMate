@@ -1,6 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Banknote, Receipt } from 'lucide-react';
+import {
+  AlertTriangle,
+  Banknote,
+  CalendarClock,
+  CheckCircle2,
+  Gauge,
+  HeartPulse,
+  Infinity as InfinityIcon,
+  Loader2,
+  Puzzle,
+  Receipt,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import {
@@ -37,10 +52,38 @@ import {
 import { TenantEmailBalanceCard } from './tenant-email-balance';
 import { TenantMediaRetentionCard } from './tenant-media-retention';
 import { TenantPricingCard } from './tenant-pricing';
+import { TenantDetailAddOnsSection } from './tenant-detail-addons-section';
 import { TenantSmsBalanceCard } from './tenant-sms-balance';
 import { TenantTrustedPostpaidCard } from './tenant-trusted-postpaid';
 
+type TabKey =
+  | 'overview'
+  | 'billing'
+  | 'addons'
+  | 'usage'
+  | 'domains'
+  | 'activity';
+
+type AttentionTone = 'danger' | 'warning' | 'info';
+
+interface AttentionItem {
+  text: string;
+  tone: AttentionTone;
+  tab?: TabKey;
+}
+
+/** TLS states that mean HTTPS is actually serving. Anything else is
+ *  surfaced (pending = amber, failed/expired/missing = red) instead of
+ *  rendering as plain neutral text. */
+function tlsTone(status: string | null | undefined): AttentionTone | 'success' {
+  const value = (status ?? '').toUpperCase();
+  if (/ACTIVE|ISSUED|VALID|READY|ENABLED|OK/.test(value)) return 'success';
+  if (/PENDING|PROVISION|ISSUING|REQUESTED|CHECKING/.test(value)) return 'warning';
+  return 'danger';
+}
+
 type ConfirmKind =
+  | 'bulk-addons'
   | 'impersonate'
   | 'delete'
   | 'suspend'
@@ -102,9 +145,17 @@ export function TenantDetailPage() {
   const [attachedAddOns, setAttachedAddOns] = useState<SubscriptionAddOn[]>(
     [],
   );
-  const [tab, setTab] = useState<
-    'overview' | 'billing' | 'addons' | 'usage' | 'domains' | 'activity'
-  >('overview');
+  const [tab, setTab] = useState<TabKey>('overview');
+
+  // Tab switch always lands at the top of the new section. Without the
+  // reset, switching from a deep-scrolled Overview to a shorter tab
+  // left the viewport mid-page (or clamped past the new content).
+  function switchTab(next: TabKey) {
+    setTab(next);
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    });
+  }
   const [activity, setActivity] = useState<AuditLogEntry[]>([]);
   const [activityState, setActivityState] = useState<
     'idle' | 'loading' | 'ready' | 'error'
@@ -602,30 +653,149 @@ export function TenantDetailPage() {
     (sum, row) => sum + Number(row.addOn?.price ?? 0), 0);
   const trialPipeline = trialAddOns.reduce(
     (sum, row) => sum + Number(row.addOn?.price ?? 0), 0);
-  const attention: string[] = [];
-  if (tenant.status === 'SUSPENDED') attention.push('Tenant is suspended — the store is offline.');
-  if (tenant.status === 'PAST_DUE') attention.push('Subscription is past due.');
-  if (provisioningJob?.status === 'FAILED') attention.push('Provisioning failed — retry from the banner above.');
+  // Trial urgency: whole days left, so "ends tomorrow" reads as
+  // tomorrow (red) instead of a bare date nobody converts mentally.
+  const trialMsLeft = tenant.trialEndsAt
+    ? new Date(tenant.trialEndsAt).getTime() - Date.now()
+    : null;
+  const trialDaysLeft =
+    trialMsLeft === null ? null : Math.ceil(trialMsLeft / 86400000);
+  // A past trialEndsAt on a converted (non-TRIAL) tenant is history,
+  // not urgency; a past date while still TRIAL means expired.
+  const trialRelevant =
+    trialDaysLeft !== null &&
+    (trialDaysLeft >= 0 || tenant.status === 'TRIAL');
+  const trialTone: AttentionTone | null = !trialRelevant
+    ? null
+    : (trialDaysLeft as number) <= 1
+      ? 'danger'
+      : (trialDaysLeft as number) <= 3
+        ? 'warning'
+        : null;
+  const trialLabel =
+    !trialRelevant || trialDaysLeft === null
+      ? null
+      : trialDaysLeft < 0
+        ? `Trial ended ${formatDate(tenant.trialEndsAt)}`
+        : trialDaysLeft === 0
+          ? `Trial ends today · ${formatDate(tenant.trialEndsAt)}`
+          : trialDaysLeft === 1
+            ? `Trial ends tomorrow · ${formatDate(tenant.trialEndsAt)}`
+            : `Trial ends in ${trialDaysLeft} days · ${formatDate(tenant.trialEndsAt)}`;
+
+  const badTlsDomains = (tenant.domains ?? []).filter(
+    (domain) => tlsTone(domain.tlsStatus) !== 'success',
+  );
+  const creditMetrics = (usage?.metrics ?? []).filter((metric) =>
+    /credit|sms|email|balance/i.test(`${metric.key} ${metric.label}`),
+  );
+  const lowCreditMetrics = creditMetrics.filter((metric) => {
+    if (metric.limit === null || metric.used === null) return false;
+    const remaining = metric.limit - metric.used;
+    return remaining <= 0 || (metric.percent ?? 0) >= 75;
+  });
+
+  const attention: AttentionItem[] = [];
+  if (tenant.status === 'SUSPENDED')
+    attention.push({ text: 'Tenant is suspended — the store is offline.', tone: 'danger' });
+  if (tenant.status === 'PAST_DUE')
+    attention.push({ text: 'Subscription is past due.', tone: 'danger', tab: 'billing' });
+  if (provisioningJob?.status === 'FAILED')
+    attention.push({ text: 'Provisioning failed — retry from the banner above.', tone: 'danger' });
   if (openInvoices.length > 0)
-    attention.push(
-      `${openInvoices.length} open invoice${openInvoices.length === 1 ? '' : 's'} · ${formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')} due.`,
-    );
+    attention.push({
+      text: `${openInvoices.length} open invoice${openInvoices.length === 1 ? '' : 's'} · ${formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')} due.`,
+      tone: amountDue > 0 ? 'danger' : 'warning',
+      tab: 'billing',
+    });
   else if ((tenant._count?.invoices ?? 0) > (tenant._count?.payments ?? 0))
-    attention.push(
-      `${tenant._count?.invoices ?? 0} invoice(s), ${tenant._count?.payments ?? 0} payment(s) — check Billing.`,
-    );
-  if (tenant.trialEndsAt && new Date(tenant.trialEndsAt).getTime() > Date.now() && new Date(tenant.trialEndsAt).getTime() - Date.now() < 3 * 86400000)
-    attention.push(`Trial ends ${formatDate(tenant.trialEndsAt)}.`);
+    attention.push({
+      text: `${tenant._count?.invoices ?? 0} invoice(s), ${tenant._count?.payments ?? 0} payment(s) — check Billing.`,
+      tone: 'warning',
+      tab: 'billing',
+    });
+  if (trialLabel && trialTone)
+    attention.push({ text: `${trialLabel}.`, tone: trialTone });
+  if (trialAddOns.length > 0 && trialTone)
+    attention.push({
+      text: `${trialAddOns.length} trial add-on(s) unconfirmed · ${formatMoney(trialPipeline, 'BDT')}/month pipeline at risk when the trial ends.`,
+      tone: trialTone === 'danger' ? 'danger' : 'warning',
+      tab: 'addons',
+    });
   for (const metric of usage?.metrics ?? []) {
-    if (metric.over) attention.push(`${metric.label} is over its limit.`);
-    else if (metric.warning) attention.push(`${metric.label} is near its limit.`);
+    const isCredit = creditMetrics.includes(metric);
+    if (isCredit && metric.limit !== null && metric.used !== null) {
+      // Credit/balance metrics speak in "left", not percent consumed:
+      // 0 SMS left is red even though nothing looks "over".
+      const remaining = metric.limit - metric.used;
+      if (remaining <= 0)
+        attention.push({
+          text: `${metric.label} exhausted — 0 left. Top up or raise the limit.`,
+          tone: 'danger',
+          tab: 'usage',
+        });
+      else if ((metric.percent ?? 0) >= 90)
+        attention.push({
+          text: `${metric.label} almost out — ${formatLimit(remaining)} left.`,
+          tone: 'danger',
+          tab: 'usage',
+        });
+      else if ((metric.percent ?? 0) >= 75)
+        attention.push({
+          text: `${metric.label} running low — ${formatLimit(remaining)} left.`,
+          tone: 'warning',
+          tab: 'usage',
+        });
+      continue;
+    }
+    if (metric.over)
+      attention.push({ text: `${metric.label} is over its limit.`, tone: 'danger', tab: 'usage' });
+    else if (metric.warning)
+      attention.push({ text: `${metric.label} is near its limit.`, tone: 'warning', tab: 'usage' });
+  }
+  for (const domain of badTlsDomains) {
+    const tone = tlsTone(domain.tlsStatus);
+    attention.push({
+      text: tone === 'warning'
+        ? `${domain.host} TLS ${formatStatus(domain.tlsStatus ?? 'pending')} — HTTPS not ready yet.`
+        : `${domain.host} TLS ${domain.tlsStatus ? formatStatus(domain.tlsStatus) : 'not issued'} — HTTPS may fail for customers.`,
+      tone: tone === 'warning' ? 'warning' : 'danger',
+      tab: 'domains',
+    });
   }
   for (const binding of tenant.externalStoreBindings ?? []) {
     if (binding.lastError)
-      attention.push(`${providerLabel(binding.provider)} sync error: ${binding.lastError.slice(0, 80)}`);
+      attention.push({
+        text: `${providerLabel(binding.provider)} sync error: ${binding.lastError.slice(0, 80)}`,
+        tone: 'danger',
+        tab: 'domains',
+      });
   }
-  if (!tenant.ownerPhone) attention.push('Owner phone is missing.');
-  const healthScore = Math.max(0, 100 - attention.length * 15);
+  if (!tenant.ownerPhone)
+    attention.push({ text: 'Owner phone is missing.', tone: 'warning' });
+  // Red items cost more health than amber ones, so one exhausted
+  // balance never reads the same as one missing phone number.
+  const healthScore = Math.max(
+    0,
+    100 -
+      attention.reduce(
+        (sum, item) => sum + (item.tone === 'danger' ? 20 : item.tone === 'warning' ? 10 : 5),
+        0,
+      ),
+  );
+  const healthTone =
+    healthScore < 50 ? 'danger' : healthScore < 80 ? 'warning' : 'success';
+  const usageAlertCount = (usage?.metrics ?? []).filter(
+    (metric) => metric.over || metric.warning,
+  ).length;
+
+  const cappedMetrics = (usage?.metrics ?? []).filter(
+    (metric) => metric.limit !== null,
+  );
+  const unlimitedMetrics = (usage?.metrics ?? []).filter(
+    (metric) => metric.limit === null,
+  );
+
   const tabs = [
     ['overview', 'Overview'],
     ['billing', 'Billing'],
@@ -635,12 +805,115 @@ export function TenantDetailPage() {
     ['activity', 'Activity'],
   ] as const;
 
+
+  function renderUsageRow(metric: UsageMetricRow) {
+    const tone = usageTone(metric);
+    return (
+                    <tr key={metric.key}>
+                      <td>{metric.label}</td>
+                      <td>{formatLimit(metric.planLimit)}</td>
+                      <td>
+                        <div className="usage-override-form">
+                          <input
+                            type="number"
+                            min={0}
+                            step={1}
+                            aria-label={`${metric.label} override`}
+                            value={overrideInputs[metric.key] ?? ''}
+                            placeholder="—"
+                            onChange={(event) =>
+                              setOverrideInputs((current) => ({
+                                ...current,
+                                [metric.key]: event.target.value,
+                              }))
+                            }
+                            disabled={!!usageBusy}
+                          />
+                          <button
+                            type="button"
+                            className="button button--ghost button--sm"
+                            onClick={() => saveOverride(metric)}
+                            disabled={
+                              !!usageBusy ||
+                              (overrideInputs[metric.key] ?? '').trim() === '' ||
+                              (overrideInputs[metric.key] ?? '').trim() ===
+                                (metric.override === null
+                                  ? ''
+                                  : String(metric.override))
+                            }
+                          >
+                            {usageBusy === `save:${metric.key}`
+                              ? 'Saving…'
+                              : 'Save'}
+                          </button>
+                          {metric.override !== null ? (
+                            <button
+                              type="button"
+                              className="button button--danger button--sm"
+                              onClick={() => clearOverride(metric)}
+                              disabled={!!usageBusy}
+                            >
+                              {usageBusy === `clear:${metric.key}`
+                                ? 'Clearing…'
+                                : 'Clear'}
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td>
+                        <strong>{formatLimit(metric.limit)}</strong>
+                      </td>
+                      <td>
+                        {metric.used === null ? '—' : formatLimit(metric.used)}
+                        {metric.limit !== null &&
+                        metric.used !== null &&
+                        /credit|sms|email|balance/i.test(
+                          `${metric.key} ${metric.label}`,
+                        ) ? (
+                          <span
+                            className={`sub td-sem td-sem--${metric.limit - metric.used <= 0 ? 'danger' : (metric.percent ?? 0) >= 75 ? 'warning' : 'success'}`}
+                          >
+                            {formatLimit(Math.max(0, metric.limit - metric.used))} left
+                          </span>
+                        ) : null}
+                      </td>
+                      <td>
+                        {metric.limit === null ? (
+                          <span className="badge badge--success">
+                            <InfinityIcon size={13} aria-hidden="true" />
+                            Unlimited
+                          </span>
+                        ) : (
+                        <div className={`usage-cell usage-cell--${tone}`}>
+                          <div className="usage-cell-top">
+                            <span className="usage-percent">
+                              {formatUsagePercent(metric.percent)}
+                            </span>
+                            {metric.over ? (
+                              <span className="badge badge--danger">Over</span>
+                            ) : metric.warning ? (
+                              <span className="badge badge--warning">Near</span>
+                            ) : null}
+                          </div>
+                          <span className="usage-bar" aria-hidden>
+                            <span
+                              style={{ width: `${barWidth(metric.percent)}%` }}
+                            />
+                          </span>
+                        </div>
+                        )}
+                      </td>
+                    </tr>
+    );
+  }
+
   async function confirmAction() {
     const kind = confirm;
     const storeId = unbindStoreId;
     setConfirm(null);
     setUnbindStoreId(null);
-    if (kind === 'impersonate') await impersonateTenant();
+    if (kind === 'bulk-addons') await bulkConfirmAddOns();
+    else if (kind === 'impersonate') await impersonateTenant();
     else if (kind === 'delete') await deleteTenant();
     else if (kind === 'suspend') await toggleSuspension();
     else if (kind === 'cancel') await cancelTenant();
@@ -660,6 +933,12 @@ export function TenantDetailPage() {
     Exclude<ConfirmKind, null>,
     { title: string; body: string; confirmLabel: string; danger: boolean }
   > = {
+    'bulk-addons': {
+      title: 'Confirm trial add-ons',
+      body: `Confirm ${selectedVisibleAddOns.length} trial add-on(s) (${formatMoney(selectedAddOnTotal, 'BDT')}/month)? They bill from the next renewal.`,
+      confirmLabel: `Confirm ${selectedVisibleAddOns.length} add-on(s)`,
+      danger: false,
+    },
     impersonate: {
       title: 'Impersonate tenant',
       body: `Sign in to "${tenant.name}" as its owner for 15 minutes? This is audited.`,
@@ -735,6 +1014,12 @@ export function TenantDetailPage() {
               </p>
             </div>
             <StatusBadge status={tenant.status} />
+            {trialLabel && trialTone ? (
+              <span className={`badge badge--${trialTone === 'danger' ? 'danger' : 'warning'}`}>
+                <CalendarClock size={13} aria-hidden="true" />
+                {trialLabel}
+              </span>
+            ) : null}
           </div>
           <div className="head-actions">
             {primaryDomain ? (
@@ -811,11 +1096,29 @@ export function TenantDetailPage() {
               className="tab"
               data-active={tab === key}
               aria-current={tab === key ? 'page' : undefined}
-              onClick={() => setTab(key)}
+              onClick={() => switchTab(key)}
             >
               {label}
               {key === 'overview' && attention.length > 0 ? (
-                <span>{attention.length}</span>
+                <span className="td-tab-badge td-tab-badge--danger">
+                  {attention.length}
+                </span>
+              ) : key === 'billing' && openInvoices.length > 0 ? (
+                <span className="td-tab-badge td-tab-badge--danger">
+                  {openInvoices.length}
+                </span>
+              ) : key === 'addons' && trialAddOns.length > 0 ? (
+                <span className="td-tab-badge td-tab-badge--warning">
+                  {trialAddOns.length}
+                </span>
+              ) : key === 'usage' && usageAlertCount > 0 ? (
+                <span className="td-tab-badge td-tab-badge--warning">
+                  {usageAlertCount}
+                </span>
+              ) : key === 'domains' && badTlsDomains.length > 0 ? (
+                <span className="td-tab-badge td-tab-badge--danger">
+                  {badTlsDomains.length}
+                </span>
               ) : null}
             </button>
           ))}
@@ -884,11 +1187,41 @@ export function TenantDetailPage() {
       {tab === 'overview' ? (
         <>
           <div className="td-kpis" aria-label="Tenant analytics">
-            <div className="td-kpi td-kpi--1"><span>Health</span><strong>{healthScore}%</strong><div className="td-bar"><i style={{width:`${healthScore}%`}}/></div><small>{attention.length?`${attention.length} item(s) need attention`:'No open warnings'}</small></div>
-            <div className="td-kpi td-kpi--2"><span>Billed add-ons</span><strong>{addOnsLoading?'…':formatMoney(addOnSubtotal,'BDT')}</strong><small>/month · {billedAddOns.length} attached</small></div>
-            <div className="td-kpi td-kpi--3"><span>Trial pipeline</span><strong>{addOnsLoading?'…':formatMoney(trialPipeline,'BDT')}</strong><small>/month at risk · {trialAddOns.length} unconfirmed</small></div>
-            <div className="td-kpi td-kpi--4"><span>Amount due</span><strong>{openInvoices.length?formatMoney(amountDue,openInvoices[0]?.currency||'BDT'):'৳0'}</strong><small>{openInvoices.length} open invoice(s){nextBill?` · next ${formatDate(nextBill)}`:''}</small></div>
+            <div className="td-kpi td-kpi--1" data-tone={healthTone}>
+              <span className="td-kpi-label"><HeartPulse size={14} aria-hidden="true" /> Health</span>
+              <strong>{healthScore}%</strong>
+              <div className="td-bar" role="progressbar" aria-valuenow={healthScore} aria-valuemin={0} aria-valuemax={100} aria-label="Tenant health">
+                <i style={{ width: `${healthScore}%` }} />
+              </div>
+              <small>{attention.length ? `${attention.length} item(s) need attention` : 'No open warnings'}</small>
+            </div>
+            <div className="td-kpi td-kpi--2">
+              <span className="td-kpi-label"><Puzzle size={14} aria-hidden="true" /> Billed add-ons</span>
+              <strong>{addOnsLoading ? '…' : formatMoney(addOnSubtotal, 'BDT')}</strong>
+              <div className="td-bar" aria-hidden="true">
+                <i style={{ width: `${addOnSubtotal + trialPipeline > 0 ? Math.round((addOnSubtotal / (addOnSubtotal + trialPipeline)) * 100) : 0}%` }} />
+              </div>
+              <small>/month · {billedAddOns.length} attached</small>
+            </div>
+            <div className="td-kpi td-kpi--3" data-tone={trialAddOns.length > 0 ? 'warning' : 'success'}>
+              <span className="td-kpi-label"><CalendarClock size={14} aria-hidden="true" /> Trial pipeline</span>
+              <strong>{addOnsLoading ? '…' : formatMoney(trialPipeline, 'BDT')}</strong>
+              <div className="td-bar" aria-hidden="true">
+                <i style={{ width: `${addOnSubtotal + trialPipeline > 0 ? Math.round((trialPipeline / (addOnSubtotal + trialPipeline)) * 100) : 0}%` }} />
+              </div>
+              <small>/month at risk · {trialAddOns.length} unconfirmed</small>
+            </div>
+            <div className="td-kpi td-kpi--4" data-tone={amountDue > 0 ? 'danger' : 'success'}>
+              <span className="td-kpi-label"><Banknote size={14} aria-hidden="true" /> Amount due</span>
+              <strong>{openInvoices.length ? formatMoney(amountDue, openInvoices[0]?.currency || 'BDT') : '৳0'}</strong>
+              <div className="td-bar" aria-hidden="true">
+                <i style={{ width: amountDue > 0 ? '100%' : '0%' }} />
+              </div>
+              <small>{openInvoices.length} open invoice(s){nextBill ? ` · next ${formatDate(nextBill)}` : ''}</small>
+            </div>
           </div>
+          {/* No Amount due / Next bill cells here: the KPI strip above
+              owns those numbers (the old row disagreed, ৳0 vs —). */}
           <dl className="tenant-summary" aria-label="Tenant summary">
             <div>
               <dt>Plan</dt>
@@ -898,15 +1231,35 @@ export function TenantDetailPage() {
               </dd>
             </div>
             <div>
-              <dt>Next bill</dt>
-              <dd>{formatDate(nextBill)}</dd>
+              <dt>Trial</dt>
+              <dd>
+                {trialLabel ? (
+                  <span className={trialTone ? `td-sem td-sem--${trialTone}` : undefined}>
+                    {trialLabel}
+                  </span>
+                ) : (
+                  '—'
+                )}
+              </dd>
             </div>
             <div>
-              <dt>Amount due</dt>
+              <dt>Primary domain</dt>
               <dd>
-                {openInvoices.length > 0
-                  ? formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')
-                  : '—'}
+                {primaryDomain ? (
+                  <>
+                    {primaryDomain.host}{' '}
+                    <span className={`badge badge--${tlsTone(primaryDomain.tlsStatus) === 'success' ? 'success' : tlsTone(primaryDomain.tlsStatus) === 'warning' ? 'warning' : 'danger'}`}>
+                      {tlsTone(primaryDomain.tlsStatus) === 'success' ? (
+                        <ShieldCheck size={13} aria-hidden="true" />
+                      ) : (
+                        <ShieldAlert size={13} aria-hidden="true" />
+                      )}
+                      TLS {primaryDomain.tlsStatus ? formatStatus(primaryDomain.tlsStatus) : 'not issued'}
+                    </span>
+                  </>
+                ) : (
+                  '—'
+                )}
               </dd>
             </div>
             <div>
@@ -939,10 +1292,27 @@ export function TenantDetailPage() {
             {attention.length > 0 ? (
               <ul className="td-attention-list">
                 {attention.map((item) => (
-                  <li key={item}>{item}</li>
+                  <li key={item.text} className={`td-attention-item td-attention-item--${item.tone}`}>
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <span>{item.text}</span>
+                    {item.tab ? (
+                      <button
+                        type="button"
+                        className="button button--ghost button--sm"
+                        onClick={() => switchTab(item.tab as TabKey)}
+                      >
+                        Open
+                      </button>
+                    ) : null}
+                  </li>
                 ))}
               </ul>
-            ) : null}
+            ) : (
+              <p className="td-healthy">
+                <CheckCircle2 size={16} aria-hidden="true" />
+                All clear — invoices, limits, credits, TLS and sync look good.
+              </p>
+            )}
           </section>
       <CollapsibleCard title="Operations" description="Plan, trial and owner-access actions — audited on the platform">
         <div className="action-grid">
@@ -971,6 +1341,11 @@ export function TenantDetailPage() {
               className="button"
               onClick={() => setConfirm('plan')}
               disabled={!!busy || !planVersionId || planVersionId === version?.id}
+              title={
+                planVersionId === version?.id
+                  ? 'This is already the current plan — pick a different version'
+                  : undefined
+              }
             >
               {busy === 'plan' ? 'Changing…' : 'Change plan'}
             </button>
@@ -1002,6 +1377,13 @@ export function TenantDetailPage() {
                 !tenant?.subscription ||
                 tenant.subscription.status === 'CANCELLED' ||
                 tenant.subscription.cancelAtPeriodEnd
+              }
+              title={
+                tenant.subscription?.cancelAtPeriodEnd
+                  ? 'Already cancelling at period end'
+                  : tenant.subscription?.status === 'CANCELLED'
+                    ? 'Subscription is already cancelled'
+                    : undefined
               }
             >
               {busy === 'cancel' ? 'Cancelling…' : 'Cancel subscription'}
@@ -1155,7 +1537,15 @@ export function TenantDetailPage() {
             </div>
             <div>
               <dt>Trial ends</dt>
-              <dd>{formatDate(tenant.trialEndsAt)}</dd>
+              <dd>
+                {trialLabel ? (
+                  <span className={trialTone ? `td-sem td-sem--${trialTone}` : undefined}>
+                    {trialLabel}
+                  </span>
+                ) : (
+                  formatDate(tenant.trialEndsAt)
+                )}
+              </dd>
             </div>
             <div>
               <dt>Period ends</dt>
@@ -1195,104 +1585,15 @@ export function TenantDetailPage() {
         </>
       ) : null}
       {tab === 'addons' ? (
-        <>
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>Add-ons</h2>
-            <p>
-              Billed subtotal{' '}
-              <strong>{formatMoney(addOnSubtotal, 'BDT')}/month</strong> · trial pipeline <strong>{formatMoney(trialPipeline, 'BDT')}/month</strong>.
-              Trial add-ons are free during the trial and are never billed
-              until the tenant confirms them at conversion — or you
-              confirm one here. Ended rows are history only.
-            </p>
-          </div>
-        </div>
-        {addOnsLoading ? (
-          <Skeleton />
-        ) : attachedAddOns.length === 0 ? (
-          <p className="muted-note">No add-ons attached.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Add-on</th>
-                  <th>Monthly price</th>
-                  <th>Status</th>
-                  <th>Since</th>
-                  <th aria-label="Actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {attachedAddOns.map((row) => {
-                  const ended = row.endedAt
-                    ? new Date(row.endedAt).getTime() <= Date.now()
-                    : false;
-                  const unconfirmedTrial =
-                    row.trialGranted && !row.confirmedAt;
-                  return (
-                    <tr key={row.id}>
-                      <td>{row.addOn?.name ?? row.addOnId}</td>
-                      <td>
-                        {row.addOn
-                          ? formatMoney(row.addOn.price, row.addOn.currency)
-                          : '—'}
-                      </td>
-                      <td>
-                        {ended ? (
-                          <span className="badge badge--neutral">Ended</span>
-                        ) : unconfirmedTrial ? (
-                          <span className="badge badge--warning">
-                            Trial — not billed
-                          </span>
-                        ) : row.trialGranted ? (
-                          <span className="badge badge--accent">
-                            Trial — confirmed
-                          </span>
-                        ) : (
-                          <span className="badge badge--neutral">
-                            Attached
-                          </span>
-                        )}
-                      </td>
-                      <td>{formatDate(row.startedAt)}</td>
-                      <td>
-                        {!ended && unconfirmedTrial ? (
-                          <button
-                            type="button"
-                            className="button button--ghost"
-                            disabled={!!busy}
-                            onClick={() =>
-                              void runAction(
-                                `confirm-addon:${row.addOnId}`,
-                                async () => {
-                                  await api(
-                                    `/tenants/${tenantId}/add-ons/${row.addOnId}/confirm`,
-                                    { method: 'POST' },
-                                  ).then((r) => readJson(r));
-                                },
-                                `${row.addOn?.name ?? 'Add-on'} confirmed — it bills from the next renewal.`,
-                              )
-                            }
-                          >
-                            {busy === `confirm-addon:${row.addOnId}`
-                              ? 'Confirming…'
-                              : 'Confirm'}
-                          </button>
-                        ) : null}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-        </>
+        <TenantDetailAddOnsSection
+          tenantId={tenantId}
+          rows={attachedAddOns}
+          loading={addOnsLoading}
+          canWrite
+          api={api}
+          onChanged={() => setRefresh((n) => n + 1)}
+          onNotice={setNotice}
+        />
       ) : null}
       {tab === 'domains' ? (
         <>
@@ -1348,7 +1649,7 @@ export function TenantDetailPage() {
                     <td>
                       {binding.lastError ? (
                         <span
-                          className="muted-note"
+                          className="td-sem td-sem--danger"
                           title={binding.lastError}
                         >
                           {binding.lastError.length > 80
@@ -1424,7 +1725,10 @@ export function TenantDetailPage() {
           </div>
         ) : null}
         {usageLoading ? (
-          <Skeleton />
+          <p className="td-loading" role="status">
+            <Loader2 size={16} className="td-spin" aria-hidden="true" />
+            Loading usage &amp; credits…
+          </p>
         ) : !usage ? (
           <p className="muted-note">
             Usage is unavailable right now.{' '}
@@ -1437,104 +1741,85 @@ export function TenantDetailPage() {
             </button>
           </p>
         ) : (
-          <div className="table-wrap">
-            <table className="usage-detail-table">
-              <thead>
-                <tr>
-                  <th>Limit</th>
-                  <th>Plan</th>
-                  <th>Override</th>
-                  <th>Effective</th>
-                  <th>Used</th>
-                  <th>Consumption</th>
-                </tr>
-              </thead>
-              <tbody>
-                {usage.metrics.map((metric) => {
-                  const tone = usageTone(metric);
-                  return (
-                    <tr key={metric.key}>
-                      <td>{metric.label}</td>
-                      <td>{formatLimit(metric.planLimit)}</td>
-                      <td>
-                        <div className="usage-override-form">
-                          <input
-                            type="number"
-                            min={0}
-                            step={1}
-                            aria-label={`${metric.label} override`}
-                            value={overrideInputs[metric.key] ?? ''}
-                            placeholder="—"
-                            onChange={(event) =>
-                              setOverrideInputs((current) => ({
-                                ...current,
-                                [metric.key]: event.target.value,
-                              }))
-                            }
-                            disabled={!!usageBusy}
-                          />
-                          <button
-                            type="button"
-                            className="button button--ghost button--sm"
-                            onClick={() => saveOverride(metric)}
-                            disabled={
-                              !!usageBusy ||
-                              (overrideInputs[metric.key] ?? '').trim() === '' ||
-                              (overrideInputs[metric.key] ?? '').trim() ===
-                                (metric.override === null
-                                  ? ''
-                                  : String(metric.override))
-                            }
-                          >
-                            {usageBusy === `save:${metric.key}`
-                              ? 'Saving…'
-                              : 'Save'}
-                          </button>
-                          {metric.override !== null ? (
-                            <button
-                              type="button"
-                              className="button button--danger button--sm"
-                              onClick={() => clearOverride(metric)}
-                              disabled={!!usageBusy}
-                            >
-                              {usageBusy === `clear:${metric.key}`
-                                ? 'Clearing…'
-                                : 'Clear'}
-                            </button>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td>
-                        <strong>{formatLimit(metric.limit)}</strong>
-                      </td>
-                      <td>
-                        {metric.used === null ? '—' : formatLimit(metric.used)}
-                      </td>
-                      <td>
-                        <div className={`usage-cell usage-cell--${tone}`}>
-                          <div className="usage-cell-top">
-                            <span className="usage-percent">
-                              {formatUsagePercent(metric.percent)}
-                            </span>
-                            {metric.over ? (
-                              <span className="badge badge--danger">Over</span>
-                            ) : metric.warning ? (
-                              <span className="badge badge--warning">Near</span>
-                            ) : null}
-                          </div>
-                          <span className="usage-bar" aria-hidden>
-                            <span
-                              style={{ width: `${barWidth(metric.percent)}%` }}
-                            />
-                          </span>
-                        </div>
-                      </td>
+          <>
+            {/* One summary line instead of "Unlimited" repeated down
+                every column: capped rows stay in the table, unlimited
+                rows collapse into a single named group below. */}
+            <div className="td-usage-summary" role="status">
+              <span className="badge badge--neutral">
+                <Gauge size={13} aria-hidden="true" />
+                {cappedMetrics.length} capped
+              </span>
+              <span className="badge badge--success">
+                <InfinityIcon size={13} aria-hidden="true" />
+                {unlimitedMetrics.length} unlimited
+                {unlimitedMetrics.length > 0
+                  ? `: ${unlimitedMetrics.map((metric) => metric.label).join(', ')}`
+                  : ''}
+              </span>
+              {cappedMetrics.some((metric) => metric.over) ? (
+                <span className="badge badge--danger">
+                  {cappedMetrics.filter((metric) => metric.over).length} over limit
+                </span>
+              ) : cappedMetrics.some((metric) => metric.warning) ? (
+                <span className="badge badge--warning">
+                  {cappedMetrics.filter((metric) => metric.warning).length} near limit
+                </span>
+              ) : cappedMetrics.length > 0 ? (
+                <span className="badge badge--success">All capped limits healthy</span>
+              ) : null}
+              {lowCreditMetrics.length > 0 ? (
+                <span className="badge badge--danger">
+                  {lowCreditMetrics.length} credit balance(s) low
+                </span>
+              ) : null}
+            </div>
+            {cappedMetrics.length > 0 ? (
+              <div className="table-wrap">
+                <table className="usage-detail-table">
+                  <thead>
+                    <tr>
+                      <th>Limit</th>
+                      <th>Plan</th>
+                      <th>Override</th>
+                      <th>Effective</th>
+                      <th>Used</th>
+                      <th>Consumption</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>{cappedMetrics.map(renderUsageRow)}</tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="td-healthy">
+                <CheckCircle2 size={16} aria-hidden="true" />
+                Every limit on this plan is unlimited.
+              </p>
+            )}
+            {unlimitedMetrics.length > 0 ? (
+              <details className="td-unlimited">
+                <summary>
+                  Unlimited limits ({unlimitedMetrics.length}) — set an
+                  override to cap one
+                </summary>
+                <div className="table-wrap">
+                  <table className="usage-detail-table">
+                    <thead>
+                      <tr>
+                        <th>Limit</th>
+                        <th>Plan</th>
+                        <th>Override</th>
+                        <th>Effective</th>
+                        <th>Used</th>
+                        <th>Consumption</th>
+                      </tr>
+                    </thead>
+                    <tbody>{unlimitedMetrics.map(renderUsageRow)}</tbody>
+                  </table>
+                </div>
+              </details>
+            ) : null}
+          </>
         )}
         <p className="muted-note usage-footnote">
           Every override change is audited. Clearing an override restores the
@@ -1591,9 +1876,18 @@ export function TenantDetailPage() {
                       <StatusBadge status={domain.status} />
                     </td>
                     <td>
-                      {domain.tlsStatus
-                        ? formatStatus(domain.tlsStatus)
-                        : 'Not issued yet'}
+                      <span
+                        className={`badge badge--${tlsTone(domain.tlsStatus) === 'success' ? 'success' : tlsTone(domain.tlsStatus) === 'warning' ? 'warning' : 'danger'}`}
+                      >
+                        {tlsTone(domain.tlsStatus) === 'success' ? (
+                          <ShieldCheck size={13} aria-hidden="true" />
+                        ) : (
+                          <ShieldAlert size={13} aria-hidden="true" />
+                        )}
+                        {domain.tlsStatus
+                          ? formatStatus(domain.tlsStatus)
+                          : 'Not issued yet'}
+                      </span>
                     </td>
                     <td>{domain.isPrimary ? 'Main' : domain.role === 'REDIRECT' ? `Redirects to ${domain.redirectToHost ?? 'main'}` : '—'}</td>
                   </tr>
@@ -1622,6 +1916,33 @@ export function TenantDetailPage() {
             </p>
           </div>
         </div>
+        {/* Add-ons live in their own tab; Billing only summarises and
+            links there instead of repeating the add-on table. */}
+        <div className="td-billing-addons">
+          <span>
+            <Puzzle size={15} aria-hidden="true" />
+            Add-ons:{' '}
+            <strong className="td-sem td-sem--success">
+              {formatMoney(addOnSubtotal, 'BDT')}/month billed
+            </strong>
+            {trialAddOns.length > 0 ? (
+              <>
+                {' '}·{' '}
+                <strong className="td-sem td-sem--warning">
+                  {formatMoney(trialPipeline, 'BDT')}/month trial pipeline
+                  ({trialAddOns.length} unconfirmed)
+                </strong>
+              </>
+            ) : null}
+          </span>
+          <button
+            type="button"
+            className="button button--ghost button--sm"
+            onClick={() => switchTab('addons')}
+          >
+            View add-ons
+          </button>
+        </div>
         <div className="metric-grid metric-grid--compact">
           <div className="metric metric--tint-1">
             <span className="metric-icon" aria-hidden="true">
@@ -1648,25 +1969,53 @@ export function TenantDetailPage() {
               <h2>Activity</h2>
               <p>Audited platform actions for this tenant, newest first.</p>
             </div>
-            <Link className="button button--ghost" to="/audit">
-              Full audit log
-            </Link>
+            <div className="head-actions">
+              <button
+                type="button"
+                className="button button--ghost"
+                disabled={activityState === 'loading'}
+                onClick={() => setActivityState('idle')}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                Refresh
+              </button>
+              <Link className="button button--ghost" to="/audit">
+                Full audit log
+              </Link>
+            </div>
           </div>
           {activityState === 'loading' || activityState === 'idle' ? (
-            <Skeleton />
+            <div aria-busy="true">
+              <p className="td-loading" role="status">
+                <Loader2 size={16} className="td-spin" aria-hidden="true" />
+                Loading activity…
+              </p>
+              <Skeleton />
+            </div>
           ) : activityState === 'error' ? (
-            <p className="muted-note">
-              Activity could not be loaded.{' '}
+            <div className="td-activity-error" role="alert">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>Activity could not be loaded.</span>
               <button
                 type="button"
                 className="button button--ghost button--sm"
                 onClick={() => setActivityState('idle')}
               >
-                Try again
+                <RefreshCw size={14} aria-hidden="true" />
+                Retry
+              </button>
+            </div>
+          ) : activity.length === 0 ? (
+            <p className="muted-note">
+              No audited activity for this tenant yet.{' '}
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                onClick={() => setActivityState('idle')}
+              >
+                Refresh
               </button>
             </p>
-          ) : activity.length === 0 ? (
-            <p className="muted-note">No audited activity for this tenant yet.</p>
           ) : (
             <ol className="td-timeline">
               {activity.map((entry) => (

@@ -49,9 +49,20 @@ import {
   runPricingMoney,
   runPricingMoneyOperatorRead,
   subscriptionAddOnByKey,
+  subscriptionAddOnPricingByKey,
   subscriptionGuard,
   tenantSlugGuard,
+  updateSubscriptionAddOnPricing,
 } from './pricing.money.drizzle';
+import {
+  effectiveAddOnPricing,
+  effectiveView,
+  normalizeAddOnPricingPatch,
+  overrideView,
+  type AddOnPricingOverride,
+  type CatalogAddOnPricing,
+  type StoredInterval,
+} from './add-on-pricing-override';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { wholeDaysBetween } from '../billing/billing-dates';
@@ -70,6 +81,7 @@ import {
   CreateAddOnDto,
   DetachAddOnDto,
   UpdateAddOnDto,
+  UpdateTenantAddOnPricingDto,
 } from './dto/add-on.dto';
 
 /**
@@ -392,21 +404,7 @@ export class AddOnsService {
       if (!tenant) throw new NotFoundException('Tenant not found');
       if (!subscription) return [];
       const now = new Date();
-      return rows.map((row) => {
-        const active =
-          row.startedAt <= now && (row.endedAt === null || row.endedAt > now);
-        const state: 'ACTIVE' | 'SCHEDULED' | 'ENDED' = active
-          ? 'ACTIVE'
-          : row.startedAt > now && row.endedAt === null
-            ? 'SCHEDULED'
-            : 'ENDED';
-        return {
-          ...row,
-          addOn: { ...row.addOn, price: Number(row.addOn.price) },
-          active,
-          state,
-        };
-      });
+      return rows.map((row) => this.shapeAttached(row, now));
     }
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
@@ -424,24 +422,254 @@ export class AddOnsService {
       include: { addOn: true },
     });
     const now = new Date();
-    return rows.map((row) => {
-      const active =
-        row.startedAt <= now && (row.endedAt === null || row.endedAt > now);
-      // A next-period attach is a real row whose start is in the future.
-      // The list must say so (scheduled, starts <date>) so the operator
-      // never reads it as active — and detach works for it (cancel).
-      const state: 'ACTIVE' | 'SCHEDULED' | 'ENDED' = active
-        ? 'ACTIVE'
-        : row.startedAt > now && row.endedAt === null
-          ? 'SCHEDULED'
-          : 'ENDED';
-      return {
-        ...row,
-        addOn: { ...row.addOn, price: Number(row.addOn.price) },
-        active,
-        state,
+    return rows.map((row) => this.shapeAttached(row, now));
+  }
+
+  /**
+   * Shared listAttached shaping (both read paths). Keeps the
+   * catalog `addOn` untouched for existing consumers and adds
+   * `pricingOverride` (nulls = catalog) + `effectivePricing`
+   * (what renewal will actually charge, DAILY/WEEKLY surfaced).
+   */
+  private shapeAttached(
+    row: {
+      startedAt: Date;
+      endedAt: Date | null;
+      priceOverride: unknown;
+      intervalOverride: string | null;
+      intervalDaysOverride: number | null;
+      meteringOverride: unknown;
+      addOn: {
+        price: unknown;
+        interval: string;
+        intervalDays: number | null;
+        metering: unknown;
       };
+    },
+    now: Date,
+  ) {
+    const active =
+      row.startedAt <= now && (row.endedAt === null || row.endedAt > now);
+    // A next-period attach is a real row whose start is in the future.
+    // The list must say so (scheduled, starts <date>) so the operator
+    // never reads it as active — and detach works for it (cancel).
+    const state: 'ACTIVE' | 'SCHEDULED' | 'ENDED' = active
+      ? 'ACTIVE'
+      : row.startedAt > now && row.endedAt === null
+        ? 'SCHEDULED'
+        : 'ENDED';
+    const override = this.overrideOf(row);
+    const effective = effectiveAddOnPricing(
+      this.catalogOf(row.addOn),
+      override,
+    );
+    return {
+      ...row,
+      priceOverride: override.priceOverride,
+      addOn: { ...row.addOn, price: Number(row.addOn.price) },
+      pricingOverride: overrideView(override),
+      effectivePricing: effectiveView(effective),
+      active,
+      state,
+    };
+  }
+
+  private overrideOf(row: {
+    priceOverride: unknown;
+    intervalOverride: string | null;
+    intervalDaysOverride: number | null;
+    meteringOverride: unknown;
+  }): AddOnPricingOverride {
+    return {
+      priceOverride:
+        row.priceOverride === null || row.priceOverride === undefined
+          ? null
+          : Number(row.priceOverride),
+      intervalOverride:
+        (row.intervalOverride as StoredInterval | null) ?? null,
+      intervalDaysOverride: row.intervalDaysOverride ?? null,
+      meteringOverride: row.meteringOverride ?? null,
+    };
+  }
+
+  private catalogOf(addOn: {
+    price: unknown;
+    interval: string;
+    intervalDays: number | null;
+    metering: unknown;
+  }): CatalogAddOnPricing {
+    return {
+      price: Number(addOn.price),
+      interval: addOn.interval as StoredInterval,
+      intervalDays: addOn.intervalDays,
+      metering: addOn.metering ?? null,
+    };
+  }
+
+  private pricingOverrideResult(
+    tenantId: string,
+    addOnId: string,
+    rowId: string,
+    catalog: CatalogAddOnPricing,
+    override: AddOnPricingOverride,
+  ) {
+    const effective = effectiveAddOnPricing(catalog, override);
+    return {
+      id: rowId,
+      tenantId,
+      addOnId,
+      catalog: {
+        price: catalog.price,
+        interval: catalog.interval,
+        intervalDays: catalog.intervalDays,
+        metering: catalog.metering,
+      },
+      pricingOverride: overrideView(override),
+      effectivePricing: effectiveView(effective),
+    };
+  }
+
+  /**
+   * Per-tenant pricing override PATCH: set/clear price, interval
+   * (DAILY/WEEKLY/MONTHLY/YEARLY/CUSTOM+days) and metering for one
+   * tenant's attached (or scheduled) add-on. Takes effect at the
+   * next resolveForSubscription — renewal, trial expiry, ceiling,
+   * preview — never retroactively and with no immediate invoice
+   * or proration (the current period was already billed at the
+   * old rate; that is stated in the console confirm copy).
+   * Dual-path like confirm(): pricing.money SQL tx with in-tx
+   * audit when the closure is ON, Prisma + audit.record when OFF.
+   */
+  async updateTenantPricing(
+    tenantId: string,
+    addOnId: string,
+    dto: UpdateTenantAddOnPricingDto,
+    actorId?: string,
+    actor?: PricingActor,
+  ) {
+    const assertAttached = (row: {
+      startedAt: Date;
+      endedAt: Date | null;
+    }) => {
+      const now = new Date();
+      const attachedOrScheduled =
+        row.endedAt === null || row.endedAt > now;
+      if (!attachedOrScheduled) {
+        throw new NotFoundException('This add-on is not attached');
+      }
+    };
+    if (this.moneyEnabled()) {
+      return runPricingMoney(
+        { platformDb: this.platformDb, closureFlags: this.closureFlags },
+        PRICING_MONEY_PURPOSE,
+        actor,
+        ({ row, before, after }) => ({
+          tenantId,
+          action: 'tenant.addon.pricing-override',
+          entity: 'SubscriptionAddOn',
+          entityId: row.id,
+          before,
+          after,
+        }),
+        async (tx) => {
+          const tenant = await tenantSlugGuard(tx, tenantId);
+          if (!tenant) throw new NotFoundException('Tenant not found');
+          const subscription = await subscriptionGuard(tx, tenantId);
+          if (!subscription) {
+            throw new BadRequestException(
+              'This tenant has no subscription',
+            );
+          }
+          const found = await subscriptionAddOnPricingByKey(
+            tx,
+            subscription.id,
+            addOnId,
+          );
+          if (!found) {
+            throw new NotFoundException('This add-on is not attached');
+          }
+          assertAttached(found.row);
+          const before = overrideView(this.overrideOf(found.row));
+          const patch = normalizeAddOnPricingPatch(
+            dto,
+            this.overrideOf(found.row),
+          );
+          const row = await updateSubscriptionAddOnPricing(
+            tx,
+            found.row.id,
+            patch,
+            new Date(),
+          );
+          if (!row) {
+            throw new NotFoundException('This add-on is not attached');
+          }
+          const catalog = this.catalogOf(found.catalog);
+          return {
+            row,
+            before,
+            after: overrideView(this.overrideOf(row)),
+            result: this.pricingOverrideResult(
+              tenantId,
+              addOnId,
+              row.id,
+              catalog,
+              this.overrideOf(row),
+            ),
+          };
+        },
+      ).then(({ result }) => result);
+    }
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true },
     });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { tenantId },
+      select: { id: true },
+    });
+    if (!subscription) {
+      throw new BadRequestException('This tenant has no subscription');
+    }
+    const existing = await this.prisma.subscriptionAddOn.findUnique({
+      where: {
+        subscriptionId_addOnId: {
+          subscriptionId: subscription.id,
+          addOnId,
+        },
+      },
+      include: { addOn: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('This add-on is not attached');
+    }
+    assertAttached(existing);
+    const before = overrideView(this.overrideOf(existing));
+    const patch = normalizeAddOnPricingPatch(
+      dto,
+      this.overrideOf(existing),
+    );
+    const row = await this.prisma.subscriptionAddOn.update({
+      where: { id: existing.id },
+      data: patch as any,
+    });
+    const after = overrideView(this.overrideOf(row));
+    await this.audit.record({
+      actorId,
+      tenantId,
+      action: 'tenant.addon.pricing-override',
+      entity: 'SubscriptionAddOn',
+      entityId: row.id,
+      before,
+      after,
+    });
+    return this.pricingOverrideResult(
+      tenantId,
+      addOnId,
+      row.id,
+      this.catalogOf(existing.addOn),
+      this.overrideOf(row),
+    );
   }
 
   /**
@@ -938,6 +1166,12 @@ export class AddOnsService {
     const data = {
       startedAt,
       endedAt: null,
+      // A re-attach is a new tenure: a stale negotiated override
+      // from the previous attachment must not silently return.
+      priceOverride: null,
+      intervalOverride: null,
+      intervalDaysOverride: null,
+      meteringOverride: null,
       // Re-attaching a trial-granted row is a deliberate operator
       // choice: confirm it so it bills (trial-end design 2026-11-22).
       ...(existing?.trialGranted && !existing.confirmedAt

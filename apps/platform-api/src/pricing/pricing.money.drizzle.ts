@@ -26,6 +26,11 @@ import {
   pricingWritesEnabled,
   type PricingWriteDeps,
 } from './pricing.writes.drizzle';
+import {
+  effectiveAddOnPricing,
+  type AddOnPricingOverridePatch,
+  type StoredInterval,
+} from './add-on-pricing-override';
 
 /**
  * Drizzle/SQL-first money-adjacent write path for pricing
@@ -228,6 +233,10 @@ export interface SubscriptionAddOnRow {
   trialGranted: boolean;
   quantity: number;
   confirmedAt: Date | null;
+  priceOverride: Prisma.Decimal | null;
+  intervalOverride: StoredInterval | null;
+  intervalDaysOverride: number | null;
+  meteringOverride: unknown;
 }
 
 const SUB_ADDON_RETURNING =
@@ -235,7 +244,9 @@ const SUB_ADDON_RETURNING =
   '("startedAt" AT TIME ZONE \'UTC\') AS "startedAt", ' +
   '("endedAt" AT TIME ZONE \'UTC\') AS "endedAt", ' +
   '"trialGranted", quantity, ' +
-  '("confirmedAt" AT TIME ZONE \'UTC\') AS "confirmedAt"';
+  '("confirmedAt" AT TIME ZONE \'UTC\') AS "confirmedAt", ' +
+  '"priceOverride"::text AS "priceOverride", "intervalOverride", ' +
+  '"intervalDaysOverride", "meteringOverride"';
 
 function mapSubAddOn(row: Record<string, unknown>): SubscriptionAddOnRow {
   return {
@@ -247,6 +258,15 @@ function mapSubAddOn(row: Record<string, unknown>): SubscriptionAddOnRow {
     trialGranted: row.trialGranted as boolean,
     quantity: row.quantity as number,
     confirmedAt: toDateOrNull(row.confirmedAt),
+    priceOverride:
+      row.priceOverride === null || row.priceOverride === undefined
+        ? null
+        : new Prisma.Decimal(row.priceOverride as string),
+    intervalOverride:
+      (row.intervalOverride as StoredInterval | null) ?? null,
+    intervalDaysOverride:
+      (row.intervalDaysOverride as number | null) ?? null,
+    meteringOverride: row.meteringOverride ?? null,
   };
 }
 
@@ -434,7 +454,9 @@ export async function claimSubscriptionAddOn(
   const rows = await query(
     tx,
     'UPDATE "SubscriptionAddOn" SET "startedAt" = $1::timestamp, ' +
-      '"endedAt" = NULL' +
+      '"endedAt" = NULL, "priceOverride" = NULL, ' +
+      '"intervalOverride" = NULL, "intervalDaysOverride" = NULL, ' +
+      '"meteringOverride" = NULL' +
       confirmSet +
       ` WHERE id = $${idParam} AND "startedAt" = $${startedParam}::timestamp AND ` +
       endedGuard +
@@ -448,6 +470,111 @@ export async function claimSubscriptionAddOn(
  * Confirm a trial-granted row: conditional on still-unconfirmed
  * + trialGranted + active window at `now`. Null = guard lost.
  */
+/** Row + catalog pricing for the tenant pricing-override PATCH. */
+export interface SubscriptionAddOnPricingRow {
+  row: SubscriptionAddOnRow;
+  catalog: {
+    price: string;
+    interval: StoredInterval;
+    intervalDays: number | null;
+    metering: unknown;
+  };
+}
+
+export async function subscriptionAddOnPricingByKey(
+  tx: PlatformTx,
+  subscriptionId: string,
+  addOnId: string,
+): Promise<SubscriptionAddOnPricingRow | null> {
+  const rows = await query(
+    tx,
+    'SELECT sa.id, sa."subscriptionId", sa."addOnId", ' +
+      '(sa."startedAt" AT TIME ZONE \'UTC\') AS "startedAt", ' +
+      '(sa."endedAt" AT TIME ZONE \'UTC\') AS "endedAt", ' +
+      'sa."trialGranted", sa.quantity, ' +
+      '(sa."confirmedAt" AT TIME ZONE \'UTC\') AS "confirmedAt", ' +
+      'sa."priceOverride"::text AS "priceOverride", ' +
+      'sa."intervalOverride", sa."intervalDaysOverride", ' +
+      'sa."meteringOverride", a.price::text AS "catalogPrice", ' +
+      'a.interval AS "catalogInterval", ' +
+      'a."intervalDays" AS "catalogIntervalDays", ' +
+      'a.metering AS "catalogMetering" ' +
+      'FROM "SubscriptionAddOn" sa JOIN "AddOn" a ON a.id = sa."addOnId" ' +
+      'WHERE sa."subscriptionId" = $1 AND sa."addOnId" = $2 LIMIT 1',
+    [subscriptionId, addOnId],
+  );
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  return {
+    row: mapSubAddOn(row),
+    catalog: {
+      price: row.catalogPrice as string,
+      interval: row.catalogInterval as StoredInterval,
+      intervalDays: (row.catalogIntervalDays as number | null) ?? null,
+      metering: row.catalogMetering ?? null,
+    },
+  };
+}
+
+/**
+ * Apply a normalised pricing-override patch. Column names come
+ * from the fixed whitelist below (never caller input); every
+ * value is a bound parameter, decimals/enum/json cast explicitly.
+ * Guard: row must still be attached or scheduled at `now`
+ * (endedAt null or in the future) — a concurrently detached row
+ * returns null and the caller 404s instead of pricing a dead row.
+ */
+export async function updateSubscriptionAddOnPricing(
+  tx: PlatformTx,
+  id: string,
+  patch: AddOnPricingOverridePatch,
+  now: Date,
+): Promise<SubscriptionAddOnRow | null> {
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const bind = (value: unknown) => {
+    params.push(value);
+    return `$${params.length}`;
+  };
+  if (patch.priceOverride !== undefined) {
+    sets.push(
+      `"priceOverride" = ${bind(
+        patch.priceOverride === null ? null : String(patch.priceOverride),
+      )}::numeric`,
+    );
+  }
+  if (patch.intervalOverride !== undefined) {
+    sets.push(
+      `"intervalOverride" = ${bind(patch.intervalOverride)}::"BillingInterval"`,
+    );
+  }
+  if (patch.intervalDaysOverride !== undefined) {
+    sets.push(
+      `"intervalDaysOverride" = ${bind(patch.intervalDaysOverride)}::int`,
+    );
+  }
+  if (patch.meteringOverride !== undefined) {
+    sets.push(
+      `"meteringOverride" = ${bind(
+        patch.meteringOverride === null
+          ? null
+          : JSON.stringify(patch.meteringOverride),
+      )}::jsonb`,
+    );
+  }
+  if (sets.length === 0) return null;
+  const idParam = bind(id);
+  const nowParam = bind(wallTime(now));
+  const rows = await query(
+    tx,
+    `UPDATE "SubscriptionAddOn" SET ${sets.join(', ')} ` +
+      `WHERE id = ${idParam} AND ("endedAt" IS NULL OR "endedAt" > ${nowParam}::timestamp) ` +
+      `RETURNING ${SUB_ADDON_RETURNING}`,
+    params,
+  );
+  return rows.length > 0 ? mapSubAddOn(rows[0]) : null;
+}
+
 export async function confirmSubscriptionAddOn(
   tx: PlatformTx,
   id: string,
@@ -1478,6 +1605,9 @@ export async function resolveSubscriptionPricingRow(
     tx,
     'SELECT sa."trialGranted", sa.quantity, ' +
       '(sa."confirmedAt" AT TIME ZONE \'UTC\') AS "confirmedAt", ' +
+      'sa."priceOverride"::text AS "priceOverride", ' +
+      'sa."intervalOverride", sa."intervalDaysOverride", ' +
+      'sa."meteringOverride", ' +
       'a.name, a.price::text AS price, a.metering, a.features, ' +
       'a.interval, a."intervalDays" FROM "SubscriptionAddOn" sa ' +
       'JOIN "AddOn" a ON a.id = sa."addOnId" ' +
@@ -1530,8 +1660,29 @@ export async function resolveSubscriptionPricingRow(
       (row) => !(row.trialGranted && !row.confirmedAt),
     )
     .map((row) => {
-      const metering = row.metering
-        ? parsePricingDocument({ metering: row.metering }).metering
+      // Per-tenant override wins field-by-field over catalog —
+      // same helper as the Prisma leg, so both bill identically.
+      const effective = effectiveAddOnPricing(
+        {
+          price: Number(row.price as string),
+          interval: row.interval as StoredInterval,
+          intervalDays: (row.intervalDays as number | null) ?? null,
+          metering: row.metering,
+        },
+        {
+          priceOverride:
+            row.priceOverride === null || row.priceOverride === undefined
+              ? null
+              : Number(row.priceOverride as string),
+          intervalOverride:
+            (row.intervalOverride as StoredInterval | null) ?? null,
+          intervalDaysOverride:
+            (row.intervalDaysOverride as number | null) ?? null,
+          meteringOverride: row.meteringOverride ?? null,
+        },
+      );
+      const metering = effective.metering
+        ? parsePricingDocument({ metering: effective.metering }).metering
         : undefined;
       const planFeatures = planVersion.features ?? [];
       const quantity = Math.max(
@@ -1544,14 +1695,16 @@ export async function resolveSubscriptionPricingRow(
           quantity > 1
             ? `${row.name as string} x ${quantity}`
             : (row.name as string),
-        baseFee: Number(row.price as string) * quantity,
+        baseFee: effective.price * quantity,
+        catalogFee: Number(row.price as string) * quantity,
+        priceOverridden: effective.priceOverridden,
         metering,
         features,
         period:
-          row.interval === 'CUSTOM'
+          effective.interval === 'CUSTOM'
             ? ('CUSTOM_DAYS' as const)
-            : (row.interval as ResolvedAddOn['period']),
-        periodDays: (row.intervalDays as number | null) ?? undefined,
+            : (effective.interval as ResolvedAddOn['period']),
+        periodDays: effective.intervalDays ?? undefined,
         includedInPackage:
           features.length > 0 &&
           features.every((key) => planFeatures.includes(key)),

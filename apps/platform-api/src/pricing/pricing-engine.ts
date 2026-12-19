@@ -117,6 +117,14 @@ export interface ResolvedAddOn {
   periodDays?: number;
   /** Plan already includes every feature this add-on grants: never charge. */
   includedInPackage?: boolean;
+  /** Per-tenant negotiated price/interval (SubscriptionAddOn
+   * override): most specific source — beats package featurePrices
+   * and included-in-package. Metering-only overrides leave this
+   * unset so the base fee keeps catalog/package resolution. */
+  priceOverridden?: boolean;
+  /** Catalog price x quantity, for the trace when baseFee is an
+   * override. Defaults to baseFee. */
+  catalogFee?: number;
 }
 
 /** Days in a price period (MONTHLY=30.4375 avg, YEARLY=365.25). */
@@ -383,7 +391,12 @@ export class PricingEngine {
       const override = (pricing.featurePrices ?? []).find((entry) =>
         (addOn.features ?? []).includes(entry.featureKey),
       );
-      if (addOn.includedInPackage || override?.included) {
+      if (addOn.priceOverridden) {
+        // Explicit per-tenant price: charge exactly it (converted
+        // from its own period below), never the package price and
+        // never zeroed as included-in-package.
+        priceSource = 'tenant-override';
+      } else if (addOn.includedInPackage || override?.included) {
         amount = 0;
         priceSource = 'included-in-package';
       } else if (override) {
@@ -396,13 +409,17 @@ export class PricingEngine {
         priceSource === 'catalog-plan-period'
           ? round2(amount)
           : feeForPlanPeriod(amount, period, periodDays, planPeriodDays);
-      if (period === 'ONE_TIME' && priceSource !== 'included-in-package') {
+      if (
+        period === 'ONE_TIME' &&
+        priceSource !== 'included-in-package' &&
+        priceSource !== 'tenant-override'
+      ) {
         priceSource = 'one-time';
       }
       const addOnTrace: AddOnTrace = {
         name: addOn.name,
         baseFee: fee,
-        catalogFee: round2(addOn.baseFee),
+        catalogFee: round2(addOn.catalogFee ?? addOn.baseFee),
         priceSource,
         period,
       };

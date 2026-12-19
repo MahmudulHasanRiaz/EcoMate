@@ -21,6 +21,7 @@ import {
   CreateAddOnDto,
   DetachAddOnDto,
   UpdateAddOnDto,
+  UpdateTenantAddOnPricingDto,
 } from './dto/add-on.dto';
 
 /** Add-on admin CRUD + tenant attach/detach (design §7, §10). */
@@ -112,6 +113,17 @@ export class AddOnsController {
     @CurrentPlatformUser() user?: { id: string; role: string },
   ) {
     return this.addOns.confirm(id, addOnId, user?.id, user);
+  }
+
+  @Patch('tenants/:id/add-ons/:addOnId/pricing')
+  @Roles('SUPERADMIN', 'BILLING')
+  updateTenantPricing(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('addOnId', ParseUUIDPipe) addOnId: string,
+    @Body() dto: UpdateTenantAddOnPricingDto,
+    @CurrentPlatformUser() user?: { id: string; role: string },
+  ) {
+    return this.addOns.updateTenantPricing(id, addOnId, dto, user?.id, user);
   }
 
   @Delete('tenants/:id/add-ons/:addOnId')

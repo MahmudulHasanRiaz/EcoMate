@@ -519,7 +519,7 @@ export async function meteredAddOnCount(
     'SELECT count(*)::int AS c FROM "SubscriptionAddOn" sa ' +
       'JOIN "AddOn" a ON a.id = sa."addOnId" ' +
       'WHERE sa."subscriptionId" = $1 AND sa."endedAt" IS NULL ' +
-      'AND a.metering IS NOT NULL',
+      'AND (a.metering IS NOT NULL OR sa."meteringOverride" IS NOT NULL)',
     [subscriptionId],
   );
   return rows[0].c as number;

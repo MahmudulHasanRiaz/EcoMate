@@ -620,6 +620,11 @@ export interface Subscription {
     /** True when the row was attached by the trial attach — never
      * billed until confirmedAt is set (trial-end design 2026-11-22). */
     trialGranted?: boolean;
+  priceOverride?: string | number | null;
+  intervalOverride?: string | null;
+  intervalDaysOverride?: number | null;
+  meteringOverride?: MeteringConfig | null;
+  effectivePricing?: Record<string, unknown> | null;
     confirmedAt?: string | null;
     addOn?: { id: string; name: string; price: string | number };
   }>;

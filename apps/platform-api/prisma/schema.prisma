@@ -1169,6 +1169,25 @@ model SubscriptionAddOn {
   /// When the tenant kept this add-on in the conversion review, or an
   /// operator confirmed/attached it deliberately. Null = unconfirmed.
   confirmedAt    DateTime?
+  /// Per-tenant pricing override (2026-12-19): operator-set price /
+  /// interval / metering for THIS tenant only; null field = catalog
+  /// AddOn value. Field-by-field: a price-only override keeps the
+  /// catalog interval (and vice versa — the catalog amount is then
+  /// read per the override period). Daily/weekly are stored as
+  /// CUSTOM + 1/7 days (no new BillingInterval values: the engine
+  /// already converts CUSTOM_DAYS into the plan period), and the
+  /// API surfaces them back as DAILY/WEEKLY. Cleared on re-attach
+  /// (an override belongs to one attachment tenure). Honored at
+  /// resolveForSubscription (both Prisma and pricing.money SQL
+  /// legs), so renewal / trial-expiry / ceiling / preview / plan-
+  /// change close-out all bill the override; attach proration
+  /// still charges catalog (no override can exist before attach).
+  priceOverride        Decimal?         @db.Decimal(12, 2)
+  intervalOverride     BillingInterval?
+  /// Only with intervalOverride = CUSTOM (DB check constraint).
+  intervalDaysOverride Int?
+  /// Same shape as AddOn.metering; replaces it wholesale when set.
+  meteringOverride     Json?
 
   @@unique([subscriptionId, addOnId])
   @@index([addOnId])

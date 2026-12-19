@@ -64,6 +64,10 @@ export interface SubscriptionAddOnRow {
   trialGranted: boolean;
   quantity: number;
   confirmedAt: Date | null;
+  priceOverride: Prisma.Decimal | null;
+  intervalOverride: string | null;
+  intervalDaysOverride: number | null;
+  meteringOverride: unknown;
   addOn: AddOnRow;
 }
 
@@ -224,6 +228,9 @@ export async function subscriptionAddOnRows(
       '(sa."endedAt" AT TIME ZONE \'UTC\') AS "endedAt", ' +
       'sa."trialGranted", sa.quantity, ' +
       '(sa."confirmedAt" AT TIME ZONE \'UTC\') AS "confirmedAt", ' +
+      'sa."priceOverride"::text AS "priceOverride", ' +
+      'sa."intervalOverride", sa."intervalDaysOverride", ' +
+      'sa."meteringOverride", ' +
       `${addOnColumns('a', 'addOn_')} ` +
       'FROM "SubscriptionAddOn" sa JOIN "AddOn" a ON a.id = sa."addOnId" ' +
       'WHERE sa."subscriptionId" = $1 ' +
@@ -239,6 +246,14 @@ export async function subscriptionAddOnRows(
     trialGranted: row.trialGranted as boolean,
     quantity: row.quantity as number,
     confirmedAt: toDateOrNull(row.confirmedAt),
+    priceOverride:
+      row.priceOverride === null || row.priceOverride === undefined
+        ? null
+        : new Prisma.Decimal(row.priceOverride as string),
+    intervalOverride: (row.intervalOverride as string | null) ?? null,
+    intervalDaysOverride:
+      (row.intervalDaysOverride as number | null) ?? null,
+    meteringOverride: row.meteringOverride ?? null,
     addOn: mapAddOnRow(row, 'addOn_'),
   }));
 }

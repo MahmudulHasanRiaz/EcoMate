@@ -1360,7 +1360,14 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
                 where: {
                   subscriptionId: subscription.id,
                   endedAt: null,
-                  addOn: { metering: { not: null as never } },
+                  // Catalog metering OR a per-tenant metering
+                  // override: either makes renewal post-paid, else
+                  // the fixed branch would compute with usage {}
+                  // and the engine would refuse to bill.
+                  OR: [
+                    { addOn: { metering: { not: null as never } } },
+                    { meteringOverride: { not: null as never } },
+                  ],
                 },
               });
           metered = meteredAddOns > 0;
