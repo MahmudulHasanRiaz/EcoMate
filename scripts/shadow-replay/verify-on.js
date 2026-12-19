@@ -18,7 +18,7 @@
   if (process.env.DRIZZLE_DATABASE_ENABLED !== 'true') { console.log('EVIDENCE FAIL master DRIZZLE_DATABASE_ENABLED not true'); fail = true; }
   if (expect && on.length < expect) { console.log('EVIDENCE FAIL on-count below expect'); fail = true; }
   try {
-    const r = await fetch('http://127.0.0.1:4000/health', { signal: AbortSignal.timeout(10000) });
+    const r = await fetch('http://127.0.0.1:4000/api/health', { signal: AbortSignal.timeout(10000) });
     const body = await r.text();
     console.log('EVIDENCE health', r.status, body.slice(0, 200));
     if (r.status !== 200) fail = true;
