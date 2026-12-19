@@ -467,7 +467,7 @@ describe('packet63-G service wiring (Prisma live truth)', () => {
     (svc as never as { drizzleCrud: unknown }).drizzleCrud = repo;
     const result = await inTenant(() => svc.findAll());
     await shadow.drain();
-    expect(repo.listEntries).toHaveBeenCalledWith(TENANT, true, true);
+    expect(repo.listEntries).toHaveBeenCalledWith(TENANT, true, true, undefined);
     expect(result.map((r) => r.id)).toEqual(['2', '1']);
     expect(events).toHaveLength(0);
   });
