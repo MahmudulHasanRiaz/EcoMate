@@ -31,6 +31,7 @@ import { useAuth } from '../auth';
 import { useBranding } from '../lib/branding';
 import { readNavCollapsed, writeNavCollapsed } from '../lib/nav-collapse';
 import { AccountMenu } from './account-menu';
+import { useLanguage } from '../lib/i18n';
 import { SessionSplash } from './session-splash';
 import { SearchPalette } from './search-palette';
 
@@ -198,6 +199,7 @@ export function AppShell({
 }) {
   const { session, sessionStatus } = useAuth();
   const { platformName } = useBranding();
+  const { t } = useLanguage();
   const [navOpen, setNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() =>
@@ -284,7 +286,7 @@ export function AppShell({
               className="nav-group"
               key={group.label}
               role="group"
-              aria-label={group.label}
+              aria-label={t(group.label)}
             >
               {group.items.map((item) => {
                 const Icon = item.icon;
@@ -294,13 +296,13 @@ export function AppShell({
                     to={item.to}
                     activeOptions={{ exact: item.to === '/' }}
                     className="nav-link"
-                    aria-label={item.label}
-                    title={item.label}
+                    aria-label={t(item.label)}
+                    title={t(item.label)}
                     activeProps={{ className: 'nav-link nav-link--active' }}
                     onClick={() => setNavOpen(false)}
                   >
                     <Icon size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="nav-label">{item.label}</span>
+                    <span className="nav-label">{t(item.label)}</span>
                   </Link>
                 );
               })}

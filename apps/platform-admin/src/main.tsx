@@ -4,6 +4,7 @@ import { RouterProvider } from '@tanstack/react-router';
 import { AuthProvider } from './auth';
 import { ToastProvider } from './components/ui';
 import { BrandingProvider } from './lib/branding';
+import { LanguageProvider } from './lib/i18n';
 import { applyTheme, resolveThemeChoice } from './lib/theme';
 import { initOwnTracking } from './lib/own-tracking';
 import { router } from './router';
@@ -27,11 +28,11 @@ if (!root) throw new Error('Root element is missing');
 createRoot(root).render(
   <StrictMode>
     <AuthProvider>
-      <BrandingProvider>
+      <LanguageProvider><BrandingProvider>
         <ToastProvider>
           <RouterProvider router={router} />
         </ToastProvider>
-      </BrandingProvider>
+      </BrandingProvider></LanguageProvider>
     </AuthProvider>
   </StrictMode>,
 );

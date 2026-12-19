@@ -139,7 +139,7 @@
   --em-stat-4-icon: #a5b4fc;
 
   /* Typography — Inter Variable (self-hosted via npm). */
-  --em-font-sans: 'Inter Variable', sans-serif;
+  --em-font-sans: 'Inter Variable', 'Anek Bangla', sans-serif;
   --em-font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas,
     'Roboto Mono', monospace;
 
@@ -280,3 +280,5 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+[data-lang='bn'] body, [data-lang='bn'] button, [data-lang='bn'] input, [data-lang='bn'] select, [data-lang='bn'] textarea { font-family: 'Anek Bangla', 'Inter Variable', sans-serif; }
