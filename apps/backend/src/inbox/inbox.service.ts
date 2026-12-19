@@ -628,9 +628,12 @@ export class InboxService {
             ? [{ updatedAt: 'asc' }, { id: 'asc' }]
             : [{ updatedAt: 'desc' }, { id: 'desc' }];
 
-    const total = await this.prisma.inboxConversation.count({
-      where: { ...where, ...(and.length ? { AND: and } : {}) } as never,
-    });
+    // Count excludes the cursor keyset added below; snapshot its
+    // where now, run it beside the page query (stats stay after).
+    const countWhere = {
+      ...where,
+      ...(and.length ? { AND: [...and] } : {}),
+    } as never;
 
     if (query.cursor) {
       const cursor = this.decodeCursor(query.cursor);
@@ -663,24 +666,27 @@ export class InboxService {
     }
     if (and.length) where.AND = and;
 
-    const rows = await this.prisma.inboxConversation.findMany({
-      where: where as never,
-      orderBy: orderBy as never,
-      take: limit + 1,
-      include: {
-        tags: { include: { tag: true } },
-        connection: {
-          select: {
-            id: true, channel: true, displayName: true,
-            externalAccountId: true, status: true,
-            salesChannelEntityId: true,
-            salesChannelEntity: {
-              select: { id: true, name: true, platform: true, username: true, phone: true },
+    const [total, rows] = await Promise.all([
+      this.prisma.inboxConversation.count({ where: countWhere }),
+      this.prisma.inboxConversation.findMany({
+        where: where as never,
+        orderBy: orderBy as never,
+        take: limit + 1,
+        include: {
+          tags: { include: { tag: true } },
+          connection: {
+            select: {
+              id: true, channel: true, displayName: true,
+              externalAccountId: true, status: true,
+              salesChannelEntityId: true,
+              salesChannelEntity: {
+                select: { id: true, name: true, platform: true, username: true, phone: true },
+              },
             },
           },
         },
-      },
-    });
+      }),
+    ]);
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     const viewers = this.events?.viewersFor(

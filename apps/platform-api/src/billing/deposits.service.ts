@@ -82,6 +82,7 @@ export class DepositService {
     return this.prisma.prepaidDeposit.findMany({
       where: status ? { status } : {},
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 
@@ -89,6 +90,7 @@ export class DepositService {
     return this.prisma.prepaidDeposit.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 

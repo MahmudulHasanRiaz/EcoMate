@@ -444,8 +444,9 @@ export interface AuditLogEntry {
   action: string;
   entity: string;
   entityId: string | null;
-  before: unknown;
-  after: unknown;
+  // Omitted from list rows; present on the detail fetch.
+  before?: unknown;
+  after?: unknown;
   ip: string | null;
   userAgent: string | null;
   createdAt: string;

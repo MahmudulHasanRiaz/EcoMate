@@ -28,6 +28,33 @@ export function AuditPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
 
+  // List rows omit before/after; the expanded entry's payload is
+  // fetched from the detail endpoint on first expand and cached.
+  const [detailById, setDetailById] = useState<Record<string, AuditLogEntry>>({});
+  const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
+
+  function toggleExpanded(entry: AuditLogEntry) {
+    if (expandedId === entry.id) {
+      setExpandedId(null);
+      return;
+    }
+    setExpandedId(entry.id);
+    if (detailById[entry.id] || detailLoadingId === entry.id) return;
+    setDetailLoadingId(entry.id);
+    api(`/audit/${encodeURIComponent(entry.id)}`)
+      .then((r) => readJson<AuditLogEntry>(r))
+      .then((detail) =>
+        setDetailById((prev) => ({ ...prev, [entry.id]: detail })),
+      )
+      .catch((err) => setError(errorMessage(err)))
+      .finally(() =>
+        setDetailLoadingId((current) =>
+          current === entry.id ? null : current,
+        ),
+      );
+  }
+
+
   const filters = { action, entity, actorId, tenantId, from, to, search };
 
   const load = useCallback(async () => {
@@ -228,9 +255,7 @@ export function AuditPage() {
                 <tr
                   key={entry.id}
                   className="clickable-row"
-                  onClick={() =>
-                    setExpandedId(expandedId === entry.id ? null : entry.id)
-                  }
+                  onClick={() => toggleExpanded(entry)}
                 >
                   <td className="nowrap">{formatDateTime(entry.createdAt)}</td>
                   <td className="nowrap">
@@ -258,8 +283,9 @@ export function AuditPage() {
         {expandedId ? (
           <div className="detail-panel">
             {(() => {
-              const entry = entries.find((e) => e.id === expandedId);
-              if (!entry) return null;
+              const listed = entries.find((e) => e.id === expandedId);
+              if (!listed) return null;
+              const entry = detailById[listed.id] ?? listed;
               return (
                 <>
                   <h3>{entry.action}</h3>
@@ -274,9 +300,17 @@ export function AuditPage() {
                     <dd>{entry.userAgent ?? '—'}</dd>
                   </dl>
                   <h4>Before</h4>
-                  <pre>{auditPayloadText(entry.before)}</pre>
+                  <pre>
+                    {detailLoadingId === entry.id && !detailById[entry.id]
+                      ? 'Loading…'
+                      : auditPayloadText(entry.before)}
+                  </pre>
                   <h4>After</h4>
-                  <pre>{auditPayloadText(entry.after)}</pre>
+                  <pre>
+                    {detailLoadingId === entry.id && !detailById[entry.id]
+                      ? 'Loading…'
+                      : auditPayloadText(entry.after)}
+                  </pre>
                   <button type="button" className="button button--ghost" onClick={() => setExpandedId(null)}>
                     Close details
                   </button>

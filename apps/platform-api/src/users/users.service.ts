@@ -104,6 +104,18 @@ export class UsersService {
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
     const search = query.search?.trim();
 
+    // Raw enum query params: validate against the allowlists
+    // (billing.service pattern) instead of a Prisma 500.
+    if (
+      query.role &&
+      !['SUPERADMIN', 'BILLING', 'SUPPORT', 'READONLY'].includes(query.role)
+    ) {
+      throw new BadRequestException('Unknown user role');
+    }
+    if (query.status && !['ACTIVE', 'DISABLED'].includes(query.status)) {
+      throw new BadRequestException('Unknown user status');
+    }
+
     const where: any = {};
     if (query.role) where.role = query.role;
     if (query.status) where.status = query.status;

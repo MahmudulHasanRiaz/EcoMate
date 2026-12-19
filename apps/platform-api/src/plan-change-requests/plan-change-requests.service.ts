@@ -458,6 +458,7 @@ export class PlanChangeRequestsService {
     const rows = await this.prisma.planChangeRequest.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
+      take: 200,
       include: VIEW_INCLUDE,
     });
     return rows.map((row) => this.toView(row as RequestRow));
@@ -480,9 +481,17 @@ export class PlanChangeRequestsService {
   async listForConsole(query: {
     status?: PlanChangeRequestStatus;
   }): Promise<ConsolePlanChangeRequestView[]> {
+    // Raw enum query param: validate before it reaches Prisma.
+    if (
+      query.status &&
+      !['PENDING', 'APPLIED', 'REJECTED'].includes(query.status)
+    ) {
+      throw new BadRequestException('Unknown plan change request status');
+    }
     const rows = await this.prisma.planChangeRequest.findMany({
       where: query.status ? { status: query.status } : {},
       orderBy: { createdAt: 'desc' },
+      take: 200,
       include: CONSOLE_INCLUDE,
     });
     const addOnsById = await this.resolveRequestedAddOns(

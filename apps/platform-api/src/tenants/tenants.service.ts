@@ -33,7 +33,10 @@ import { CancelTenantDto } from './dto/cancel-tenant.dto';
 import { ChangePlanDto } from './dto/change-plan.dto';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateTenantMediaRetentionDto } from './dto/update-tenant-media-retention.dto';
-import { UpdateTenantStatusDto } from './dto/update-tenant-status.dto';
+import {
+  TENANT_STATUSES,
+  UpdateTenantStatusDto,
+} from './dto/update-tenant-status.dto';
 import {
   MAX_MEDIA_RETENTION_DAYS,
   MIN_MEDIA_RETENTION_DAYS,
@@ -72,9 +75,19 @@ export class TenantsService {
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
     const search = query.search?.trim();
 
+    // Raw enum query param: validate against the allowlist
+    // (billing.service pattern), never a Prisma 500.
+    let status: string | undefined;
+    if (query.status) {
+      status = query.status.toUpperCase();
+      if (!(TENANT_STATUSES as readonly string[]).includes(status)) {
+        throw new BadRequestException('Unknown tenant status');
+      }
+    }
+
     // The console-inbox system tenant is not a customer: never listed.
     const where: any = { isSystem: false };
-    if (query.status) where.status = query.status;
+    if (status) where.status = status;
     if (search) {
       where.OR = [
         { name: { contains: search, mode: 'insensitive' } },

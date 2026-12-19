@@ -1270,12 +1270,28 @@ export class OrdersService {
     const statsWhere = { ...where };
     delete statsWhere.statusId;
 
+    // Sort allowlist: an unknown field/direction falls back to the
+    // default instead of reaching Prisma as a raw key (500).
+    const ORDER_SORT_FIELDS = [
+      'createdAt',
+      'updatedAt',
+      'total',
+      'subtotal',
+      'displayId',
+      'id',
+    ];
+    const sortField =
+      query.sort && ORDER_SORT_FIELDS.includes(query.sort)
+        ? query.sort
+        : 'createdAt';
+    const sortOrder = query.order === 'asc' ? 'asc' : 'desc';
+
     const [data, total, stats] = await Promise.all([
       this.prisma.order.findMany({
         where,
         skip: (page - 1) * perPage,
         take: perPage,
-        orderBy: { [query.sort || 'createdAt']: query.order || 'desc' },
+        orderBy: { [sortField]: sortOrder },
         include: {
           customer: {
             select: {

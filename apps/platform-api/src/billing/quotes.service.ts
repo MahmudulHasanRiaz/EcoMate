@@ -132,6 +132,7 @@ export class QuotesService {
     return this.prisma.quote.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 
@@ -142,6 +143,7 @@ export class QuotesService {
     return this.prisma.quote.findMany({
       where: status ? { status } : {},
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 

@@ -73,6 +73,7 @@ export class BillingModeService {
     return this.prisma.postpaidGrant.findMany({
       where: tenantId ? { tenantId } : {},
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 
