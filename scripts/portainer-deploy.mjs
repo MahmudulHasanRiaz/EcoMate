@@ -249,7 +249,7 @@ export async function preflight(baseUrl, log = console.log) {
   }
 }
 
-const FETCH_ATTEMPTS = 3;
+const FETCH_ATTEMPTS = 8;
 
 async function portainerFetch(
   fetchImpl,
