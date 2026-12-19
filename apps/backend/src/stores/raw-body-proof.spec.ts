@@ -230,8 +230,12 @@ describe('P0 proof (6) — maintenance/restore gate covers the new paths', () =>
     const main = readSource('main.ts');
     expect(main).toMatch(/system:backup-maintenance/);
     expect(main).toMatch(/addHook\(\s*['"]onRequest['"]/);
-    // Writes pause during full backup; everything pauses during restore.
-    expect(main).toMatch(/maintenance\.mode === 'restore' \|\| !isRead/);
+    // Only restore pauses traffic. Full backup is online (MVCC snapshot):
+    // writes — login/order/webhooks included — continue during backup.
+    expect(main).toMatch(/maintenance\.mode === 'restore'/);
+    expect(main).not.toMatch(
+      /maintenance\.mode === 'restore' \|\| !isRead/,
+    );
 
     const sample = '/api/webhooks/stores/woocommerce/test-key';
     expect(isStoreWebhookPath(sample)).toBe(true);
