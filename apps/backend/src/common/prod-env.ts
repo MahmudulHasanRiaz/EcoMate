@@ -84,6 +84,43 @@ export function validateProdEnv(
   requireSecret('JWT_REFRESH_SECRET');
   requireSecret('BETTER_AUTH_SECRET');
 
+  // OAuth client secrets (auth-settings) and other at-rest credentials are
+  // encrypted under APP_ENCRYPTION_KEY. It may legitimately be absent from
+  // the environment because EncryptionKeyProvisioner pins a generated key
+  // in the app-data volume and sets process.env before any request — so
+  // absence is a loud warning, not a boot failure. But a PRESENT key must
+  // be well-formed: a malformed/default value would silently strand or
+  // weaken every encrypted row. Legacy ENCRYPTION_KEY is still honoured
+  // as a decrypt/encrypt alias by auth-settings.
+  const appEncryptionKey = env.APP_ENCRYPTION_KEY?.trim();
+  if (!appEncryptionKey && !env.ENCRYPTION_KEY?.trim()) {
+    warnings.push(
+      'APP_ENCRYPTION_KEY is not set in the environment — the provisioned ' +
+        'app-data volume key will be used. Back up that volume or set ' +
+        'APP_ENCRYPTION_KEY explicitly; losing it makes encrypted ' +
+        'credentials unreadable.',
+    );
+  } else if (
+    appEncryptionKey &&
+    !/^[0-9a-fA-F]{64}$/.test(appEncryptionKey)
+  ) {
+    errors.push(
+      'APP_ENCRYPTION_KEY must be 64 hex characters (32 bytes); ' +
+        'generate one with `openssl rand -hex 32`',
+    );
+  } else if (
+    appEncryptionKey &&
+    DEFAULT_SECRET_PATTERN.test(appEncryptionKey)
+  ) {
+    errors.push('APP_ENCRYPTION_KEY is set to a known default/placeholder value');
+  }
+  if (
+    env.ENCRYPTION_KEY?.trim() &&
+    DEFAULT_SECRET_PATTERN.test(env.ENCRYPTION_KEY.trim())
+  ) {
+    errors.push('ENCRYPTION_KEY is set to a known default/placeholder value');
+  }
+
   if (strict) {
     requireSecret('INTERNAL_SERVICE_SECRET');
     requireSecret('INTERNAL_SHARED_SECRET');

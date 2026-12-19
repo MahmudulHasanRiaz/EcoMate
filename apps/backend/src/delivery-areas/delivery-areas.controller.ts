@@ -4,6 +4,7 @@ import {
   Inject,
   Optional,
   Param,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -26,6 +27,7 @@ const CHARGES_CACHE_TTL = 600_000;
 
 @Controller('delivery-areas')
 export class DeliveryAreasController {
+  private readonly logger = new Logger(DeliveryAreasController.name);
   private readonly drizzleReads?: DeliveryAreasDrizzleRepository;
 
   constructor(
@@ -48,7 +50,7 @@ export class DeliveryAreasController {
    * Dual-path selection (packet13e, tags pattern): 'delivery-areas.reads'
    * via closure flags only, fail-to-Prisma otherwise. Enabled but
    * DatabaseService unwired throws (caught by getCachedCharges' existing
-   * catch-all -> {} charges, same as a Prisma failure there).
+   * catch, which logs and propagates).
    * Registry entry + env companions land in the integration packet.
    */
   private drizzleRead(): {
@@ -118,8 +120,17 @@ export class DeliveryAreasController {
       }
       await this.cache.set(CHARGES_CACHE_KEY, charges, CHARGES_CACHE_TTL);
       return charges;
-    } catch {
-      return {};
+    } catch (err) {
+      // Never silently return {}: checkout would show every district
+      // charge as null with no trace. Log and propagate so the failure
+      // is visible (and not cached as an empty charge table).
+      this.logger.error(
+        `Failed to load district delivery charges: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        err instanceof Error ? err.stack : undefined,
+      );
+      throw err;
     }
   }
 

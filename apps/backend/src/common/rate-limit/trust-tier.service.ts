@@ -15,9 +15,59 @@ export class TrustTierService {
   private readonly logger = new Logger(TrustTierService.name);
   private readonly cookieSecret: string;
 
+  // Pre-fix hardcoded fallback. VERIFY-ONLY so cookies issued before this
+  // fix (24h TTL) keep working; never used to sign new cookies.
+  private static readonly LEGACY_COOKIE_SECRET =
+    'dev-ratelimit-cookie-secret-change-in-production';
+
   constructor(private readonly config: ConfigService) {
-    this.cookieSecret = this.config.get<string>('RATE_LIMIT_COOKIE_SECRET')
-      || 'dev-ratelimit-cookie-secret-change-in-production';
+    const configured = this.config.get<string>('RATE_LIMIT_COOKIE_SECRET');
+    if (configured?.trim()) {
+      this.cookieSecret = configured;
+      return;
+    }
+    // No dedicated secret provisioned: derive one from JWT_SECRET (already
+    // required in production, see common/prod-env.ts) with domain
+    // separation, instead of the old known hardcoded fallback that let
+    // anyone forge a trusted-tier cookie.
+    const jwtSecret = this.config.get<string>('JWT_SECRET');
+    if (jwtSecret?.trim()) {
+      this.cookieSecret = crypto
+        .createHmac('sha256', jwtSecret)
+        .update('rate-limit-cookie-secret:v1')
+        .digest('hex');
+      return;
+    }
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'RATE_LIMIT_COOKIE_SECRET (or JWT_SECRET to derive it from) is ' +
+          'required in production; refusing the known fallback secret.',
+      );
+    }
+    this.logger.warn(
+      'No RATE_LIMIT_COOKIE_SECRET/JWT_SECRET set; using an ephemeral ' +
+        'dev-only rate-limit cookie secret.',
+    );
+    this.cookieSecret = crypto.randomBytes(32).toString('hex');
+  }
+
+  private hmacMatches(payload: string, hmac: string): boolean {
+    for (const secret of [
+      this.cookieSecret,
+      TrustTierService.LEGACY_COOKIE_SECRET,
+    ]) {
+      const expected = crypto
+        .createHmac('sha256', secret)
+        .update(payload)
+        .digest('base64url');
+      if (
+        hmac.length === expected.length &&
+        crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(expected))
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -94,12 +144,7 @@ export class TrustTierService {
       const ageMs = Date.now() - parseInt(tsB36, 36) * 1000;
       if (ageMs > 86400000 || ageMs < 0) return null;
 
-      const expected = crypto
-        .createHmac('sha256', this.cookieSecret)
-        .update(`${tsB36}.${sid}`)
-        .digest('base64url');
-
-      if (!crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(expected))) {
+      if (!this.hmacMatches(`${tsB36}.${sid}`, hmac)) {
         return null;
       }
 
@@ -121,12 +166,7 @@ export class TrustTierService {
       const ageMs = Date.now() - parseInt(tsB36, 36) * 1000;
       if (ageMs > 86400000 || ageMs < 0) return null;
 
-      const expected = crypto
-        .createHmac('sha256', this.cookieSecret)
-        .update(`${tsB36}.${nonce}`)
-        .digest('base64url');
-
-      if (!crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(expected))) {
+      if (!this.hmacMatches(`${tsB36}.${nonce}`, hmac)) {
         return null;
       }
 
