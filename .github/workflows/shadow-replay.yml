@@ -100,14 +100,14 @@ jobs:
             esac
           fi
           SERVICE=tenant-api
-          case "$REPLAY_SCRIPT" in platform-reads.js|platform-writes.js) SERVICE=saas-api ;; esac
+          case "$REPLAY_SCRIPT" in platform-*) SERVICE=saas-api ;; esac
           run_one() {
             {
               case "$REPLAY_SCRIPT" in
-                platform-verify-on.js)
+                platform-writes.js)
                   awk -v part="$1" '/^# --- part /{cur=$4; sub(/:/,"",cur)} /^[A-Z_]+=/{if($0 ~ /^PLATFORM_DRIZZLE_DATABASE_ENABLED=/ || cur==part) print "export " $0}' "scripts/shadow-replay/${REPLAY_ENV_FILE}"
                   ;;
-                platform-reads.js|platform-writes.js)
+                platform-reads.js)
                   grep -E '^[A-Z_]+=' "scripts/shadow-replay/${REPLAY_ENV_FILE}" | sed 's/^/export /'
                   ;;
               esac
