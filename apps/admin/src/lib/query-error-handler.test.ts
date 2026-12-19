@@ -27,7 +27,7 @@ describe('handleQueryError', () => {
 
     expect(toastError).toHaveBeenCalledTimes(1)
     expect(toastError).toHaveBeenCalledWith('Internal Server Error — /access-presets', {
-      id: 'query-cache-500',
+      id: 'query-cache-500-/access-presets',
     })
   })
 
@@ -35,7 +35,7 @@ describe('handleQueryError', () => {
     handleQueryError(axiosError(500))
 
     expect(toastError).toHaveBeenCalledWith('Internal Server Error!', {
-      id: 'query-cache-500',
+      id: 'query-cache-500-',
     })
   })
 
@@ -62,8 +62,16 @@ describe('handleQueryError', () => {
     })
   })
 
-  it('stays silent on other statuses and non-Axios errors', () => {
+  it('toasts a deduped upstream message on other 5xx statuses', () => {
     handleQueryError(axiosError(503, '/access-presets'))
+
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(toastError).toHaveBeenCalledWith('Service temporarily unavailable. Try again in a moment.', {
+      id: 'query-cache-503-/access-presets',
+    })
+  })
+
+  it('stays silent on non-Axios errors', () => {
     handleQueryError(new Error('network'))
 
     expect(toastError).not.toHaveBeenCalled()
