@@ -104,6 +104,9 @@ jobs:
           run_one() {
             {
               case "$REPLAY_SCRIPT" in
+                platform-writes.js)
+                  awk -v part="$1" '/^# --- part /{cur=$4} /^[A-Z_]+=/{if($0 ~ /^PLATFORM_DRIZZLE_DATABASE_ENABLED=/ || cur==part) print "export " $0}' "scripts/shadow-replay/${REPLAY_ENV_FILE}"
+                  ;;
                 platform-*)
                   grep -E '^[A-Z_]+=' "scripts/shadow-replay/${REPLAY_ENV_FILE}" | sed 's/^/export /'
                   ;;
