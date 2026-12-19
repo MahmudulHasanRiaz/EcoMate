@@ -129,3 +129,4 @@ jobs:
 # retry trigger portainer loads in chrome
 # retry skip7 portainer
 # d1 retry
+# singleton retry rollout
