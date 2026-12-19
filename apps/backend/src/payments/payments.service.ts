@@ -241,9 +241,14 @@ export class PaymentsService {
       // Append-only ledger: zero is never a payment; negatives are
       // corrections/refunds and must carry a reason (never silent).
       const paymentAmount = Number(dto.amount);
-      if (isNaN(paymentAmount) || paymentAmount === 0) {
+      if (
+        !Number.isFinite(paymentAmount) ||
+        paymentAmount === 0 ||
+        Math.abs(paymentAmount * 100 - Math.round(paymentAmount * 100)) >=
+          1e-9
+      ) {
         throw new BadRequestException(
-          'Payment amount must be a non-zero number',
+          'Payment amount must be a non-zero amount with at most 2 decimal places',
         );
       }
       if (paymentAmount < 0 && !(dto.notes && dto.notes.trim())) {

@@ -23,6 +23,10 @@ import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 const VALID_TRANSITIONS: Record<string, string[]> = {
   pending: ['approved', 'rejected'],
   approved: ['completed', 'rejected'],
@@ -167,6 +171,18 @@ export class RefundsService {
         'Refund reason is required — it is recorded on the ledger row.',
       );
     }
+    // Money is 2dp (Decimal(12,2)): a >2dp amount would silently round
+    // in the DB and diverge from the gateway/ledger figure. Internal
+    // callers bypass the DTO, so enforce here too.
+    if (
+      !Number.isFinite(dto.amount) ||
+      dto.amount <= 0 ||
+      Math.abs(dto.amount * 100 - Math.round(dto.amount * 100)) >= 1e-9
+    ) {
+      throw new BadRequestException(
+        'Refund amount must be a positive amount with at most 2 decimal places',
+      );
+    }
 
     // Part 4: refunds are staff writes — the destination gateway must exist in
     // configuration (legacy callers may only send `method`, which is then the
@@ -208,7 +224,7 @@ export class RefundsService {
       _sum: { amount: true },
     });
     const legacyRefunded = Number(legacyAgg._sum.amount || 0);
-    const outstanding = paidAmount - legacyRefunded;
+    const outstanding = round2(paidAmount - legacyRefunded);
     if (dto.amount > outstanding) {
       throw new BadRequestException(
         `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${outstanding})`,
@@ -338,9 +354,10 @@ export class RefundsService {
             _sum: { amount: true },
           }),
         ]);
-        const outstandingNow =
+        const outstandingNow = round2(
           Number(paidNow._sum.amount || 0) -
-          Number(legacyNow._sum.amount || 0);
+            Number(legacyNow._sum.amount || 0),
+        );
         if (dto.amount > outstandingNow) {
           throw new BadRequestException(
             `Refund amount (${dto.amount}) exceeds the amount actually paid less prior refunds (outstanding refundable: ${outstandingNow})`,
@@ -618,10 +635,11 @@ export class RefundsService {
         },
         _sum: { amount: true },
       });
-      const remainder =
-        Number(row.amount) - Number((agg._sum as any)?.amount || 0);
+      const remainder = round2(
+        Number(row.amount) - Number((agg._sum as any)?.amount || 0),
+      );
       remainders.set(row.id, remainder);
-      totalRemainder += remainder;
+      totalRemainder = round2(totalRemainder + remainder);
     }
     if (total > totalRemainder) {
       throw new BadRequestException(
@@ -639,7 +657,7 @@ export class RefundsService {
     let remaining = total;
     for (const id of ids) {
       if (remaining <= 0) break;
-      const take = Math.min(remainders.get(id) ?? 0, remaining);
+      const take = round2(Math.min(remainders.get(id) ?? 0, remaining));
       if (take > 0) {
         const src = rowById.get(id);
         allocations.push({
@@ -649,7 +667,7 @@ export class RefundsService {
           accountId: src?.accountId,
           account: src?.account,
         });
-        remaining -= take;
+        remaining = round2(remaining - take);
       }
     }
     return allocations;
@@ -713,7 +731,7 @@ export class RefundsService {
           }),
         ]);
 
-        const totalRefunded = Number(refundSum._sum.amount || 0);
+        const totalRefunded = round2(Number(refundSum._sum.amount || 0));
         const orderTotal = Number(orderData?.total || 0);
 
         await tx.order.update({

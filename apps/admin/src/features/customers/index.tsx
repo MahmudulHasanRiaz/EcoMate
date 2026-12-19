@@ -125,9 +125,8 @@ function makeColumns(navigate: ReturnType<typeof useNavigate>): ColumnDef<AdminT
 }
 
 function CustomerDetail({ customer }: { customer: CustomerResponse }) {
-  const { data: orderSummary, isLoading } = useCustomerOrderSummary(
-    customer.phoneNumber
-  )
+  const { data: orderSummary, isLoading, isError, refetch } =
+    useCustomerOrderSummary(customer.phoneNumber)
 
   if (isLoading) {
     return (
@@ -136,6 +135,18 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
         <span className='text-sm text-muted-foreground'>
           Loading order summary...
         </span>
+      </div>
+    )
+  }
+
+  // Truth rule: a failed summary is an error with retry, never 0 orders / ৳0 spent.
+  if (isError && !orderSummary) {
+    return (
+      <div className='flex items-center gap-3 px-4 py-8'>
+        <span className='text-sm text-destructive'>Order summary unavailable.</span>
+        <Button variant='outline' size='sm' onClick={() => refetch()}>
+          Retry
+        </Button>
       </div>
     )
   }
@@ -149,7 +160,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
         </CardHeader>
         <CardContent>
           <div className='text-2xl font-bold'>
-            {orderSummary?.summary?.totalOrders ?? 0}
+            {orderSummary?.summary?.totalOrders ?? '—'}
           </div>
         </CardContent>
       </Card>
@@ -171,7 +182,7 @@ function CustomerDetail({ customer }: { customer: CustomerResponse }) {
         </CardHeader>
         <CardContent>
           <div className='text-2xl font-bold'>
-            ৳{Number(orderSummary?.summary?.totalSpent ?? 0).toFixed(2)}
+            {orderSummary?.summary ? `৳${Number(orderSummary.summary.totalSpent ?? 0).toFixed(2)}` : '—'}
           </div>
         </CardContent>
       </Card>

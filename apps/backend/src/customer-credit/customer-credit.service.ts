@@ -121,8 +121,14 @@ export class CustomerCreditService {
    */
   async applyCredit(orderId: string, amount: number | string, userId: string) {
     const requested = Number(amount);
-    if (isNaN(requested) || requested <= 0) {
-      throw new BadRequestException('Credit amount must be a positive number');
+    if (
+      !Number.isFinite(requested) ||
+      requested <= 0 ||
+      Math.abs(requested * 100 - Math.round(requested * 100)) >= 1e-9
+    ) {
+      throw new BadRequestException(
+        'Credit amount must be a positive amount with at most 2 decimal places',
+      );
     }
     const result = await this.prisma.$transaction(async (tx) => {
       // Lock the order row first (same lock payments.create/verify take,
