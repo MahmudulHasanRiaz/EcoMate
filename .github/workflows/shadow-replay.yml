@@ -120,3 +120,4 @@ jobs:
 
 # retry trigger: Portainer ETIMEDOUT run 15
 # retry trigger run26 portainer
+# retry trigger boss go
