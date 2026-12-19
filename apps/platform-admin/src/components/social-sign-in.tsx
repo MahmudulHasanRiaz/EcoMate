@@ -116,7 +116,7 @@ export function SocialSignIn({
         role="group"
         aria-label="Continue with social account"
       >
-        {providers.map((id) => {
+        {providers.map((id, index) => {
           const Mark = PROVIDER_MARKS[id];
           const pending = pendingProvider === id;
           // One provider: full-width "Login with Google". Two or three:
@@ -128,26 +128,25 @@ export function SocialSignIn({
             <button
               key={id}
               type="button"
-              className="button auth-btn button--ghost auth-social-btn"
+              className={`button auth-btn button--ghost auth-social-btn oauth-btn${pending ? ' oauth-btn--pending' : ''}`}
+              style={{ animationDelay: `${index * 60}ms` }}
               disabled={pendingProvider !== null}
               aria-busy={pending}
               aria-label={single ? label : `Continue with ${socialProviderLabel(id)}`}
               title={single ? label : `Continue with ${socialProviderLabel(id)}`}
               onClick={() => handleSocial(id)}
             >
-              {pending ? (
-                <EcoMateLoader size="sm" />
-              ) : (
-                <Mark />
-              )}
-              <span className="auth-social-label">{pending ? `Redirecting to ${socialProviderLabel(id)}…` : label}</span>
+              <span className="oauth-mark"><Mark /></span>
+              {pending && <EcoMateLoader size="sm" />}
+              <span className="auth-social-label">{pending ? (single ? `Redirecting to ${socialProviderLabel(id)}…` : 'Redirecting…') : label}</span>
+              {pending && <span className="oauth-progress" aria-hidden />}
             </button>
           );
         })}
       </div>
       {pendingProvider && (
-        <p role="status" aria-live="polite" className="auth-social-status">
-          Redirecting to {socialProviderLabel(pendingProvider)} — please wait…
+        <p role="status" aria-live="polite" className="auth-social-status oauth-status">
+          Redirecting to {socialProviderLabel(pendingProvider)} — please wait<span className="oauth-dots" aria-hidden><span>.</span><span>.</span><span>.</span></span>
         </p>
       )}
       <div className="auth-social-divider" aria-hidden>

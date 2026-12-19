@@ -131,7 +131,7 @@ export function SocialSignIn({
         role="group"
         aria-label="Continue with social account"
       >
-        {configured.map((p) => {
+        {configured.map((p, index) => {
           const Mark = PROVIDER_MARKS[p.id];
           const pending = pendingProvider === p.id;
           // One provider: full-width "Login with Google" ("Sign up with
@@ -149,21 +149,20 @@ export function SocialSignIn({
               aria-label={single ? label : `Continue with ${p.label}`}
               title={single ? label : `Continue with ${p.label}`}
               onClick={() => handleSocial(p.id)}
-              className="flex h-[38px] sm:h-10 items-center justify-center gap-2 rounded-[3px] border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-700 transition hover:border-brand-blue hover:text-brand-blue disabled:cursor-not-allowed disabled:opacity-60 active:scale-[0.98]"
+              style={{ animationDelay: `${index * 60}ms` }}
+              className={`oauth-btn flex h-[38px] sm:h-10 items-center justify-center gap-2 rounded-[3px] border bg-white px-3 text-sm font-semibold text-gray-700 hover:border-brand-blue hover:text-brand-blue disabled:cursor-not-allowed disabled:opacity-60 ${pending ? 'oauth-btn--pending border-brand-blue' : 'border-gray-200'}`}
             >
-              {pending ? (
-                <EcoMateLoader size="sm" tone="current" />
-              ) : (
-                <Mark />
-              )}
-              <span className="truncate">{pending ? `Redirecting to ${p.label}…` : label}</span>
+              <span className="oauth-mark"><Mark /></span>
+              {pending && <EcoMateLoader size="sm" tone="current" />}
+              <span className="truncate">{pending ? (single ? `Redirecting to ${p.label}…` : 'Redirecting…') : label}</span>
+              {pending && <span className="oauth-progress" aria-hidden />}
             </button>
           );
         })}
       </div>
       {pendingProvider && (
-        <p role="status" aria-live="polite" className="text-center text-xs text-gray-500">
-          Redirecting — please wait…
+        <p role="status" aria-live="polite" className="oauth-status text-center text-xs text-gray-500">
+          Redirecting — please wait<span className="oauth-dots" aria-hidden><span>.</span><span>.</span><span>.</span></span>
         </p>
       )}
       <div className="flex items-center gap-3 text-xs text-gray-400">

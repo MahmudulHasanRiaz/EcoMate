@@ -383,3 +383,42 @@ body {
     filter: none;
   }
 }
+
+/* ---- OAuth delight (Boss 2026-12-19): the social button must feel
+   alive — staggered entrance, hover lift, and while redirecting a
+   brand progress sweep + pulsing provider mark so the user SEES the
+   sign-in happening instead of a frozen page. Same block on every
+   login surface (console / tenant admin / storefront / POS). ---- */
+.oauth-btn { position: relative; overflow: hidden;
+  transition: transform .18s ease, box-shadow .18s ease,
+    border-color .18s ease, background-color .18s ease;
+  animation: oauth-in .38s cubic-bezier(.22,1,.36,1) both; }
+.oauth-btn:hover:not(:disabled) { transform: translateY(-1px);
+  box-shadow: 0 8px 18px -8px rgb(20 70 203 / .5); }
+.oauth-btn:active:not(:disabled) { transform: translateY(0) scale(.98); }
+.oauth-btn--pending { border-color: var(--auth-brand, #1446cb) !important;
+  box-shadow: 0 8px 20px -8px rgb(20 70 203 / .55); }
+.oauth-mark { display: inline-flex; flex: none; }
+.oauth-btn--pending .oauth-mark { animation: oauth-pulse 1s ease-in-out infinite; }
+.oauth-progress { position: absolute; left: 0; bottom: 0; height: 2px; width: 42%;
+  border-radius: 999px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, #1446cb, #e77250, transparent);
+  animation: oauth-sweep 1.1s ease-in-out infinite; }
+.oauth-status { animation: oauth-in .3s ease both; }
+.oauth-dots span { animation: oauth-dot 1.2s ease-in-out infinite; }
+.oauth-dots span:nth-child(2) { animation-delay: .15s; }
+.oauth-dots span:nth-child(3) { animation-delay: .3s; }
+@keyframes oauth-in { from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes oauth-sweep { from { transform: translateX(-115%); }
+  to { transform: translateX(275%); } }
+@keyframes oauth-pulse { 0%,100% { transform: scale(1); }
+  50% { transform: scale(1.18); } }
+@keyframes oauth-dot { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
+/* Desktop: a taller, easier target than the compact mobile button. */
+@media (min-width: 640px) { .oauth-btn { min-height: 42px; } }
+@media (prefers-reduced-motion: reduce) {
+  .oauth-btn, .oauth-progress, .oauth-dots span,
+  .oauth-btn--pending .oauth-mark, .oauth-status {
+    animation: none !important; transition: none !important; }
+}

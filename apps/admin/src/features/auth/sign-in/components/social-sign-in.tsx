@@ -150,7 +150,7 @@ export function SocialSignIn({
         role='group'
         aria-label='Continue with social account'
       >
-        {providers.map((p) => {
+        {providers.map((p, index) => {
           const Mark = PROVIDER_MARKS[p.id]
           const pending = pendingProvider === p.id
           // One provider: full-width "Login with Google" ("Sign up with
@@ -168,22 +168,21 @@ export function SocialSignIn({
               aria-busy={pending}
               aria-label={single ? label : `Continue with ${p.label}`}
               title={single ? label : `Continue with ${p.label}`}
-              className='auth-social'
+              className={cn('auth-social oauth-btn', pending && 'oauth-btn--pending')}
+              style={{ animationDelay: `${index * 60}ms` }}
               onClick={() => handleSocial(p.id)}
             >
-              {pending ? (
-                <EcoMateLoader size='sm' className='shrink-0' aria-hidden />
-              ) : (
-                <Mark />
-              )}
-              <span className='truncate text-sm font-medium'>{pending ? `Redirecting to ${p.label}…` : label}</span>
+              <span className='oauth-mark'><Mark /></span>
+              {pending && <EcoMateLoader size='sm' className='shrink-0' aria-hidden />}
+              <span className='truncate text-sm font-medium'>{pending ? (single ? `Redirecting to ${p.label}…` : 'Redirecting…') : label}</span>
+              {pending && <span className='oauth-progress' aria-hidden />}
             </Button>
           )
         })}
       </div>
       {pendingProvider && (
-        <p role='status' aria-live='polite' className='text-center text-xs text-muted-foreground'>
-          Redirecting — please wait…
+        <p role='status' aria-live='polite' className='oauth-status text-center text-xs text-muted-foreground'>
+          Redirecting — please wait<span className='oauth-dots' aria-hidden><span>.</span><span>.</span><span>.</span></span>
         </p>
       )}
       <div className='flex items-center gap-3 text-xs text-muted-foreground'>
