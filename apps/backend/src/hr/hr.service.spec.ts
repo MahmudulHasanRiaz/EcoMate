@@ -65,6 +65,16 @@ describe('HrService', () => {
       orderStaffEvent: {
         count: jest.fn().mockResolvedValue(0),
       },
+      commissionEarning: {
+        aggregate: jest
+          .fn()
+          .mockResolvedValue({ _sum: { amount: { toString: () => '12000' } } }),
+      },
+      commissionReversal: {
+        aggregate: jest
+          .fn()
+          .mockResolvedValue({ _sum: { amount: { toString: () => '2000' } } }),
+      },
       userProfile: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -181,10 +191,17 @@ describe('HrService', () => {
     );
   });
 
-  it('should return zero queues and commission placeholders', async () => {
+  it('should return zero queues and real net commission this month', async () => {
     const result = await service.getOverview();
     expect(result.queues.pendingLeaveRequests).toBe(0);
-    expect(result.commissionThisMonth).toBe(0);
+    // 12000 earned - 2000 reversed; was a hardcoded fake 0.
+    expect(result.commissionThisMonth).toBe(10000);
+    expect(prisma.commissionEarning.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { createdAt: { gte: expect.any(Date) } },
+        _sum: { amount: true },
+      }),
+    );
   });
 
   it('should handle no last period payslip', async () => {

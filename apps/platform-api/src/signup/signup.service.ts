@@ -82,6 +82,37 @@ export interface SignupRequestMeta {
 export class SignupService {
   private readonly logger = new Logger(SignupService.name);
 
+  /**
+   * Fire-and-forget provisioning kick. Provisioning itself records
+   * failures on the job, but a throw BEFORE the job exists (tenant
+   * ensure, job create) used to vanish into `.catch(() => undefined)`:
+   * the user saw a success response and a status that never progressed,
+   * with nothing in the logs. Always log loudly with the signup id so
+   * the stranded signup is findable and retryable.
+   */
+  private kickProvisioning(signupId: string, context: string): void {
+    void this.provisioning.startForSignup(signupId).catch((err) => {
+      this.logger.error(
+        `Provisioning kick failed (${context}) for signup ${signupId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        err instanceof Error ? err.stack : undefined,
+      );
+    });
+  }
+
+  private kickProvisioningRetry(jobId: string, signupId: string): void {
+    void this.provisioning.retry(jobId).catch((err) => {
+      this.logger.error(
+        `Provisioning retry kick failed for signup ${signupId} ` +
+          `(job ${jobId}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        err instanceof Error ? err.stack : undefined,
+      );
+    });
+  }
+
   constructor(
     private readonly prisma: PlatformPrismaService,
     private readonly captcha: CaptchaService,
@@ -210,9 +241,7 @@ export class SignupService {
     // provisioning kicks off here, exactly as verify() does after a
     // successful email verification.
     if (!trial.requireEmailVerification) {
-      void this.provisioning
-        .startForSignup(signup.id)
-        .catch(() => undefined);
+      this.kickProvisioning(signup.id, 'signup');
       return {
         signupId: signup.id,
         status: signup.status,
@@ -240,7 +269,15 @@ export class SignupService {
       // delivery failed so the same email/slug is not blocked by a dead link.
       await this.prisma.signupRequest
         .delete({ where: { id: signup.id } })
-        .catch(() => undefined);
+        .catch((cleanupErr) => {
+          this.logger.error(
+            `Restoring previous verification link failed for signup ${signup.id}: ${
+              cleanupErr instanceof Error
+                ? cleanupErr.message
+                : String(cleanupErr)
+            }`,
+          );
+        });
       throw err;
     }
 
@@ -338,9 +375,7 @@ export class SignupService {
       // Verification is idempotent. Resume provisioning if the earlier
       // trigger never created a job (e.g. the platform restarted between the
       // status update and the async provisioning call).
-      void this.provisioning
-        .startForSignup(signup.id)
-        .catch(() => undefined);
+      this.kickProvisioning(signup.id, 'signup');
       return {
         verified: true,
         alreadyVerified: true,
@@ -378,9 +413,7 @@ export class SignupService {
 
     // Provisioning is asynchronous; the verify response must not wait on the
     // tenant bootstrap. Failures are recorded on the job and are retryable.
-    void this.provisioning
-      .startForSignup(signup.id)
-      .catch(() => undefined);
+    this.kickProvisioning(signup.id, 'signup');
 
     return {
       verified: true,
@@ -479,7 +512,7 @@ export class SignupService {
       where: { signupId: signup.id },
     });
     if (!job) {
-      void this.provisioning.startForSignup(signup.id).catch(() => undefined);
+      this.kickProvisioning(signup.id, 'retry-endpoint');
       return {
         started: true,
         provisioning: null,
@@ -496,7 +529,7 @@ export class SignupService {
       };
     }
 
-    void this.provisioning.retry(job.id).catch(() => undefined);
+    this.kickProvisioningRetry(job.id, signup.id);
     return {
       started: true,
       provisioning: { status: 'PENDING', step: 'retrying', attempts: job.attempts },
@@ -549,7 +582,15 @@ export class SignupService {
       // Keep the previous link valid if the new email could not be sent.
       await this.prisma.signupRequest
         .update({ where: { id: signup.id }, data: previous })
-        .catch(() => undefined);
+        .catch((cleanupErr) => {
+          this.logger.error(
+            `Restoring previous verification link failed for signup ${signup.id}: ${
+              cleanupErr instanceof Error
+                ? cleanupErr.message
+                : String(cleanupErr)
+            }`,
+          );
+        });
       throw err;
     }
 

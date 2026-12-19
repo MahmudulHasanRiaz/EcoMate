@@ -13,6 +13,7 @@ import { AppModule } from './app.module';
 import { initSentry } from './observability/sentry';
 import { assertProdEnv } from './common/prod-env';
 import { trustedProxyRanges } from './common/client-ip';
+import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 
 async function bootstrap() {
   // Fail closed on missing/default secrets and (strict production)
@@ -87,6 +88,9 @@ async function bootstrap() {
   app.setGlobalPrefix('api', {
     exclude: [{ path: 'metrics', method: RequestMethod.GET }],
   });
+  // Prisma errors -> proper status + safe message, unknown errors ->
+  // generic 500 (mirrors tenant-api; details stay in logs/Sentry).
+  app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

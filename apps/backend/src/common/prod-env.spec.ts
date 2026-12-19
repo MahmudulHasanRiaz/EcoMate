@@ -6,6 +6,7 @@ const base = {
   JWT_SECRET: 'a-real-jwt-secret-value',
   JWT_REFRESH_SECRET: 'a-real-refresh-secret-value',
   BETTER_AUTH_SECRET: 'a-real-better-auth-secret',
+  APP_ENCRYPTION_KEY: 'a'.repeat(64),
   OPS_ALERT_EMAIL: 'ops@example.com',
   SENTRY_DSN: 'https://public@o1.ingest.sentry.io/1',
 } as NodeJS.ProcessEnv;
@@ -40,6 +41,18 @@ describe('backend prod-env validation', () => {
         JWT_SECRET: 'eco-mate-jwt-secret-change-in-production-2026',
       }),
     ).toThrow(/known default/);
+  });
+
+  it('rejects a malformed APP_ENCRYPTION_KEY, warns when volume-provisioned', () => {
+    expect(() =>
+      validateProdEnv({ ...base, DEPLOYMENT_ENV: 'staging', APP_ENCRYPTION_KEY: 'short' }),
+    ).toThrow(/APP_ENCRYPTION_KEY must be 64 hex/);
+    const warnings = validateProdEnv({
+      ...base,
+      DEPLOYMENT_ENV: 'staging',
+      APP_ENCRYPTION_KEY: '',
+    });
+    expect(warnings.join(' ')).toMatch(/APP_ENCRYPTION_KEY is not set/);
   });
 
   it('strict production rejects staging/localhost hosts and missing internal secrets', () => {

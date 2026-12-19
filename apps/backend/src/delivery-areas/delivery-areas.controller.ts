@@ -1,4 +1,4 @@
-import { Controller, Get, Param, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Logger, Param, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { Public } from '../common/decorators/public.decorator';
@@ -9,6 +9,7 @@ const CHARGES_CACHE_TTL = 600_000;
 
 @Controller('delivery-areas')
 export class DeliveryAreasController {
+  private readonly logger = new Logger(DeliveryAreasController.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
@@ -42,8 +43,17 @@ export class DeliveryAreasController {
       }
       await this.cache.set(CHARGES_CACHE_KEY, charges, CHARGES_CACHE_TTL);
       return charges;
-    } catch {
-      return {};
+    } catch (err) {
+      // Never silently return {}: checkout would show every district
+      // charge as null with no trace. Log and propagate so the failure
+      // is visible (and not cached as an empty charge table).
+      this.logger.error(
+        `Failed to load district delivery charges: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        err instanceof Error ? err.stack : undefined,
+      );
+      throw err;
     }
   }
 

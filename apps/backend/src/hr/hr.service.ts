@@ -212,6 +212,30 @@ export class HrService {
         )
       : new Map();
 
+    // Real commission earned this month, net of reversals against those
+    // earnings (same net definition as CommissionsService.listEarnings).
+    // Was hardcoded 0, which rendered as a real figure. Payroll-gated
+    // like the other money figures: workforce callers get null, not a
+    // leaked total and not a fake zero.
+    let commissionThisMonth: number | null = null;
+    if (includePayroll) {
+      const [earned, reversed] = await Promise.all([
+        this.prisma.commissionEarning.aggregate({
+          where: { createdAt: { gte: monthStart } },
+          _sum: { amount: true },
+        }),
+        this.prisma.commissionReversal.aggregate({
+          where: { commissionEarning: { createdAt: { gte: monthStart } } },
+          _sum: { amount: true },
+        }),
+      ]);
+      commissionThisMonth =
+        Math.round(
+          (toNumber(earned._sum.amount) - toNumber(reversed._sum.amount)) *
+            100,
+        ) / 100;
+    }
+
     return {
       employees: {
         total,
@@ -246,7 +270,7 @@ export class HrService {
       queues: {
         pendingLeaveRequests: pendingLeaves,
       },
-      commissionThisMonth: 0,
+      commissionThisMonth,
       // ── New KPI sections ───────────────────────────────────────────────────
       attendance: {
         date: todayStr,
