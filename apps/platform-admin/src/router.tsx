@@ -15,11 +15,11 @@ import { SessionSplash } from './components/session-splash';
  * on first navigation; Login stays eager.
  */
 function lazyPage(
-  load: () => Promise<Record<string, unknown>>,
+  load: () => Promise<unknown>,
   exportName: string,
 ): ComponentType {
   const Lazy = lazy(async () => {
-    const mod = await load();
+    const mod = (await load()) as Record<string, unknown>;
     return { default: mod[exportName] as ComponentType };
   });
   return function LazyPage() {
