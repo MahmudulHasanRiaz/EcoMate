@@ -97,6 +97,13 @@ vi.mock('@/stores/entitlements-store', () => ({
 vi.mock('@/components/layout/app-sidebar', () => ({ AppSidebar: () => null }))
 // Brand accent reads public branding via react-query; not under test here.
 vi.mock('@/components/layout/brand-accent', () => ({ useBrandAccent: () => null }))
+// Tenant realtime (ADR-010) calls useQueryClient; this suite renders the
+// layout without a QueryClientProvider, so stub the hook (keep the real
+// SAFETY_POLL_MS the layout's payment-pending interval reads).
+vi.mock('@/lib/use-tenant-realtime', () => ({
+  useTenantRealtime: () => null,
+  SAFETY_POLL_MS: 300_000,
+}))
 // The real widget portals into the <Header>; stub it so the layout test stays
 // focused on permission + entitlement bootstrapping.
 vi.mock('@/features/hr-attendance/components/attendance-clock', () => ({ AttendanceClock: () => null }))
