@@ -44,6 +44,7 @@ import { CombosModule } from './combos/combos.module';
 import { TrackingModule } from './tracking/tracking.module';
 import { CheckoutLeadsModule } from './checkout-leads/checkout-leads.module';
 import { InboxModule } from './inbox/inbox.module';
+import { RealtimeModule } from './realtime/realtime.module';
 import { DeliveryAreasModule } from './delivery-areas/delivery-areas.module';
 import { ShippingModule } from './shipping/shipping.module';
 import { ImportModule } from './import/import.module';
@@ -176,6 +177,7 @@ import { TenantLimitGuard } from './entitlements/tenant-limit.guard';
     TrackingModule,
     CheckoutLeadsModule,
     InboxModule,
+    RealtimeModule,
     DeliveryAreasModule,
     ShippingModule,
     ImportModule,

@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { authClient } from '@/lib/better-auth-client'
 import { apiClient } from '@/lib/api-client'
+import { useTenantRealtime, SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { useEntitlementsStore, entitlementsCacheKey } from '@/stores/entitlements-store'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
@@ -416,9 +417,10 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   }, [])
 
   // Approval must lift the gate at once on the already-warmed
-  // workspace: while payment-pending, re-read /entitlements/me every
-  // 30s (and on the screen's "Check again") instead of waiting for a
-  // reload. Silent apply — no feature-diff toast from a poll.
+  // workspace: an entitlements push re-reads /entitlements/me
+  // immediately; while payment-pending a slow safety poll (and the
+  // screen's "Check again") covers a missed event. Silent apply —
+  // no feature-diff toast from a poll.
   const recheckEntitlements = () => {
     apiClient
       .get('/entitlements/me')
@@ -436,9 +438,16 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
         // poll (or a manual recheck) decides.
       })
   }
+  // ADR-010: one tenant socket for the whole admin; topic events
+  // invalidate query keys, and an entitlements push re-reads
+  // /entitlements/me so payment approval lifts the gate at once.
+  useTenantRealtime({
+    enabled: isSignedIn && access === 'allowed',
+    onEntitlements: recheckEntitlements,
+  })
   useEffect(() => {
     if (!paymentPending || !isSignedIn || access !== 'allowed') return
-    const timer = setInterval(recheckEntitlements, 30_000)
+    const timer = setInterval(recheckEntitlements, SAFETY_POLL_MS)
     return () => clearInterval(timer)
     // recheckEntitlements is re-created per render; the interval only
     // needs the pending/signed-in/access primitives.

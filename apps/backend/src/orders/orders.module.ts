@@ -25,6 +25,7 @@ import { OrderSmsModule } from '../order-sms/order-sms.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 /**
  * DatabaseModule + ClosureFlagsModule are imported for the
@@ -60,7 +61,7 @@ import { ShadowModule } from '../database/shadow';
     OrderOthersService,
     OrderStaffPerformanceService,
   ],
-  imports: [
+  imports: [RealtimeModule, 
     TrackingModule,
     CustomersModule,
     SalesChannelModule,

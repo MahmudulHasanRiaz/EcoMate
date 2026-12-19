@@ -1,8 +1,8 @@
 /**
  * Realtime Unified Inbox transport.
  *
- * Socket.IO is the primary bidirectional transport (WebSocket first,
- * Engine.IO polling only as its built-in fallback). The official Redis
+ * Socket.IO is the bidirectional transport, WebSocket ONLY
+ * (no Engine.IO polling fallback on /inbox or /tenant). The official Redis
  * adapter carries rooms/presence across API replicas; the Redis emitter
  * lets HTTP handlers and queue workers publish into those rooms without
  * owning a Socket.IO server. Without Redis, the local gateway server is

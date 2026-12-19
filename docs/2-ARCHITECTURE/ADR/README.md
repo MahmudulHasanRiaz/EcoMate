@@ -13,5 +13,6 @@ Each ADR records a significant architecture decision, its context, options consi
 | 005 | C++ N-API Addon for License | Accepted (STUB) | 2026-06 |
 | 006 | License Guard vs Feature Guard | Accepted (Incomplete) | 2026-06 |
 | 007 | Shared-Schema Multi-Tenancy (tenant_id + RLS) | Accepted | 2026-11 |
-| 008 | API Style Purpose-Fit (REST/GraphQL/gRPC/realtime/events) | Accepted | 2026-12 |
+| 008 | API Style Purpose-Fit (REST/GraphQL/gRPC/realtime/events) | Accepted (realtime rows superseded by 010) | 2026-12 |
 | 009 | Event Backbone — No Kafka at Launch (Postgres outbox/ledger) | Accepted | 2026-12 |
+| 010 | WebSocket-First Realtime (SSE exceptional) | Proposed (Boss direction 2026-12-19) | 2026-12 |

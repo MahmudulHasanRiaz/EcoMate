@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/dashboard'
 import { WidgetShell } from '../components/WidgetShell'
 import { dashboardApi } from '../api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { useInventoryManagement } from '@/features/inventory/hooks/use-inventory-management'
 import type { WidgetProps } from '../types'
 
@@ -15,7 +16,7 @@ export function LowStockAlert(_props: WidgetProps) {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-low-stock'],
     queryFn: () => dashboardApi.getLowStockProducts(),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const response = data?.data

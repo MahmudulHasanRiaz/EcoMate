@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { dispatchApi } from './api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import type { DispatchSyncSummary } from './api'
 import { formatCourierDispatchToast } from './courier-errors'
 
@@ -16,7 +17,7 @@ export function useDispatchMetrics(params?: any) {
   return useQuery({
     queryKey: ['dispatch-metrics', params],
     queryFn: () => dispatchApi.getMetrics(params).then((r) => r.data),
-    refetchInterval: 30000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 

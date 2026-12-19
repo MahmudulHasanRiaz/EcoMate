@@ -7,7 +7,6 @@ import {
   Body,
   Param,
   Query,
-  Sse,
   Req,
 } from '@nestjs/common';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
@@ -15,7 +14,6 @@ import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorato
 import { OrdersService } from './orders.service';
 import { OrderEditLockService } from './order-edit-lock.service';
 import { OrderOthersService } from './order-others.service';
-import { OrdersEventService } from './orders-event.service';
 import {
   CreateOrderDto,
   UpdateOrderStatusDto,
@@ -34,19 +32,16 @@ import {
 import { SubmitPaymentProofDto } from './dto/public-order-tracking.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
-import { Observable } from 'rxjs';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { OwnScoped } from '../common/decorators/own-scoped.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
-import { requireTenantId } from '../tenancy/tenant-context';
 import { RevenueWrite } from '../tenancy/revenue-write.decorator';
 
 @Controller('orders')
 export class OrdersController {
   constructor(
     private readonly svc: OrdersService,
-    private readonly events: OrdersEventService,
     private readonly lockSvc: OrderEditLockService,
     private readonly othersService: OrderOthersService,
   ) {}
@@ -485,47 +480,8 @@ export class OrdersController {
     return this.svc.getStaff();
   }
 
-  // Staff-only, TENANT-SCOPED: streams only the caller's tenant order
-  // events (order.created / status_changed / trashed / restored).
-  // Previously this broadcast every tenant's events to every staff
-  // subscriber (gorust-audit-c P0).
-  // Dark realtime-fanout token mint: same staff/tenant gate as the
-  // SSE stream below. 503 (fail closed) until REALTIME_FANOUT_URL +
-  // REALTIME_FANOUT_SECRET are configured — the admin client then
-  // stays on stream/updates. Tenant is requireTenantId() (request
-  // context), user is the authenticated principal; neither is ever
-  // taken from client input.
-  @Roles('superadmin', 'admin', 'employee')
-  @RequiresFeature('admin_orders')
-  @RateLimitPolicy('api')
-  @Get('stream/token')
-  streamToken(@CurrentUser() user: { userId: string }) {
-    return this.events.mintStreamToken(requireTenantId(), user.userId);
-  }
-
-  @Roles('superadmin', 'admin', 'employee')
-  @RateLimitPolicy('api')
-  @Get('stream/updates')
-  @Sse()
-  streamUpdates(): Observable<MessageEvent> {
-    return new Observable<MessageEvent>((observer) => {
-      const heartbeat = setInterval(() => {
-        observer.next({
-          data: JSON.stringify({
-            type: 'heartbeat',
-            timestamp: new Date().toISOString(),
-          }),
-        } as MessageEvent);
-      }, 10000);
-
-      const sub = this.events.subscribe(requireTenantId()).subscribe((event) => {
-        observer.next({ data: JSON.stringify(event) } as MessageEvent);
-      });
-
-      return () => {
-        clearInterval(heartbeat);
-        sub.unsubscribe();
-      };
-    });
-  }
+  // WS-first: GET stream/updates (SSE) and GET stream/token (Go
+  // realtime-fanout mint) are DELETED. Order events now arrive on
+  // the /tenant Socket.IO namespace, topic 'orders', after minting
+  // a ticket at POST /realtime/ticket (realtime module).
 }

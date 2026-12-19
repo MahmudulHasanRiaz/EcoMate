@@ -5,6 +5,7 @@ import { Activity } from 'lucide-react'
 import { StatusBadge, orderStatusTone } from '@/components/ui/dashboard'
 import { WidgetShell } from '../components/WidgetShell'
 import { dashboardApi } from '../api'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { timeAgo } from '../utils'
 import type { WidgetProps } from '../types'
 
@@ -16,7 +17,7 @@ export function ActivityLog(_props: WidgetProps) {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['dashboard-activity'],
     queryFn: () => dashboardApi.getActivityLog(),
-    refetchInterval: 30_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const activities = data?.data || []
