@@ -83,8 +83,7 @@ jobs:
           if [ -z "$PARTS" ]; then
             case "$REPLAY_SCRIPT" in
               shadow-replay-batchA50.js) PARTS="1 2 3 4 5" ;;
-              shadow-replay-batchB.js) PARTS="1" ;;
-              shadow-replay-batchB.js) PARTS="1 2 3 4" ;;
+              shadow-replay-batchB.js) PARTS="2 3 4" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
             esac
           fi
