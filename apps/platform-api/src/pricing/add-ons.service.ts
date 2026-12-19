@@ -150,7 +150,11 @@ export class AddOnsService {
     }
     const addOns = await this.prisma.addOn.findMany({
       where: includeInactive ? {} : { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [
+        { sortOrder: 'asc' },
+        { createdAt: 'asc' },
+        { id: 'asc' },
+      ],
       include: { _count: { select: { subscriptions: true } } },
     });
     return addOns.map((addOn) => ({
@@ -418,7 +422,7 @@ export class AddOnsService {
     if (!subscription) return [];
     const rows = await this.prisma.subscriptionAddOn.findMany({
       where: { subscriptionId: subscription.id },
-      orderBy: { startedAt: 'desc' },
+      orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
       include: { addOn: true },
     });
     const now = new Date();

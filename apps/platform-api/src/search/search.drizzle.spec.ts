@@ -184,7 +184,7 @@ describe('searchLandingRows', () => {
     ]);
     const rows = await searchLandingRows(tx, 5);
     expect(calls[0].text).toContain(
-      'ORDER BY section ASC, "sortOrder" ASC, locale ASC, key ASC',
+      'ORDER BY section ASC, "sortOrder" ASC, locale ASC, key ASC, id ASC',
     );
     expect(calls[0].params).toEqual([]);
     expect(rows[0].value).toEqual({ text: 'Hi' });

@@ -375,7 +375,11 @@ export class SmsBalanceService {
           this.spendableBalance(tenantId),
           this.prisma.smsBalanceLot.findMany({
             where: { tenantId },
-            orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }],
+            orderBy: [
+              { expiresAt: "asc" },
+              { createdAt: "asc" },
+              { id: "asc" },
+            ],
             take: 50,
             select: {
               id: true,
@@ -388,7 +392,7 @@ export class SmsBalanceService {
           }),
           this.prisma.smsBalanceLedger.findMany({
             where: { tenantId },
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             skip: (page - 1) * limit,
             take: limit,
             select: {
@@ -404,7 +408,7 @@ export class SmsBalanceService {
           this.prisma.smsBalanceLedger.count({ where: { tenantId } }),
           this.prisma.smsTopUp.findMany({
             where: { tenantId },
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             take: 5,
             select: {
               id: true,
@@ -630,7 +634,7 @@ export class SmsBalanceService {
       : await this.prisma.$transaction([
           this.prisma.smsTopUp.findMany({
             where,
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
             skip: (page - 1) * limit,
             take: limit,
             include: {
@@ -664,7 +668,7 @@ export class SmsBalanceService {
       : await Promise.all([
           this.prisma.tenantSmsAccount.findMany({
             where: { balanceCached: { lte: threshold } },
-            orderBy: { balanceCached: "asc" },
+            orderBy: [{ balanceCached: "asc" }, { tenantId: "asc" }],
             take: 50,
             include: {
               tenant: {
@@ -677,7 +681,7 @@ export class SmsBalanceService {
               smsRemaining: { gt: 0 },
               expiresAt: { gt: now, lte: weekOut },
             },
-            orderBy: { expiresAt: "asc" },
+            orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
             take: 50,
             include: {
               tenant: { select: { id: true, slug: true, name: true } },

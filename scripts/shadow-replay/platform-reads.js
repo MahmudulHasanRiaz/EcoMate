@@ -205,8 +205,13 @@ const PROBES = [
      organizationLimit: await s.organizationLimit() })],
  ['jobs.reads', 'jobs/billing-jobs.service', 'BillingJobsService',
    // No public read surface: private reminderSent (dedupe existence)
-   // via bracket, real reminder row when one exists.
-   (s, app, x) => s['reminderSent']('platform-reads-proof',
+   // via bracket, real reminder row when one exists. Job name MUST
+   // be a production jobs.read allowlist entry (P12-D fail-closed
+   // PLATFORM_PURPOSE_SYSTEM_JOBS): an invented proof name makes the
+   // Drizzle leg throw PlatformPurposeMismatchError at mint while
+   // Prisma returns boolean (run90 jobs.reads object!=boolean).
+   // 'billing-reminders' is the real reminder job caller.
+   (s, app, x) => s['reminderSent']('billing-reminders',
      x.reminder.tenantId, x.reminder.kind, x.reminder.referenceId)],
  ['landing-content.reads', 'landing-content/landing-content.service', 'LandingContentService',
    async (s, app, x) => ({

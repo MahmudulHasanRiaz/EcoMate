@@ -297,6 +297,10 @@ export class SearchService {
       .filter((def) => this.canRead(role, def.area))
       .filter((def) => !status || def.statuses?.includes(status));
 
+    // Every Prisma orderBy below carries the same unique id
+    // tiebreaker as its search.drizzle.ts ORDER BY (same
+    // direction), so tied createdAt/sortOrder rows order
+    // identically on both legs instead of DB-plan chance.
     const runners: Record<
       SearchType,
       (limit: number, tx?: PlatformTx) => Promise<SearchResultItem[]>
@@ -391,7 +395,7 @@ export class SearchService {
         )
       : await this.prisma.tenant.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: { id: true, name: true, slug: true, ownerEmail: true, status: true },
     });
@@ -435,7 +439,7 @@ export class SearchService {
         )
       : await this.prisma.platformUser.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: { id: true, name: true, email: true, role: true, status: true },
     });
@@ -470,7 +474,7 @@ export class SearchService {
       ? await searchPlanRows(tx, q, upper, status, limit)
       : await this.prisma.plan.findMany({
       where,
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       take: limit,
       select: { id: true, name: true, slug: true, isActive: true, isPublic: true },
     });
@@ -512,7 +516,7 @@ export class SearchService {
         )
       : await this.prisma.invoice.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: { tenant: { select: { name: true, slug: true } } },
     });
@@ -543,7 +547,7 @@ export class SearchService {
           { tenant: { slug: this.contains(q) } },
         ],
       },
-      orderBy: { receivedAt: 'desc' },
+      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         invoice: { select: { number: true } },
@@ -589,7 +593,7 @@ export class SearchService {
         )
       : await this.prisma.paymentProof.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         invoice: { select: { number: true, currency: true } },
@@ -638,7 +642,7 @@ export class SearchService {
         )
       : await this.prisma.subscription.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         tenant: { select: { name: true, slug: true } },
@@ -672,7 +676,7 @@ export class SearchService {
       ? await searchCouponRows(tx, q, upper, status, limit)
       : await this.prisma.coupon.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: {
         id: true,
@@ -710,7 +714,7 @@ export class SearchService {
           { appliedInvoice: { number: this.contains(q) } },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         tenant: { select: { name: true } },
@@ -750,7 +754,7 @@ export class SearchService {
       ? await searchMethodRows(tx, q, upper, status, limit)
       : await this.prisma.paymentMethod.findMany({
       where,
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       take: limit,
       select: { id: true, name: true, type: true, accountNumber: true, isActive: true },
     });
@@ -826,7 +830,7 @@ export class SearchService {
         )
       : await this.prisma.lead.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       select: { id: true, name: true, contact: true, contactType: true, status: true },
     });
@@ -869,7 +873,7 @@ export class SearchService {
         )
       : await this.prisma.tenantDomain.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: { tenant: { select: { name: true, slug: true } } },
     });
@@ -904,7 +908,7 @@ export class SearchService {
           { tenant: { slug: this.contains(q) } },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         actor: { select: { name: true, email: true } },
@@ -940,7 +944,7 @@ export class SearchService {
           { id: this.contains(q) },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit * 5,
       select: {
         id: true,
@@ -986,7 +990,13 @@ export class SearchService {
       ? await searchLandingRows(tx, limit)
       : await this.prisma.landingContent.findMany({
       select: { id: true, section: true, key: true, locale: true, value: true, isActive: true },
-      orderBy: [{ section: 'asc' }, { sortOrder: 'asc' }],
+      orderBy: [
+        { section: 'asc' },
+        { sortOrder: 'asc' },
+        { locale: 'asc' },
+        { key: 'asc' },
+        { id: 'asc' },
+      ],
     });
     return rows
       .filter((row: any) => {

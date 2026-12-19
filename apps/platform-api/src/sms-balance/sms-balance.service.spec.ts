@@ -249,8 +249,17 @@ function buildPrisma(db: FakeDb): any {
         if (where?.balanceCached?.lte !== undefined) {
           rows = rows.filter((r) => r.balanceCached <= where.balanceCached.lte);
         }
-        if (orderBy?.balanceCached === "asc") {
-          rows.sort((a, b) => a.balanceCached - b.balanceCached);
+        const order = Array.isArray(orderBy)
+          ? orderBy
+          : orderBy
+            ? [orderBy]
+            : [];
+        if (order.some((o: any) => o?.balanceCached === "asc")) {
+          rows.sort(
+            (a, b) =>
+              a.balanceCached - b.balanceCached ||
+              a.tenantId.localeCompare(b.tenantId),
+          );
         } else if (orderBy?.tenantId === "asc") {
           rows.sort((a, b) => a.tenantId.localeCompare(b.tenantId));
         }
@@ -392,9 +401,16 @@ function buildPrisma(db: FakeDb): any {
       },
       findMany: async ({ where, orderBy, skip, take, select }: any = {}) => {
         let rows = db.ledger.filter((row) => row.tenantId === where?.tenantId);
-        if (orderBy?.createdAt === "desc") {
+        const order = Array.isArray(orderBy)
+          ? orderBy
+          : orderBy
+            ? [orderBy]
+            : [];
+        if (order.some((o: any) => o?.createdAt === "desc")) {
           rows = [...rows].sort(
-            (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+            (a, b) =>
+              b.createdAt.getTime() - a.createdAt.getTime() ||
+              b.id.localeCompare(a.id),
           );
         }
         if (skip) rows = rows.slice(skip);
@@ -471,9 +487,16 @@ function buildPrisma(db: FakeDb): any {
             return false;
           return true;
         });
-        if (orderBy?.createdAt === "desc") {
+        const order = Array.isArray(orderBy)
+          ? orderBy
+          : orderBy
+            ? [orderBy]
+            : [];
+        if (order.some((o: any) => o?.createdAt === "desc")) {
           rows = [...rows].sort(
-            (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+            (a, b) =>
+              b.createdAt.getTime() - a.createdAt.getTime() ||
+              b.id.localeCompare(a.id),
           );
         }
         if (skip) rows = rows.slice(skip);

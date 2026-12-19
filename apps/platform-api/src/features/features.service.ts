@@ -205,7 +205,11 @@ export class FeaturesService {
         },
       },
       // Categories sort alphabetically A–O ('A: Storefront' …).
-      orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }],
+      // key tiebreaker matches the Drizzle leg (features.drizzle.ts
+      // listFeatures): (category, sortOrder) ties are common and an
+      // unspecified tie order made the two legs disagree positionally
+      // (run90 features.reads diff at $[19]).
+      orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { key: 'asc' }],
     });
     return rows.map((row) => this.present(row as FeatureRow));
   }
@@ -275,7 +279,8 @@ export class FeaturesService {
           select: { id: true, name: true, slug: true, isActive: true },
         },
       },
-      orderBy: [{ planId: 'asc' }, { version: 'desc' }],
+      // id tiebreaker matches the Drizzle leg (planVersionsWithFeature).
+      orderBy: [{ planId: 'asc' }, { version: 'desc' }, { id: 'desc' }],
     });
     const planIds = [...new Set(versions.map((v) => v.planId))];
     const latestByPlan = new Map<string, number>();

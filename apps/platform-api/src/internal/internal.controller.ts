@@ -289,7 +289,7 @@ export class InternalController {
         )
       : await this.prisma.tenant.findMany({
       where: { status: { not: 'DELETED' } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
         slug: true,
@@ -304,6 +304,7 @@ export class InternalController {
         trialEndsAt: true,
         graceEndsAt: true,
         domains: {
+          orderBy: { id: 'asc' },
           select: {
             host: true,
             type: true,
@@ -320,6 +321,7 @@ export class InternalController {
             currentPeriodEnd: true,
             addOns: {
               where: activeAddOnWhere(now),
+              orderBy: { id: 'asc' },
               select: {
                 quantity: true,
                 addOn: { select: { slug: true, features: true, limits: true } },
@@ -338,12 +340,14 @@ export class InternalController {
           },
         },
         limitOverrides: {
+          orderBy: [{ key: 'asc' }, { id: 'asc' }],
           select: { key: true, value: true },
         },
         blockingOverride: {
           select: { mode: true, blockedAreas: true },
         },
         pricingOverrides: {
+          orderBy: [{ key: 'asc' }, { id: 'asc' }],
           select: { key: true, value: true },
         },
         purchases: {
@@ -351,7 +355,10 @@ export class InternalController {
             status: 'APPLIED',
             type: { in: ['RATE_TIER', 'FEATURE_UNLOCK'] },
           },
-          orderBy: { appliedAt: 'asc' },
+          orderBy: [
+            { appliedAt: { sort: 'asc', nulls: 'last' } },
+            { id: 'asc' },
+          ],
           select: { type: true, feeKey: true, effect: true },
         },
       },

@@ -39,11 +39,12 @@ import { Prisma } from '../generated/prisma/client';
  * accountNumber, accountName, entityId) behave as Prisma's: null
  * never matches.
  *
- * Deliberate divergences (ordering only where Prisma left it
- * unspecified, plus snapshot): id tiebreakers appended to every
- * createdAt/receivedAt DESC and sortOrder ASC ordering; landing
- * (section, sortOrder) gains locale/key tiebreakers (its unique
- * key). SearchService runs all DB types sequentially on ONE
+ * Ordering: id tiebreakers appended to every createdAt/
+ * receivedAt DESC and sortOrder ASC ordering; landing
+ * (section, sortOrder) gains locale/key/id tiebreakers. The
+ * Prisma legs in SearchService carry the identical orderBy
+ * tiebreakers, so tied rows order the same on both legs.
+ * SearchService runs all DB types sequentially on ONE
  * read-only tx in the SQL path (one snapshot) where Prisma ran
  * them in parallel on separate connections — results can only
  * differ under concurrent writes mid-search, in the SQL path's
@@ -802,7 +803,7 @@ export async function searchLandingRows(
   const rows = await tx.query(
     'SELECT id, section, key, locale, value, "isActive" ' +
       'FROM "LandingContent" ' +
-      'ORDER BY section ASC, "sortOrder" ASC, locale ASC, key ASC',
+      'ORDER BY section ASC, "sortOrder" ASC, locale ASC, key ASC, id ASC',
     [],
   );
   return rows.map((row) => ({
