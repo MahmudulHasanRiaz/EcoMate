@@ -377,10 +377,12 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const seed=await seedOrder(c,{total:500});
     const gw=await seedGateway(c,'synthpay-'+S);
     const actor=await seedActor(c);
+    const verifier=await seedActor(c);
     state.cleanupFns.push(async()=>{ await cleanupOrder(c,seed.orderId);
       await cleanupPrisma(c,'customerProfile',seed.customerId);
       await cleanupGateway(c,gw.id);
-      await cleanupPrisma(c,'userProfile',actor.id); });
+      await cleanupPrisma(c,'userProfile',actor.id);
+      await cleanupPrisma(c,'userProfile',verifier.id); });
     const created=await inCtx(c.key+' create',()=>svc.create(seed.orderId,
       {gatewayCode:gw.code,amount:123.45,transactionId:'SYNTH-'+S,notes:'synthetic-'+S},
       {userId:actor.id,isStaff:true}));
@@ -390,7 +392,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     // Overpay leg is customer-credit (money1 ON): second payment
     // over total must grant excess, never double on replay-verify.
     const verified=await inCtx(c.key+' verify',()=>svc.verify(state.id,
-      {status:'PAID',feeAmount:1.23,notes:'synthetic verify'},actor.id));
+      {status:'PAID',feeAmount:1.23,notes:'synthetic verify'},verifier.id));
     assert(verified.status==='PAID','verify not PAID: '+verified.status);
     let row=await inCtx(c.key+' readback',()=>prisma.payment.findFirst(
       {where:{id:state.id},select:{amount:true,feeAmount:true,status:true}}));
@@ -403,6 +405,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     await cleanupPrisma(c,'customerProfile',seed.customerId);
     await cleanupGateway(c,gw.id);
     await cleanupPrisma(c,'userProfile',actor.id);
+    await cleanupPrisma(c,'userProfile',verifier.id);
     state.done=true;
   },
   'payments.settlement-account': async(c,svc,state)=>{
