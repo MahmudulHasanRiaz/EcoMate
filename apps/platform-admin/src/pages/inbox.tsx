@@ -41,8 +41,9 @@ import {
  * Messenger / Instagram / WhatsApp / TikTok / website live-chat
  * conversations. Talks to platform-api `/console-inbox/*` only;
  * channel connect/disconnect lives in Settings → Sales & support
- * inbox. Refresh is a 5s poll (list + open thread), paused while
- * the tab is hidden; the composer draft is never touched by a poll.
+ * inbox. No WebSocket endpoint exists for the console inbox yet
+ * (platform-api proxies HTTP only), so refresh is a 5s poll with
+ * failure backoff + a visible stale banner, paused while hidden.
  */
 
 const POLL_MS = 5000;
@@ -117,6 +118,9 @@ export function InboxPage() {
   const [patching, setPatching] = useState(false);
 
   const [staff, setStaff] = useState<ConsoleStaffCandidate[]>([]);
+  const [staleError, setStaleError] = useState<string | null>(null);
+  const pollFailuresRef = useRef(0);
+  const pollTickRef = useRef(0);
 
   const [newOpen, setNewOpen] = useState(false);
   const [newPhone, setNewPhone] = useState('');
@@ -145,21 +149,44 @@ export function InboxPage() {
       if (status) params.set('status', status);
       if (channel) params.set('channel', channel);
       if (search) params.set('search', search);
+      params.set('limit', '50');
       const query = params.toString();
+      // Overview counts change slowly: fetch on manual loads and every
+      // 6th poll (~30s), not on every 5s tick.
+      pollTickRef.current += 1;
+      const wantOverview = !quiet || pollTickRef.current % 6 === 0;
       try {
-        const [listPayload, overviewPayload] = await Promise.all([
-          api(`/console-inbox/conversations${query ? `?${query}` : ''}`).then(
-            (r) => readJson<unknown>(r),
+        const [listResult, overviewResult] = await Promise.allSettled([
+          api(`/console-inbox/conversations?${query}`).then((r) =>
+            readJson<unknown>(r),
           ),
-          api('/console-inbox/overview')
-            .then((r) => readJson<unknown>(r))
-            .catch(() => null),
+          wantOverview
+            ? api('/console-inbox/overview').then((r) => readJson<unknown>(r))
+            : Promise.resolve(null),
         ]);
-        setConversations(normalizeConversations(listPayload));
-        if (overviewPayload) setOverview(normalizeOverview(overviewPayload));
+        if (listResult.status === 'rejected') throw listResult.reason;
+        setConversations(normalizeConversations(listResult.value));
+        if (overviewResult.status === 'fulfilled' && overviewResult.value) {
+          setOverview(normalizeOverview(overviewResult.value));
+        }
+        if (overviewResult.status === 'rejected') {
+          setStaleError(
+            `Inbox counts could not be refreshed: ${errorMessage(overviewResult.reason)}`,
+          );
+        } else {
+          setStaleError(null);
+        }
+        pollFailuresRef.current = 0;
         if (!quiet) setError(null);
       } catch (err) {
-        if (!quiet) setError(errorMessage(err));
+        pollFailuresRef.current += 1;
+        if (quiet) {
+          setStaleError(
+            `Live updates are failing — showing the last loaded inbox. ${errorMessage(err)}`,
+          );
+        } else {
+          setError(errorMessage(err));
+        }
       } finally {
         setLoading(false);
       }
@@ -191,8 +218,15 @@ export function InboxPage() {
             : normalizeMessages(rawDetail.messages ?? []),
         );
         if (!quiet) setError(null);
+        setStaleError(null);
       } catch (err) {
-        if (!quiet) setError(errorMessage(err));
+        if (quiet) {
+          setStaleError(
+            `This conversation could not be refreshed. ${errorMessage(err)}`,
+          );
+        } else {
+          setError(errorMessage(err));
+        }
       } finally {
         if (!quiet) setThreadLoading(false);
       }
@@ -208,13 +242,21 @@ export function InboxPage() {
     api('/console-inbox/staff-candidates')
       .then((r) => readJson<unknown>(r))
       .then((payload) => setStaff(normalizeStaffCandidates(payload)))
-      .catch(() => setStaff([]));
+      .catch((err) => {
+        setStaff([]);
+        setStaleError(
+          `Assignee list could not be loaded: ${errorMessage(err)}`,
+        );
+      });
   }, [api]);
 
   // 5s poll: list + open thread, skipped while the tab is hidden.
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
+      // Back off while polls keep failing (skip up to 11 of 12 ticks).
+      const failures = pollFailuresRef.current;
+      if (failures > 0 && pollTickRef.current % Math.min(12, failures + 1) !== 0) return;
       void loadList(true);
       const id = selectedIdRef.current;
       if (id) void loadThread(id, true);
@@ -253,7 +295,11 @@ export function InboxPage() {
           current.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c)),
         );
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        setStaleError(
+          `Marking this conversation read failed — its unread badge may be wrong. ${errorMessage(err)}`,
+        );
+      });
   }
 
   async function patchConversation(body: Record<string, unknown>) {
@@ -363,7 +409,10 @@ export function InboxPage() {
         }
       />
 
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? <ErrorNote message={error} onRetry={() => void loadList()} /> : null}
+      {staleError ? (
+        <p className="notice notice--warning" role="alert">{staleError}</p>
+      ) : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}

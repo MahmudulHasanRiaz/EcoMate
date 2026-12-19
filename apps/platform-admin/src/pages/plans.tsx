@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
-import { formatDate, planLabel } from '../lib/format';
+import { formatDate, formatStatus, planLabel } from '../lib/format';
 import { parsePricingDocument, pricingSummary } from '../lib/pricing';
 import type { Plan, PlanVersion } from '../types';
 import {
@@ -27,6 +27,7 @@ import {
   ErrorNote,
   Modal,
   PageHeader,
+  ReadOnlyNotice,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
@@ -234,7 +235,9 @@ function VersionFields({
 }
 
 export function PlansPage() {
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const canWrite = session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
+  const [planSearch, setPlanSearch] = useState('');
   const [plans, setPlans] = useState<Plan[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -547,17 +550,25 @@ export function PlansPage() {
             type="button"
             className="button button--primary"
             onClick={openCreate}
+            disabled={!canWrite}
           >
             New plan
           </button>
         }
       />
       {error ? <ErrorNote message={error} /> : null}
+      {!canWrite ? <ReadOnlyNotice text="Read-only for your role — SUPERADMIN or BILLING can change plans." /> : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}
         </div>
       ) : null}
+      <div className="toolbar">
+        <label className="toolbar-search">
+          <span className="sr-only">Search plans</span>
+          <input value={planSearch} onChange={(event) => setPlanSearch(event.target.value)} placeholder="Search plans" aria-label="Search plans" />
+        </label>
+      </div>
       {loading && plans.length === 0 ? <Skeleton /> : null}
       {!loading && plans.length === 0 ? (
         <EmptyState icon={Layers} title="No plans yet">
@@ -601,7 +612,7 @@ export function PlansPage() {
             <ul className="muted-note">
               {preview.tenants.slice(0, 10).map((tenant) => (
                 <li key={tenant.tenantSlug}>
-                  {tenant.tenantName} ({tenant.tenantSlug}) — {tenant.status}
+                  {tenant.tenantName} ({tenant.tenantSlug}) — {formatStatus(tenant.status)}
                 </li>
               ))}
               {preview.tenants.length > 10 ? (
@@ -616,7 +627,11 @@ export function PlansPage() {
         </section>
       ) : null}
       <section className="plan-grid">
-        {plans.map((plan) => {
+        {plans
+          .filter((plan) =>
+            `${plan.name} ${plan.slug}`.toLowerCase().includes(planSearch.trim().toLowerCase()),
+          )
+          .map((plan) => {
           const version = plan.currentVersion ?? plan.versions[0] ?? null;
           return (
             <article className="card plan-card" key={plan.id}>
@@ -631,7 +646,7 @@ export function PlansPage() {
                       type="button"
                       className="plan-title"
                       onClick={() => openEdit(plan)}
-                      disabled={!!busy}
+                      disabled={!canWrite || !!busy}
                       aria-label={`Edit plan ${plan.name}`}
                     >
                       {plan.name}
@@ -709,7 +724,7 @@ export function PlansPage() {
                         type="button"
                         className="button button--ghost button--sm"
                         onClick={() => requestDefaultVersion(plan, v)}
-                        disabled={!!busy}
+                        disabled={!canWrite || !!busy}
                       >
                         {busy === `default:${v.id}`
                           ? 'Setting…'
@@ -724,7 +739,7 @@ export function PlansPage() {
                   type="button"
                   className="button"
                   onClick={() => openEdit(plan)}
-                  disabled={!!busy}
+                  disabled={!canWrite || !!busy}
                 >
                   Edit plan
                 </button>
@@ -732,7 +747,7 @@ export function PlansPage() {
                   type="button"
                   className="button"
                   onClick={() => openNewVersion(plan)}
-                  disabled={!!busy}
+                  disabled={!canWrite || !!busy}
                 >
                   New version
                 </button>
@@ -740,7 +755,7 @@ export function PlansPage() {
                   type="button"
                   className="button button--danger"
                   onClick={() => setArchiving(plan)}
-                  disabled={!!busy}
+                  disabled={!canWrite || !!busy}
                 >
                   Archive
                 </button>
@@ -751,7 +766,7 @@ export function PlansPage() {
                     type="button"
                     className="button"
                     onClick={() => void previewApply(plan.id, version.id)}
-                    disabled={!!busy}
+                    disabled={!canWrite || !!busy}
                   >
                     {busy === `preview:${version.id}`
                       ? 'Checking…'

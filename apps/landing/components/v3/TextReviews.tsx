@@ -8,11 +8,8 @@
  * company, stars, company logo when present, and a link to the full
  * case study when the review's caseStudyId resolves to a slug.
  *
- * No published text reviews → the built-in fallback stories
- * (content.proof.caseStudies, the same stories Trust showed,
- * including any managed LandingContent testimonials merged over
- * them). Never mixed with real reviews: once the first real text
- * review is published, the fallback disappears entirely.
+ * No published text reviews → the section does not render at all.
+ * Built-in sample stories are never shown as real reviews.
  *
  * The section heading renders only when the video section is NOT
  * showing above it (standalone): when both sections render, the
@@ -25,7 +22,6 @@ import Link from 'next/link';
 import { useLanding } from '@/components/shell/useLanding';
 import type { PublicClientReview } from '@/lib/client-reviews';
 import { reviewQuote } from '@/lib/client-reviews';
-import type { CaseStudy } from '@/lib/landingTypes';
 import { SectionHead, SectionShell } from './SectionHead';
 
 function ratingStars(rating: number): string {
@@ -55,8 +51,9 @@ export function MkTextReviews({
 }) {
   const { locale, content } = useLanding();
   const proof = content.proof;
-  const fallback = reviews.length === 0;
-  if (fallback && /sample content/i.test(proof.subheading)) return null;
+  // No published reviews -> no section. Built-in sample stories must
+  // never render as if they were real client reviews.
+  if (reviews.length === 0) return null;
 
   return (
     <SectionShell id="reviews">
@@ -68,18 +65,7 @@ export function MkTextReviews({
           sub={proof.subheading}
         />
       ) : null}
-      {fallback ? (
-        <div className="mk-tr-grid">
-          {proof.caseStudies.map((story) => (
-            <FallbackCard
-              key={story.id}
-              story={story}
-              watchCaseStudy={proof.chrome.watchCaseStudy}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="mk-tr-grid">
+      <div className="mk-tr-grid">
           {reviews.map((review) => (
             <ReviewCard
               key={review.id}
@@ -93,8 +79,7 @@ export function MkTextReviews({
               watchCaseStudy={proof.chrome.watchCaseStudy}
             />
           ))}
-        </div>
-      )}
+      </div>
     </SectionShell>
   );
 }
@@ -168,68 +153,6 @@ function ReviewCard({
       ) : null}
       {caseStudySlug ? (
         <Link href={`/case-studies/${caseStudySlug}`} className="mk-demo-link">
-          {watchCaseStudy}
-        </Link>
-      ) : null}
-    </article>
-  );
-}
-
-/** A built-in (or managed-testimonial) fallback story, same card shape. */
-function FallbackCard({
-  story,
-  watchCaseStudy,
-}: {
-  story: CaseStudy;
-  watchCaseStudy: string;
-}) {
-  return (
-    <article className="mk-tr-card">
-      <div className="mk-tr-head">
-        {story.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            className="mk-tr-photo"
-            src={story.imageUrl}
-            alt=""
-            width={44}
-            height={44}
-            loading="lazy"
-            decoding="async"
-          />
-        ) : (
-          <span className="mk-tr-photo mk-tr-initials" aria-hidden="true">
-            {initials(story.businessName)}
-          </span>
-        )}
-        <div>
-          <p className="mk-tr-name">{story.businessName}</p>
-          <p className="mk-tr-role">{story.role}</p>
-        </div>
-        {story.logoUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            className="mk-tr-logo"
-            src={story.logoUrl}
-            alt={`${story.businessName} logo`}
-            width={72}
-            height={28}
-            loading="lazy"
-            decoding="async"
-          />
-        ) : null}
-      </div>
-      <p className="mk-tr-quote">“{story.quote}”</p>
-      {story.rating ? (
-        <p
-          className="mk-tr-stars"
-          aria-label={`Rated ${story.rating} out of 5`}
-        >
-          {ratingStars(story.rating)}
-        </p>
-      ) : null}
-      {story.caseStudySlug ? (
-        <Link href={`/case-studies/${story.caseStudySlug}`} className="mk-demo-link">
           {watchCaseStudy}
         </Link>
       ) : null}

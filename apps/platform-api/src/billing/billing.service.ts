@@ -119,6 +119,7 @@ export class BillingService {
   async proofQueue(query: {
     status?: string;
     tenantId?: string;
+    search?: string;
     page?: string;
     limit?: string;
   }) {
@@ -129,6 +130,15 @@ export class BillingService {
     }
     const where: any = { status };
     if (query.tenantId) where.tenantId = query.tenantId;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { transactionId: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { invoice: { number: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.paymentProof.findMany({
@@ -828,7 +838,12 @@ export class BillingService {
     }
     if (query.tenantId) where.tenantId = query.tenantId;
     if (query.search?.trim()) {
-      where.number = { contains: query.search.trim(), mode: 'insensitive' };
+      const q = query.search.trim();
+      where.OR = [
+        { number: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+      ];
     }
 
     const [data, total] = await this.prisma.$transaction([
@@ -1141,12 +1156,22 @@ export class BillingService {
 
   async payments(query: {
     tenantId?: string;
+    search?: string;
     page?: string;
     limit?: string;
   }) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { reference: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { invoice: { number: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.payment.findMany({
@@ -1271,6 +1296,7 @@ export class BillingService {
 
   async subscriptions(query: {
     status?: string;
+    search?: string;
     page?: string;
     limit?: string;
   }) {
@@ -1282,6 +1308,14 @@ export class BillingService {
         throw new BadRequestException('Unknown subscription status');
       }
       where.status = status;
+    }
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { planVersion: { plan: { name: { contains: q, mode: 'insensitive' } } } },
+      ];
     }
 
     const [data, total] = await this.prisma.$transaction([
@@ -1314,12 +1348,22 @@ export class BillingService {
 
   async creditNotes(query: {
     tenantId?: string;
+    search?: string;
     page?: string;
     limit?: string;
   }) {
     const page = pageArgs(query.page, query.limit);
     const where: any = {};
     if (query.tenantId) where.tenantId = query.tenantId;
+    if (query.search?.trim()) {
+      const q = query.search.trim();
+      where.OR = [
+        { reason: { contains: q, mode: 'insensitive' } },
+        { tenant: { name: { contains: q, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: q, mode: 'insensitive' } } },
+        { appliedInvoice: { number: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.creditNote.findMany({
@@ -1469,6 +1513,7 @@ export class BillingService {
 
   async coupons(query: {
     active?: string;
+    search?: string;
     page?: string;
     limit?: string;
   }) {
@@ -1476,6 +1521,9 @@ export class BillingService {
     const where: any = {};
     if (query.active === 'true') where.isActive = true;
     if (query.active === 'false') where.isActive = false;
+    if (query.search?.trim()) {
+      where.code = { contains: query.search.trim(), mode: 'insensitive' };
+    }
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.coupon.findMany({
@@ -1585,14 +1633,23 @@ export class BillingService {
         this.prisma.invoice.count({
           where: { status: 'OPEN', dueAt: { lt: now } },
         }),
-        this.prisma.payment.aggregate({ _sum: { amount: true } }),
+        this.prisma.payment.groupBy({
+          by: ['currency'],
+          _sum: { amount: true },
+        }),
       ]);
 
     return {
       pendingProofs,
       openInvoices,
       overdueInvoices,
-      collectedAmount: Number(collected._sum.amount ?? 0),
+      collectedAmount: collected.reduce(
+        (sum, row) => sum + Number(row._sum.amount ?? 0),
+        0,
+      ),
+      // Null when payments span currencies — never label a mixed sum BDT.
+      collectedCurrency:
+        collected.length === 1 ? collected[0].currency : null,
     };
   }
 }

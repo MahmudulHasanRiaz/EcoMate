@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
-import { ConfirmDialog, ErrorNote, Pager, Skeleton } from '../components/ui';
+import { ConfirmDialog, ErrorNote, Pager, Skeleton, StatusBadge } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatDateTime, formatMoney } from '../lib/format';
 import type { SaasSmsSettings, SmsBalance } from '../types';
@@ -49,6 +49,8 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
   const [balance, setBalance] = useState<SmsBalance | null>(null);
   const [rate, setRate] = useState<SaasSmsSettings | null>(null);
   const [history, setHistory] = useState<TopUpHistoryRow[]>([]);
+  const [historyMeta, setHistoryMeta] = useState<{ page: number; limit: number; total: number; totalPages: number } | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -71,9 +73,12 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
       ).then((r) => readJson<SmsBalance>(r)),
       api('/settings/saas-sms')
         .then((r) => readJson<SaasSmsSettings>(r))
-        .catch(() => null),
-      api(`/tenants/${tenantId}/sms-topups?limit=5`).then((r) =>
-        readJson<{ data: TopUpHistoryRow[] }>(r),
+        .catch((err) => {
+          if (!cancelled) setError(`SMS rate could not be loaded: ${errorMessage(err)}`);
+          return null;
+        }),
+      api(`/tenants/${tenantId}/sms-topups?page=${historyPage}&limit=5`).then((r) =>
+        readJson<{ data: TopUpHistoryRow[]; meta: { page: number; limit: number; total: number; totalPages: number } }>(r),
       ),
     ])
       .then(([balanceResult, rateResult, historyResult]) => {
@@ -81,6 +86,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
         setBalance(balanceResult);
         setRate(rateResult);
         setHistory(historyResult.data);
+        setHistoryMeta(historyResult.meta ?? null);
         setError(null);
       })
       .catch((err) => {
@@ -92,7 +98,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [api, tenantId, reload, ledgerPage, ledgerLimit]);
+  }, [api, tenantId, reload, ledgerPage, ledgerLimit, historyPage]);
 
   async function createTopUp() {
     const amount = Number(topUpAmount);
@@ -112,7 +118,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
       );
       setTopUpAmount('');
       setNotice(
-        `Top-up invoice ${created.invoiceNumber} created for ${created.smsGranted.toLocaleString('en-US')} SMS. The SMS land in the balance once the payment proof is approved.`,
+        `Top-up invoice ${created.invoiceNumber} created for ${created.smsGranted.toLocaleString('en-BD')} SMS. The SMS land in the balance once the payment proof is approved.`,
       );
       setReload((n) => n + 1);
     } catch (err) {
@@ -144,7 +150,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
       setAdjustReason('');
       setConfirmAdjust(false);
       setNotice(
-        `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} SMS (now ${result.balance.toLocaleString('en-US')}).`,
+        `Balance adjusted by ${delta > 0 ? '+' : ''}${delta} SMS (now ${result.balance.toLocaleString('en-BD')}).`,
       );
       setReload((n) => n + 1);
     } catch (err) {
@@ -175,7 +181,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
           <span
             className={`badge badge--${balance.lowBalance ? 'warn' : 'accent'}`}
           >
-            {balance.balance.toLocaleString('en-US')} SMS
+            {balance.balance.toLocaleString('en-BD')} SMS
             {balance.lowBalance ? ' — low' : ''}
           </span>
         ) : null}
@@ -196,7 +202,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
               {balance.expiringSoon
                 .map(
                   (lot) =>
-                    `${lot.smsRemaining.toLocaleString('en-US')} on ${formatDate(lot.expiresAt)}`,
+                    `${lot.smsRemaining.toLocaleString('en-BD')} on ${formatDate(lot.expiresAt)}`,
                 )
                 .join(', ')}
               .
@@ -218,8 +224,8 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                   {balance.lots.map((lot) => (
                     <tr key={lot.id}>
                       <td>{lot.source.toLowerCase().replace(/_/g, ' ')}</td>
-                      <td>{lot.smsTotal.toLocaleString('en-US')}</td>
-                      <td>{lot.smsRemaining.toLocaleString('en-US')}</td>
+                      <td>{lot.smsTotal.toLocaleString('en-BD')}</td>
+                      <td>{lot.smsRemaining.toLocaleString('en-BD')}</td>
                       <td>
                         {lot.expiresAt ? formatDate(lot.expiresAt) : 'Never'}
                       </td>
@@ -262,7 +268,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
               {topUpAmount.trim() !== '' && Number(topUpAmount) > 0 ? (
                 <p className="muted-note">
                   {rate?.pricePerUnit
-                    ? `This buys ${previewSms.toLocaleString('en-US')} SMS segments at the current rate. `
+                    ? `This buys ${previewSms.toLocaleString('en-BD')} SMS segments at the current rate. `
                     : 'No rate is set — top-ups are disabled until the rate is configured in Settings → SaaS SMS. '}
                   Non-refundable — unused SMS are not refunded.
                 </p>
@@ -325,7 +331,7 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                       This changes the tenant&apos;s sendable SMS by{' '}
                       <strong>
                         {Number(adjustDelta) > 0 ? '+' : ''}
-                        {Number(adjustDelta).toLocaleString('en-US')}
+                        {Number(adjustDelta).toLocaleString('en-BD')}
                       </strong>{' '}
                       and writes an audited ledger row. The reason is{' '}
                       <strong>{adjustReason.trim()}</strong>.
@@ -368,10 +374,10 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                           </Link>
                         </td>
                         <td>
-                          {topUp.smsGranted.toLocaleString('en-US')}
+                          {topUp.smsGranted.toLocaleString('en-BD')}
                         </td>
-                        <td>{formatMoney(topUp.amountBDT)}</td>
-                        <td>{topUp.status}</td>
+                        <td>{formatMoney(topUp.amountBDT, 'BDT')}</td>
+                        <td><StatusBadge status={topUp.status} /></td>
                         <td>{formatDate(topUp.createdAt)}</td>
                       </tr>
                     ))}
@@ -379,6 +385,10 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                 </table>
               </div>
             </>
+          ) : null}
+
+          {historyMeta && historyMeta.total > historyMeta.limit ? (
+            <Pager page={historyPage} totalPages={historyMeta.totalPages} total={historyMeta.total} limit={historyMeta.limit} onPage={setHistoryPage} onLimit={() => undefined} />
           ) : null}
 
           {balance.ledger.data.length > 0 ? (
@@ -402,9 +412,9 @@ export function TenantSmsBalanceCard({ tenantId }: { tenantId: string }) {
                         <td>{row.kind}</td>
                         <td>
                           {row.delta > 0 ? '+' : ''}
-                          {row.delta.toLocaleString('en-US')}
+                          {row.delta.toLocaleString('en-BD')}
                         </td>
-                        <td>{row.balanceAfter.toLocaleString('en-US')}</td>
+                        <td>{row.balanceAfter.toLocaleString('en-BD')}</td>
                         <td>{row.note ?? row.reference ?? '—'}</td>
                         <td>{formatDateTime(row.createdAt)}</td>
                       </tr>

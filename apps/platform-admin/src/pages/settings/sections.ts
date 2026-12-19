@@ -1,4 +1,20 @@
-import type { ComponentType } from 'react';
+import { createElement, lazy, Suspense, type ComponentType } from 'react';
+import { Skeleton } from '../../components/ui';
+
+/** Each section is its own chunk: opening Branding must not download
+ *  OAuth/inbox-channels/marketing and every other section. */
+function lazySection(
+  load: () => Promise<Record<string, unknown>>,
+  exportName: string,
+): ComponentType<SettingsSectionProps> {
+  const Lazy = lazy(async () => {
+    const mod = await load();
+    return { default: mod[exportName] as ComponentType<SettingsSectionProps> };
+  });
+  return function LazySection(props: SettingsSectionProps) {
+    return createElement(Suspense, { fallback: createElement(Skeleton) }, createElement(Lazy, props));
+  };
+}
 import {
   Activity,
   Archive,
@@ -21,25 +37,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { PaymentMethod, PlatformSettings } from '../../types';
-import { AdTrackingSection } from './ad-tracking';
-import { BrandingSection } from './branding';
-import { LandingSection } from './landing';
-import { MaintenanceSection } from './maintenance';
-import { MediaSection } from './media';
-import { OrganizationLimitSection } from './organization-limit';
-import { RetentionSection } from './retention';
-import { ConsoleInboxSection } from './console-inbox';
-import { InboxChannelsSection } from './inbox-channels';
-import { MarketingAttributionSection } from './marketing-attribution';
-import { OAuthSection } from './oauth';
-import { PaymentMethodsSection } from './payment-methods';
-import { SaasSmsSection } from './saas-sms';
-import { SaasSmtpSection } from './saas-smtp';
-import { SmsGatewaySection } from './sms-gateway';
-import { SmtpSection } from './smtp';
-import { TaxSection } from './tax';
-import { TrackingSection } from './tracking';
-import { TrialSection } from './trial';
 
 /**
  * Settings sections registry — the extensibility point for the console
@@ -77,133 +74,133 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     label: 'Branding',
     icon: Palette,
     group: 'General',
-    component: BrandingSection,
+    component: lazySection(() => import('./branding'), 'BrandingSection'),
   },
   {
     id: 'trial',
     label: 'Trial defaults',
     icon: Clock,
     group: 'General',
-    component: TrialSection,
+    component: lazySection(() => import('./trial'), 'TrialSection'),
   },
   {
     id: 'organization-limit',
     label: 'Organization limit',
     icon: Users,
     group: 'General',
-    component: OrganizationLimitSection,
+    component: lazySection(() => import('./organization-limit'), 'OrganizationLimitSection'),
   },
   {
     id: 'payment-methods',
     label: 'Payment methods',
     icon: CreditCard,
     group: 'Billing',
-    component: PaymentMethodsSection,
+    component: lazySection(() => import('./payment-methods'), 'PaymentMethodsSection'),
   },
   {
     id: 'tax',
     label: 'Tax',
     icon: Percent,
     group: 'Billing',
-    component: TaxSection,
+    component: lazySection(() => import('./tax'), 'TaxSection'),
   },
   {
     id: 'smtp',
-    label: 'SMTP and email',
+    label: 'Platform email (SMTP)',
     icon: Mail,
     group: 'Email',
-    component: SmtpSection,
+    component: lazySection(() => import('./smtp'), 'SmtpSection'),
   },
   {
     id: 'saas-smtp',
-    label: 'SaaS SMTP',
+    label: 'Tenant email pricing',
     icon: Send,
     group: 'Email',
-    component: SaasSmtpSection,
+    component: lazySection(() => import('./saas-smtp'), 'SaasSmtpSection'),
   },
   {
     id: 'sms-gateway',
-    label: 'SMS gateway',
+    label: 'Platform SMS gateway',
     icon: Smartphone,
     group: 'SMS',
-    component: SmsGatewaySection,
+    component: lazySection(() => import('./sms-gateway'), 'SmsGatewaySection'),
   },
   {
     id: 'saas-sms',
-    label: 'SaaS SMS',
+    label: 'Tenant SMS pricing',
     icon: MessageSquare,
     group: 'SMS',
-    component: SaasSmsSection,
+    component: lazySection(() => import('./saas-sms'), 'SaasSmsSection'),
   },
   {
     id: 'oauth',
     label: 'OAuth',
     icon: KeyRound,
     group: 'Auth',
-    component: OAuthSection,
+    component: lazySection(() => import('./oauth'), 'OAuthSection'),
   },
   {
     id: 'inbox-channels',
     label: 'Inbox channels',
     icon: MessagesSquare,
     group: 'Auth',
-    component: InboxChannelsSection,
+    component: lazySection(() => import('./inbox-channels'), 'InboxChannelsSection'),
   },
   {
     id: 'marketing-attribution',
     label: 'Marketing attribution',
     icon: Target,
     group: 'Auth',
-    component: MarketingAttributionSection,
+    component: lazySection(() => import('./marketing-attribution'), 'MarketingAttributionSection'),
   },
   {
     id: 'console-inbox',
     label: 'Sales & support inbox',
     icon: MessagesSquare,
     group: 'Support',
-    component: ConsoleInboxSection,
+    component: lazySection(() => import('./console-inbox'), 'ConsoleInboxSection'),
   },
   {
     id: 'maintenance',
     label: 'Maintenance',
     icon: Wrench,
     group: 'Platform',
-    component: MaintenanceSection,
+    component: lazySection(() => import('./maintenance'), 'MaintenanceSection'),
   },
   {
     id: 'retention',
-    label: 'Media retention',
+    label: 'Tenant media retention',
     icon: Archive,
     group: 'Platform',
-    component: RetentionSection,
+    component: lazySection(() => import('./retention'), 'RetentionSection'),
   },
   {
     id: 'landing',
-    label: 'Landing',
+    label: 'Landing page',
     icon: Globe,
     group: 'Website',
-    component: LandingSection,
+    component: lazySection(() => import('./landing'), 'LandingSection'),
   },
   {
     id: 'media',
     label: 'Media storage',
     icon: HardDrive,
     group: 'Website',
-    component: MediaSection,
+    component: lazySection(() => import('./media'), 'MediaSection'),
   },
   {
     id: 'ad-tracking',
     label: 'Ad tracking',
     icon: Megaphone,
     group: 'Website',
-    component: AdTrackingSection,
+    component: lazySection(() => import('./ad-tracking'), 'AdTrackingSection'),
   },
   {
     id: 'tracking',
-    label: 'Tracking',
+    label: 'Own-site tracking',
     icon: Activity,
     group: 'Website',
-    component: TrackingSection,
+    component: lazySection(() => import('./tracking'), 'TrackingSection'),
   },
 ];
 

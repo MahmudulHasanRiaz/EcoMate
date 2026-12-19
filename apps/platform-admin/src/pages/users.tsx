@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../auth';
 import { Avatar } from '../components/avatar';
 import { Mail, ShieldCheck } from 'lucide-react';
-import { CollapsibleCard, ConfirmDialog, EmptyState, ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
+import { CollapsibleCard, ConfirmDialog, EmptyState, ErrorNote, PageHeader, Pager, ReadOnlyNotice, Skeleton, StatusBadge } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { userAvatarUrl } from '../lib/media';
@@ -32,6 +32,16 @@ type UserConfirm =
 export function UsersPage() {
   const { api, session, isCentralBa } = useAuth();
   const [users, setUsers] = useState<PlatformUser[]>([]);
+  const [usersMeta, setUsersMeta] = useState<Page<PlatformUser>['meta'] | null>(null);
+  const [userPage, setUserPage] = useState(1);
+  const [userLimit, setUserLimit] = useState(20);
+  const [userSearchInput, setUserSearchInput] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  useEffect(() => {
+    const t = window.setTimeout(() => { setUserSearch(userSearchInput.trim()); setUserPage(1); }, 300);
+    return () => window.clearTimeout(t);
+  }, [userSearchInput]);
+  const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const [invites, setInvites] = useState<PlatformUserInvite[]>([]);
   const [roles, setRoles] = useState<RoleMatrixEntry[]>([]);
 
@@ -71,7 +81,7 @@ export function UsersPage() {
     setError(null);
     try {
       const [nextUsers, nextInvites, nextRoles] = await Promise.all([
-        api('/users?limit=100').then((r) =>
+        api(`/users?page=${userPage}&limit=${userLimit}${userSearch ? `&search=${encodeURIComponent(userSearch)}` : ''}`).then((r) =>
           readJson<Page<PlatformUser>>(r),
         ),
         api('/users/invites').then((r) =>
@@ -82,6 +92,7 @@ export function UsersPage() {
         ),
       ]);
       setUsers(nextUsers.data);
+      setUsersMeta(nextUsers.meta);
       setInvites(nextInvites.data);
       setRoles(nextRoles.roles);
     } catch (err) {
@@ -89,7 +100,7 @@ export function UsersPage() {
     } finally {
       setBusy(null);
     }
-  }, [api]);
+  }, [api, userPage, userLimit, userSearch]);
 
   useEffect(() => {
     void load();
@@ -361,11 +372,18 @@ export function UsersPage() {
         </div>
       ) : null}
       {busy === 'load' ? <Skeleton /> : null}
+      {!isSuperadmin ? <ReadOnlyNotice text="Only superadmins can manage platform users." /> : null}
 
       <section className="card">
         <h2>Platform users</h2>
+        <div className="toolbar">
+          <label className="toolbar-search">
+            <span className="sr-only">Search users</span>
+            <input value={userSearchInput} onChange={(e) => setUserSearchInput(e.target.value)} placeholder="Search name or email" aria-label="Search users" />
+          </label>
+        </div>
         {users.length === 0 && busy !== 'load' ? (
-          <p className="muted-note">No platform users found.</p>
+          <p className="muted-note">{error ? 'Users could not be loaded.' : userSearch ? 'No users match this search.' : 'No platform users found.'}</p>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -468,6 +486,9 @@ export function UsersPage() {
             </table>
           </div>
         )}
+        {usersMeta ? (
+          <Pager page={userPage} totalPages={usersMeta.totalPages} total={usersMeta.total} limit={userLimit} onPage={setUserPage} onLimit={(limit) => { setUserLimit(limit); setUserPage(1); }} />
+        ) : null}
 
         {editingId ? (
           <form className="inline-form" onSubmit={saveEdit}>

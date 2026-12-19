@@ -178,11 +178,11 @@ export function SmsGatewaySection({
       setTestResult(
         `Test SMS sent to ${testTo.trim()} via ${PROVIDER_LABELS[result.provider as SmsProvider] ?? result.provider}` +
           (typeof result.segments === 'number'
-            ? ` · ${result.segments.toLocaleString('en-US')} ${result.segments === 1 ? 'segment' : 'segments'}`
+            ? ` · ${result.segments.toLocaleString('en-BD')} ${result.segments === 1 ? 'segment' : 'segments'}`
             : '') +
           (result.messageId ? ` (message ${result.messageId})` : '') +
           (typeof result.remaining === 'number'
-            ? ` · ${result.remaining.toLocaleString('en-US')} SMS left.`
+            ? ` · ${result.remaining.toLocaleString('en-BD')} SMS left.`
             : '.'),
       );
     } catch (err) {
@@ -239,8 +239,8 @@ export function SmsGatewaySection({
     balanceFailed || balance === null || balance.balance === null
       ? null
       : balance.unit === 'bdt'
-        ? formatMoney(balance.balance)
-        : `${balance.balance.toLocaleString('en-US')} SMS`;
+        ? formatMoney(balance.balance, 'BDT')
+        : `${balance.balance.toLocaleString('en-BD')} SMS`;
   const balanceVia = balance?.provider
     ? (PROVIDER_LABELS[balance.provider as SmsProvider] ?? balance.provider)
     : null;

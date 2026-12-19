@@ -457,6 +457,7 @@ export interface BillingSummary {
   openInvoices: number;
   overdueInvoices: number;
   collectedAmount: number;
+  collectedCurrency?: string | null;
 }
 
 export interface PaymentMethod {

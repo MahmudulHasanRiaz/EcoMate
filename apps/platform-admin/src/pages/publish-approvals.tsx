@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatDate } from '../lib/format';
 import { Link } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
@@ -128,7 +129,7 @@ export function PublishApprovalsPage() {
                     return (
                       <tr key={card.id}>
                         <td>v{card.version}</td>
-                        <td>{card.effectiveFrom.slice(0, 10)}</td>
+                        <td>{formatDate(card.effectiveFrom)}</td>
                         <td>{card.source}</td>
                         <td>{isMaker ? 'You' : (card.createdById ?? '—').slice(0, 8)}</td>
                         <td>
@@ -172,7 +173,7 @@ export function PublishApprovalsPage() {
                     return (
                       <tr key={config.id}>
                         <td>v{config.version}</td>
-                        <td>{config.effectiveFrom.slice(0, 10)}</td>
+                        <td>{formatDate(config.effectiveFrom)}</td>
                         <td>{config.minimumMarginPct}%</td>
                         <td>{config.safetyBufferPct}%</td>
                         <td>{isMaker ? 'You' : (config.createdById ?? '—').slice(0, 8)}</td>

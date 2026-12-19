@@ -75,10 +75,11 @@ export class BillingController {
   proofs(
     @Query('status') status?: string,
     @Query('tenantId') tenantId?: string,
+    @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.billing.proofQueue({ status, tenantId, page, limit });
+    return this.billing.proofQueue({ status, tenantId, search, page, limit });
   }
 
   @Get('proofs/:id')
@@ -155,30 +156,33 @@ export class BillingController {
   @Roles(...READ_ROLES)
   payments(
     @Query('tenantId') tenantId?: string,
+    @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.billing.payments({ tenantId, page, limit });
+    return this.billing.payments({ tenantId, search, page, limit });
   }
 
   @Get('subscriptions')
   @Roles(...READ_ROLES)
   subscriptions(
     @Query('status') status?: string,
+    @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.billing.subscriptions({ status, page, limit });
+    return this.billing.subscriptions({ status, search, page, limit });
   }
 
   @Get('credit-notes')
   @Roles(...READ_ROLES)
   creditNotes(
     @Query('tenantId') tenantId?: string,
+    @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.billing.creditNotes({ tenantId, page, limit });
+    return this.billing.creditNotes({ tenantId, search, page, limit });
   }
 
   @Post('credit-notes')
@@ -194,10 +198,11 @@ export class BillingController {
   @Roles(...READ_ROLES)
   coupons(
     @Query('active') active?: string,
+    @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.billing.coupons({ active, page, limit });
+    return this.billing.coupons({ active, search, page, limit });
   }
 
   @Post('coupons')

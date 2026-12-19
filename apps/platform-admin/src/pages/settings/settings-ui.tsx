@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Copy } from 'lucide-react';
+import { InfoTip } from '../../components/ui';
 
 /**
  * Settings signal system — every console settings section speaks the
@@ -162,8 +163,7 @@ export function SxPanel({
           {glyph}
         </span>
         <div className="sx-panel-titles">
-          <h3 className="sx-panel-title">{title}</h3>
-          {subtitle ? <span className="sx-panel-sub">{subtitle}</span> : null}
+          <h3 className="sx-panel-title">{title}{subtitle ? <InfoTip text={subtitle} /> : null}</h3>
         </div>
         <div className="sx-panel-meta">
           {segments ? (

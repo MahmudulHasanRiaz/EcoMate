@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useAuth } from '../auth';
-import { ErrorNote, PageHeader, Skeleton, useToast } from '../components/ui';
+import { ErrorNote, PageHeader, ReadOnlyNotice, Skeleton, useToast } from '../components/ui';
 import { errorMessage, readJson } from '../lib/api';
 import { formatMoney } from '../lib/format';
 import type { Lead, Plan, Tenant } from '../types';
@@ -30,7 +30,11 @@ function slugify(value: string): string {
  * it Won.
  */
 export function TenantCreatePage() {
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const canCreate =
+    session?.user.role === 'SUPERADMIN' ||
+    session?.user.role === 'BILLING' ||
+    session?.user.role === 'SUPPORT';
   const navigate = useNavigate();
   const { leadId } = useSearch({ from: '/tenants/new' });
   const { pushToast } = useToast();
@@ -200,6 +204,7 @@ export function TenantCreatePage() {
         <span>New tenant</span>
       </p>
 
+      {!canCreate ? <ReadOnlyNotice text="Read-only for your role — you cannot create tenants." /> : null}
       {error ? <ErrorNote message={error} /> : null}
       {leadId && lead ? (
         <div className="notice" role="status">
@@ -326,7 +331,7 @@ export function TenantCreatePage() {
               <button
                 type="submit"
                 className="button button--accent"
-                disabled={busy || planOptions.length === 0}
+                disabled={busy || planOptions.length === 0 || !canCreate}
               >
                 {busy ? 'Creating and provisioning…' : 'Create tenant'}
               </button>

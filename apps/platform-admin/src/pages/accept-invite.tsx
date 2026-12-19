@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import { errorMessage } from '../lib/api';
 import { useBranding } from '../lib/branding';
@@ -10,7 +10,15 @@ const API_BASE = (import.meta.env.VITE_PLATFORM_API_URL || '/api').replace(
 
 export function AcceptInvitePage() {
   const { platformName, logoUrl } = useBranding();
-  const token = new URLSearchParams(window.location.search).get('token') ?? '';
+  const [token] = useState(
+    () => new URLSearchParams(window.location.search).get('token') ?? '',
+  );
+  // Keep the invite token out of history/logs after first read.
+  useEffect(() => {
+    if (window.location.search.includes('token=')) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');

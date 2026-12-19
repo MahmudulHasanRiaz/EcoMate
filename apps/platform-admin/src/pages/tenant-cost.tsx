@@ -113,7 +113,7 @@ export function TenantCostPage() {
                 {view.meters.map((meter) => (
                   <tr key={meter.meterKey}>
                     <td>{METER_LABELS[meter.meterKey] ?? meter.meterKey}</td>
-                    <td>{meter.used === null ? '—' : meter.used.toLocaleString('en-US')}</td>
+                    <td>{meter.used === null ? '—' : meter.used.toLocaleString('en-BD')}</td>
                     <td>{meter.unitCostBdt === null ? '—' : formatMoney2dp(meter.unitCostBdt)}</td>
                     <td>{money(meter.costBdt)}</td>
                     <td>{meter.priced ? 'Yes' : 'No rate-card entry'}</td>
@@ -140,7 +140,7 @@ export function TenantCostPage() {
                   {view.trend.map((day) => (
                     <tr key={day.date}>
                       <td>{day.date}</td>
-                      <td>{day.orders === null ? '—' : day.orders.toLocaleString('en-US')}</td>
+                      <td>{day.orders === null ? '—' : day.orders.toLocaleString('en-BD')}</td>
                       <td>{money(day.costBdt)}</td>
                     </tr>
                   ))}

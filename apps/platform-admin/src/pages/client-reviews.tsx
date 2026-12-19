@@ -10,6 +10,7 @@ import {
   Modal,
   Pager,
   PageHeader,
+  SearchableSelect,
   Skeleton,
   useToast,
 } from '../components/ui';
@@ -148,6 +149,7 @@ export function ClientReviewsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [studies, setStudies] = useState<CaseStudy[]>([]);
+  const [studiesError, setStudiesError] = useState<string | null>(null);
 
   const [deleting, setDeleting] = useState<ClientReview | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -186,13 +188,18 @@ export function ClientReviewsPage() {
 
   // Case studies for the "link to a case study" select (loaded once,
   // when the editor first opens).
-  async function ensureStudies() {
-    if (studies.length > 0) return;
+  async function ensureStudies(query = '') {
     try {
-      const res = await fetchCaseStudyList(api, { limit: 100 });
-      setStudies(res.data);
-    } catch {
-      // A failed load leaves the select empty — the link is optional.
+      const res = await fetchCaseStudyList(api, { limit: 20, q: query || undefined });
+      setStudies((current) => {
+        const keep = current.filter(
+          (study) => study.id === form.caseStudyId && !res.data.some((s) => s.id === study.id),
+        );
+        return [...keep, ...res.data];
+      });
+      setStudiesError(null);
+    } catch (err) {
+      setStudiesError(errorMessage(err));
     }
   }
 
@@ -385,7 +392,7 @@ export function ClientReviewsPage() {
       ) : items.length === 0 ? (
         <EmptyState icon={Quote} title="No client reviews yet">
           {canManage
-            ? 'Create the first review — it appears on the landing once published. Until then the landing shows its built-in sample stories.'
+            ? 'Create the first review — it appears on the landing once published. Until then the landing shows no reviews.'
             : 'No client reviews have been created yet.'}
         </EmptyState>
       ) : (
@@ -681,20 +688,23 @@ export function ClientReviewsPage() {
             </div>
             <label className="field">
               Link to a case study
-              <select
+              <SearchableSelect
                 value={form.caseStudyId}
-                onChange={(event) =>
-                  setField('caseStudyId', event.target.value)
-                }
+                onChange={(value) => setField('caseStudyId', value)}
                 disabled={saving || !canManage}
-              >
-                <option value="">No case study</option>
-                {studies.map((study) => (
-                  <option key={study.id} value={study.id}>
-                    {study.title} (/{study.slug})
-                  </option>
-                ))}
-              </select>
+                ariaLabel="Link to a case study"
+                placeholder="No case study"
+                onSearch={(query) => void ensureStudies(query)}
+                options={studies.map((study) => ({
+                  value: study.id,
+                  label: `${study.title} (/${study.slug})`,
+                }))}
+              />
+              {studiesError ? (
+                <small className="muted-note">
+                  Case studies could not be loaded: {studiesError}
+                </small>
+              ) : null}
               <small className="muted-note">
                 The text-review card links to the full case study.
               </small>

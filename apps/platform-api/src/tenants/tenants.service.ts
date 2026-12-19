@@ -122,6 +122,36 @@ export class TenantsService {
     };
   }
 
+  /** Overview dashboard: status counts + recent tenants in one call
+   *  (was 1 + 5 limit=1 list calls from the console). */
+  async summary() {
+    const where = { isSystem: false };
+    const [grouped, recent] = await Promise.all([
+      this.prisma.tenant.groupBy({
+        by: ['status'],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.tenant.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 8,
+        include: {
+          domains: true,
+          planVersion: true,
+          subscription: { include: { planVersion: true } },
+        },
+      }),
+    ]);
+    const counts: Record<string, number> = {};
+    let total = 0;
+    for (const row of grouped) {
+      counts[row.status] = row._count._all;
+      total += row._count._all;
+    }
+    return { total, counts, recent };
+  }
+
   async detail(id: string) {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id },

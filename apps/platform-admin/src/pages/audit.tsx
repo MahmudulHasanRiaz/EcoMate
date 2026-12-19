@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollText } from 'lucide-react';
 import { useAuth } from '../auth';
 import { CollapsibleCard, EmptyState, ErrorNote, Pager, PageHeader, Skeleton } from '../components/ui';
@@ -27,6 +27,7 @@ export function AuditPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   // List rows omit before/after; the expanded entry's payload is
   // fetched from the detail endpoint on first expand and cached.
@@ -102,9 +103,12 @@ export function AuditPage() {
     setBusy(`export-${format}`);
     setError(null);
     setNotice(null);
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     try {
       const response = await api(
         `/audit/export${auditQueryString({ ...filters, format })}`,
+        { signal: controller.signal },
       );
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -127,8 +131,13 @@ export function AuditPage() {
       URL.revokeObjectURL(url);
       setNotice(`Audit export downloaded (${format.toUpperCase()}).`);
     } catch (err) {
-      setError(errorMessage(err));
+      if (controller.signal.aborted) {
+        setNotice('Audit export cancelled.');
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
+      exportAbortRef.current = null;
       setBusy(null);
     }
   }
@@ -145,18 +154,27 @@ export function AuditPage() {
               type="button"
               className="button button--ghost"
               onClick={() => void download('csv')}
-              disabled={busy === 'export-csv'}
+              disabled={busy?.startsWith('export-')}
             >
-              Export CSV
+              {busy === 'export-csv' ? 'Exporting…' : 'Export CSV'}
             </button>
             <button
               type="button"
               className="button button--ghost"
               onClick={() => void download('json')}
-              disabled={busy === 'export-json'}
+              disabled={busy?.startsWith('export-')}
             >
-              Export JSON
+              {busy === 'export-json' ? 'Exporting…' : 'Export JSON'}
             </button>
+            {busy?.startsWith('export-') ? (
+              <button
+                type="button"
+                className="button button--ghost"
+                onClick={() => exportAbortRef.current?.abort()}
+              >
+                Cancel export
+              </button>
+            ) : null}
           </>
         }
       />

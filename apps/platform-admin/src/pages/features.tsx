@@ -27,6 +27,7 @@ import {
   ErrorNote,
   Modal,
   PageHeader,
+  ReadOnlyNotice,
   Skeleton,
   useToast,
 } from '../components/ui';
@@ -42,7 +43,8 @@ import {
  * preview + grandfathering (pricing design §10.3).
  */
 export function FeaturesPage() {
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const canWrite = session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
   const { pushToast } = useToast();
   const [features, setFeatures] = useState<FeatureSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -114,6 +116,7 @@ export function FeaturesPage() {
   };
 
   async function applyBulkKind() {
+    if (!canWrite) return;
     if (!bulkKindTarget) return;
     setBusy(true);
     setError(null);
@@ -141,6 +144,7 @@ export function FeaturesPage() {
         title="Features"
         description={`Every feature in the catalogue, classified initial vs add-on. ${counts.initial} initial · ${counts.addOn} add-on · ${counts.total} total.`}
       />
+      {!canWrite ? <ReadOnlyNotice text="Read-only for your role — SUPERADMIN or BILLING can change features." /> : null}
 
       <div className="toolbar">
         <div className="toolbar-search">
@@ -361,7 +365,8 @@ function FeatureDetailDialog({
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const canWrite = session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
   const { pushToast } = useToast();
   const [detail, setDetail] = useState<FeatureDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -451,6 +456,7 @@ function FeatureDetailDialog({
   }
 
   async function applyConvert() {
+    if (!canWrite) return;
     if (!convertPreview) return;
     const price = Number(convertPrice);
     setConvertBusy(true);
@@ -537,7 +543,7 @@ function FeatureDetailDialog({
             <button
               type="button"
               className="button button--accent"
-              disabled={!dirty || saving}
+              disabled={!dirty || saving || !canWrite}
               onClick={() => void save()}
             >
               {saving ? 'Saving…' : 'Save'}
@@ -683,7 +689,7 @@ function FeatureDetailDialog({
                     <button
                       type="button"
                       className="button button--accent"
-                      disabled={convertBusy}
+                      disabled={convertBusy || !canWrite}
                       onClick={() => setConvertConfirm(true)}
                     >
                       Convert

@@ -16,6 +16,8 @@ import {
   EmptyState,
   ErrorNote,
   PageHeader,
+  Pager,
+  ReadOnlyNotice,
   Skeleton,
   StatusBadge,
   SearchableSelect,
@@ -72,7 +74,8 @@ export function DomainDnsInstructions({
 }
 
 export function DomainsPage() {
-  const { api } = useAuth();
+  const { api, session } = useAuth();
+  const isSuperadmin = session?.user.role === 'SUPERADMIN';
   const [config, setConfig] = useState<DomainConfig | null>(null);
   const [domains, setDomains] = useState<Page<TenantDomain> | null>(null);
   const [tenants, setTenants] = useState<Tenant[]>([]);
@@ -92,6 +95,9 @@ export function DomainsPage() {
   const [primaryHealthy, setPrimaryHealthy] = useState(true);
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
+  const [domainPage, setDomainPage] = useState(1);
+  const [domainLimit, setDomainLimit] = useState(20);
+  const [tenantDomainsError, setTenantDomainsError] = useState<string | null>(null);
   const [draftSearch, setDraftSearch] = useState('');
   const [newTenantId, setNewTenantId] = useState('');
   const [newHost, setNewHost] = useState('');
@@ -110,7 +116,7 @@ export function DomainsPage() {
     setBusy('load');
     setError(null);
     try {
-      const params = new URLSearchParams({ limit: '100' });
+      const params = new URLSearchParams({ limit: String(domainLimit), page: String(domainPage) });
       if (status) params.set('status', status);
       if (search) params.set('search', search);
       const [nextConfig, nextDomains, tenantPage] = await Promise.all([
@@ -118,7 +124,7 @@ export function DomainsPage() {
         api(`/domains/tenants?${params.toString()}`).then((r) =>
           readJson<Page<TenantDomain>>(r),
         ),
-        api('/tenants?limit=100').then((r) => readJson<Page<Tenant>>(r)),
+        api('/tenants?limit=20').then((r) => readJson<Page<Tenant>>(r)),
       ]);
       setConfig(nextConfig);
       setDomains(nextDomains);
@@ -150,7 +156,7 @@ export function DomainsPage() {
     } finally {
       setBusy(null);
     }
-  }, [api, status, search]);
+  }, [api, status, search, domainPage, domainLimit]);
 
   useEffect(() => {
     void load();
@@ -163,13 +169,17 @@ export function DomainsPage() {
     }
     let cancelled = false;
     setNewTenantDomains(null);
+    setTenantDomainsError(null);
     api(`/tenants/${newTenantId}/domains`)
       .then((r) => readJson<TenantDomain[]>(r))
       .then((rows) => {
         if (!cancelled) setNewTenantDomains(rows);
       })
-      .catch(() => {
-        if (!cancelled) setNewTenantDomains(null);
+      .catch((err) => {
+        if (!cancelled) {
+          setNewTenantDomains(null);
+          setTenantDomainsError(errorMessage(err));
+        }
       });
     return () => {
       cancelled = true;
@@ -367,7 +377,9 @@ export function DomainsPage() {
         description="Platform base domains, tenant hosts and custom-domain verification."
       />
 
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? <ErrorNote message={error} onRetry={() => setRefresh((n) => n + 1)} /> : null}
+      {!isSuperadmin ? <ReadOnlyNotice text="Domain configuration is superadmin-only; recheck stays available to support and billing." /> : null}
+      {tenantDomainsError ? <ErrorNote message={`Could not load this tenant's domains: ${tenantDomainsError}`} /> : null}
       {notice ? (
         <div className="notice notice--success" role="status">
           {notice}
@@ -566,7 +578,7 @@ export function DomainsPage() {
               type="button"
               className="button button--accent"
               onClick={saveConfig}
-              disabled={!!busy}
+              disabled={!!busy || !isSuperadmin}
             >
               {busy === 'config' ? 'Saving…' : 'Save configuration'}
             </button>
@@ -588,7 +600,7 @@ export function DomainsPage() {
         <div className="domain-add">
           <label className="inline-field">
             <span>Tenant</span>
-            <SearchableSelect value={newTenantId} onChange={(v) => { setNewTenantId(v); setNewPurpose(null); }} ariaLabel="Domain tenant" placeholder="Select a tenant" options={tenants.map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
+            <SearchableSelect value={newTenantId} onChange={(v) => { setNewTenantId(v); setNewPurpose(null); }} ariaLabel="Domain tenant" placeholder="Select a tenant" onSearch={(query) => { void api(`/tenants?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`).then((r) => readJson<Page<Tenant>>(r)).then((page) => setTenants((current) => { const keep = current.filter((t) => t.id === newTenantId && !page.data.some((p) => p.id === t.id)); return [...keep, ...page.data]; })).catch((err) => setError(errorMessage(err))); }} options={tenants.map((tenant) => ({ value: tenant.id, label: `${tenant.name} (${tenant.slug})` }))} />
           </label>
           <label className="inline-field">
             <span>Hostname</span>
@@ -615,7 +627,7 @@ export function DomainsPage() {
             type="button"
             className="button button--accent"
             onClick={addDomain}
-            disabled={!!busy}
+            disabled={!!busy || !(isSuperadmin || session?.user.role === 'BILLING' || session?.user.role === 'SUPPORT')}
           >
             {busy === 'add' ? 'Adding…' : 'Add domain'}
           </button>
@@ -660,6 +672,7 @@ export function DomainsPage() {
                 type="button"
                 aria-label="Clear search"
                 onClick={() => {
+                  setDomainPage(1);
                   setSearch('');
                   setDraftSearch('');
                 }}
@@ -796,7 +809,7 @@ export function DomainsPage() {
                             type="button"
                             className="button button--danger"
                             onClick={() => setConfirmRemove(domain)}
-                            disabled={!!busy}
+                            disabled={!!busy || !(isSuperadmin || session?.user.role === 'BILLING')}
                           >
                             {busy === `remove:${domain.id}`
                               ? 'Removing…'
@@ -810,6 +823,9 @@ export function DomainsPage() {
               </tbody>
             </table>
           </div>
+        ) : null}
+        {domains ? (
+          <Pager page={domainPage} totalPages={domains.meta.totalPages} total={domains.meta.total} limit={domainLimit} onPage={setDomainPage} onLimit={(limit) => { setDomainLimit(limit); setDomainPage(1); }} />
         ) : null}
       </section>
 

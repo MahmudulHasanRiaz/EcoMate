@@ -44,7 +44,7 @@ export function SmtpSection({
     setSmtpUser(settings.smtp.user);
     setSmtpPass('');
     setSmtpFrom(settings.smtp.from);
-    setSmtpFromName(settings.smtp.fromName || 'EcoMate');
+    setSmtpFromName(settings.smtp.fromName || '');
     setTestEmail((current) => current || session?.user.email || '');
   }, [settings, session?.user.email]);
 
@@ -114,7 +114,7 @@ export function SmtpSection({
         secure: smtpSecure,
         user: smtpUser.trim(),
         from: fromAddress,
-        fromName: smtpFromName.trim() || 'EcoMate',
+        fromName: smtpFromName.trim(),
       };
       if (smtpPass) body.pass = smtpPass;
       await api('/settings/smtp', {

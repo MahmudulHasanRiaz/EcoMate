@@ -8,7 +8,7 @@ import {
   useState,
 } from 'react';
 import { useAuth } from '../auth';
-import { readJson } from './api';
+import { errorMessage, readJson } from './api';
 
 export type PublicBranding = {
   platformName: string;
@@ -23,8 +23,12 @@ export const DEFAULT_BRANDING: PublicBranding = {
 };
 
 const BrandingContext = createContext<
-  PublicBranding & { refresh: () => Promise<void> }
->({ ...DEFAULT_BRANDING, refresh: async () => undefined });
+  PublicBranding & { refresh: () => Promise<void>; brandingError: string | null }
+>({
+  ...DEFAULT_BRANDING,
+  refresh: async () => undefined,
+  brandingError: null,
+});
 
 /**
  * Live platform branding (F10/F11). Fetched once from the PUBLIC
@@ -38,6 +42,7 @@ const BrandingContext = createContext<
 export function BrandingProvider({ children }: { children: ReactNode }) {
   const { api } = useAuth();
   const [branding, setBranding] = useState<PublicBranding>(DEFAULT_BRANDING);
+  const [brandingError, setBrandingError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -49,9 +54,12 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
         logoUrl: next.logoUrl ?? null,
         faviconUrl: next.faviconUrl ?? null,
       });
-    } catch {
-      // Keep the previous branding (or the defaults) — a branding fetch
-      // failure is not a console failure.
+      setBrandingError(null);
+    } catch (err) {
+      // Keep the previous branding (or the defaults) so the console
+      // still renders, but surface the failure instead of silently
+      // presenting the default name as configured branding.
+      setBrandingError(errorMessage(err));
     }
   }, [api]);
 
@@ -73,8 +81,8 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, [branding]);
 
   const value = useMemo(
-    () => ({ ...branding, refresh }),
-    [branding, refresh],
+    () => ({ ...branding, refresh, brandingError }),
+    [branding, refresh, brandingError],
   );
 
   return (
@@ -86,6 +94,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 
 export function useBranding(): PublicBranding & {
   refresh: () => Promise<void>;
+  brandingError: string | null;
 } {
   return useContext(BrandingContext);
 }

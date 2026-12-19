@@ -177,6 +177,12 @@ export function AddOnsPage() {
   const canWrite =
     session?.user.role === 'SUPERADMIN' || session?.user.role === 'BILLING';
   const [addOns, setAddOns] = useState<AddOn[]>([]);
+  const [addOnSearch, setAddOnSearch] = useState('');
+  const visibleAddOns = addOns.filter((addOn) =>
+    `${addOn.name} ${addOn.slug} ${addOn.description ?? ''}`
+      .toLowerCase()
+      .includes(addOnSearch.trim().toLowerCase()),
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -613,7 +619,16 @@ export function AddOnsPage() {
           {notice}
         </div>
       ) : null}
+      <div className="toolbar">
+        <label className="toolbar-search">
+          <span className="sr-only">Search add-ons</span>
+          <input value={addOnSearch} onChange={(event) => setAddOnSearch(event.target.value)} placeholder="Search add-ons" aria-label="Search add-ons" />
+        </label>
+      </div>
       {loading && addOns.length === 0 ? <Skeleton /> : null}
+      {!loading && addOns.length > 0 && visibleAddOns.length === 0 ? (
+        <p className="muted-note">No add-ons match this search.</p>
+      ) : null}
       {!loading && addOns.length === 0 ? (
         <EmptyState icon={Puzzle} title="No add-ons yet">
           Create the first add-on, or convert an existing plan feature into
@@ -621,7 +636,7 @@ export function AddOnsPage() {
         </EmptyState>
       ) : null}
       <section className="plan-grid">
-        {addOns.map((addOn) => (
+        {visibleAddOns.map((addOn) => (
           <article className="card plan-card" key={addOn.id}>
             <div className="plan-head">
               <div>

@@ -158,7 +158,7 @@ export function WhatIfPage() {
               </div>
               {result.belowFloorPlans.length > 0 ? (
                 <p className="notice notice--error">
-                  Below floor: {result.belowFloorPlans.map((p) => `${p.planName ?? p.planVersionId} (rate ৳${p.rateBdt} vs floor ৳${p.floorBdt.toFixed(2)})`).join(', ')}.
+                  Below floor: {result.belowFloorPlans.map((p) => `${p.planName ?? p.planVersionId} (rate ${formatMoney2dp(p.rateBdt, 'BDT')} vs floor ${formatMoney2dp(p.floorBdt, 'BDT')})`).join(', ')}.
                   Do not publish this change as-is.
                 </p>
               ) : (

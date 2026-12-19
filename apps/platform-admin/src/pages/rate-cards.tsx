@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatMoney2dp } from '../lib/pricing';
+import { formatDate, formatStatus } from '../lib/format';
 import {
   METER_DEFS,
   METER_LABELS,
@@ -154,6 +155,10 @@ export function RateCardsPage() {
         title="Rate cards"
         description="Versioned unit costs that feed the floor engine. Example figures until the first measured card + Boss approval."
       />
+      <p className="notice notice--warning example-banner" role="note">
+        EXAMPLE figures — not measured yet. Publishing a card never
+        publishes a price to any customer.
+      </p>
       {error ? <ErrorNote message={error} /> : null}
       {notice ? <p className="notice notice--success">{notice}</p> : null}
       {loading ? (
@@ -230,8 +235,8 @@ export function RateCardsPage() {
                     return (
                       <tr key={card.id}>
                         <td>v{card.version}</td>
-                        <td>{card.status}</td>
-                        <td>{card.effectiveFrom.slice(0, 10)}</td>
+                        <td>{formatStatus(card.status)}</td>
+                        <td>{formatDate(card.effectiveFrom)}</td>
                         <td>{card.source}</td>
                         <td>
                           {card.entries

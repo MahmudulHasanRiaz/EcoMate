@@ -66,7 +66,34 @@ const TenantsPage = lazyPage(() => import('./pages/tenants'), 'TenantsPage');
 const UsagePage = lazyPage(() => import('./pages/usage'), 'UsagePage');
 const UsersPage = lazyPage(() => import('./pages/users'), 'UsersPage');
 
-const rootRoute = createRootRoute({ component: () => <Outlet /> });
+function RouteFallback({ title, body }: { title: string; body: string }) {
+  return (
+    <main className="route-fallback">
+      <h1>{title}</h1>
+      <p>{body}</p>
+      <p>
+        <a href="/">Go to overview</a>
+        {' · '}
+        <button type="button" className="link-button" onClick={() => window.location.reload()}>
+          Reload
+        </button>
+      </p>
+    </main>
+  );
+}
+
+const rootRoute = createRootRoute({
+  component: () => <Outlet />,
+  notFoundComponent: () => (
+    <RouteFallback title="Page not found" body="This console page does not exist." />
+  ),
+  errorComponent: () => (
+    <RouteFallback
+      title="Something went wrong"
+      body="This page failed to load — a reload usually fixes it after a deploy."
+    />
+  ),
+});
 
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth';
 import { ApiError, errorMessage, readJson } from '../lib/api';
 import {
@@ -42,7 +42,30 @@ import {
   Skeleton,
 } from '../components/ui';
 import { MediaImageField } from '../components/media-image-field';
-import { PublicSiteTab } from './public-site-tab';
+import { formatDateTime } from '../lib/format';
+// Lazy: public-site-tab pulls the 155KB public-site strings; only
+// download them when that tab is opened.
+const PublicSiteTab = lazy(() =>
+  import('./public-site-tab').then((m) => ({ default: m.PublicSiteTab })),
+);
+
+/** Fetch every page of a landing-content section (was capped at 100). */
+async function fetchAllLandingRows(
+  api: ApiFn,
+  section: string,
+): Promise<LandingContentRow[]> {
+  const rows: LandingContentRow[] = [];
+  let page = 1;
+  for (;;) {
+    const result = await api(
+      `/landing-content${landingContentQueryString({ section, limit: 100, page })}`,
+    ).then((r) => readJson<Page<LandingContentRow>>(r));
+    rows.push(...result.data);
+    if (page >= result.meta.totalPages || result.data.length === 0) break;
+    page += 1;
+  }
+  return rows;
+}
 
 type ApiFn = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -594,7 +617,7 @@ function LandingRowCard({
                   <div>
                     <strong>Version {revision.version}</strong>{' '}
                     <span className="muted-note">
-                      {new Date(revision.createdAt).toLocaleString()}
+                      {formatDateTime(revision.createdAt)}
                     </span>
                     {revision.note ? (
                       <p className="muted-note">{revision.note}</p>
@@ -989,11 +1012,9 @@ function LegalTab({
     setLoading(true);
     Promise.all(
       LEGAL_DOCS.map((doc) =>
-        api(
-          `/landing-content${landingContentQueryString({ section: doc.section, limit: 100 })}`,
-        )
-          .then((r) => readJson<Page<LandingContentRow>>(r))
-          .then((result) => [doc.section, result.data] as const),
+        fetchAllLandingRows(api, doc.section).then(
+          (rows) => [doc.section, rows] as const,
+        ),
       ),
     )
       .then((entries) => setRowsBySection(Object.fromEntries(entries)))
@@ -1111,21 +1132,23 @@ export function LandingPage() {
     // here would fetch an unfiltered page of rows.
     if (section === 'legal') return;
     setLoading(true);
-    api(
-      `/landing-content${landingContentQueryString({ section, limit: 100 })}`,
-    )
-      .then((response) => readJson<Page<LandingContentRow>>(response))
-      .then((result) => setRows(result.data))
+    fetchAllLandingRows(api, section)
+      .then((rows) => setRows(rows))
       .catch((err) => setError(errorMessage(err)))
       .finally(() => setLoading(false));
   };
 
+  const [healthError, setHealthError] = useState<string | null>(null);
   const loadHealth = () => {
     api('/landing-content/health')
       .then((response) => readJson<LandingContentHealth>(response))
-      .then((result) => setHealth(result))
-      .catch(() => {
-        // Health is advisory — a failed fetch must not block editing.
+      .then((result) => {
+        setHealth(result);
+        setHealthError(null);
+      })
+      .catch((err) => {
+        // Advisory, but say so instead of silently showing nothing.
+        setHealthError(errorMessage(err));
       });
   };
 
@@ -1212,6 +1235,11 @@ export function LandingPage() {
         so the landing never breaks. Unpublishing a row hides the managed
         copy and restores the built-in text for that item.
       </p>
+      {healthError ? (
+        <p className="notice notice--warning" role="alert">
+          Content health could not be loaded: {healthError}
+        </p>
+      ) : null}
       {health ? (
         <div className="notice" role="status">
           <strong>Content health:</strong> {health.totals.total} rows ·{' '}
@@ -1296,7 +1324,9 @@ export function LandingPage() {
       </ScrollableTabs>
 
       {section === 'publicSite' ? (
-        <PublicSiteTab api={api} onChanged={onChanged} onError={setError} />
+        <Suspense fallback={<Skeleton />}>
+          <PublicSiteTab api={api} onChanged={onChanged} onError={setError} />
+        </Suspense>
       ) : section === 'legal' ? (
         <LegalTab
           api={api}

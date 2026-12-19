@@ -9,7 +9,7 @@ import {
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
 import { formatDate, formatMoney, planLabel } from '../lib/format';
-import type { EmailBalanceOverview, Page, SmsBalanceOverview, Tenant } from '../types';
+import type { EmailBalanceOverview, SmsBalanceOverview, Tenant } from '../types';
 import { EmptyState, ErrorNote, PageHeader, Skeleton, StatusBadge } from '../components/ui';
 
 export function OverviewPage() {
@@ -28,64 +28,51 @@ export function OverviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    const statuses = [
-      'TRIAL',
-      'ACTIVE',
-      'PAST_DUE',
-      'SUSPENDED',
-      'PROVISIONING',
-    ] as const;
-
-    Promise.all([
-      api('/tenants?limit=8').then((response) => readJson<Page<Tenant>>(response)),
-      ...statuses.map((status) =>
-        api(`/tenants?status=${status}&limit=1`).then((response) =>
-          readJson<Page<Tenant>>(response),
-        ),
+    setLoading(true);
+    // One summary call for tenant counts/recent + the two balance
+    // overviews; each settles independently so one failure does not
+    // blank the whole dashboard.
+    Promise.allSettled([
+      api('/tenants/summary').then((response) =>
+        readJson<{ total: number; counts: Record<string, number>; recent: Tenant[] }>(response),
       ),
-      api('/email-balance/overview')
-        .then((response) => readJson<EmailBalanceOverview>(response))
-        .catch((err) => {
-          if (!cancelled) setEmailError(errorMessage(err));
-          return null;
-        }),
-      api('/sms-balance/overview')
-        .then((response) => readJson<SmsBalanceOverview>(response))
-        .catch((err) => {
-          if (!cancelled) setSmsError(errorMessage(err));
-          return null;
-        }),
-    ])
-      .then(([recent, ...rest]) => {
-        if (cancelled) return;
-        const statusPages = rest.slice(0, statuses.length) as Page<Tenant>[];
-        const email = rest[statuses.length] as EmailBalanceOverview | null;
-        const sms = rest[statuses.length + 1] as SmsBalanceOverview | null;
-        setEmailOverview(email);
-        setSmsOverview(sms);
-        setTenants(recent.data);
-        setTotal(recent.meta.total);
-        setCounts(
-          Object.fromEntries(
-            statuses.map((status, index) => [
-              status,
-              statusPages[index]?.meta.total ?? 0,
-            ]),
-          ),
-        );
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      api('/email-balance/overview').then((response) =>
+        readJson<EmailBalanceOverview>(response),
+      ),
+      api('/sms-balance/overview').then((response) =>
+        readJson<SmsBalanceOverview>(response),
+      ),
+    ]).then(([summaryResult, emailResult, smsResult]) => {
+      if (cancelled) return;
+      if (summaryResult.status === 'fulfilled') {
+        setTenants(summaryResult.value.recent);
+        setTotal(summaryResult.value.total);
+        setCounts(summaryResult.value.counts);
+        setError(null);
+      } else {
+        setError(errorMessage(summaryResult.reason));
+      }
+      if (emailResult.status === 'fulfilled') {
+        setEmailOverview(emailResult.value);
+        setEmailError(null);
+      } else {
+        setEmailError(errorMessage(emailResult.reason));
+      }
+      if (smsResult.status === 'fulfilled') {
+        setSmsOverview(smsResult.value);
+        setSmsError(null);
+      } else {
+        setSmsError(errorMessage(smsResult.reason));
+      }
+      setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
-  }, [api]);
+  }, [api, reload]);
 
   const trial = counts.TRIAL ?? 0;
   const active = counts.ACTIVE ?? 0;
@@ -101,7 +88,7 @@ export function OverviewPage() {
         title="Every store, one control plane"
         description="Live tenant state from the platform registry."
       />
-      {error ? <ErrorNote message={error} /> : null}
+      {error ? <ErrorNote message={error} onRetry={() => setReload((n) => n + 1)} /> : null}
       {loading ? (
         <Skeleton />
       ) : (
@@ -179,7 +166,7 @@ export function OverviewPage() {
                   <small>
                     {emailOverview.expiringLots
                       .reduce((sum, lot) => sum + lot.emailsRemaining, 0)
-                      .toLocaleString('en-US')}{' '}
+                      .toLocaleString('en-BD')}{' '}
                     emails
                   </small>
                 </article>
@@ -190,7 +177,7 @@ export function OverviewPage() {
                     {emailOverview.topUpVolume.emailsGranted.toLocaleString(
                       'en-US',
                     )}{' '}
-                    emails · {formatMoney(emailOverview.topUpVolume.revenueBDT)}
+                    emails · {formatMoney(emailOverview.topUpVolume.revenueBDT, 'BDT')}
                   </small>
                 </article>
               </div>
@@ -222,7 +209,7 @@ export function OverviewPage() {
                             <td>
                               <StatusBadge status={row.status} />
                             </td>
-                            <td>{row.balance.toLocaleString('en-US')}</td>
+                            <td>{row.balance.toLocaleString('en-BD')}</td>
                           </tr>
                         ))}
                     </tbody>
@@ -273,7 +260,7 @@ export function OverviewPage() {
                   <small>
                     {smsOverview.expiringLots
                       .reduce((sum, lot) => sum + lot.smsRemaining, 0)
-                      .toLocaleString('en-US')}{' '}
+                      .toLocaleString('en-BD')}{' '}
                     SMS
                   </small>
                 </article>
@@ -284,7 +271,7 @@ export function OverviewPage() {
                     {smsOverview.topUpVolume.smsGranted.toLocaleString(
                       'en-US',
                     )}{' '}
-                    SMS · {formatMoney(smsOverview.topUpVolume.revenueBDT)}
+                    SMS · {formatMoney(smsOverview.topUpVolume.revenueBDT, 'BDT')}
                   </small>
                 </article>
               </div>
@@ -316,7 +303,7 @@ export function OverviewPage() {
                             <td>
                               <StatusBadge status={row.status} />
                             </td>
-                            <td>{row.balance.toLocaleString('en-US')}</td>
+                            <td>{row.balance.toLocaleString('en-BD')}</td>
                           </tr>
                         ))}
                     </tbody>

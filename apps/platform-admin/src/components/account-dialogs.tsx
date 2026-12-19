@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { useAuth } from '../auth';
 import { errorMessage, readJson } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, formatStatus } from '../lib/format';
 import { userAvatarUrl, type MediaAsset } from '../lib/media';
 import { roleLabel } from '../lib/users';
 import { Avatar } from './avatar';
-import { MediaPicker } from './media-picker';
+// Lazy: the media picker must not ride in the shell bundle for an
+// avatar upload most operators never open.
+const MediaPicker = lazy(() =>
+  import('./media-picker').then((m) => ({ default: m.MediaPicker })),
+);
 import { ErrorNote, Modal, useToast } from './ui';
 import type { PlatformUser } from '../types';
 
@@ -89,7 +93,12 @@ export function ProfileDialog({
         body: JSON.stringify({ avatarAssetId: asset ? asset.id : null }),
       }).then((r) => readJson<PlatformUser>(r));
       setProfile(updated);
-      await refreshProfile().catch(() => undefined);
+      await refreshProfile().catch((err) => {
+        pushToast(
+          `Avatar saved, but your profile could not be refreshed: ${errorMessage(err)}`,
+          'error',
+        );
+      });
       pushToast(
         asset ? 'Avatar updated.' : 'Avatar removed. Showing your Gravatar photo or initials instead.',
         'success',
@@ -149,7 +158,7 @@ export function ProfileDialog({
           {user.status ? (
             <>
               <dt>Status</dt>
-              <dd>{user.status}</dd>
+              <dd>{formatStatus(user.status)}</dd>
             </>
           ) : null}
           <dt>Last login</dt>
@@ -194,16 +203,20 @@ export function ProfileDialog({
         </button>
       </div>
     </Modal>
-    <MediaPicker
-      open={pickerOpen}
+    {pickerOpen ? (
+      <Suspense fallback={null}>
+        <MediaPicker
+          open={pickerOpen}
       onClose={() => setPickerOpen(false)}
       onSelect={(asset) => {
         setPickerOpen(false);
         void setAvatar(asset);
       }}
       kinds={['image']}
-      title="Choose avatar from media library"
-    />
+          title="Choose avatar from media library"
+        />
+      </Suspense>
+    ) : null}
     </>
   );
 }

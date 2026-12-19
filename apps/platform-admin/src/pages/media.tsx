@@ -170,7 +170,10 @@ export function MediaPage() {
       api(`/tenants?${params.toString()}`)
         .then((r) => readJson<Page<Tenant>>(r))
         .then((result) => setTenantOptions(result.data ?? []))
-        .catch(() => setTenantOptions([]));
+        .catch((err) => {
+          setTenantOptions([]);
+          setError(`Tenant search failed: ${errorMessage(err)}`);
+        });
     }, 250);
     return () => window.clearTimeout(timer);
   }, [api, scope, tenantQuery]);

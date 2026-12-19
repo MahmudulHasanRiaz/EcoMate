@@ -53,6 +53,12 @@ export class TenantsController {
     return this.tenants.list({ page, limit, status, search });
   }
 
+  @Get('summary')
+  @Roles(...READ_ROLES)
+  summary() {
+    return this.tenants.summary();
+  }
+
   @Get(':id/export')
   @Roles(...READ_ROLES)
   async exportTenant(
