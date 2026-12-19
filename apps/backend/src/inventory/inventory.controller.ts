@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Body, Param, Query, UseGuards, BadRequestException, Logger,
+  Controller, Get, Post, Body, Param, Query, UseGuards, BadRequestException, Logger, Optional,
 } from '@nestjs/common';
 import { InventoryService } from './inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -21,6 +21,8 @@ import {
 import { ValuationQueryDto, StockTransferDto } from './dto/valuation.dto';
 import { RejectTransferRequestDto } from './dto/transfer-request.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 @Controller('inventory')
 @RequiresFeature('admin_inventory')
@@ -29,6 +31,13 @@ export class InventoryController {
   /** Hard ceiling for list endpoints — an unbounded perPage is a DB/memory hazard. */
   private static readonly MAX_PER_PAGE = 100;
 
+  /** WS-first (ADR-010): inventory + dashboard invalidation after commit. */
+  private publishInventory(action: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+    });
+  }
+
   constructor(
     private readonly inventoryService: InventoryService,
     private readonly reconFinder: ReconciliationFinderService,
@@ -36,6 +45,9 @@ export class InventoryController {
     private readonly prisma: PrismaService,
     private readonly q8SettleService: Q8SettleService,
     private readonly reconFixAll: ReconciliationFixAllService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {}
 
   /** Parse a client perPage into 1..MAX_PER_PAGE (fallback on garbage input). */
@@ -338,12 +350,14 @@ export class InventoryController {
         'Apply requires the id of a restore-tested backup taken immediately before the run.',
       );
     }
-    return this.reconApply.apply({
+    const result = await this.reconApply.apply({
       performedBy: user?.email ?? 'unknown',
       backupId: body.backupId,
       confirmed: body.confirmed,
       rowIds: body.rowIds ?? [],
     });
+    this.publishInventory('reconciliation_applied');
+    return result;
   }
 
   /**
@@ -369,11 +383,13 @@ export class InventoryController {
         'Fix-all requires confirmed=true — preview the report and confirm first.',
       );
     }
-    return this.reconFixAll.fixAll({
+    const result = await this.reconFixAll.fixAll({
       performedBy: user?.email ?? 'unknown',
       isSuperAdmin: user?.role === 'superadmin',
       confirmed: body.confirmed,
     });
+    this.publishInventory('reconciliation_fixed');
+    return result;
   }
 
   /**
@@ -396,9 +412,11 @@ export class InventoryController {
     @Body() body: { dryRun?: boolean },
     @CurrentUser() user: { email: string },
   ) {
-    return this.q8SettleService.settle({
+    const result = await this.q8SettleService.settle({
       dryRun: body?.dryRun === true,
       performedBy: user?.email ?? 'unknown',
     });
+    if (body?.dryRun !== true) this.publishInventory('q8_settled');
+    return result;
   }
 }

@@ -12,13 +12,17 @@ import { InternalRegistryController } from './internal-registry.controller';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Global()
 @Module({
   // 'feature-flags.reads' quota-count dual-path (packet15-H);
   // DatabaseModule/ClosureFlagsModule import nothing from tenancy
   // (no cycle), pool is lazy, flag-off boot unchanged.
-  imports: [DatabaseModule, ClosureFlagsModule, ShadowModule],
+  imports: [
+    // WS-first topic publishers (ADR-010).
+    RealtimeModule,
+    DatabaseModule, ClosureFlagsModule, ShadowModule],
   controllers: [TenantResolveController, InternalRegistryController],
   providers: [
     TenantRegistryService,

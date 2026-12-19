@@ -29,6 +29,8 @@ import { orderRecipientPhone } from '../orders/order-recipient';
 import { startOfDhakaDay } from '../common/utils/dhaka-time';
 import { isOrderReference } from './packing-scan';
 import type { VerificationMode } from './dto/packing.dto';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 export const PACKING_QUEUE_PAGE_SIZE = 100;
 
@@ -138,6 +140,16 @@ export class PackingService {
   private readonly LOCK_DURATION_MS = 30 * 60 * 1000;
 
   private readonly drizzleReads?: PackingDrizzleRepository;
+  /** WS-first (ADR-010): packing invalidation after a committed write;
+   * dashboard co-publish only when order status (pipeline KPI) moved. */
+  private publishPacking(action: string, orderId: string, dashboard = false): void {
+    publishTenantTopics(
+      this.tenantEvents,
+      dashboard ? ['packing', 'dashboard'] : ['packing'],
+      { action, orderId },
+    );
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(forwardRef(() => OrdersService))
@@ -148,6 +160,9 @@ export class PackingService {
     @Optional()
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
     this.drizzleReads = database
       ? new PackingDrizzleRepository(database)
@@ -485,6 +500,7 @@ export class PackingService {
         new Date(Date.now() + this.LOCK_DURATION_MS),
       );
       await this.recordEventBestEffort({ orderId, packerId, type: 'OPENED' });
+      this.publishPacking('lock_acquired', orderId);
       return lock;
     }
     const order = await this.prisma.order.findFirst({
@@ -523,7 +539,7 @@ export class PackingService {
       packerId,
       type: 'OPENED',
     });
-
+    this.publishPacking('lock_acquired', orderId);
     return lock;
   }
 
@@ -603,12 +619,16 @@ export class PackingService {
     if (dw) {
       // Lock/order/status checks + leak guard run inside the repo
       // tx in Prisma error order.
-      return dw.repository.scanOrder(
+      const result = await dw.repository.scanOrder(
         dw.tenantId,
         orderId,
         packerId,
         code ?? '',
       );
+      if ((result as { matched?: boolean })?.matched) {
+        this.publishPacking('scan_verified', orderId);
+      }
+      return result;
     }
     const lock = await this.prisma.packingLock.findFirst({
       where: { orderId },
@@ -688,6 +708,7 @@ export class PackingService {
         sku: code,
       },
     });
+    this.publishPacking('scan_verified', orderId);
     const nextVerified = verifiedQty + 1;
     verifiedByItem.set(item.id, nextVerified);
     const allVerified = (order.items ?? []).every(
@@ -833,6 +854,7 @@ export class PackingService {
       await tx.packingLock.deleteMany({ where: { orderId } });
     });
 
+    this.publishPacking('packed', orderId, true);
     return { success: true, orderId };
   }
 
@@ -905,6 +927,7 @@ export class PackingService {
       await tx.packingLock.deleteMany({ where: { orderId } });
     });
 
+    this.publishPacking('held', orderId, true);
     return { success: true, orderId, reason, notes };
   }
 
@@ -917,6 +940,7 @@ export class PackingService {
         packerId,
       );
       if (released) {
+        this.publishPacking('lock_released', orderId);
         await this.recordEventBestEffort({
           orderId,
           packerId,
@@ -933,6 +957,7 @@ export class PackingService {
       throw new ConflictException('Cannot release lock held by another packer');
     }
     await this.prisma.packingLock.delete({ where: { orderId } });
+    this.publishPacking('lock_released', orderId);
     // Best-effort audit: a failed event write must never break the release.
     await this.recordEventBestEffort({
       orderId,

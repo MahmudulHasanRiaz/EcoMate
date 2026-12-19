@@ -67,9 +67,6 @@ export const SERVICE_TAG_VARS = {
   // Go inbox front door (Round 2): own image, own tag var, deploys dark
   // until the Caddy canary flips route traffic to it.
   'go-api': 'INBOX_INTAKE_IMAGE_TAG',
-  // Go SSE fanout sidecar: own image/tag; stack runs 0 replicas (dark)
-  // until REALTIME_FANOUT_REPLICAS is raised in the stack env.
-  'realtime-fanout': 'REALTIME_FANOUT_IMAGE_TAG',
   'shopify-app': 'SHOPIFY_APP_IMAGE_TAG',
 };
 

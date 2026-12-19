@@ -20,12 +20,22 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 @Controller('inventory/physical')
 // Physical inventory is Advanced Inventory (add-on); managed stock
 // stays in the base admin_inventory unlock.
 @RequiresFeature('admin_advanced_inventory', 'admin_inventory')
 export class PhysicalInventoryController {
+  /** WS-first (ADR-010): inventory + dashboard invalidation after commit. */
+  private publishInventory(action: string, id?: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+      id,
+    });
+  }
+
   constructor(
     private readonly stockService: StockService,
     private readonly prisma: PrismaService,
@@ -39,6 +49,9 @@ export class PhysicalInventoryController {
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
     this.drizzleWrites = database
       ? new InventoryWriteDrizzleRepository(database)
@@ -70,6 +83,8 @@ export class PhysicalInventoryController {
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first: same post-commit point as the stock-status sync.
+    this.publishInventory(reason ?? 'stock_changed', productId);
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {
@@ -443,11 +458,13 @@ export class PhysicalInventoryController {
   ) {
     const drizzleRelease = this.drizzlePhysicalAdjust();
     if (drizzleRelease) {
-      return drizzleRelease.repository.releaseReservation(
+      const released = await drizzleRelease.repository.releaseReservation(
         drizzleRelease.tenantId,
         id,
         user.email,
       );
+      this.publishInventory('reservation_released', id);
+      return released;
     }
     // Every branch stamps the ACTING user (2026-11-02 audit): a release is a
     // manual staff act, but the managed legs hard-coded performedBy 'system'
@@ -466,6 +483,7 @@ export class PhysicalInventoryController {
         reference: 'manual-release',
         performedBy: user.email,
       });
+      this.publishInventory('reservation_released', id);
       return { ok: true };
     }
 
@@ -490,6 +508,7 @@ export class PhysicalInventoryController {
           data: { managedStockReserved: false },
         });
       });
+      this.publishInventory('reservation_released', id);
       return { ok: true };
     }
 
@@ -514,6 +533,7 @@ export class PhysicalInventoryController {
           data: { managedStockReserved: false },
         });
       });
+      this.publishInventory('reservation_released', id);
       return { ok: true };
     }
 

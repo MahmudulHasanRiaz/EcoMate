@@ -13,6 +13,7 @@ import { StoresModule } from '../stores/stores.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   controllers: [InventoryController, PhysicalInventoryController],
@@ -35,6 +36,9 @@ import { ShadowModule } from '../database/shadow';
   // P5: inventory writers notify StockStatusSyncService post-commit.
   // DatabaseModule + ClosureFlagsModule: 'inventory.reads' dual-path
   // (default OFF, lazy pool — flag-off boot unchanged).
-  imports: [StockModule, BackupModule, StoresModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
+  imports: [
+    // WS-first topic publishers (ADR-010).
+    RealtimeModule,
+    StockModule, BackupModule, StoresModule, DatabaseModule, ClosureFlagsModule, ShadowModule],
 })
 export class InventoryModule {}

@@ -87,6 +87,31 @@ class HttpPackingApi implements PackingApi {
     return (uri, origin);
   }
 
+  /// Tenant origin (`https://<tenant-host>`) for the active
+  /// organization — the Socket.IO gateway lives on the same origin
+  /// (`/tenant` namespace, `/api/socket.io` path).
+  Future<String> tenantOrigin() async {
+    final (_, origin) = await _tenantEndpoint('/realtime/ticket');
+    return origin;
+  }
+
+  /// `POST /realtime/ticket` — mints the 60 s `/tenant` Socket.IO
+  /// ticket behind the staff session. Called on every socket
+  /// connect/reconnect; never cached (60 s TTL).
+  Future<String> fetchRealtimeTicket() async {
+    final (uri, origin) = await _tenantEndpoint('/realtime/ticket');
+    final json = await apiClient.request(
+      method: 'POST',
+      uri: uri,
+      origin: origin,
+    );
+    final ticket = json['ticket'];
+    if (ticket is! String || ticket.isEmpty) {
+      throw const ApiException('Realtime ticket response had no ticket.');
+    }
+    return ticket;
+  }
+
   @override
   Future<Map<String, dynamic>> getQueue({String? search}) async {
     final (uri, origin) = await _tenantEndpoint(

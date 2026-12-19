@@ -29,6 +29,9 @@ dependencies:
 
   # Networking / storage
   http: ^1.2.0
+  # Tenant realtime gateway (/tenant Socket.IO, WS-first ADR-010):
+  # replaces the packing queue 15 s poll with tenant.invalidate pushes.
+  socket_io_client: ^3.1.6
   flutter_secure_storage: ^10.0.0
   path_provider: ^2.1.0
 

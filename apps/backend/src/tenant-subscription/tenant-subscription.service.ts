@@ -1,8 +1,11 @@
 import {
   HttpException,
   Injectable,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopic } from '../realtime/publish-tenant-topic';
 import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -20,6 +23,12 @@ const FETCH_TIMEOUT_MS = 10_000;
  */
 @Injectable()
 export class TenantSubscriptionService {
+  constructor(
+    // WS-first entitlements publisher (ADR-010). Optional so unit
+    // constructions without RealtimeModule keep working.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
+  ) {}
+
   private platformBase(): string {
     const base = process.env.PLATFORM_API_URL;
     const secret = process.env.INTERNAL_SERVICE_SECRET;
@@ -79,7 +88,7 @@ export class TenantSubscriptionService {
     return this.platformFetch(this.tenantPath(tenantId));
   }
 
-  createRequest(
+  async createRequest(
     tenantId: string,
     dto: {
       targetPlanId: string;
@@ -89,11 +98,21 @@ export class TenantSubscriptionService {
     },
     requestedBy?: string | null,
   ) {
-    return this.platformFetch(this.tenantPath(tenantId), {
+    const result = await this.platformFetch(this.tenantPath(tenantId), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...dto, requestedBy: requestedBy ?? null }),
     });
+    // Invalidation only (reason, never amounts/plan details): every
+    // staff member receives the entitlements topic. tenantId is the
+    // proxy param resolved from tenant context by the controller.
+    publishTenantTopic(
+      this.tenantEvents,
+      'entitlements',
+      { action: 'plan_change_requested', reason: 'plan_change_requested' },
+      tenantId,
+    );
+    return result;
   }
 
   getRequest(tenantId: string, id: string) {

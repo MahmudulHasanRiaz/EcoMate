@@ -2,8 +2,11 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopic } from '../realtime/publish-tenant-topic';
 import { SubmitProofDto } from './dto/submit-proof.dto';
 import { correlationHeaders } from '../common/middleware/correlation-id.middleware';
 
@@ -17,6 +20,24 @@ const FETCH_TIMEOUT_MS = 10_000;
  */
 @Injectable()
 export class TenantBillingService {
+  constructor(
+    // WS-first entitlements publisher (ADR-010). Optional so unit
+    // constructions without RealtimeModule keep working.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
+  ) {}
+
+  /** Invalidation only (reason, never amounts): every staff member
+   * receives the entitlements topic. tenantId is the proxy param the
+   * controller resolved from tenant context, never the request body. */
+  private publishEntitlements(tenantId: string, reason: string): void {
+    publishTenantTopic(
+      this.tenantEvents,
+      'entitlements',
+      { action: reason, reason },
+      tenantId,
+    );
+  }
+
   private platformBase(): string {
     const base = process.env.PLATFORM_API_URL;
     const secret = process.env.INTERNAL_SERVICE_SECRET;
@@ -74,8 +95,8 @@ export class TenantBillingService {
    * discount and — when the coupon zeroes the invoice — settles it
    * PAID and activates the plan in the same transaction.
    */
-  applyCoupon(tenantId: string, invoiceId: string, code: string) {
-    return this.platformFetch(
+  async applyCoupon(tenantId: string, invoiceId: string, code: string) {
+    const result = await this.platformFetch(
       `/internal/tenants/${encodeURIComponent(tenantId)}/invoices/${encodeURIComponent(invoiceId)}/coupon`,
       {
         method: 'POST',
@@ -83,10 +104,14 @@ export class TenantBillingService {
         body: JSON.stringify({ code }),
       },
     );
+    // A coupon can settle the invoice and activate the plan: staff
+    // clients re-read /entitlements/me instead of waiting for a poll.
+    this.publishEntitlements(tenantId, 'coupon_applied');
+    return result;
   }
 
-  submitProof(tenantId: string, invoiceId: string, dto: SubmitProofDto) {
-    return this.platformFetch(
+  async submitProof(tenantId: string, invoiceId: string, dto: SubmitProofDto) {
+    const result = await this.platformFetch(
       `/internal/tenants/${encodeURIComponent(tenantId)}/proofs`,
       {
         method: 'POST',
@@ -94,6 +119,8 @@ export class TenantBillingService {
         body: JSON.stringify({ ...dto, invoiceId }),
       },
     );
+    this.publishEntitlements(tenantId, 'proof_submitted');
+    return result;
   }
 
   /** Streams the platform-rendered invoice PDF through to the tenant. */

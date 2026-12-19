@@ -40,6 +40,8 @@ import {
   selectRefundsReads,
   selectRefundsWrites,
 } from './refunds-drizzle.repository';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   pending: ['approved', 'rejected'],
@@ -51,6 +53,17 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
 @Injectable()
 export class RefundsService {
   private readonly drizzleReads?: RefundsDrizzleRepository;
+
+  /** WS-first (ADR-010): refund changes move the payments topic
+   * (pending-refunds alert) + dashboard; invalidation only, no amounts. */
+  private publishRefund(action: string, id?: string, orderId?: string, status?: unknown): void {
+    publishTenantTopics(this.tenantEvents, ['payments', 'dashboard'], {
+      action,
+      id,
+      orderId,
+      status: status != null ? String(status) : undefined,
+    });
+  }
 
   constructor(
     private readonly prisma: PrismaService,
@@ -80,6 +93,9 @@ export class RefundsService {
     @Optional()
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
     this.drizzleReads = database
       ? new RefundsDrizzleRepository(database)
@@ -751,6 +767,7 @@ export class RefundsService {
     orderId: string,
     refundMirrors: { paymentId: string; sourcePaymentId: string | null }[],
   ): Promise<void> {
+    this.publishRefund('refund_created', undefined, orderId);
     await this.invalidateAnalytics();
     // Refund changes the outstanding collectable (Feature A, resilient).
     await this.refreshCodAlert(orderId);
@@ -895,6 +912,7 @@ export class RefundsService {
           dto.notes,
         );
         await this.invalidateAnalytics();
+        this.publishRefund('refund_status_changed', updated.id, updated.orderId, updated.status);
         return updated;
       }
     }
@@ -925,6 +943,7 @@ export class RefundsService {
           dto.notes ?? refund.notes,
         );
         await this.invalidateAnalytics();
+        this.publishRefund('refund_status_changed', rejected.id, rejected.orderId, rejected.status);
         return rejected;
       }
     }
@@ -971,6 +990,7 @@ export class RefundsService {
       return updated;
     });
     await this.invalidateAnalytics();
+    this.publishRefund('refund_status_changed', updated.id, updated.orderId, updated.status);
     return updated;
   }
 }

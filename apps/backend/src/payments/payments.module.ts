@@ -7,12 +7,15 @@ import { AccountingModule } from '../accounting/accounting.module';
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   // DatabaseModule + ClosureFlagsModule for the flag-gated
   // Drizzle read path ('payments.reads', packet16-G). Safe
   // while off: lazy pool, fail-to-Prisma.
   imports: [
+    // WS-first topic publishers (ADR-010).
+    RealtimeModule,
     CodMismatchModule,
     CustomerCreditModule,
     AccountingModule,

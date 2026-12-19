@@ -13,8 +13,7 @@ counts at audit time, not a contract — recount before relying on them.
 | go-api (`apps/inbox-intake`) | REST | Inbox/courier webhook intake, ticket verify, health/ready | Dark / canary (no traffic flipped) |
 | Unified Inbox realtime | Socket.IO `/inbox` | Node gateway | Live |
 | Unified Inbox realtime (Go) | Socket.IO `/api/socket.io/` | go-api realtime gateway | Dark |
-| Orders realtime | SSE | tenant-api orders stream | Live |
-| Realtime fanout | SSE | `realtime-fanout` service | Dark |
+| Tenant realtime (orders/packing/dashboard topics) | Socket.IO `/tenant` | tenant-api tenant gateway | Live |
 | GraphQL | — | **None served.** Outbound Shopify GraphQL client only | — |
 | gRPC | — | **None** (no server, no client) | — |
 

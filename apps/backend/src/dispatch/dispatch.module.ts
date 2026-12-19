@@ -8,9 +8,12 @@ import { DispatchCancelModule } from '../dispatch-cancel/dispatch-cancel.module'
 import { DatabaseModule } from '../database/database.module';
 import { ClosureFlagsModule } from '../database/flags';
 import { ShadowModule } from '../database/shadow';
+import { RealtimeModule } from '../realtime/realtime.module';
 
 @Module({
   imports: [
+    // WS-first topic publishers (ADR-010).
+    RealtimeModule,
     PrismaModule,
     CourierManagerModule,
     OrdersModule,

@@ -3,7 +3,10 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopic } from '../realtime/publish-tenant-topic';
 import { parseTenantDomainConfig } from './tenant-host';
 import {
   TenantRegistryRecord,
@@ -71,7 +74,12 @@ export class TenantRegistrySyncService
   private lastRefreshAt: Date | null = null;
   private lastError: string | null = null;
 
-  constructor(private readonly registry: TenantRegistryService) {
+  constructor(
+    private readonly registry: TenantRegistryService,
+    // WS-first entitlements publisher (ADR-010). Optional so unit
+    // constructions without RealtimeModule keep working.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
+  ) {
     this.refreshMs = Math.max(
       10_000,
       Number(process.env.TENANT_REGISTRY_REFRESH_MS ?? 60_000),
@@ -231,7 +239,39 @@ export class TenantRegistrySyncService
         },
       );
 
+      // WS-first (ADR-010): platform-side plan/subscription changes
+      // (payment approval, plan change, area block) reach staff
+      // clients as an entitlements invalidation for the CHANGED
+      // tenant only, instead of waiting for the admin poll. Diff
+      // before replace; first load (empty registry) publishes
+      // nothing. Payload is reason-only, never amounts.
+      const previous = this.registry.list();
       this.registry.replace(records);
+      if (previous.length > 0) {
+        const before = new Map(previous.map((r) => [r.id, r]));
+        const after = new Map(records.map((r) => [r.id, r]));
+        for (const record of records) {
+          const old = before.get(record.id);
+          if (!old || entitlementFingerprint(old) !== entitlementFingerprint(record)) {
+            publishTenantTopic(
+              this.tenantEvents,
+              'entitlements',
+              { action: 'registry_changed', reason: 'registry_changed' },
+              record.id,
+            );
+          }
+        }
+        for (const old of previous) {
+          if (!after.has(old.id)) {
+            publishTenantTopic(
+              this.tenantEvents,
+              'entitlements',
+              { action: 'registry_changed', reason: 'registry_changed' },
+              old.id,
+            );
+          }
+        }
+      }
       if (!records.some((record) => record.isSystem)) {
         // Console inbox entitlements no longer depend on this (the
         // internal controller carries isSystem in tenant context),
@@ -286,4 +326,26 @@ export class TenantRegistrySyncService
       tenants: this.registry.size(),
     };
   }
+}
+
+/** Entitlement-relevant registry fields. A false positive (key order,
+ * feature order) costs one extra invalidation, never wrong data:
+ * clients refetch /entitlements/me over HTTP. */
+function entitlementFingerprint(record: TenantRegistryRecord): string {
+  return JSON.stringify([
+    record.status,
+    record.planName ?? null,
+    record.subscriptionStatus ?? null,
+    record.trialEndsAt ?? null,
+    record.currentPeriodEnd ?? null,
+    record.graceEndsAt ?? null,
+    record.validUntil ?? null,
+    record.features ?? null,
+    record.limits ?? null,
+    record.blockedAreas ?? null,
+    record.quotaState ?? null,
+    record.effectivePricing ?? null,
+    record.trustedPostpaid ?? null,
+    record.isSystem ?? false,
+  ]);
 }

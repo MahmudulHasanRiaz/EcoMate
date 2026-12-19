@@ -40,6 +40,8 @@ import {
 import { InventoryDrizzleRepository } from './inventory-drizzle.repository';
 import { InventoryWriteDrizzleRepository } from './inventory-write-drizzle.repository';
 import { StockCostingShortfallError } from '../stock/stock-write-drizzle.repository';
+import { TenantEventsService } from '../realtime/tenant-events.service';
+import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
 /**
  * Shape the product lookup needs: identity + the two stock figures it can fall
@@ -78,6 +80,14 @@ type ProductLookupRow = Prisma.ProductGetPayload<{
 export class InventoryService {
   /** Hard ceiling on lookup rows — a combobox never needs more than this. */
   private static readonly LOOKUP_MAX_PER_PAGE = 50;
+  /** WS-first (ADR-010): inventory + dashboard invalidation after commit. */
+  private publishInventory(action: string, id?: string): void {
+    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
+      action,
+      id,
+    });
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly stockService: StockService,
@@ -96,6 +106,9 @@ export class InventoryService {
     private flags?: ClosureFlagsService,
     @Optional() @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
+    // WS-first topic publisher (ADR-010). Optional so unit constructions
+    // without RealtimeModule keep working; publish is fail-closed.
+    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
     this.drizzleReads = database
       ? new InventoryDrizzleRepository(database)
@@ -184,6 +197,8 @@ export class InventoryService {
    * blocks. No provider call happens here (R-2): only a debounced enqueue.
    */
   private notifyStockChanged(productId: string, variantId?: string | null, reason?: string): void {
+    // WS-first: same post-commit point as the stock-status sync.
+    this.publishInventory(reason ?? 'stock_changed', productId);
     try {
       void this.stockStatus?.notifyStockChanged(productId, variantId ?? null, reason).catch(() => undefined);
     } catch {
@@ -2193,11 +2208,13 @@ export class InventoryService {
       const drizzleTransfer = this.drizzleHarderWrite('inventory.transfer');
       if (drizzleTransfer) {
         try {
-          return await drizzleTransfer.repository.transfer(
+          const transferred = await drizzleTransfer.repository.transfer(
             drizzleTransfer.tenantId,
             dto,
             performedBy,
           );
+          this.publishInventory('transfer_completed', dto.productId);
+          return transferred;
         } catch (err) {
           this.rethrowTransferShortfall(err);
         }
@@ -2286,7 +2303,9 @@ export class InventoryService {
     if (existing) return existing;
 
     try {
-      return await this.executeTransfer(effectiveDto, product, sourceWarehouse, destWarehouse, performedBy, prisma);
+      const transferred = await this.executeTransfer(effectiveDto, product, sourceWarehouse, destWarehouse, performedBy, prisma);
+      if (!tx) this.publishInventory('transfer_completed', dto.productId);
+      return transferred;
     } catch (err) {
       // Two concurrent requests, same key: this one lost the unique index
       // race. The winner's transfer IS the answer — return it rather than
@@ -2596,11 +2615,13 @@ export class InventoryService {
     const drizzleApprove = this.drizzleHarderWrite('inventory.transfer');
     if (drizzleApprove) {
       try {
-        return await drizzleApprove.repository.approveTransferRequest(
+        const approved = await drizzleApprove.repository.approveTransferRequest(
           drizzleApprove.tenantId,
           id,
           performedBy,
         );
+        this.publishInventory('transfer_request_approved', id);
+        return approved;
       } catch (err) {
         this.rethrowTransferShortfall(err);
       }
@@ -2682,18 +2703,22 @@ export class InventoryService {
       throw err;
     }
 
+    this.publishInventory('transfer_request_approved', id);
     return this.getTransferRequest(id);
   }
 
   async rejectTransferRequest(id: string, performedBy: string, reason?: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle)
-      return drizzle.repository.rejectTransferRequest(
+    if (drizzle) {
+      const rejected = await drizzle.repository.rejectTransferRequest(
         drizzle.tenantId,
         id,
         performedBy,
         reason,
       );
+      this.publishInventory('transfer_request_rejected', id);
+      return rejected;
+    }
     const request = await this.prisma.stockTransfer.findFirst({
       where: { id },
       select: { id: true, status: true, notes: true },
@@ -2721,6 +2746,7 @@ export class InventoryService {
       );
     }
 
+    this.publishInventory('transfer_request_rejected', id);
     return this.getTransferRequest(id);
   }
 }
