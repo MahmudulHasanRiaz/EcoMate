@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { Save } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
 import { Button } from '@/components/ui/button'
@@ -121,11 +122,22 @@ export function CustomerEditSheet({
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (cityId) {
-      apiClient.get(`/couriers/zones?cityId=${cityId}`).then(r => setZones(normalizeCourierZones(r.data))).catch(() => {})
-    } else {
+    if (!cityId) {
       setZones([])
+      return
     }
+    // No courier configured answers 200 + empty envelope, so a
+    // rejection is a real failure: clear stale zones and surface it
+    // instead of an unexplained empty dropdown (same as order create).
+    let cancelled = false
+    apiClient.get(`/couriers/zones?cityId=${cityId}`)
+      .then(r => { if (!cancelled) setZones(normalizeCourierZones(r.data)) })
+      .catch(() => {
+        if (cancelled) return
+        setZones([])
+        toast.error('Failed to load courier zones. Pick the city again to retry.', { id: 'courier-zones-load' })
+      })
+    return () => { cancelled = true }
   }, [cityId])
 
   // SearchableSelect matches by strict equality against the string state,

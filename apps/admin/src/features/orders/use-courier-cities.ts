@@ -85,9 +85,9 @@ export function normalizeCourierCities(body: unknown): CourierCitiesData {
 
 /**
  * Zones share the envelope (`{ zones, courierConfigured, source }`) and
- * the legacy bare-array body. Transient zone failures stay silent — the
- * zone select is disabled until a city is picked anyway, and re-picking
- * the city refetches.
+ * the legacy bare-array body. A zone fetch REJECTION is a real failure
+ * (no-courier answers 200 + empty envelope): callers clear stale zones
+ * and toast, and re-picking the city refetches.
  */
 export function normalizeCourierZones(body: unknown): CourierCity[] {
   if (Array.isArray(body)) {

@@ -1,5 +1,6 @@
 import { AxiosError } from 'axios'
 import { toast } from 'sonner'
+import { classifyApiError } from './api-error'
 
 /**
  * Global react-query error handler (wired as the QueryCache onError in
@@ -21,6 +22,17 @@ export function handleQueryError(error: unknown) {
   if (error instanceof AxiosError) {
     if (error.response?.status === 401) {
       // The apiClient interceptor owns session expiry (refresh + redirect).
+      return
+    }
+    if (error.response?.status === 403) {
+      // Plan/permission denial must not collapse into a silent empty
+      // state: classifyApiError maps the server code (e.g.
+      // FEATURE_NOT_INCLUDED -> plan message, PERMISSION_DENIED /
+      // generic 403 -> permission message). Deduped like the 500
+      // toast so parallel gated queries refresh one toast.
+      toast.error(classifyApiError(error).message, {
+        id: 'query-cache-403',
+      })
       return
     }
     if (error.response?.status === 500) {

@@ -498,23 +498,47 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   }, [isPrefilled, editOrder, hydrated, cities, citiesSettled])
 
   const productSearchRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // Sequence guard: a slower earlier search response must never
+  // overwrite results (or the searching flag) for a newer query.
+  const productSearchSeqRef = useRef(0)
   const productDropdownRef = useRef<HTMLDivElement>(null)
   const customerDropdownRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (customerCityId) {
-      apiClient.get(`/couriers/zones?cityId=${customerCityId}`).then(r => setZones(normalizeCourierZones(r.data))).catch(() => {})
-    } else {
+    if (!customerCityId) {
       setZones([])
+      return
     }
+    // No courier configured answers 200 + empty envelope (not an
+    // error), so a rejection here is a real load failure: clear any
+    // stale zones from the previous city and say so instead of
+    // leaving an unexplained empty dropdown. Cancelled flag drops
+    // responses for a city the user has already moved away from.
+    let cancelled = false
+    apiClient.get(`/couriers/zones?cityId=${customerCityId}`)
+      .then(r => { if (!cancelled) setZones(normalizeCourierZones(r.data)) })
+      .catch(() => {
+        if (cancelled) return
+        setZones([])
+        toast.error('Failed to load courier zones. Pick the city again to retry.', { id: 'courier-zones-load' })
+      })
+    return () => { cancelled = true }
   }, [customerCityId])
 
   useEffect(() => {
-    if (shipCityId) {
-      apiClient.get(`/couriers/zones?cityId=${shipCityId}`).then(r => setShipZones(normalizeCourierZones(r.data))).catch(() => {})
-    } else {
+    if (!shipCityId) {
       setShipZones([])
+      return
     }
+    let cancelled = false
+    apiClient.get(`/couriers/zones?cityId=${shipCityId}`)
+      .then(r => { if (!cancelled) setShipZones(normalizeCourierZones(r.data)) })
+      .catch(() => {
+        if (cancelled) return
+        setShipZones([])
+        toast.error('Failed to load courier zones. Pick the city again to retry.', { id: 'courier-zones-load' })
+      })
+    return () => { cancelled = true }
   }, [shipCityId])
 
   const activeCityId = useDiffShipping ? shipCityId : customerCityId
@@ -607,15 +631,26 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
   }
 
   useEffect(() => {
-    if (!productSearch || productSearch.length < 1) { setProductResults([]); setShowProductDropdown(false); return }
+    if (!productSearch || productSearch.length < 1) {
+      productSearchSeqRef.current += 1
+      setProductResults([]); setShowProductDropdown(false); setProductSearching(false); return
+    }
+    const seq = ++productSearchSeqRef.current
     setProductSearching(true)
     clearTimeout(productSearchRef.current)
     productSearchRef.current = setTimeout(() => {
       const params: any = { search: productSearch, perPage: 50 }
       apiClient.get('/products', { params })
-        .then(r => { setProductResults(byExactMatchFirst<any>(r.data?.data || r.data || [], productSearch)); setShowProductDropdown(true) })
-        .catch(() => {})
-        .finally(() => setProductSearching(false))
+        .then(r => {
+          if (seq !== productSearchSeqRef.current) return
+          setProductResults(byExactMatchFirst<any>(r.data?.data || r.data || [], productSearch)); setShowProductDropdown(true)
+        })
+        .catch(() => {
+          if (seq !== productSearchSeqRef.current) return
+          setProductResults([]); setShowProductDropdown(false)
+          toast.error('Failed to search products. Try again.', { id: 'product-search-load' })
+        })
+        .finally(() => { if (seq === productSearchSeqRef.current) setProductSearching(false) })
     }, 300)
     return () => clearTimeout(productSearchRef.current)
   }, [productSearch])

@@ -69,8 +69,20 @@ const DASHBOARD_KEYS: QueryKey[] = [
 /** Prefix keys: invalidateQueries matches by prefix by default. */
 export const TOPIC_QUERY_KEYS: Record<TenantTopic, QueryKey[]> = {
   dashboard: DASHBOARD_KEYS,
-  // A new/changed order moves the dashboard and the packing queue.
-  orders: [...DASHBOARD_KEYS, ['packing', 'queue'], ['packing', 'stats']],
+  // A new/changed order moves the dashboard and the packing queue —
+  // and the orders surfaces themselves: the list key is
+  // ['orders', page, ...] (features/orders/index.tsx, no poll of its
+  // own) and the detail key is ['order', id]
+  // (features/orders/order-detail-page.tsx); prefix matching covers
+  // both. There are no products/customers topics on the server
+  // (backend TENANT_TOPICS), so nothing to add for those here.
+  orders: [
+    ...DASHBOARD_KEYS,
+    ['orders'],
+    ['order'],
+    ['packing', 'queue'],
+    ['packing', 'stats'],
+  ],
   packing: [['packing']],
   payments: [
     ['orders-payment-verifying'],

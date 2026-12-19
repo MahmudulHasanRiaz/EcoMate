@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import { useInventoryManagement } from './hooks/use-inventory-management'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
@@ -81,23 +82,26 @@ function formatCurrency(value: number): string {
   return `৳${value.toLocaleString('en-BD', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
+// Every query below is keyed ['inventory', ...], which the inventory
+// realtime topic invalidates (prefix match) — SAFETY_POLL_MS is only
+// the socket-down fallback, not the freshness mechanism.
 export function StockOverview() {
   const { data: lowStock, isLoading: lowStockLoading, isError: lowStockError, refetch: refetchLowStock } = useQuery<LowStockResponse>({
     queryKey: ['inventory', 'low-stock'],
     queryFn: () => apiClient.get('/inventory/low-stock').then(r => r.data),
-    refetchInterval: 60000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const { data: stockOverview, isLoading: stockLoading, isError: stockError, refetch: refetchStock } = useQuery<StockOverviewResponse>({
     queryKey: ['inventory', 'stock-overview'],
     queryFn: () => apiClient.get('/inventory/stock-overview', { params: { perPage: 1 } }).then(r => r.data),
-    refetchInterval: 60000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const { data: valuation, isLoading: valuationLoading, isError: valuationError, refetch: refetchValuation } = useQuery<ValuationResponse>({
     queryKey: ['inventory', 'valuation'],
     queryFn: () => apiClient.get('/inventory/valuation').then(r => r.data),
-    refetchInterval: 60000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const { data: imEnabled = true } = useInventoryManagement()
@@ -105,13 +109,13 @@ export function StockOverview() {
   const { data: physReplenishment, isLoading: physReplLoading } = useQuery({
     queryKey: ['inventory', 'replenishment'],
     queryFn: () => apiClient.get('/inventory/replenishment').then(r => r.data),
-    refetchInterval: 60000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const { data: logsData, isLoading: logsLoading, isError: logsError, refetch: refetchLogs } = useQuery<LogsResponse>({
     queryKey: ['inventory', 'logs'],
     queryFn: () => apiClient.get('/inventory/logs', { params: { perPage: 5, type: 'adjustment' } }).then(r => r.data),
-    refetchInterval: 30000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 
   const lowStockProducts = lowStock?.products ?? []
