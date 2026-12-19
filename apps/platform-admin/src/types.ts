@@ -1481,6 +1481,8 @@ export interface AddOn {
   currency: string;
   interval: BillingInterval;
   intervalDays?: number | null;
+  /** Billing periods this add-on may be sold on; absent = [interval]. */
+  billingPeriods?: BillingInterval[];
   features: string[];
   limits: Record<string, unknown>;
   isActive: boolean;
