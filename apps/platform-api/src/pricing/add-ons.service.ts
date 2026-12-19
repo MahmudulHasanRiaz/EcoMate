@@ -71,6 +71,7 @@ import { assertKnownFeatureKeys } from '../features/feature-keys';
 import { assertAttachDependencies } from '../features/feature-dependencies';
 import { unlockFeaturesOf } from '../features/effective-features';
 import { assertValidLimits } from '../usage/usage.limits';
+import { Prisma } from '../generated/prisma/client';
 import { PlatformPrismaService } from '../prisma/prisma.service';
 import { PlansService } from '../plans/plans.service';
 import { parsePricingDocument } from './pricing-document';
@@ -1200,7 +1201,10 @@ export class AddOnsService {
         startedAt: existing.startedAt,
         endedAt: existing.endedAt,
       },
-      data,
+      // Json column: plain null is not InputJsonValue; DbNull
+      // clears to SQL NULL (no override), matching the other
+      // override columns and the create path's omitted default.
+      data: { ...data, meteringOverride: Prisma.DbNull },
     });
     if (count === 0) {
       throw new ConflictException('This add-on is already attached');
