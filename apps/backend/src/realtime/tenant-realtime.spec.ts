@@ -135,7 +135,11 @@ describe('TenantEventsService.publish', () => {
       type: 'order.created',
       data: { id: 'o1' },
     });
-    expect(sent).toHaveLength(1);
+    // Typed event + generic tenant.invalidate, both to the topic room only.
+    expect(sent).toHaveLength(2);
+    expect(sent[1].room).toBe(tenantTopicRoom('tenant-a', 'orders'));
+    expect(sent[1].type).toBe('tenant.invalidate');
+    expect(sent[1].payload).toBe(sent[0].payload);
     expect(sent[0].room).toBe(tenantTopicRoom('tenant-a', 'orders'));
     expect(sent[0].room).not.toBe(tenantRoom('tenant-a'));
     expect(sent[0].type).toBe('order.created');
