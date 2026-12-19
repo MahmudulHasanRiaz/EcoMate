@@ -19,7 +19,7 @@ on:
       script:
         description: 'Replay script in scripts/shadow-replay/'
         required: true
-        default: platform-writes.js
+        default: platform-verify-on.js
         type: choice
         options:
           - shadow-replay-next10.js
@@ -30,7 +30,7 @@ on:
       env_file:
         description: 'Env file in scripts/shadow-replay/ (blank = none)'
         required: false
-        default: platform-writes-env.txt
+        default: platform-all-on-env.txt
         type: string
       parts:
         description: 'REPLAY_PART list space-separated (blank = auto 1 2 3 4 5 for batchA50)'
@@ -58,8 +58,8 @@ jobs:
       PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
-      REPLAY_SCRIPT: ${{ inputs.script || 'platform-writes.js' }}
-      REPLAY_ENV_FILE: ${{ inputs.env_file || 'platform-writes-env.txt' }}
+      REPLAY_SCRIPT: ${{ inputs.script || 'platform-verify-on.js' }}
+      REPLAY_ENV_FILE: ${{ inputs.env_file || 'platform-all-on-env.txt' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -68,11 +68,11 @@ jobs:
 
       - name: Set shadow env on stack (generic env-set, redeploys)
         timeout-minutes: 12
-        if: env.REPLAY_ENV_FILE != '' && !startsWith(env.REPLAY_SCRIPT, 'platform-')
+        if: env.REPLAY_ENV_FILE != '' && env.REPLAY_SCRIPT == 'platform-verify-on.js' || !startsWith(env.REPLAY_SCRIPT, 'platform-')
         run: node scripts/portainer-deploy.mjs --env-file "scripts/shadow-replay/${REPLAY_ENV_FILE}"
 
       - name: Wait for tenant-api to settle after redeploy
-        if: env.REPLAY_ENV_FILE != '' && !startsWith(env.REPLAY_SCRIPT, 'platform-')
+        if: env.REPLAY_ENV_FILE != '' && env.REPLAY_SCRIPT == 'platform-verify-on.js' || !startsWith(env.REPLAY_SCRIPT, 'platform-')
         run: sleep 45
 
       - name: Exec replay inside tenant-api
@@ -85,7 +85,7 @@ jobs:
             case "$REPLAY_SCRIPT" in
               shadow-replay-batchA50.js) PARTS="1 2 3 4 5" ;;
               shadow-replay-batchB.js) PARTS="1 2 3 4" ;;
-              platform-writes.js) PARTS="1 2 3 4 5 6 7 8" ;;
+              platform-verify-on.js) PARTS="1" ;;
               writes-synthetic.js) PARTS="1 2" ;;
               writes-synthetic2.js) PARTS="1 2" ;;
               shadow-replay-batchD1.js) PARTS="2" ;;
@@ -95,19 +95,19 @@ jobs:
               dec29-apply-runner.js) PARTS="1" ;;
               writes-groupD.js) PARTS="2 3 5" ;;
               writes-money1.js) PARTS="1" ;;
-              platform-writes.js) PARTS="1 2 3 4 5 6 7 8" ;;
+              platform-verify-on.js) PARTS="1" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
             esac
           fi
           SERVICE=tenant-api
-          case "$REPLAY_SCRIPT" in platform-*) SERVICE=saas-api ;; esac
+          case "$REPLAY_SCRIPT" in platform-reads.js|platform-writes.js) SERVICE=saas-api ;; esac
           run_one() {
             {
               case "$REPLAY_SCRIPT" in
-                platform-writes.js)
+                platform-verify-on.js)
                   awk -v part="$1" '/^# --- part /{cur=$4; sub(/:/,"",cur)} /^[A-Z_]+=/{if($0 ~ /^PLATFORM_DRIZZLE_DATABASE_ENABLED=/ || cur==part) print "export " $0}' "scripts/shadow-replay/${REPLAY_ENV_FILE}"
                   ;;
-                platform-*)
+                platform-reads.js|platform-writes.js)
                   grep -E '^[A-Z_]+=' "scripts/shadow-replay/${REPLAY_ENV_FILE}" | sed 's/^/export /'
                   ;;
               esac
