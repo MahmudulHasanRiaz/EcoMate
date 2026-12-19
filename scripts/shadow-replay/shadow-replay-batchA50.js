@@ -25,6 +25,16 @@ const { FeatureFlagsModule } = require('./dist/src/feature-flags/feature-flags.m
 const { PrismaModule } = require('./dist/src/prisma/prisma.module');
 const { PermissionsModule } = require('./dist/src/permissions/permissions.module');
 const { SecurityService } = require('./dist/src/security/security.service');
+const { MediaQueueService } = require('./dist/src/media/media-queue/media-queue.service');
+// Real StockModule (not a stub), same as batch B/C: combos
+// (StockRouterService), dispatch + courier-manager (stock deduct/
+// cancel services) inject StockModule providers non-optionally;
+// StockModule is @Global in AppModule but A50 parts 2-3 import no
+// module that pulls it in (part 5 got it via orders->inventory).
+// StockModule -> StoresModule BullMQ processors are gated by
+// processorsEnabled(): tenant-api WORKER_MODE=api, producers only.
+const { StockModule } = require('./dist/src/stock/stock.module');
+const { PrismaService } = require('./dist/src/prisma/prisma.service');
 const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
 const { runWithTenant } = require('./dist/src/tenancy/tenant-context');
 const { randomUUID } = require('crypto');
@@ -33,6 +43,13 @@ const TENANT = process.env.REPLAY_TENANT || 'b06fb91f-57c4-41d6-b334-750996783b9
 const SLUG = process.env.REPLAY_SLUG || 'features-test-store';
 const TARGET = Number(process.env.REPLAY_TARGET || 20);
 const rowsOf = (r) => (Array.isArray(r) ? r : r?.data || r?.items || []);
+// pos-analytics probe session: auto-looked-up real test-tenant POS
+// session when one exists (set after context creation below),
+// else the dummy id — dummy proves error-path equivalence only
+// (run #7: 21 thrown 'POS session not found', diff 0). Evidence
+// line 'pos-analytics-session' states which was used.
+const POS_SESSION = { id: process.env.REPLAY_POS_SESSION_ID || 'shadow-probe',
+  source: process.env.REPLAY_POS_SESSION_ID ? 'env' : 'dummy' };
 const DEFS=[
 ['accounting.reads','accounting/accounting.module','AccountingModule','accounting/accounting.service','AccountingService',s=>s.findAllEntries(1,1),(s,id)=>s.getEntry(id),null],
 ['addresses.reads','addresses/addresses.module','AddressesModule','addresses/addresses.service','AddressesService',s=>s.findAll('shadow-seed-user'),null,null],
@@ -82,7 +99,7 @@ const DEFS=[
 ['packing.reads','packing/packing.module','PackingModule','packing/packing.service','PackingService',s=>s.getActiveLocks(),null,null],
 ['payments.reads','payments/payments.module','PaymentsModule','payments/payments.service','PaymentsService',s=>s.findAll({page:1,perPage:5}),null,null],
 ['payroll.reads','payroll/payroll.module','PayrollModule','payroll/payroll.service','PayrollService',s=>s.findAllPayslips(1,5),(s,id)=>s.findPayslip(id),null],
-['pos-analytics.reads','pos-analytics/pos-analytics.module','PosAnalyticsModule','pos-analytics/pos-analytics.service','PosAnalyticsService',s=>s.getOverview({sessionId:'shadow-probe',userId:'shadow-probe',query:{}}),null,null],
+['pos-analytics.reads','pos-analytics/pos-analytics.module','PosAnalyticsModule','pos-analytics/pos-analytics.service','PosAnalyticsService',s=>s.getOverview({sessionId:POS_SESSION.id,userId:'shadow-probe',query:{}}),null,null],
 ['pos.reads','pos/pos.module','PosModule','pos/sessions.service','SessionsService',s=>s.getActive('shadow-probe','shadow-probe'),null,null],
 ];
 const PART_COUNT = Math.ceil(DEFS.length / REPLAY_PART_SIZE);
@@ -110,8 +127,46 @@ Module({providers:[{provide:SecurityService,useValue:{
   getBlockInfo:async()=>({blocked:false}),
   getAutoBlockStats:async()=>{throw new Error('SecurityService stub: getAutoBlockStats not available in A50 replay');},
 }}],exports:[SecurityService]})(SecurityStubModule);
+// MediaQueueService is provided in AppModule only via the @Global
+// QueueModule re-exporting MediaQueueModule (queue/queue.module.ts);
+// MediaModule/BackupModule do NOT import it themselves. Split parts
+// that lack a QueueModule-importing module (notifications) therefore
+// fail DI: BackupService/MediaService index[2] (run #7 parts 1-4;
+// part 5 passed only because notifications pulled QueueModule in).
+// Stub, never the real module: real MediaQueueService.onModuleInit
+// pauses/resumes the live media queue, registers the recover
+// scheduler and boot-backfills derivative jobs — replay must never
+// enqueue real media jobs or touch the live queue. Methods below are
+// every consumer call site in backup.service.ts (pauseAndDrain,
+// resume, schedule) and media.service.ts (deleteDerivatives,
+// schedule, backfill, backfillAvif, backfillMissingDerivatives,
+// recoverStuck); return shapes match media-queue.service.ts. Any
+// other method access throws loudly instead of silently succeeding.
+const MEDIA_QUEUE_STUB_METHODS = {
+  pauseAndDrain: async () => {},
+  resume: async () => {},
+  schedule: async () => {},
+  deleteDerivatives: async () => {},
+  recoverStuck: async () => ({ recovered: 0 }),
+  backfill: async () => ({ queued: 0 }),
+  backfillAvif: async () => ({ queued: 0, scanned: 0, missing: 0 }),
+  backfillMissingDerivatives: async () => ({ queued: 0, scanned: 0, missing: 0 }),
+};
+const MEDIA_QUEUE_LIFECYCLE = new Set(['then','onModuleInit','onModuleDestroy',
+  'onApplicationBootstrap','onApplicationShutdown','beforeApplicationShutdown',
+  'toJSON','inspect','constructor']);
+const mediaQueueStub = new Proxy({}, {
+  get(_t, prop) {
+    if (typeof prop === 'symbol' || MEDIA_QUEUE_LIFECYCLE.has(prop)) return undefined;
+    if (prop in MEDIA_QUEUE_STUB_METHODS) return MEDIA_QUEUE_STUB_METHODS[prop];
+    throw new Error(`MediaQueueService stub: ${String(prop)} not stubbed — replay must not enqueue real media jobs; add an explicit no-op only if a read path needs it`);
+  },
+});
+class MediaQueueStubModule {}
+Global()(MediaQueueStubModule);
+Module({providers:[{provide:MediaQueueService,useValue:mediaQueueStub}],exports:[MediaQueueService]})(MediaQueueStubModule);
 class EvidenceModule {}
-Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubModule,CacheModule,FeatureFlagsModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
+Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubModule,MediaQueueStubModule,StockModule,CacheModule,FeatureFlagsModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
 (async()=>{
   for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
     if(process.env[k]!=='true') throw new Error(`ENV MISMATCH ${k} — STOP`);
@@ -132,12 +187,105 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
   const mem=(l)=>{const m=process.memoryUsage();
     out(l,{rssMB:Math.round(m.rss/1048576),heapUsedMB:Math.round(m.heapUsed/1048576)});};
   mem('part-memory-after-context');
-  const STATIC_LIST=new Set(['delivery-areas.reads']); // static districts, not tenant data
+  if(CLOSURES.some(c=>c.key==='pos-analytics.reads')&&POS_SESSION.source==='dummy'){
+    // Prefer a real open POS session (pos-analytics.service.ts:
+    // 199-213: not-found / not-open / non-showroom all throw after
+    // the shadow site, so any real session still gates; open +
+    // showroom additionally exercises the aggregate path).
+    try{
+      const prisma=app.get(PrismaService,{strict:false});
+      const row=await runWithTenant(ctx,async()=>
+        await prisma.posSession.findFirst({where:{status:'open'},orderBy:{createdAt:'asc'},select:{id:true,status:true}}) ||
+        await prisma.posSession.findFirst({orderBy:{createdAt:'asc'},select:{id:true,status:true}}));
+      if(row?.id){ POS_SESSION.id=row.id; POS_SESSION.source='auto-lookup'; POS_SESSION.status=row.status; }
+    }catch(e){ out('pos-analytics-session-lookup-error',String(e?.message||e).slice(0,200)); }
+    out('pos-analytics-session',{source:POS_SESSION.source,status:POS_SESSION.status||null,
+      proves:POS_SESSION.source==='dummy'?'error-path equivalence only':'real session resolve (+aggregates if open/showroom)'});
+  }
+  // Wrong-tenant probe is content-aware (DEC-25): FAIL if the seed
+  // tenant uuid or any seed row id appears in the wrong-tenant
+  // result, or (no override) rowsOf(wrong).length>0, or the call
+  // throws anything an override does not explicitly accept.
+  // Overrides exist ONLY where mirror code proves the list returns
+  // assembled defaults/static/object shapes for any tenant; each
+  // carries a content check, never a blanket count exemption.
+  const WT_OVERRIDES={
+    // order-sms.service.ts:266-276 getSettings always assembles
+    // exactly 2 views (order_confirmed/order_status), default
+    // template when no row; view shape :84-91. Pass iff every
+    // wrong view is a default template or differs from the seed
+    // tenant's customized template for that event type.
+    'order-sms.reads':{check:(seed,wrong)=>Array.isArray(wrong)&&wrong.length===2&&
+      wrong.every(v=>v.isDefaultTemplate===true||
+        !(Array.isArray(seed)&&seed.some(sv=>sv.eventType===v.eventType&&
+          sv.isDefaultTemplate!==true&&sv.template===v.template)))},
+    // delivery-areas.controller.ts:74-83 static BD_DISTRICTS;
+    // charge is the only tenant data. Wrong tenant has no charge
+    // rows, so every charge must be null.
+    'delivery-areas.reads':{check:(seed,wrong)=>Array.isArray(wrong)&&
+      wrong.every(d=>d.charge===null||d.charge===undefined)},
+    // pos-analytics.service.ts:199-201 session resolve throws
+    // 400 'POS session not found' when the session is not visible
+    // to the tenant — that throw IS the isolation proof. If it
+    // ever returns, aggregates must be all-zero.
+    'pos-analytics.reads':{
+      throwOk:(e)=>e?.status===400&&/POS session not found/.test(String(e?.message||'')),
+      check:(seed,wrong)=>wrong?.data?.totalOrders===0&&Number(wrong?.data?.netSales||0)===0},
+    // exchange.service.ts:178-185,256 getSettlementPreview throws
+    // 404 'Order not found' for a non-visible order (probe id is
+    // the zero uuid in both tenants).
+    'exchange.reads':{throwOk:(e)=>e?.status===404&&/Order not found/.test(String(e?.message||''))},
+    // hr-schedule.service.ts:112-152 ensureEmployee throws 404
+    // 'Employee not found' when the employee is not visible.
+    'hr-schedule.reads':{throwOk:(e)=>e?.status===404&&/Employee not found/.test(String(e?.message||''))},
+    // hr-self-service.service.ts:114-132 resolveEmployee throws
+    // 404 'No employee record is linked to this account'.
+    'hr-self-service.reads':{throwOk:(e)=>e?.status===404&&/No employee record is linked/.test(String(e?.message||''))},
+    // block-settings.service.ts:184-274 getSettings returns
+    // DEFAULT_SETTINGS deep-merged under the tenant row (creates
+    // defaults when missing): object shape, rowsOf=0. Content
+    // check: wrong result must differ from seed, or seed must
+    // contain no id/uuid-like tenant-identifying strings (seed ==
+    // defaults, so identical output carries no tenant content).
+    'block-settings.reads':{check:(seed,wrong)=>!!wrong&&typeof wrong==='object'&&
+      (JSON.stringify(wrong)!==JSON.stringify(seed)||
+        !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(JSON.stringify(seed)??''))},
+    // courier-manager.controller.ts:295-310 {note} from system
+    // setting; wrong tenant has no row, note must be ''.
+    'courier-manager.reads':{check:(seed,wrong)=>wrong?.note===''||wrong?.note==null},
+    // cache-purge.service.ts:171-195 {version}; wrong tenant has
+    // no purge row, version must be null.
+    'cache-purge.reads':{check:(seed,wrong)=>wrong?.version===null||wrong?.version===undefined},
+    // tenant-entitlements.service.ts:226-230 getQuotaState returns
+    // null when the tenant has no registry record/quota state.
+    'feature-flags.reads':{check:(seed,wrong)=>wrong===null},
+    // tenant-limits.service.ts:522-572 counts object; wrong tenant
+    // has no courier credential sets.
+    'entitlements.reads':{check:(seed,wrong)=>wrong?.total===0&&wrong?.maxPerCourier===0},
+    // analytics.service.ts:63-127 KPI object (cache is tenant-
+    // scoped, cache.service.ts:226-228); wrong tenant aggregates
+    // over zero orders must be all-zero.
+    'analytics.reads':{check:(seed,wrong)=>wrong?.totalOrders===0&&
+      Number(wrong?.totalRevenue||0)===0&&Number(wrong?.totalRefunds||0)===0},
+    // customer-credit.service.ts:191-222 balance() is a number;
+    // dummy customer in wrong tenant must sum to 0.
+    'customer-credit.reads':{check:(seed,wrong)=>Number(wrong)===0},
+    // hr.service.ts:55,214-288 overview object; wrong tenant has
+    // no employees/attendance/tasks/orders.
+    'hr.reads':{check:(seed,wrong)=>wrong?.employees?.total===0&&
+      wrong?.attendance?.total===0&&wrong?.tasks?.pendingTotal===0&&
+      wrong?.orderOperations?.totalOrdersHandled===0},
+    // inbox.service.ts:297-410 overview object; wrong tenant has
+    // no conversations.
+    'inbox.reads':{check:(seed,wrong)=>wrong?.total===0&&
+      Array.isArray(wrong?.byConnection)&&wrong.byConnection.length===0&&
+      Number(wrong?.unreadTotal||0)===0},
+  };
   const CACHE_BUST={'categories.reads':['categories:all'],
     'delivery-areas.reads':['delivery_areas:district_charges']};
   try{
     for(const c of CLOSURES){
-      const svc=app.get(c.svc,{strict:false}); let id;
+      const svc=app.get(c.svc,{strict:false}); let id, seedResult=null;
       let thrown=0, firstErr=null;
       const noteErr=(e)=>{thrown++; if(!firstErr) firstErr={status:e?.status,msg:String(e?.message||e).slice(0,200)};};
       const bust=async()=>{ for(const k of CACHE_BUST[c.key]||[]) { try{await cache.delete(k);}catch(e){} } };
@@ -150,8 +298,8 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
       };
       await runWithTenant(ctx,async()=>{
         await bust();
-        let rows=[]; try{rows=rowsOf(await probe(0));}catch(e){noteErr(e);}
-        if(!rows.length&&c.seed){await c.seed(svc);await bust();rows=rowsOf(await c.list(svc));out(c.key+'-seeded',rows.length);}
+        let rows=[]; try{seedResult=await probe(0);rows=rowsOf(seedResult);}catch(e){noteErr(e);}
+        if(!rows.length&&c.seed){await c.seed(svc);await bust();seedResult=await c.list(svc);rows=rowsOf(seedResult);out(c.key+'-seeded',rows.length);}
         id=rows[0]?.id; out(c.key+'-seed-count',rows.length);
       });
       await shadow.drain(); const t0=Date.now();
@@ -163,9 +311,31 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
       out(c.key+'-thrown',{thrown,firstErr});
       await runWithTenant({tenantId:randomUUID(),slug:'evidence-wrong-tenant'},async()=>{
         await bust();
-        let n=-1; try{n=rowsOf(await c.list(svc)).length;}catch(e){}
-        out(c.key+'-wrong-tenant-list',n);
-        if(!STATIC_LIST.has(c.key)&&n!==0){out('FAIL',c.key+' wrong-tenant list='+n+' LEAK/unproven');fail=true;}
+        const ov=WT_OVERRIDES[c.key];
+        const seedIds=rowsOf(seedResult).map(r=>r?.id).filter(x=>typeof x==='string'&&x.length>=8);
+        let wrong, wtErr=null;
+        try{wrong=await c.list(svc);}catch(e){wtErr=e;}
+        if(wtErr){
+          const ok=!!ov?.throwOk?.(wtErr);
+          out(c.key+'-wrong-tenant',{outcome:'threw',status:wtErr?.status,
+            msg:String(wtErr?.message||wtErr).slice(0,160),isolationOk:ok});
+          if(!ok){out('FAIL',c.key+' wrong-tenant threw unaccepted LEAK/unproven');fail=true;}
+        }else{
+          const wrongJson=JSON.stringify(wrong)??'';
+          const n=rowsOf(wrong).length;
+          const containsTenant=wrongJson.includes(TENANT);
+          const leakedIds=seedIds.filter(sid=>wrongJson.includes(sid));
+          out(c.key+'-wrong-tenant-list',n);
+          out(c.key+'-wrong-tenant',{outcome:'returned',bytes:wrongJson.length,
+            containsTenant,leakedSeedIds:leakedIds.length,override:!!ov});
+          if(containsTenant||leakedIds.length){
+            out('FAIL',c.key+' wrong-tenant LEAK seed content');fail=true;}
+          else if(ov?.check){
+            if(!ov.check(seedResult,wrong)){
+              out('FAIL',c.key+' wrong-tenant override content check failed LEAK/unproven');fail=true;}
+          }else if(n!==0){
+            out('FAIL',c.key+' wrong-tenant list='+n+' LEAK/unproven');fail=true;}
+        }
         if(c.one&&id){ try{const r=await c.one(svc,id);
             const empty=r==null||(Array.isArray(r)&&!r.length);
             out(c.key+'-wrong-tenant-detail',empty?'null-ok':'LEAK-FAIL');

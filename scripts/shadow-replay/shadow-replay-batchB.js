@@ -40,6 +40,7 @@ const { PermissionsModule } = require('./dist/src/permissions/permissions.module
 // WORKER_MODE=api (docker-compose.yml), so no BullMQ Worker registers in
 // this process; queue producers only.
 const { SecurityModule } = require('./dist/src/security/security.module');
+const { MediaQueueService } = require('./dist/src/media/media-queue/media-queue.service');
 const { StockModule } = require('./dist/src/stock/stock.module');
 const { TenantEntitlementsService } = require('./dist/src/tenancy/tenant-entitlements.service');
 const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
@@ -114,8 +115,46 @@ const mods = [...new Map(SELECTED.map(d =>
 class ConfigStubModule {}
 Global()(ConfigStubModule);
 Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
+// MediaQueueService is provided in AppModule only via the @Global
+// QueueModule re-exporting MediaQueueModule (queue/queue.module.ts);
+// MediaModule/BackupModule do NOT import it themselves. Split parts
+// that lack a QueueModule-importing module (notifications) therefore
+// fail DI: BackupService/MediaService index[2] (run #7 parts 1-4;
+// part 5 passed only because notifications pulled QueueModule in).
+// Stub, never the real module: real MediaQueueService.onModuleInit
+// pauses/resumes the live media queue, registers the recover
+// scheduler and boot-backfills derivative jobs — replay must never
+// enqueue real media jobs or touch the live queue. Methods below are
+// every consumer call site in backup.service.ts (pauseAndDrain,
+// resume, schedule) and media.service.ts (deleteDerivatives,
+// schedule, backfill, backfillAvif, backfillMissingDerivatives,
+// recoverStuck); return shapes match media-queue.service.ts. Any
+// other method access throws loudly instead of silently succeeding.
+const MEDIA_QUEUE_STUB_METHODS = {
+  pauseAndDrain: async () => {},
+  resume: async () => {},
+  schedule: async () => {},
+  deleteDerivatives: async () => {},
+  recoverStuck: async () => ({ recovered: 0 }),
+  backfill: async () => ({ queued: 0 }),
+  backfillAvif: async () => ({ queued: 0, scanned: 0, missing: 0 }),
+  backfillMissingDerivatives: async () => ({ queued: 0, scanned: 0, missing: 0 }),
+};
+const MEDIA_QUEUE_LIFECYCLE = new Set(['then','onModuleInit','onModuleDestroy',
+  'onApplicationBootstrap','onApplicationShutdown','beforeApplicationShutdown',
+  'toJSON','inspect','constructor']);
+const mediaQueueStub = new Proxy({}, {
+  get(_t, prop) {
+    if (typeof prop === 'symbol' || MEDIA_QUEUE_LIFECYCLE.has(prop)) return undefined;
+    if (prop in MEDIA_QUEUE_STUB_METHODS) return MEDIA_QUEUE_STUB_METHODS[prop];
+    throw new Error(`MediaQueueService stub: ${String(prop)} not stubbed — replay must not enqueue real media jobs; add an explicit no-op only if a read path needs it`);
+  },
+});
+class MediaQueueStubModule {}
+Global()(MediaQueueStubModule);
+Module({providers:[{provide:MediaQueueService,useValue:mediaQueueStub}],exports:[MediaQueueService]})(MediaQueueStubModule);
 class EvidenceModule {}
-Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,...mods] })(EvidenceModule);
+Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,MediaQueueStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,...mods] })(EvidenceModule);
 // Cache-bust before every probe where a list path caches (A50:
 // categories/delivery-areas). No B trigger path caches (verified
 // 2026-12-19: products.findAll / system-settings trigger uncached;
@@ -208,6 +247,18 @@ const CACHE_BUST = {};
         skipLive++; fail=true; continue;
       }
       const svc=app.get(require('./dist/src/'+sp)[sn],{strict:false});
+      // Seed-tenant result capture for wrong-tenant content check:
+      // pure-read triggers only (opt ''); 'throw'/seed triggers may
+      // have side effects or expected throws, so they keep the
+      // seed-id/tenant-uuid check only. One extra trigger call is
+      // drained before the paced loop so metrics stay comparable.
+      let seedResult=null, seedIds=[];
+      if(opt===''){
+        try{ seedResult=await runWithTenant(ctx,()=>trig(svc,E,TENANT)); }catch(e){}
+        const rows=Array.isArray(seedResult)?seedResult:(seedResult?.data||seedResult?.items||[]);
+        seedIds=(Array.isArray(rows)?rows:[]).map(r=>r?.id).filter(x=>typeof x==='string'&&x.length>=8);
+        await shadow.drain();
+      }
       const bust=async()=>{ for(const k of CACHE_BUST[key]||[]) { try{await cache.delete(k);}catch(e){} } };
       await shadow.drain(); const t0=Date.now();
       let thrown=0, firstErr=null;
@@ -229,10 +280,12 @@ const CACHE_BUST = {};
           ()=>trig(svc,E,TENANT));
         const s=JSON.stringify(r)??'';
         const seedVal=seedEnv?E[seedEnv]:null;
+        const leakedSeedIds=seedIds.filter(sid=>s.includes(sid));
         wt={outcome:'returned',bytes:s.length,
           containsSeed:seedVal?s.includes(seedVal):false,
-          containsTenant:s.includes(TENANT)};
-        if(wt.containsSeed||wt.containsTenant){ out('FAIL',key+' wrong-tenant LEAK'); fail=true; }
+          containsTenant:s.includes(TENANT),
+          leakedSeedIds:leakedSeedIds.length};
+        if(wt.containsSeed||wt.containsTenant||leakedSeedIds.length){ out('FAIL',key+' wrong-tenant LEAK'); fail=true; }
       }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160)}; }
       out(key+'-wrong-tenant',wt);
       await shadow.drain();
