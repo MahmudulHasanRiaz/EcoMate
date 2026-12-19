@@ -76,15 +76,33 @@ export class TenantBillingService {
     return this.platformFetch('/internal/payment-methods');
   }
 
-  invoices(tenantId: string) {
+  invoices(
+    tenantId: string,
+    filter: { invoiceId?: string; status?: string; limit?: number; offset?: number } = {},
+  ) {
+    const params = new URLSearchParams();
+    if (filter.invoiceId) params.set('invoiceId', filter.invoiceId);
+    if (filter.status) params.set('status', filter.status);
+    if (filter.limit !== undefined) params.set('limit', String(filter.limit));
+    if (filter.offset !== undefined) params.set('offset', String(filter.offset));
+    const query = params.toString();
     return this.platformFetch(
-      `/internal/tenants/${encodeURIComponent(tenantId)}/invoices`,
+      `/internal/tenants/${encodeURIComponent(tenantId)}/invoices${query ? `?${query}` : ''}`,
     );
   }
 
   async invoice(tenantId: string, invoiceId: string) {
-    const invoices = (await this.invoices(tenantId)) as any[];
-    const found = invoices.find((invoice) => invoice.id === invoiceId);
+    // Ask the platform for this one invoice only (audit P1: this
+    // used to download every invoice + lines/payments and search
+    // locally). Tenant scoping stays server-side: an invoice of
+    // another tenant simply does not match and 404s here.
+    const invoices = (await this.invoices(tenantId, {
+      invoiceId,
+      limit: 1,
+    })) as any[];
+    const found = Array.isArray(invoices)
+      ? invoices.find((invoice) => invoice.id === invoiceId)
+      : undefined;
     if (!found) throw new NotFoundException('Invoice not found');
     return found;
   }

@@ -130,6 +130,27 @@ function makeController() {
   };
   const billingMode = {
     isPostpaid: jest.fn().mockResolvedValue(false),
+    // Registry reads billing state in ONE batched call (audit P1 N+1).
+    registryBillingState: jest.fn(async (ids: string[]) =>
+      new Map(
+        ids.map((id) => [
+          id,
+          {
+            postpaid: false,
+            trusted: {
+              enabled: false,
+              depositHeld: 0,
+              peakMonthly: 0,
+              requiredDeposit: 0,
+              unpaidDepositDue: 0,
+              currency: 'BDT',
+              reason: null,
+              grantedAt: null,
+            },
+          },
+        ]),
+      ),
+    ),
     getTrustedStatus: jest.fn().mockResolvedValue({
       enabled: false,
       depositHeld: 0,
@@ -624,16 +645,38 @@ describe('InternalController — registry pricing + blocking', () => {
 
   it('marks a postpaid orders grant in the quota state', async () => {
     const { controller, prisma, billingMode } = makeController();
-    billingMode.isPostpaid.mockResolvedValue(true);
+    billingMode.registryBillingState.mockResolvedValue(
+      new Map([
+        [
+          TENANT_ID,
+          {
+            postpaid: true,
+            trusted: {
+              enabled: false,
+              depositHeld: 0,
+              peakMonthly: 0,
+              requiredDeposit: 0,
+              unpaidDepositDue: 0,
+              currency: 'BDT',
+              reason: null,
+              grantedAt: null,
+            },
+          },
+        ],
+      ]),
+    );
     prisma.tenant.findMany.mockResolvedValue([registryFixture()]);
 
     const result = await controller.registry();
 
     expect(result.tenants[0].quotaState.postpaid).toBe(true);
-    expect(billingMode.isPostpaid).toHaveBeenCalledWith(
-      expect.any(String),
+    // One batched call for all tenants, never per-tenant queries.
+    expect(billingMode.registryBillingState).toHaveBeenCalledTimes(1);
+    expect(billingMode.registryBillingState).toHaveBeenCalledWith(
+      [TENANT_ID],
       'orders_per_month',
     );
+    expect(billingMode.isPostpaid).not.toHaveBeenCalled();
   });
 
   it('publishes trusted postpaid status beside quotaState, null when never enabled', async () => {
@@ -643,16 +686,26 @@ describe('InternalController — registry pricing + blocking', () => {
     const result = await controller.registry();
     expect(result.tenants[0].trustedPostpaid).toBeNull();
 
-    billingMode.getTrustedStatus.mockResolvedValue({
-      enabled: true,
-      depositHeld: 1200,
-      peakMonthly: 1200,
-      requiredDeposit: 1200,
-      unpaidDepositDue: 0,
-      currency: 'BDT',
-      reason: 'Key client',
-      grantedAt: new Date('2026-12-16T00:00:00.000Z'),
-    });
+    billingMode.registryBillingState.mockResolvedValue(
+      new Map([
+        [
+          TENANT_ID,
+          {
+            postpaid: true,
+            trusted: {
+              enabled: true,
+              depositHeld: 1200,
+              peakMonthly: 1200,
+              requiredDeposit: 1200,
+              unpaidDepositDue: 0,
+              currency: 'BDT',
+              reason: 'Key client',
+              grantedAt: new Date('2026-12-16T00:00:00.000Z'),
+            },
+          },
+        ],
+      ]),
+    );
     const trusted = await controller.registry();
     expect(trusted.tenants[0].trustedPostpaid).toMatchObject({
       enabled: true,

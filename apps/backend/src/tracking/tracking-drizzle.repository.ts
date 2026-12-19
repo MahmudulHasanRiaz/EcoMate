@@ -181,7 +181,10 @@ export interface TimelineResult {
 export interface SettingRow { key: string; value: string }
 
 export interface PurchaseOrderRow {
-  id: string; displayId: string; timeline: Prisma.JsonValue;
+  id: string; displayId: string;
+  // Audit P1: Confirmed/Delivered-in-window flags computed in SQL
+  // from the timeline JSON; the timeline itself never returns.
+  enteredConfirmed: boolean; enteredDelivered: boolean;
   source: string | null; salesChannel: string | null;
   sourcePlatform: string | null; sourceType: string | null;
   posSessionId: string | null; idempotencyKey: string | null;
@@ -826,6 +829,7 @@ export class TrackingDrizzleRepository {
   async purchaseOrders(
     tenantId: string,
     range: MonitoringDateRange,
+    transitionsOnly = false,
   ): Promise<{ newOrders: number; orders: PurchaseOrderRow[] }> {
     return this.database.withTenant(tenantId, async (tx) => {
       const counted = await tx.query(
@@ -834,24 +838,49 @@ export class TrackingDrizzleRepository {
           `AND "createdAt" >= $2::timestamp AND "createdAt" <= $3::timestamp`,
         [tenantId, wallTime(range.from), wallTime(range.to)],
       );
+      // Audit P1 unbounded scan: the timeline JSON scan moves into
+      // Postgres (jsonb_array_elements + bool_or); only classifier
+      // fields + transition flags return. transitionsOnly
+      // (validated mode) returns only orders that entered
+      // Confirmed/Delivered in the window. Timeline timestamps are
+      // app-written ISO; missing/non-ISO entries are ignored.
+      const flag = (status: string) =>
+        `COALESCE(bool_or(e.entry->>'status' = '${status}' ` +
+        `AND e.entry->>'timestamp' ~ '^\\d{4}-\\d{2}-\\d{2}[T ]' ` +
+        `AND (e.entry->>'timestamp')::timestamptz >= $2::timestamptz ` +
+        `AND (e.entry->>'timestamp')::timestamptz <= $3::timestamptz), false)`;
       const rows = await tx.query(
-        `SELECT o.id, o."displayId", o.timeline, o.source::text AS source, ` +
+        `SELECT o.id, o."displayId", o.source::text AS source, ` +
           `o."salesChannel"::text AS "salesChannel", o."sourcePlatform", ` +
           `o."sourceType", o."posSessionId", o."idempotencyKey", ` +
           `o."salesChannelType"::text AS "salesChannelType", ` +
           `o."marketingChannel"::text AS "marketingChannel", ` +
-          `o."storeId", o."showroomId", s.name AS "statusName" ` +
+          `o."storeId", o."showroomId", s.name AS "statusName", ` +
+          `${flag('Confirmed')} AS "enteredConfirmed", ` +
+          `${flag('Delivered')} AS "enteredDelivered" ` +
           `FROM "Order" AS o JOIN "OrderStatus" AS s ` +
           `ON s.id = o."statusId" AND s.tenant_id = $1 ` +
-          `WHERE o.tenant_id = $1 AND o."trashedAt" IS NULL ORDER BY o.id ASC`,
-        [tenantId],
+          `LEFT JOIN LATERAL jsonb_array_elements(` +
+          `CASE WHEN jsonb_typeof(o.timeline::jsonb) = 'array' ` +
+          `THEN o.timeline::jsonb ELSE '[]'::jsonb END) AS e(entry) ON true ` +
+          `WHERE o.tenant_id = $1 AND o."trashedAt" IS NULL ` +
+          `GROUP BY o.id, s.name ` +
+          `HAVING (NOT $4 OR ${flag('Confirmed')} OR ${flag('Delivered')}) ` +
+          `ORDER BY o.id ASC`,
+        [
+          tenantId,
+          range.from.toISOString(),
+          range.to.toISOString(),
+          transitionsOnly,
+        ],
       );
       return {
         newOrders: toCount(counted[0]?.count),
         orders: rows.map((r) => ({
           id: r.id as string,
           displayId: r.displayId as string,
-          timeline: r.timeline as Prisma.JsonValue,
+          enteredConfirmed: r.enteredConfirmed === true,
+          enteredDelivered: r.enteredDelivered === true,
           source: r.source as string | null,
           salesChannel: r.salesChannel as string | null,
           sourcePlatform: r.sourcePlatform as string | null,

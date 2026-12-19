@@ -462,12 +462,29 @@ export interface TenantInvoiceRow {
 export async function listTenantInvoices(
   tx: PlatformTx,
   tenantId: string,
+  filter: {
+    invoiceId?: string;
+    status?: string;
+    limit: number;
+    offset: number;
+  } = { limit: 201, offset: 0 },
 ): Promise<TenantInvoiceRow[] | null> {
   const tenant = await tx.query(
     `SELECT id FROM "Tenant" WHERE id = $1 LIMIT 1`,
     [tenantId],
   );
   if (tenant.length === 0) return null;
+  const where = [`"tenantId" = $1`];
+  const params: unknown[] = [tenantId];
+  if (filter.invoiceId) {
+    params.push(filter.invoiceId);
+    where.push(`id = $${params.length}`);
+  }
+  if (filter.status) {
+    params.push(filter.status);
+    where.push(`status = $${params.length}::"InvoiceStatus"`);
+  }
+  params.push(filter.limit, filter.offset);
   const rows = await tx.query(
     `SELECT id, "tenantId", "subscriptionId", number, status, ` +
       `subtotal::text AS subtotal, discount::text AS discount, ` +
@@ -479,9 +496,10 @@ export async function listTenantInvoices(
       `notes, kind, metadata, ` +
       `("createdAt" AT TIME ZONE 'UTC') AS "createdAt", ` +
       `("updatedAt" AT TIME ZONE 'UTC') AS "updatedAt" ` +
-      `FROM "Invoice" WHERE "tenantId" = $1 ` +
-      `ORDER BY "createdAt" DESC, id DESC`,
-    [tenantId],
+      `FROM "Invoice" WHERE ${where.join(' AND ')} ` +
+      `ORDER BY "createdAt" DESC, id DESC ` +
+      `LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params,
   );
   const invoices: TenantInvoiceRow[] = rows.map((row) => ({
     id: row.id as string,

@@ -64,11 +64,17 @@ describe('TenantBillingService', () => {
     );
   });
 
-  it('finds one invoice from the tenant list and 404s on a foreign id', async () => {
+  it('requests one invoice by id (never the full list) and 404s on a foreign id', async () => {
     fetchMock.mockResolvedValue(okJson([{ id: 'inv-1', number: 'INV-1' }]));
     await expect(service.invoice('tenant-1', 'inv-1')).resolves.toMatchObject({
       number: 'INV-1',
     });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:4100/api/internal/tenants/tenant-1/invoices?invoiceId=inv-1&limit=1',
+      expect.anything(),
+    );
+    // Platform scopes by tenant: a foreign invoice id matches nothing.
+    fetchMock.mockResolvedValue(okJson([]));
     await expect(service.invoice('tenant-1', 'inv-2')).rejects.toThrow(
       'Invoice not found',
     );

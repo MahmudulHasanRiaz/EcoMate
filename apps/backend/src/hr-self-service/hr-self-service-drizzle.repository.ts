@@ -146,7 +146,14 @@ export interface SelfEmployeeRead {
 }
 
 export interface PerformanceInputs {
-  orders: Array<Record<string, any>>;
+  // Audit P1: per-status DB aggregate + only the 10 recent rows,
+  // never every assigned order.
+  orderStatusGroups: Array<{
+    statusName: string | null;
+    count: number;
+    totalSum: string | number;
+  }>;
+  recentOrders: Array<Record<string, any>>;
   assignedLeads: number;
   convertedLeads: number;
   tasks: Array<Record<string, any>>;
@@ -410,11 +417,28 @@ export class HrSelfServiceDrizzleRepository {
     return this.database.withTenant(
       tenantId,
       async (tx) => {
-        let orders: Array<Record<string, any>> = [];
+        let orderStatusGroups: PerformanceInputs['orderStatusGroups'] = [];
+        let recentOrders: Array<Record<string, any>> = [];
         let assignedLeads = 0;
         let convertedLeads = 0;
         let tasks: Array<Record<string, any>> = [];
         if (userProfile) {
+          const groupRows = await tx.query(
+            `SELECT s.name AS "statusName", count(*)::text AS count, ` +
+              `COALESCE(sum(o.total), 0)::text AS "totalSum" ` +
+              `FROM "Order" o ` +
+              `LEFT JOIN "OrderStatus" s ON s.id = o."statusId" ` +
+              `AND s.tenant_id = $1 ` +
+              `WHERE o.tenant_id = $1 AND o."assignedToId" = $2 ` +
+              `AND o."trashedAt" IS NULL ` +
+              `GROUP BY s.name`,
+            [tenantId, userProfile.id],
+          );
+          orderStatusGroups = groupRows.map((g) => ({
+            statusName: (g.statusName as string | null) ?? null,
+            count: Number(g.count ?? 0),
+            totalSum: g.totalSum as string,
+          }));
           const orderRows = await tx.query(
             `SELECT o.id, o."displayId", o.total::text AS total, ` +
               `o."guestName", o."guestPhone", ` +
@@ -430,10 +454,10 @@ export class HrSelfServiceDrizzleRepository {
               `AND c.tenant_id = $1 ` +
               `WHERE o.tenant_id = $1 AND o."assignedToId" = $2 ` +
               `AND o."trashedAt" IS NULL ` +
-              `ORDER BY o."createdAt" DESC, o.id ASC`,
+              `ORDER BY o."createdAt" DESC, o.id ASC LIMIT 10`,
             [tenantId, userProfile.id],
           );
-          orders = orderRows.map((o) => ({
+          recentOrders = orderRows.map((o) => ({
             id: o.id,
             displayId: o.displayId,
             total: o.total,
@@ -517,7 +541,8 @@ export class HrSelfServiceDrizzleRepository {
         );
 
         return {
-          orders,
+          orderStatusGroups,
+          recentOrders,
           assignedLeads,
           convertedLeads,
           tasks,

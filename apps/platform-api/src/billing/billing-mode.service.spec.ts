@@ -9,7 +9,9 @@ function makeService() {
       findMany: jest.fn(async ({ where }: any) =>
         invoiceRows.filter(
           (row) =>
-            row.tenantId === where.tenantId &&
+            (where.tenantId?.in
+              ? where.tenantId.in.includes(row.tenantId)
+              : row.tenantId === where.tenantId) &&
             row.status === where.status &&
             (!where.OR ||
               where.OR.some(
@@ -36,12 +38,18 @@ function makeService() {
     },
     postpaidGrant: {
       findMany: jest.fn(async ({ where }: any) =>
-        grants.filter(
-          (g) =>
-            g.tenantId === where.tenantId &&
-            !g.revokedAt &&
-            (g.metric === where.OR?.[0]?.metric || g.metric === '*'),
-        ),
+        where.tenantId?.in
+          ? grants.filter(
+              (g) =>
+                where.tenantId.in.includes(g.tenantId) &&
+                where.metric.in.includes(g.metric),
+            )
+          : grants.filter(
+              (g) =>
+                g.tenantId === where.tenantId &&
+                !g.revokedAt &&
+                (g.metric === where.OR?.[0]?.metric || g.metric === '*'),
+            ),
       ),
       findUnique: jest.fn(async ({ where }: any) =>
         grants.find(
@@ -155,6 +163,83 @@ describe('BillingModeService — prepaid by default, postpaid by exception', () 
     await expect(
       service.revoke('tenant-1', 'orders_per_month', 'op-1'),
     ).rejects.toThrow('No active postpaid grant');
+  });
+});
+
+describe('BillingModeService — registryBillingState batch (audit P1 N+1)', () => {
+  it('constant queries for many tenants, identical per-tenant semantics', async () => {
+    const { service, prisma, grants, invoiceRows } = makeService();
+    grants.push(
+      {
+        id: 'g1', tenantId: 't-star', metric: '*', revokedAt: null,
+        depositHeldAmount: 500, peakMonthlyAmount: 900,
+        reason: 'Key client', createdAt: new Date('2026-12-01T00:00:00Z'),
+      },
+      {
+        id: 'g2', tenantId: 't-orders', metric: 'orders_per_month',
+        revokedAt: null, depositHeldAmount: 0, peakMonthlyAmount: 0,
+        reason: null, createdAt: new Date(),
+      },
+      {
+        id: 'g3', tenantId: 't-revoked', metric: '*',
+        revokedAt: new Date(), depositHeldAmount: 300,
+        peakMonthlyAmount: 300, reason: null, createdAt: new Date(),
+      },
+    );
+    invoiceRows.push(
+      {
+        id: 'i1', tenantId: 't-star', status: 'OPEN',
+        metadata: { trustedDepositKind: 'topup', trustedDepositAmount: 400 },
+      },
+      {
+        id: 'i2', tenantId: 't-star', status: 'OPEN',
+        metadata: {
+          trustedDepositKind: 'initial',
+          trustedDepositAmount: 900,
+          trustedDepositAppliedAt: '2026-12-02T00:00:00Z',
+        },
+      },
+      {
+        id: 'i3', tenantId: 't-orders', status: 'OPEN',
+        metadata: { trustedDepositKind: 'topup', trustedDepositAmount: 999 },
+      },
+    );
+    prisma.postpaidGrant.findMany.mockClear();
+    prisma.invoice.findMany.mockClear();
+
+    const state = await service.registryBillingState(
+      ['t-star', 't-orders', 't-revoked', 't-none'],
+      'orders_per_month',
+    );
+
+    // 2 queries total regardless of tenant count.
+    expect(prisma.postpaidGrant.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.invoice.findMany).toHaveBeenCalledTimes(1);
+    expect(state.get('t-star')).toMatchObject({
+      postpaid: true,
+      trusted: {
+        enabled: true, depositHeld: 500, requiredDeposit: 900,
+        unpaidDepositDue: 400,
+      },
+    });
+    expect(state.get('t-orders')).toMatchObject({
+      postpaid: true,
+      trusted: { enabled: false, depositHeld: 0, unpaidDepositDue: 0 },
+    });
+    // Revoked '*' grant: not postpaid, trusted disabled but held
+    // deposit still reported (registry publishes it when held > 0).
+    expect(state.get('t-revoked')).toMatchObject({
+      postpaid: false,
+      trusted: { enabled: false, depositHeld: 300 },
+    });
+    expect(state.get('t-none')).toMatchObject({
+      postpaid: false,
+      trusted: { enabled: false, depositHeld: 0, unpaidDepositDue: 0 },
+    });
+    // Empty tenant list: no queries at all.
+    prisma.postpaidGrant.findMany.mockClear();
+    expect((await service.registryBillingState([], 'orders_per_month')).size).toBe(0);
+    expect(prisma.postpaidGrant.findMany).not.toHaveBeenCalled();
   });
 });
 

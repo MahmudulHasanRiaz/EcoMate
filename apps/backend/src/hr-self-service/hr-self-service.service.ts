@@ -305,25 +305,27 @@ export class HrSelfServiceService {
     let totalDeliveredAmount = 0;
     let recentOrders: any[] = [];
 
-    const orders = inputs.orders;
-    totalAssignedOrders = orders.length;
-    for (const ord of orders) {
-      const statusName = (ord.status?.name || '').toLowerCase();
-      const amt = Number(ord.total || 0);
+    // Audit P1 unbounded scan: counts/sums arrive as per-status
+    // groups aggregated in the DB (both legs); only the 10 recent
+    // orders are loaded as rows. Classification precedence is
+    // unchanged (deliver > cancel/fail/return > processing).
+    for (const group of inputs.orderStatusGroups) {
+      totalAssignedOrders += group.count;
+      const statusName = (group.statusName || '').toLowerCase();
       if (statusName.includes('deliver')) {
-        deliveredOrders++;
-        totalDeliveredAmount += amt;
+        deliveredOrders += group.count;
+        totalDeliveredAmount += Number(group.totalSum || 0);
       } else if (
         statusName.includes('cancel') ||
         statusName.includes('fail') ||
         statusName.includes('return')
       ) {
-        cancelledOrders++;
+        cancelledOrders += group.count;
       } else {
-        processingOrders++;
+        processingOrders += group.count;
       }
     }
-    recentOrders = orders.slice(0, 10).map((o) => ({
+    recentOrders = inputs.recentOrders.map((o) => ({
       id: o.id,
       displayId: o.displayId,
       customerName: o.customer?.name || o.guestName || 'Customer',
@@ -472,19 +474,55 @@ export class HrSelfServiceService {
     startOfMonth: Date,
   ): Promise<PerformanceInputs> {
     const userId = userProfile?.id;
-    let orders: any[] = [];
+    let orderStatusGroups: PerformanceInputs['orderStatusGroups'] = [];
+    let recentOrders: any[] = [];
     let assignedLeads = 0;
     let convertedLeads = 0;
     let tasks: any[] = [];
     if (userId) {
-      orders = await this.prisma.order.findMany({
-        where: { assignedToId: userId, trashedAt: null },
-        include: {
-          status: { select: { id: true, name: true, color: true } },
-          customer: { select: { name: true, phone: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+      const [statusGroups, recent] = await Promise.all([
+        this.prisma.order.groupBy({
+          by: ['statusId'],
+          where: { assignedToId: userId, trashedAt: null },
+          _count: { _all: true },
+          _sum: { total: true },
+        }),
+        this.prisma.order.findMany({
+          where: { assignedToId: userId, trashedAt: null },
+          select: {
+            id: true,
+            displayId: true,
+            total: true,
+            guestName: true,
+            guestPhone: true,
+            createdAt: true,
+            status: { select: { name: true, color: true } },
+            customer: { select: { name: true, phone: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+        }),
+      ]);
+      recentOrders = recent;
+      const statusIds = statusGroups
+        .map((g) => g.statusId)
+        .filter((id): id is string => !!id);
+      const statusNames = new Map(
+        statusIds.length === 0
+          ? []
+          : (
+              await this.prisma.orderStatus.findMany({
+                where: { id: { in: statusIds } },
+                select: { id: true, name: true },
+              })
+            ).map((st) => [st.id, st.name] as const),
+      );
+      orderStatusGroups = statusGroups.map((g) => ({
+        statusName:
+          (g.statusId && statusNames.get(g.statusId)) || null,
+        count: g._count._all,
+        totalSum: g._sum.total ?? 0,
+      }));
       assignedLeads = await this.prisma.checkoutLead.count({
         where: { assignedToId: userId },
       });
@@ -525,7 +563,8 @@ export class HrSelfServiceService {
       where: { employeeId, status: 'pending' },
     });
     return {
-      orders,
+      orderStatusGroups,
+      recentOrders,
       assignedLeads,
       convertedLeads,
       tasks,

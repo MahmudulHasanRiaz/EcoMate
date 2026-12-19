@@ -32,7 +32,8 @@ describe('HrSelfServiceService', () => {
     // Identity collapse: resolveEmployee re-attaches names via
     // loadProfileDisplays (userProfile.findMany); default empty.
     userProfile: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
-    order: { findMany: jest.fn() },
+    order: { findMany: jest.fn(), groupBy: jest.fn() },
+    orderStatus: { findMany: jest.fn() },
     checkoutLead: { count: jest.fn() },
     task: { findMany: jest.fn() },
     attendanceDay: { findMany: jest.fn() },
@@ -474,6 +475,16 @@ describe('HrSelfServiceService', () => {
         id: 'u-1',
         username: 'john',
       });
+      // Counts/sums come from the DB groupBy (audit P1); only the
+      // recent-10 rows are loaded.
+      prismaMock.order.groupBy.mockResolvedValue([
+        { statusId: 's-1', _count: { _all: 1 }, _sum: { total: 1500 } },
+        { statusId: 's-2', _count: { _all: 1 }, _sum: { total: 2000 } },
+      ]);
+      prismaMock.orderStatus.findMany.mockResolvedValue([
+        { id: 's-1', name: 'Delivered' },
+        { id: 's-2', name: 'Processing' },
+      ]);
       prismaMock.order.findMany.mockResolvedValue([
         {
           id: 'ord-1',

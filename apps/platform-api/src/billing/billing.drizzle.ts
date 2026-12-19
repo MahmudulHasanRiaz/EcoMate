@@ -871,6 +871,55 @@ export async function trustedStatusRows(
   return { grant, openMetadata: openRows.map((row) => row.metadata) };
 }
 
+/**
+ * registryBillingState rows (audit P1 N+1): grants for ALL registry
+ * tenants in one query (meter + '*', revoked included — the service
+ * applies the same active/trusted rules as the Prisma leg), then
+ * OPEN trusted-deposit invoice metadata for tenants holding a '*'
+ * grant only (Prisma parity: unpaidDepositDue runs only with a
+ * grant). Constant 2 queries regardless of tenant count.
+ */
+export async function registryBillingRows(
+  tx: PlatformTx,
+  tenantIds: string[],
+  metric: string,
+): Promise<{
+  grants: BillingRow[];
+  openInvoices: Array<{ tenantId: string; metadata: unknown }>;
+}> {
+  const metrics = [...new Set([metric, '*'])];
+  const grantRows = await tx.query(
+    `SELECT ${selectCols('', POSTPAID_GRANT_COLS)} FROM "PostpaidGrant" ` +
+      `WHERE "tenantId" IN (${placeholders(1, tenantIds.length)}) ` +
+      `AND metric IN (${placeholders(tenantIds.length + 1, metrics.length)})`,
+    [...tenantIds, ...metrics],
+  );
+  const grants = grantRows.map((row) => mapRow(POSTPAID_GRANT_COLS, row));
+  const starTenantIds = [
+    ...new Set(
+      grants
+        .filter((g) => g.metric === '*')
+        .map((g) => g.tenantId as string),
+    ),
+  ];
+  if (starTenantIds.length === 0) return { grants, openInvoices: [] };
+  const openRows = await tx.query(
+    `SELECT "tenantId", metadata FROM "Invoice" ` +
+      `WHERE "tenantId" IN (${placeholders(1, starTenantIds.length)}) ` +
+      `AND status = 'OPEN' ` +
+      `AND (metadata->>'trustedDepositKind' = $${starTenantIds.length + 1} ` +
+      `OR metadata->>'trustedDepositKind' = $${starTenantIds.length + 2})`,
+    [...starTenantIds, 'initial', 'topup'],
+  );
+  return {
+    grants,
+    openInvoices: openRows.map((row) => ({
+      tenantId: row.tenantId as string,
+      metadata: row.metadata,
+    })),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // OffersService reads
 // ---------------------------------------------------------------------------

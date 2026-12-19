@@ -357,6 +357,14 @@ export class InternalController {
       },
     });
 
+    // Batched billing state (audit P1 N+1): ONE constant-query call
+    // for every tenant instead of isPostpaid + getTrustedStatus per
+    // tenant on this 60 s-polled endpoint.
+    const billingState = await this.billingMode.registryBillingState(
+      tenants.map((tenant) => tenant.id),
+      'orders_per_month',
+    );
+
     return {
       generatedAt: new Date().toISOString(),
       // Live domain config: the tenant backend resolves hosts from this
@@ -364,8 +372,7 @@ export class InternalController {
       // so a console domain change reaches backend resolution without a
       // backend restart. The backend falls back to env when absent.
       domains: this.domainConfig.getConfig() satisfies DomainConfig,
-      tenants: await Promise.all(
-        tenants.map(async (tenant) => {
+      tenants: tenants.map((tenant) => {
         const planPricing = parsePricingDocument(
           tenant.planVersion?.pricing,
         );
@@ -505,10 +512,7 @@ export class InternalController {
               posGraceOrders:
                 planPricing.blocking?.posGraceOrders ??
                 this.settings.getBillingSettings().posGraceOrders,
-              postpaid: await this.billingMode.isPostpaid(
-                tenant.id,
-                'orders_per_month',
-              ),
+              postpaid: billingState.get(tenant.id)?.postpaid ?? false,
             };
 
         return {
@@ -566,13 +570,12 @@ export class InternalController {
           // that have never had a '*' grant.
           trustedPostpaid: tenant.isSystem
             ? null
-            : await this.billingMode
-                .getTrustedStatus(tenant.id)
-                .then((status) =>
-                  status.enabled || status.depositHeld > 0
-                    ? status
-                    : null,
-                ),
+            : (() => {
+                const status = billingState.get(tenant.id)?.trusted;
+                return status && (status.enabled || status.depositHeld > 0)
+                  ? status
+                  : null;
+              })(),
           effectivePricing: {
             baseFee: effectivePricing.baseFee?.amount ?? null,
             ratePerUnit: effectivePricing.metering?.ratePerUnit ?? null,
@@ -580,8 +583,7 @@ export class InternalController {
             currency: effectivePricing.baseFee?.currency ?? 'BDT',
           },
         };
-        }),
-      ),
+      }),
     };
   }
 
@@ -1029,16 +1031,97 @@ export class InternalController {
     });
   }
 
+  /**
+   * Invoice-list query bounds (audit P1 unbounded fetch): optional
+   * single-invoice / status filters plus limit/offset. Default cap
+   * 200 (max 500) — the tenant billing page lists monthly invoices,
+   * so 200 is >16 years; callers needing one invoice pass invoiceId
+   * instead of downloading every invoice with lines/payments. The
+   * response stays a bare array (backward compatible); truncation
+   * is logged, and limit+1 probing makes it exact, never silent.
+   */
+  private invoiceListQuery(
+    query: Record<string, string | string[] | undefined>,
+  ): {
+    invoiceId?: string;
+    status?: 'DRAFT' | 'OPEN' | 'PAID' | 'VOID' | 'UNCOLLECTIBLE';
+    limit: number;
+    offset: number;
+  } {
+    const one = (value: string | string[] | undefined) =>
+      Array.isArray(value) ? value[0] : value;
+    const invoiceId = one(query.invoiceId)?.trim() || undefined;
+    const statusRaw = one(query.status)?.trim().toUpperCase() || undefined;
+    const statuses = ['DRAFT', 'OPEN', 'PAID', 'VOID', 'UNCOLLECTIBLE'];
+    if (statusRaw && !statuses.includes(statusRaw)) {
+      throw new BadRequestException(
+        `Unknown invoice status "${statusRaw}" — expected one of ${statuses.join(', ')}`,
+      );
+    }
+    const parseBound = (
+      raw: string | undefined,
+      fallback: number,
+      name: string,
+    ) => {
+      if (raw === undefined || raw.trim() === '') return fallback;
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 0) {
+        throw new BadRequestException(
+          `Invoice list ${name} must be a non-negative integer`,
+        );
+      }
+      return value;
+    };
+    const limit = Math.min(
+      500,
+      Math.max(1, parseBound(one(query.limit), 200, 'limit')),
+    );
+    const offset = parseBound(one(query.offset), 0, 'offset');
+    return {
+      invoiceId,
+      status: statusRaw as
+        | 'DRAFT'
+        | 'OPEN'
+        | 'PAID'
+        | 'VOID'
+        | 'UNCOLLECTIBLE'
+        | undefined,
+      limit,
+      offset,
+    };
+  }
+
+  /** Slice a limit+1 probe result, logging honest truncation. */
+  private capInvoiceList<T>(rows: T[], limit: number, tenantId: string): T[] {
+    if (rows.length <= limit) return rows;
+    this.logger.warn(
+      `tenantInvoices truncated for tenant ${tenantId}: more than ${limit} invoices match; returning newest ${limit} (pass limit/offset or invoiceId)`,
+    );
+    return rows.slice(0, limit);
+  }
+
   /** A tenant's invoices with balances, for the tenant billing page. */
   @Get('tenants/:id/invoices')
-  async tenantInvoices(@Param('id', ParseUUIDPipe) id: string) {
+  async tenantInvoices(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: Record<string, string | string[] | undefined> = {},
+  ) {
+    const { invoiceId, status, limit, offset } =
+      this.invoiceListQuery(query);
     if (this.readsEnabled()) {
       const sqlInvoices = await this.platformDb!.withPlatform(
         this.systemCtx(),
-        (tx) => listTenantInvoices(tx, id),
+        (tx) =>
+          listTenantInvoices(tx, id, {
+            invoiceId,
+            status,
+            // limit+1 probe: exact truncation detection.
+            limit: limit + 1,
+            offset,
+          }),
       );
       if (!sqlInvoices) throw new NotFoundException('Tenant not found');
-      return sqlInvoices.map((invoice) => {
+      return this.capInvoiceList(sqlInvoices, limit, id).map((invoice) => {
         const balance = this.invoices.balanceOf(invoice);
         const { payments: _payments, creditNotes: _notes, ...rest } =
           invoice;
@@ -1051,8 +1134,15 @@ export class InternalController {
     });
     if (!tenant) throw new NotFoundException('Tenant not found');
     const invoices = await this.prisma.invoice.findMany({
-      where: { tenantId: id },
+      where: {
+        tenantId: id,
+        ...(invoiceId ? { id: invoiceId } : {}),
+        ...(status ? { status } : {}),
+      },
       orderBy: { createdAt: 'desc' },
+      // limit+1 probe: exact truncation detection (capInvoiceList).
+      take: limit + 1,
+      skip: offset,
       include: {
         lines: true,
         payments: { select: { amount: true } },
@@ -1070,7 +1160,7 @@ export class InternalController {
         },
       },
     });
-    return invoices.map((invoice) => {
+    return this.capInvoiceList(invoices, limit, id).map((invoice) => {
       const balance = this.invoices.balanceOf(invoice);
       const { payments: _payments, creditNotes: _notes, ...rest } = invoice;
       return { ...rest, ...balance };

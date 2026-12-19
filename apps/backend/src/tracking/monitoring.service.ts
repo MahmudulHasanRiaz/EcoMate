@@ -291,6 +291,32 @@ export interface PurchaseReconciliation {
   range: { from: string; to: string };
 }
 
+
+/** One order row for purchase reconciliation: classifier fields +
+ * DB-computed Confirmed/Delivered-in-window flags. The timeline
+ * JSON itself never leaves the database (audit P1 unbounded scan:
+ * this used to load every non-trashed order + full timeline). */
+interface ReconciliationOrderRow {
+  id: string;
+  displayId: string | null;
+  source: string | null;
+  salesChannel: string | null;
+  sourcePlatform: string | null;
+  sourceType: string | null;
+  posSessionId: string | null;
+  idempotencyKey: string | null;
+  salesChannelType: string | null;
+  marketingChannel: string | null;
+  storeId: string | null;
+  showroomId: string | null;
+  status: { name: string };
+  enteredConfirmed: boolean;
+  enteredDelivered: boolean;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * MonitoringService (Phase 6) — read-only aggregate queries for the ops
  * dashboard. Every method is a Prisma aggregate/groupBy over the tracking
@@ -1201,6 +1227,135 @@ export class MonitoringService {
     return { score, grade, penalties };
   }
 
+
+  /**
+   * Orders for purchase reconciliation with the Confirmed/Delivered
+   * timeline scan pushed into Postgres: jsonb_array_elements +
+   * bool_or computes the in-window transition flags in the DB and
+   * only small classifier fields return — never the timeline JSON.
+   * In validated mode (transitionsOnly) only orders that entered
+   * Confirmed/Delivered in the window return at all; instant mode
+   * needs every eligible-source order for snapshot matching, so all
+   * rows return but still without timelines. Tenant isolation is
+   * explicit (tenant_id = context tenant) on top of RLS.
+   *
+   * Timeline entries are app-written ISO timestamps; entries whose
+   * timestamp is missing/non-ISO are ignored (the old JS scan also
+   * skipped missing timestamps). Without a tenant context (unit
+   * tests / offline jobs) this falls back to a cursor-chunked
+   * Prisma scan with identical flag semantics and bounded memory.
+   */
+  private async reconciliationOrders(
+    range: MonitoringDateRange,
+    transitionsOnly: boolean,
+  ): Promise<ReconciliationOrderRow[]> {
+    const tenantId = getTenantContext()?.tenantId;
+    if (tenantId && UUID_RE.test(tenantId)) {
+      const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
+        SELECT o.id, o."displayId", o.source::text AS source,
+          o."salesChannel"::text AS "salesChannel", o."sourcePlatform",
+          o."sourceType", o."posSessionId", o."idempotencyKey",
+          o."salesChannelType"::text AS "salesChannelType",
+          o."marketingChannel"::text AS "marketingChannel",
+          o."storeId", o."showroomId", s.name AS "statusName",
+          COALESCE(bool_or(
+            e.entry->>'status' = 'Confirmed'
+            AND e.entry->>'timestamp' ~ '^\\d{4}-\\d{2}-\\d{2}[T ]'
+            AND (e.entry->>'timestamp')::timestamptz >= ${range.from.toISOString()}::timestamptz
+            AND (e.entry->>'timestamp')::timestamptz <= ${range.to.toISOString()}::timestamptz
+          ), false) AS "enteredConfirmed",
+          COALESCE(bool_or(
+            e.entry->>'status' = 'Delivered'
+            AND e.entry->>'timestamp' ~ '^\\d{4}-\\d{2}-\\d{2}[T ]'
+            AND (e.entry->>'timestamp')::timestamptz >= ${range.from.toISOString()}::timestamptz
+            AND (e.entry->>'timestamp')::timestamptz <= ${range.to.toISOString()}::timestamptz
+          ), false) AS "enteredDelivered"
+        FROM "Order" o
+        JOIN "OrderStatus" s
+          ON s.id = o."statusId" AND s.tenant_id = ${tenantId}::uuid
+        LEFT JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(o.timeline::jsonb) = 'array'
+            THEN o.timeline::jsonb ELSE '[]'::jsonb END
+        ) AS e(entry) ON true
+        WHERE o.tenant_id = ${tenantId}::uuid AND o."trashedAt" IS NULL
+        GROUP BY o.id, s.name
+        HAVING (NOT ${transitionsOnly}
+          OR COALESCE(bool_or(
+            e.entry->>'status' IN ('Confirmed', 'Delivered')
+            AND e.entry->>'timestamp' ~ '^\\d{4}-\\d{2}-\\d{2}[T ]'
+            AND (e.entry->>'timestamp')::timestamptz >= ${range.from.toISOString()}::timestamptz
+            AND (e.entry->>'timestamp')::timestamptz <= ${range.to.toISOString()}::timestamptz
+          ), false))
+      `);
+      return rows.map((r) => ({
+        id: r.id,
+        displayId: r.displayId ?? null,
+        source: r.source ?? null,
+        salesChannel: r.salesChannel ?? null,
+        sourcePlatform: r.sourcePlatform ?? null,
+        sourceType: r.sourceType ?? null,
+        posSessionId: r.posSessionId ?? null,
+        idempotencyKey: r.idempotencyKey ?? null,
+        salesChannelType: r.salesChannelType ?? null,
+        marketingChannel: r.marketingChannel ?? null,
+        storeId: r.storeId ?? null,
+        showroomId: r.showroomId ?? null,
+        status: { name: r.statusName },
+        enteredConfirmed: r.enteredConfirmed === true,
+        enteredDelivered: r.enteredDelivered === true,
+      }));
+    }
+    const result: ReconciliationOrderRow[] = [];
+    const PAGE = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.prisma.order.findMany({
+        where: { trashedAt: null },
+        select: {
+          id: true,
+          displayId: true,
+          timeline: true,
+          source: true,
+          salesChannel: true,
+          sourcePlatform: true,
+          sourceType: true,
+          posSessionId: true,
+          idempotencyKey: true,
+          salesChannelType: true,
+          marketingChannel: true,
+          storeId: true,
+          showroomId: true,
+          status: { select: { name: true } },
+        },
+        orderBy: { id: 'asc' },
+        take: PAGE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      for (const order of page) {
+        const timeline = Array.isArray(order.timeline) ? order.timeline : [];
+        let enteredConfirmed = false;
+        let enteredDelivered = false;
+        for (const entry of timeline) {
+          if (!entry || typeof entry !== 'object') continue;
+          const e = entry as any;
+          if (!e.timestamp || !e.status) continue;
+          const t = new Date(e.timestamp);
+          if (t < range.from || t > range.to) continue;
+          if (e.status === 'Confirmed') enteredConfirmed = true;
+          if (e.status === 'Delivered') enteredDelivered = true;
+        }
+        if (transitionsOnly && !enteredConfirmed && !enteredDelivered) {
+          continue;
+        }
+        const { timeline: _timeline, ...rest } = order as any;
+        result.push({ ...rest, enteredConfirmed, enteredDelivered });
+      }
+      if (page.length < PAGE) break;
+      cursor = page[page.length - 1].id;
+    }
+    return result;
+  }
+
   /**
    * Windowed Purchase reconciliation waterfall (configuration-aware).
    *
@@ -1273,10 +1428,17 @@ export class MonitoringService {
     };
 
     // === STEP 2: Business lifecycle metrics ===
-    // Get all non-trashed orders and scan timeline for status transitions in range
-    // (P8: canonical columns ride along for the dual-read classifier).
+    // Audit P1: transition flags computed in the DB; in validated
+    // mode only orders that entered Confirmed/Delivered in the
+    // window return (instant mode needs all eligible-source orders
+    // for snapshot matching, still without timeline JSON).
+    const transitionsOnly = metaMode === 'validated' && !!metaStatus;
     const purchaseOrderReads = drizzle
-      ? await drizzle.repository.purchaseOrders(drizzle.tenantId, range)
+      ? await drizzle.repository.purchaseOrders(
+          drizzle.tenantId,
+          range,
+          transitionsOnly,
+        )
       : null;
     const newOrders =
       purchaseOrderReads?.newOrders ??
@@ -1285,25 +1447,7 @@ export class MonitoringService {
       }));
     const allOrders =
       purchaseOrderReads?.orders ??
-      (await this.prisma.order.findMany({
-        where: { trashedAt: null },
-        select: {
-          id: true,
-          displayId: true,
-          timeline: true,
-          source: true,
-          salesChannel: true,
-          sourcePlatform: true,
-          sourceType: true,
-          posSessionId: true,
-          idempotencyKey: true,
-          salesChannelType: true,
-          marketingChannel: true,
-          storeId: true,
-          showroomId: true,
-          status: { select: { name: true } },
-        },
-      }));
+      (await this.reconciliationOrders(range, transitionsOnly));
 
     // Classify each order's source with the ONE shared policy. This used to be a
     // private copy of the same rules, which is exactly how two classifiers drift
@@ -1324,18 +1468,10 @@ export class MonitoringService {
     const confirmedOrderDetails: Array<{ id: string; displayId: string | null; source: string; eligible: boolean; configKey: string; configValue: boolean }> = [];
 
     for (const order of allOrders) {
-      const timeline = Array.isArray(order.timeline) ? order.timeline : [];
-      let enteredConfirmed = false;
-      let enteredDelivered = false;
-      for (const entry of timeline) {
-        if (!entry || typeof entry !== 'object') continue;
-        const e = entry as any;
-        if (!e.timestamp || !e.status) continue;
-        const t = new Date(e.timestamp);
-        if (t < range.from || t > range.to) continue;
-        if (e.status === 'Confirmed') enteredConfirmed = true;
-        if (e.status === 'Delivered') enteredDelivered = true;
-      }
+      // Transition flags computed in the DB (reconciliationOrders);
+      // no timeline JSON is loaded into the app any more.
+      const enteredConfirmed = order.enteredConfirmed;
+      const enteredDelivered = order.enteredDelivered;
       if (enteredConfirmed) {
         confirmedOrders++;
         const source = classifySource(order);
@@ -1380,16 +1516,11 @@ export class MonitoringService {
       expectedPurchases = eligibleConfirmed;
     } else if (metaMode === 'validated' && metaStatus === 'Delivered') {
       // For validated/Delivered, count eligible orders that entered Delivered
-      const eligibleDelivered = allOrders.filter((order) => {
-        const source = classifySource(order);
-        if (!sourceEligibility[source]) return false;
-        const timeline = Array.isArray(order.timeline) ? order.timeline : [];
-        return timeline.some((e: any) => {
-          if (!e?.timestamp || !e?.status) return false;
-          const t = new Date(e.timestamp);
-          return t >= range.from && t <= range.to && e.status === 'Delivered';
-        });
-      }).length;
+      const eligibleDelivered = allOrders.filter(
+        (order) =>
+          order.enteredDelivered &&
+          sourceEligibility[classifySource(order)],
+      ).length;
       expectedPurchases = eligibleDelivered;
     } else {
       // Instant mode: expected = eligible orders created in range
