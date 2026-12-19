@@ -17,6 +17,8 @@ type BaseNavItem = {
   badge?: string
   icon?: React.ElementType
   feature?: string
+  /** Any-of gate: shown when ANY listed feature is entitled. */
+  anyFeatures?: string[]
   permissions?: string[]
   panel?: 'operational' | 'monitoring' | 'hr' | 'inbox'
   /** Presentational section label. No hue: one tenant brand accent only. */

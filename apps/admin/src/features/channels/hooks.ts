@@ -24,8 +24,8 @@ export function invalidateChannelCounts(queryClient: QueryClient, storeId?: stri
   queryClient.invalidateQueries({ queryKey: CHANNELS_OVERVIEW_KEY })
 }
 
-export function useStores() {
-  return useQuery({ queryKey: STORES_KEYS.all, queryFn: storesApi.list })
+export function useStores(enabled = true) {
+  return useQuery({ queryKey: STORES_KEYS.all, queryFn: storesApi.list, enabled })
 }
 
 export function useStoreDetail(id: string) {

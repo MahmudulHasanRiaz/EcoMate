@@ -16,13 +16,14 @@ export function filterNavItems(
   return items.reduce<NavItem[]>((acc, item) => {
     if ('items' in item && item.items) {
       const subItems = filterNavItems(item.items, features, permissions)
-      const parentHasFeature = !item.feature || hasFeature(item.feature)
+      const parentHasFeature = (!item.feature || hasFeature(item.feature)) && (!item.anyFeatures?.length || item.anyFeatures.some(hasFeature))
       const parentHasPermission = hasAnyPermission(item.permissions)
       if (!parentHasFeature || !parentHasPermission) return acc
       if (subItems.length === 0) return acc
       acc.push({ ...item, items: subItems } as NavCollapsible)
     } else {
       if (item.feature && !hasFeature(item.feature)) return acc
+      if (item.anyFeatures?.length && !item.anyFeatures.some(hasFeature)) return acc
       if (!hasAnyPermission(item.permissions)) return acc
       acc.push(item as NavLink)
     }

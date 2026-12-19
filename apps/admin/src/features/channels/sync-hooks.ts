@@ -34,8 +34,8 @@ export function useSyncRunDetail(id: string) {
   return useQuery({ queryKey: SYNC_KEYS.runDetail(id), queryFn: () => syncApi.runDetail(id), enabled: !!id })
 }
 
-export function useSyncIssues(status?: string) {
-  return useQuery({ queryKey: SYNC_KEYS.issues(status), queryFn: () => syncApi.issues(status ? { status } : {}) })
+export function useSyncIssues(status?: string, enabled = true) {
+  return useQuery({ queryKey: SYNC_KEYS.issues(status), queryFn: () => syncApi.issues(status ? { status } : {}), enabled })
 }
 
 /** Store-scoped runs: polls 5s while any run is RUNNING, 30s otherwise (§11). */
