@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadRequestException,
   Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -246,6 +247,18 @@ export class SuppliersService {
       throw new NotFoundException(`Supplier with ID ${supplierId} not found`);
     }
 
+    // A negative/zero/>2dp payment would decrement totalPaid and
+    // INCREMENT the payable balance — fabricated money. Reject up front
+    // (internal callers bypass the DTO).
+    if (
+      !Number.isFinite(dto.amount) ||
+      dto.amount <= 0 ||
+      Math.abs(dto.amount * 100 - Math.round(dto.amount * 100)) >= 1e-9
+    ) {
+      throw new BadRequestException(
+        'Supplier payment amount must be a positive amount with at most 2 decimal places',
+      );
+    }
     if (new Prisma.Decimal(dto.amount).gt(supplier.balance)) {
       throw new ConflictException(
         `Payment amount (${dto.amount}) exceeds outstanding balance (${supplier.balance})`,
