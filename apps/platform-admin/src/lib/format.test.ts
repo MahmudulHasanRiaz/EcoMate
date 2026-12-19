@@ -77,6 +77,8 @@ describe('format', () => {
 
   it('formats money and plan labels', () => {
     expect(formatMoney('1500', 'BDT')).toContain('1,500');
+    expect(formatMoney('1500', 'BDT')).not.toContain('.00');
+    expect(formatMoney('1500.50', 'BDT')).toContain('1,500.50');
     expect(formatMoney(null)).toContain('0');
     expect(planLabel({ version: 2, interval: 'MONTHLY' })).toBe(
       'v2 · Monthly',

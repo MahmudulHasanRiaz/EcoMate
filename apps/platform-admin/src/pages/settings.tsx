@@ -55,6 +55,13 @@ export function SettingsPage() {
     void load();
   }, [load, refresh]);
 
+  // A notice/error from one section must not follow the operator into
+  // the next section.
+  useEffect(() => {
+    setNotice(null);
+    setError(null);
+  }, [sectionId]);
+
   const section = getSettingsSection(sectionId);
   if (!section) {
     return (

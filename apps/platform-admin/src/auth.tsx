@@ -37,6 +37,24 @@ const API_BASE = (import.meta.env.VITE_PLATFORM_API_URL || '/api').replace(
   '',
 );
 
+/**
+ * Endpoints where a 401 means "the credential you just typed is wrong"
+ * (current password / MFA code), NOT "your session is dead" — the
+ * backend returns 401 for that validation. These must never drop the
+ * session (central-ba) or trigger a refresh-and-replay of the POST
+ * (legacy): the error has to surface to the form instead.
+ */
+const CREDENTIAL_VALIDATION_PATHS = new Set([
+  '/auth/change-password',
+  '/auth/mfa/verify',
+  '/auth/mfa/disable',
+  '/auth/mfa/recovery-codes',
+]);
+
+function isCredentialValidationPath(path: string): boolean {
+  return CREDENTIAL_VALIDATION_PATHS.has(path.split('?')[0] ?? path);
+}
+
 export interface MfaSetup {
   secret: string;
   otpauthUrl: string;
@@ -402,7 +420,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
-      if (response.status !== 401 || !retry || !current?.refreshToken) {
+      if (
+        response.status !== 401 ||
+        !retry ||
+        !current?.refreshToken ||
+        isCredentialValidationPath(path)
+      ) {
         return response;
       }
 
@@ -470,7 +493,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers,
         credentials: 'include',
       });
-      if (response.status === 401) {
+      if (response.status === 401 && !isCredentialValidationPath(path)) {
         // The BA session is dead — drop the context session so AppShell
         // sends the operator back to sign-in. The cookies themselves are
         // owned by signOut, not by this call.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
+import { ConfirmDialog } from '../../components/ui';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
 import {
@@ -70,6 +71,11 @@ export function MarketingAttributionSection({
     appSecret: '',
   });
   const [busy, setBusy] = useState(false);
+  // Clearing stored credentials is destructive and one click used to
+  // do it with no confirm — route it through a danger ConfirmDialog.
+  const [pendingClear, setPendingClear] = useState<
+    'meta' | 'google' | 'tiktok' | null
+  >(null);
 
   const apps = settings?.marketingAttributionApps;
 
@@ -206,7 +212,7 @@ export function MarketingAttributionSection({
       },
       tiktok: { enabled: false, appId: '', appSecret: '' },
     };
-    void patch(
+    return patch(
       { [provider]: cleared[provider] },
       'Provider credentials cleared. That provider connect is off.',
     );
@@ -341,7 +347,7 @@ export function MarketingAttributionSection({
               <button
                 type="button"
                 className="button"
-                onClick={() => clearProvider('meta')}
+                onClick={() => setPendingClear('meta')}
                 disabled={busy || !isSuperadmin}
               >
                 Clear Meta credentials
@@ -442,7 +448,7 @@ export function MarketingAttributionSection({
               <button
                 type="button"
                 className="button"
-                onClick={() => clearProvider('google')}
+                onClick={() => setPendingClear('google')}
                 disabled={busy || !isSuperadmin}
               >
                 Clear Google credentials
@@ -507,7 +513,7 @@ export function MarketingAttributionSection({
               <button
                 type="button"
                 className="button"
-                onClick={() => clearProvider('tiktok')}
+                onClick={() => setPendingClear('tiktok')}
                 disabled={busy || !isSuperadmin}
               >
                 Clear TikTok credentials
@@ -532,6 +538,20 @@ export function MarketingAttributionSection({
           {busy ? 'Saving…' : 'Save marketing attribution settings'}
         </button>
       </div>
+      <ConfirmDialog
+        open={pendingClear !== null}
+        title={`Clear ${pendingClear === 'meta' ? 'Meta' : pendingClear === 'google' ? 'Google' : 'TikTok'} credentials?`}
+        body={`The stored ${pendingClear === 'meta' ? 'Meta' : pendingClear === 'google' ? 'Google' : 'TikTok'} credentials will be deleted and cannot be recovered. That provider connect stays off until new credentials are saved.`}
+        confirmLabel="Clear credentials"
+        danger
+        busy={busy}
+        onConfirm={async () => {
+          if (!pendingClear) return;
+          await clearProvider(pendingClear);
+          setPendingClear(null);
+        }}
+        onClose={() => setPendingClear(null)}
+      />
     </section>
   );
 }

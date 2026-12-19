@@ -21,6 +21,10 @@ export function OverviewPage() {
     useState<EmailBalanceOverview | null>(null);
   const [smsOverview, setSmsOverview] =
     useState<SmsBalanceOverview | null>(null);
+  // A failed balance fetch must show as an error card, not silently
+  // vanish (which read as "nothing to see").
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [smsError, setSmsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -43,10 +47,16 @@ export function OverviewPage() {
       ),
       api('/email-balance/overview')
         .then((response) => readJson<EmailBalanceOverview>(response))
-        .catch(() => null),
+        .catch((err) => {
+          if (!cancelled) setEmailError(errorMessage(err));
+          return null;
+        }),
       api('/sms-balance/overview')
         .then((response) => readJson<SmsBalanceOverview>(response))
-        .catch(() => null),
+        .catch((err) => {
+          if (!cancelled) setSmsError(errorMessage(err));
+          return null;
+        }),
     ])
       .then(([recent, ...rest]) => {
         if (cancelled) return;
@@ -134,6 +144,19 @@ export function OverviewPage() {
             </article>
           </section>
 
+          {!emailOverview && emailError ? (
+            <section className="card">
+              <div className="card-head">
+                <div>
+                  <h2>Email balance</h2>
+                </div>
+              </div>
+              <ErrorNote
+                message={`Could not load the email balance overview: ${emailError}`}
+              />
+            </section>
+          ) : null}
+
           {emailOverview ? (
             <section className="card">
               <div className="card-head">
@@ -210,6 +233,19 @@ export function OverviewPage() {
                   No tenant is at or below the low-balance threshold.
                 </p>
               )}
+            </section>
+          ) : null}
+
+          {!smsOverview && smsError ? (
+            <section className="card">
+              <div className="card-head">
+                <div>
+                  <h2>SMS balance</h2>
+                </div>
+              </div>
+              <ErrorNote
+                message={`Could not load the SMS balance overview: ${smsError}`}
+              />
             </section>
           ) : null}
 
