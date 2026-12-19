@@ -130,3 +130,4 @@ jobs:
 # retry skip7 portainer
 # d1 retry
 # singleton retry rollout
+# singleton retry2
