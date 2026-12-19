@@ -61,7 +61,7 @@ const rowsOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : 
 // key, modulePath, moduleName, servicePath, serviceName, prismaModel
 const DEFS = [
  ['activity-logs.writes','activity-logs/activity-logs.module','ActivityLogsModule','activity-logs/activity-logs.service','ActivityLogsService','adminActivityLog'],
- ['attendance-devices.crud','attendance-devices/attendance-devices.module','AttendanceDevicesModule','attendance-devices/attendance-devices.service','AttendanceDevicesService','attendanceDevice'],
+ ['attendance-devices.crud','attendance-devices/attendance-devices.module','AttendanceDevicesModule','attendance-devices/attendance-devices.service','AttendanceDevicesService','attendanceDevice','attendance-devices/attendance-settings.service','AttendanceSettingsService'],
  ['blocked-entries.crud','blocked-entries/blocked-entries.module','BlockedEntriesModule','blocked-entries/blocked-entries.service','BlockedEntriesService','blockedIp'],
  ['channel-entities.writes','channel-entities/channel-entities.module','ChannelEntitiesModule','channel-entities/channel-entities.service','ChannelEntitiesService','salesChannelEntity'],
  ['checkout-leads.lead-create','checkout-leads/checkout-leads.module','CheckoutLeadsModule','checkout-leads/checkout-leads.service','CheckoutLeadsService','checkoutLead'],
@@ -209,8 +209,26 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   };
 
   const seedEmployee=async(c)=>{
+    // Staging FK drift: Employee_betterAuthUserId_fkey -> legacy
+    // better_auth_users (migration 20261207160000 drops it, not
+    // applied there; run48). Insert legacy row by live column shape
+    // first (batchA50 pattern); ignore if table already dropped.
+    const linkId=randomUUID();
+    try{ await inCtx(c.key+' seed-legacy-user',async()=>{
+      const cols=await prisma.$queryRawUnsafe(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='better_auth_users'");
+      const names=cols.map(x=>x.column_name);
+      if(!names.length) return;
+      const vals={id:linkId,name:'Synthetic Replay',email:'synth-'+S+'-'+linkId.slice(0,8)+'@example.invalid'};
+      const use=Object.keys(vals).filter(k=>names.includes(k));
+      const extra=names.includes('updatedAt')?',"updatedAt"':'';
+      const extraVal=names.includes('updatedAt')?',NOW()':'';
+      await prisma.$executeRawUnsafe(
+        'INSERT INTO "better_auth_users" ('+use.map(k=>'"'+k+'"').join(',')+extra+') VALUES ('+use.map((k,i)=>'$'+(i+1)).join(',')+extraVal+') ON CONFLICT ("id") DO NOTHING',
+        ...use.map(k=>vals[k]));
+    }); }catch(e){ out(c.key+'-legacy-user-insert',String(e?.message||e).slice(0,200)); }
     const emp=await inCtx(c.key+' seed-employee',()=>prisma.employee.create({data:{
-      tenantId:TENANT,betterAuthUserId:randomUUID(),
+      tenantId:TENANT,betterAuthUserId:linkId,
       employeeId:'SYNTH-'+S+'-'+randomUUID().slice(0,8),joiningDate:new Date(),
       status:'active',attendanceMethod:'APP'},select:{id:true}}));
     return emp.id;
@@ -255,7 +273,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     assert(!(await rowExists(c.model,state.id)),'row still exists after cleanup');
     state.done=true;
   },
-  'attendance-devices.crud': async(c,svc,state)=>{
+  'attendance-devices.crud': async(c,svc,state,svc2)=>{
+    assert(svc2,'AttendanceSettingsService not resolved');
     const settingsBefore=await inCtx(c.key+' settings-before',()=>
       prisma.attendanceSettings.findFirst({where:{id:'global'},select:{id:true,mode:true}}));
     const created=await inCtx(c.key+' createDevice',()=>svc.createDevice(
@@ -266,8 +285,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     await inCtx(c.key+' updateDevice',()=>svc.updateDevice(state.id,{location:'Synth '+S}));
     // Settings leg: same-mode update only (no behaviour change).
     const mode=settingsBefore?.mode||'APP';
-    await inCtx(c.key+' updateSettings-same-mode',()=>svc.updateSettings(mode));
-    const settingsAfter=await inCtx(c.key+' getSettings',()=>svc.getSettings());
+    await inCtx(c.key+' updateSettings-same-mode',()=>svc2.updateSettings(mode));
+    const settingsAfter=await inCtx(c.key+' getSettings',()=>svc2.getSettings());
     assert((settingsAfter?.mode||mode)===mode,'attendance settings mode changed');
     if(!settingsBefore) state.cleanupFns.push(async()=>{
       await inCtx(c.key+' cleanup-settings',()=>prisma.attendanceSettings.deleteMany({where:{id:'global'}})); });
@@ -589,7 +608,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const logBefore=await inCtx(c.key+' log-before',()=>prisma.orderSmsLog.count());
     await inCtx(c.key+' updateSetting',()=>svc.updateSetting('order_confirmed',
       {enabled:false,template:'Closure probe {{order_id}} '+S}));
-    const views=rowsOf(await inCtx(c.key+' getSettings',()=>svc.getSettings()));
+    const views=rowsOf(await inCtx(c.key+' getSettings',()=>svc2.getSettings()));
     out(c.key+'-views',{count:views.length});
     await inCtx(c.key+' updateSetting2',()=>svc.updateSetting('order_confirmed',
       {enabled:false,template:'Closure probe v2 {{order_id}} '+S}));
