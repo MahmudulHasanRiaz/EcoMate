@@ -400,7 +400,7 @@ describe('Scanner page', () => {
     await scanText(page, 'ORD-1')
     expect(page.getByText('ORD-1 — Sticker Print')).not.toBeNull()
     await userEvent.click(page.getByRole('button', { name: /Print sticker/ }))
-    expect(openSpy).toHaveBeenCalledWith('/admin/op/print/sticker/o1', '_blank')
+    expect(openSpy).toHaveBeenCalledWith('/admin/op/print/sticker/o1', '_blank', 'noopener,noreferrer')
     openSpy.mockRestore()
   })
 
