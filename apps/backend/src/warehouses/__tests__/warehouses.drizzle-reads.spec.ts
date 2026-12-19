@@ -114,7 +114,8 @@ function makeDatabase(rowSets: Record<string, unknown>[][] = [[rawListRow]]) {
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  const readTenantPipelined = jest.fn(async (_t: string, q: {text:string;params?:unknown[]}) => query(q.text,q.params));
+  return { database: { withTenant, readTenantPipelined }, withTenant: readTenantPipelined, readTenantPipelined, query };
 }
 
 /** Injected registry containing the key (also in the shipped registry). */
@@ -422,10 +423,7 @@ describe('WarehousesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findAll());
 
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only',
-      operationClass: 'read',
-    });
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.objectContaining({ preparedName: expect.any(String) }));
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('FROM "Warehouse" w');
@@ -503,7 +501,7 @@ describe('WarehousesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findOne('wh-1'));
 
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(query).toHaveBeenCalledTimes(2);
     const [warehouseSql, warehouseParams] = query.mock.calls[0];
     expect(warehouseSql).toContain(
@@ -566,7 +564,7 @@ describe('WarehousesService closure-flag read selection', () => {
       ...rawWarehouse,
       binLocations: [],
     });
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(prisma.warehouse.findFirst).not.toHaveBeenCalled();
   });
 
@@ -645,7 +643,7 @@ describe('WarehousesService closure-flag read selection', () => {
   it('enabled: Drizzle error surfaces, never falls back to Prisma', async () => {
     const prisma = makePrisma();
     const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
+    const database = { withTenant: jest.fn().mockRejectedValue(boom), readTenantPipelined: jest.fn().mockRejectedValue(boom) };
     const service = new WarehousesService(
       prisma as never,
       database as never,
@@ -700,12 +698,13 @@ describe('WarehousesService closure-flag read selection', () => {
     expect(prisma.binLocation.findMany).not.toHaveBeenCalled();
     await inTenant(() => service.listZones('wh-1'));
     expect(prisma.zone.findMany).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalledTimes(2);
+    // hierarchy reads still withTenant; pipelined alias not used there
+    expect(withTenant).not.toHaveBeenCalled();
 
     await expect(inTenant(() => service.remove('wh-1'))).resolves.toEqual({
       id: 'prisma-row',
     });
-    expect(withTenant).toHaveBeenCalledTimes(3);
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(prisma.warehouse.delete).toHaveBeenCalledWith({
       where: { id: 'wh-1' },
     });
@@ -769,7 +768,7 @@ describe('WarehousesService closure-flag read selection', () => {
         await expect(inTenant(() => service.findOne('wh-1'))).resolves.toEqual(
           { ...rawWarehouse, binLocations: [rawBin] },
         );
-        expect(withTenant).toHaveBeenCalledTimes(1);
+        expect(withTenant).toHaveBeenCalledTimes(2);
         expect(prisma.warehouse.findFirst).not.toHaveBeenCalled();
       } finally {
         await moduleRef.close();

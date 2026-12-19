@@ -135,7 +135,8 @@ function makeDatabase(rows: Record<string, unknown>[] = [rawRow]) {
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  const readTenantPipelined = jest.fn(async (_t: string, q: {text:string;params?:unknown[]}) => query(q.text,q.params));
+  return { database: { withTenant, readTenantPipelined }, withTenant: readTenantPipelined, readTenantPipelined, query };
 }
 
 /** Injected registry containing the key (not yet in the shipped one). */
@@ -303,10 +304,7 @@ describe('ExpenseCategoriesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findAll());
 
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only',
-      operationClass: 'read',
-    });
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.objectContaining({ preparedName: expect.any(String) }));
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
     // @@map table name, not the model name.
@@ -487,7 +485,7 @@ describe('ExpenseCategoriesService closure-flag read selection', () => {
   it('enabled: Drizzle error surfaces, never falls back to Prisma', async () => {
     const prisma = makePrisma();
     const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
+    const database = { withTenant: jest.fn().mockRejectedValue(boom), readTenantPipelined: jest.fn().mockRejectedValue(boom) };
     const service = makeService(prisma, database, listEnabledFlags());
 
     await expect(inTenant(() => service.findAll())).rejects.toBe(boom);

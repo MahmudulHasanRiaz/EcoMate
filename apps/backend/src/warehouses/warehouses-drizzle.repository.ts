@@ -372,7 +372,7 @@ const READ_OPTIONS = {
 
 export class WarehousesDrizzleRepository {
   constructor(
-    private readonly database: Pick<DatabaseService, 'withTenant'>,
+    private readonly database: Pick<DatabaseService, 'withTenant' | 'readTenantPipelined'>,
   ) {}
 
   /**
@@ -387,30 +387,28 @@ export class WarehousesDrizzleRepository {
     tenantId: string,
     type?: string,
   ): Promise<WarehouseListRow[]> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const params: unknown[] = [tenantId];
-        const where = ['w.tenant_id = $1'];
-        if (type) {
-          params.push(type);
-          where.push(`w."type" = $${params.length}`);
-          params.push(true);
-          where.push(`w."isActive" = $${params.length}`);
-        }
-        const rows = await tx.query(
-          `SELECT ${WAREHOUSE_COLUMNS}, ${BIN_LOCATIONS_COUNT} ` +
-            `FROM "Warehouse" w WHERE ${where.join(' AND ')} ` +
-            `ORDER BY w.name ASC, w.id ASC`,
-          params,
-        );
-        return rows.map((row) => ({
-          ...mapWarehouseRow(row),
-          _count: { binLocations: Number(row.binLocationsCount ?? 0) },
-        }));
-      },
-      READ_OPTIONS,
-    );
+    const params: unknown[] = [tenantId];
+    const where = ['w.tenant_id = $1'];
+    if (type) {
+      params.push(type);
+      where.push(`w."type" = $${params.length}`);
+      params.push(true);
+      where.push(`w."isActive" = $${params.length}`);
+    }
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${WAREHOUSE_COLUMNS}, ${BIN_LOCATIONS_COUNT} ` +
+        `FROM "Warehouse" w WHERE ${where.join(' AND ')} ` +
+        `ORDER BY w.name ASC, w.id ASC`,
+      params,
+      preparedName: type
+        ? 'warehouses_find_all_type_v1'
+        : 'warehouses_find_all_v1',
+    });
+    return rows.map((row) => ({
+      ...mapWarehouseRow(row),
+      _count: { binLocations: Number(row.binLocationsCount ?? 0) },
+    }));
   }
 
   /**
@@ -424,30 +422,26 @@ export class WarehousesDrizzleRepository {
     tenantId: string,
     id: string,
   ): Promise<WarehouseDetailRow | null> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${WAREHOUSE_COLUMNS} FROM "Warehouse" w ` +
-            `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
-          [tenantId, id],
-        );
-        if (rows.length === 0) return null;
-
-        const binRows = await tx.query(
-          `SELECT ${BIN_LOCATION_COLUMNS} FROM "BinLocation" b ` +
-            `WHERE b.tenant_id = $1 AND b."warehouseId" = $2 ` +
-            `ORDER BY b.code ASC, b.id ASC`,
-          [tenantId, id],
-        );
-
-        return {
-          ...mapWarehouseRow(rows[0]),
-          binLocations: binRows.map(mapBinLocationRow),
-        };
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${WAREHOUSE_COLUMNS} FROM "Warehouse" w ` +
+        `WHERE w.tenant_id = $1 AND w.id = $2 LIMIT 1`,
+      params: [tenantId, id],
+      preparedName: 'warehouses_find_one_v1',
+    });
+    if (rows.length === 0) return null;
+    const binRows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${BIN_LOCATION_COLUMNS} FROM "BinLocation" b ` +
+        `WHERE b.tenant_id = $1 AND b."warehouseId" = $2 ` +
+        `ORDER BY b.code ASC, b.id ASC`,
+      params: [tenantId, id],
+      preparedName: 'warehouses_find_one_bins_v1',
+    });
+    return {
+      ...mapWarehouseRow(rows[0]),
+      binLocations: binRows.map(mapBinLocationRow),
+    };
   }
 
   /** findAllBins: filtered bins + warehouse/zone/rack/shelf {id,name}. */

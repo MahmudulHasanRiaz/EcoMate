@@ -64,7 +64,8 @@ function makeDatabase(handler: Handler) {
     options.push(opts);
     return (fn as (tx: { query: typeof query }) => Promise<unknown>)({ query });
   });
-  return { database: { withTenant }, withTenant, calls, options };
+  const readTenantPipelined = jest.fn(async () => []);
+  return { database: { withTenant, readTenantPipelined }, withTenant, readTenantPipelined, calls, options };
 }
 function makePrisma() {
   const delegate = (row: unknown) => ({

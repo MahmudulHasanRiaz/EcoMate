@@ -220,11 +220,6 @@ function mapExpenseCategoryWithIncludeRow(
   };
 }
 
-const READ_OPTIONS = {
-  accessMode: 'read-only',
-  operationClass: 'read',
-} as const;
-
 const WRITE_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'write',
@@ -285,7 +280,7 @@ const WRITE_FIELDS: Array<[keyof ExpenseCategoryWriteInput, string]> = [
 ];
 
 export class ExpenseCategoriesDrizzleRepository {
-  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant' | 'readTenantPipelined'>) {}
 
   /**
    * Full list in one read-only tenant transaction. Mirrors the
@@ -299,21 +294,17 @@ export class ExpenseCategoriesDrizzleRepository {
    * undefined. Golden comparison must therefore be tie-aware.
    */
   async findAll(tenantId: string): Promise<ExpenseCategoryWithIncludeRow[]> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${EXPENSE_CATEGORY_COLUMNS}, ${EXPENSES_COUNT}, ` +
-            `${ACCOUNT_COLUMNS} ` +
-            `FROM "expense_categories" ec ${ACCOUNT_JOIN} ` +
-            `WHERE ec.tenant_id = $1 ` +
-            `ORDER BY ec."sortOrder" ASC, ec.id ASC`,
-          [tenantId],
-        );
-        return rows.map(mapExpenseCategoryWithIncludeRow);
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${EXPENSE_CATEGORY_COLUMNS}, ${EXPENSES_COUNT}, ` +
+        `${ACCOUNT_COLUMNS} ` +
+        `FROM "expense_categories" ec ${ACCOUNT_JOIN} ` +
+        `WHERE ec.tenant_id = $1 ` +
+        `ORDER BY ec."sortOrder" ASC, ec.id ASC`,
+      params: [tenantId],
+      preparedName: 'expense_categories_find_all_v1',
+    });
+    return rows.map(mapExpenseCategoryWithIncludeRow);
   }
 
   /**
@@ -325,22 +316,16 @@ export class ExpenseCategoriesDrizzleRepository {
     tenantId: string,
     id: string,
   ): Promise<ExpenseCategoryWithIncludeRow | null> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${EXPENSE_CATEGORY_COLUMNS}, ${EXPENSES_COUNT}, ` +
-            `${ACCOUNT_COLUMNS} ` +
-            `FROM "expense_categories" ec ${ACCOUNT_JOIN} ` +
-            `WHERE ec.tenant_id = $1 AND ec.id = $2 LIMIT 1`,
-          [tenantId, id],
-        );
-        return rows.length > 0
-          ? mapExpenseCategoryWithIncludeRow(rows[0])
-          : null;
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${EXPENSE_CATEGORY_COLUMNS}, ${EXPENSES_COUNT}, ` +
+        `${ACCOUNT_COLUMNS} ` +
+        `FROM "expense_categories" ec ${ACCOUNT_JOIN} ` +
+        `WHERE ec.tenant_id = $1 AND ec.id = $2 LIMIT 1`,
+      params: [tenantId, id],
+      preparedName: 'expense_categories_find_one_v1',
+    });
+    return rows.length > 0 ? mapExpenseCategoryWithIncludeRow(rows[0]) : null;
   }
 
   /** Slug pre-check (create/update), Prisma check order preserved. */

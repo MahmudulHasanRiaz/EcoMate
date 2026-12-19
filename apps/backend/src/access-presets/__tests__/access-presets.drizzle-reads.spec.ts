@@ -93,7 +93,8 @@ function makeDatabase(responses: Record<string, unknown>[][] = [[rawRow]]) {
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  const readTenantPipelined = jest.fn(async (_t: string, q: {text:string;params?:unknown[]}) => query(q.text,q.params));
+  return { database: { withTenant, readTenantPipelined }, withTenant: readTenantPipelined, readTenantPipelined, query };
 }
 
 /** Injected registry containing the key (not yet in the shipped one). */
@@ -248,21 +249,16 @@ describe('AccessPresetsService closure-flag read selection', () => {
 
   it('list enable: findAll paginates in one tx, tenant-scoped SQL, exact data/meta', async () => {
     const prisma = makePrisma();
-    const { database, withTenant, query } = makeDatabase([
-      [rawRow],
-      [{ total: '41' }],
-    ]);
+    const { database, withTenant, query } = makeDatabase([[{ ...rawRow, total: '41' }]]);
     const service = makeService(prisma, database, listEnabledFlags());
 
     const result = await inTenant(() => service.findAll(2, 20));
 
     expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only',
-      operationClass: 'read',
-    });
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.objectContaining({ preparedName: expect.any(String) }));
+    expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('count(*) OVER()::text AS total');
     expect(sql).toContain('FROM "AccessPreset" ap');
     expect(sql).toContain('ap.tenant_id AS "tenantId"');
     expect(sql).toContain(`(ap."createdAt" AT TIME ZONE 'UTC')`);
@@ -273,12 +269,6 @@ describe('AccessPresetsService closure-flag read selection', () => {
     expect(sql).toContain('LIMIT $2 OFFSET $3');
     expect(params).toEqual([TENANT_ID, 20, 20]);
 
-    const [countSql, countParams] = query.mock.calls[1];
-    expect(countSql).toContain(
-      'SELECT count(*)::text AS total FROM "AccessPreset" ap',
-    );
-    expect(countSql).toContain('WHERE ap.tenant_id = $1');
-    expect(countParams).toEqual([TENANT_ID]);
 
     expect(result).toEqual({
       data: [expectedRow],
@@ -290,7 +280,7 @@ describe('AccessPresetsService closure-flag read selection', () => {
 
   it('list enable: findAll search is escaped ILIKE over name OR description, same WHERE for count', async () => {
     const prisma = makePrisma();
-    const { database, query } = makeDatabase([[], [{ total: '0' }]]);
+    const { database, query } = makeDatabase([[]]);
     const service = makeService(prisma, database, listEnabledFlags());
 
     const result = await inTenant(() => service.findAll(1, 500, 'a%b_c'));
@@ -302,9 +292,7 @@ describe('AccessPresetsService closure-flag read selection', () => {
     expect(sql).toContain('LIMIT $3 OFFSET $4');
     // perPage clamp identical to Prisma path (500 -> 100).
     expect(params).toEqual([TENANT_ID, '%a\\%b\\_c%', 100, 0]);
-    const [countSql, countParams] = query.mock.calls[1];
-    expect(countSql).toContain('ap.name ILIKE $2');
-    expect(countParams).toEqual([TENANT_ID, '%a\\%b\\_c%']);
+    expect(sql).toContain('count(*) OVER()');
     expect(result.meta).toEqual({
       total: 0,
       page: 1,
@@ -427,7 +415,7 @@ describe('AccessPresetsService closure-flag read selection', () => {
   it('enabled: Drizzle error surfaces, never falls back to Prisma', async () => {
     const prisma = makePrisma();
     const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
+    const database = { withTenant: jest.fn().mockRejectedValue(boom), readTenantPipelined: jest.fn().mockRejectedValue(boom) };
     const service = makeService(prisma, database, listEnabledFlags());
 
     await expect(inTenant(() => service.findAll())).rejects.toBe(boom);

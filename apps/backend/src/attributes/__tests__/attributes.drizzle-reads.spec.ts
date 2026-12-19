@@ -116,7 +116,8 @@ function makeDatabase(
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  const readTenantPipelined = jest.fn(async (_t: string, q: {text:string;params?:unknown[]}) => query(q.text,q.params));
+  return { database: { withTenant, readTenantPipelined }, withTenant: readTenantPipelined, readTenantPipelined, query };
 }
 
 /** Injected registry containing the key (also in the shipped registry). */
@@ -397,11 +398,8 @@ describe('AttributesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findAll());
 
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
-      accessMode: 'read-only',
-      operationClass: 'read',
-    });
+    expect(withTenant).toHaveBeenCalledTimes(2);
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.objectContaining({ preparedName: expect.any(String) }));
     expect(query).toHaveBeenCalledTimes(2);
 
     const [parentSql, parentParams] = query.mock.calls[0];
@@ -523,7 +521,7 @@ describe('AttributesService closure-flag read selection', () => {
     await expect(
       inTenant(() => service.findOne('attr-color')),
     ).resolves.toEqual({ ...colorRow, values: [redRow, blueRow] });
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
 
@@ -603,7 +601,7 @@ describe('AttributesService closure-flag read selection', () => {
   it('enabled: Drizzle error surfaces, never falls back to Prisma', async () => {
     const prisma = makePrisma();
     const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
+    const database = { withTenant: jest.fn().mockRejectedValue(boom), readTenantPipelined: jest.fn().mockRejectedValue(boom) };
     const service = new AttributesService(
       prisma as never,
       database as never,
@@ -719,7 +717,7 @@ describe('AttributesService closure-flag read selection', () => {
         await expect(
           inTenant(() => service.findOne('attr-color')),
         ).resolves.toEqual({ ...colorRow, values: [redRow, blueRow] });
-        expect(withTenant).toHaveBeenCalledTimes(1);
+        expect(withTenant).toHaveBeenCalledTimes(2);
         expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
       } finally {
         await moduleRef.close();

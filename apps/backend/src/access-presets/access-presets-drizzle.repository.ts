@@ -131,11 +131,6 @@ export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
-const READ_OPTIONS = {
-  accessMode: 'read-only',
-  operationClass: 'read',
-} as const;
-
 const WRITE_FIELDS: readonly WriteField[] = [
   ['name', 'name'],
   ['description', 'description'],
@@ -274,7 +269,7 @@ function buildUpdate(
 }
 
 export class AccessPresetsDrizzleRepository {
-  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant' | 'readTenantPipelined'>) {}
 
   /**
    * Paginated list in one read-only tenant transaction. Mirrors the
@@ -297,51 +292,44 @@ export class AccessPresetsDrizzleRepository {
     data: AccessPresetRow[];
     meta: { total: number; page: number; perPage: number; totalPages: number };
   }> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const params: unknown[] = [tenantId];
-        const where = ['ap.tenant_id = $1'];
-        if (search) {
-          params.push(`%${escapeLikePattern(search)}%`);
-          where.push(
-            `(ap.name ILIKE $${params.length} ESCAPE '\\' ` +
-              `OR ap.description ILIKE $${params.length} ESCAPE '\\')`,
-          );
-        }
-        const whereSql = where.join(' AND ');
-
-        const rows = await tx.query(
-          `SELECT ${ACCESS_PRESET_COLUMNS} ` +
-            `FROM "AccessPreset" ap WHERE ${whereSql} ` +
-            `ORDER BY ap."createdAt" DESC, ap.id DESC ` +
-            `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-          [...params, perPage, (page - 1) * perPage],
-        );
-
-        // count(*) is bigint; ::text pins the wire type and Number()
-        // restores the JS number Prisma's count returns (exact to
-        // 2^53, far beyond any preset count). Same WHERE/params as
-        // the data query, minus LIMIT/OFFSET.
-        const countRows = await tx.query(
+    const params: unknown[] = [tenantId];
+    const where = ['ap.tenant_id = $1'];
+    if (search) {
+      params.push(`%${escapeLikePattern(search)}%`);
+      where.push(
+        `(ap.name ILIKE $${params.length} ESCAPE '\\' ` +
+          `OR ap.description ILIKE $${params.length} ESCAPE '\\')`,
+      );
+    }
+    const whereSql = where.join(' AND ');
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${ACCESS_PRESET_COLUMNS}, count(*) OVER()::text AS total ` +
+        `FROM "AccessPreset" ap WHERE ${whereSql} ` +
+        `ORDER BY ap."createdAt" DESC, ap.id DESC ` +
+        `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      params: [...params, perPage, (page - 1) * perPage],
+      preparedName: search
+        ? 'access_presets_find_all_search_v1'
+        : 'access_presets_find_all_v1',
+    });
+    let total = Number(rows[0]?.total ?? 0);
+    if (rows.length === 0 && page > 1) {
+      const countRows = await this.database.readTenantPipelined(tenantId, {
+        text:
           `SELECT count(*)::text AS total FROM "AccessPreset" ap ` +
-            `WHERE ${whereSql}`,
-          params,
-        );
-        const total = Number(countRows[0]?.total ?? 0);
-
-        return {
-          data: rows.map(mapAccessPresetRow),
-          meta: {
-            total,
-            page,
-            perPage,
-            totalPages: Math.ceil(total / perPage),
-          },
-        };
-      },
-      READ_OPTIONS,
-    );
+          `WHERE ${whereSql}`,
+        params,
+        preparedName: search
+          ? 'access_presets_count_search_v1'
+          : 'access_presets_count_v1',
+      });
+      total = Number(countRows[0]?.total ?? 0);
+    }
+    return {
+      data: rows.map(mapAccessPresetRow),
+      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
+    };
   }
 
   /**
@@ -350,19 +338,15 @@ export class AccessPresetsDrizzleRepository {
    * leak.
    */
   async findOne(tenantId: string, id: string): Promise<AccessPresetRow | null> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${ACCESS_PRESET_COLUMNS} ` +
-            `FROM "AccessPreset" ap ` +
-            `WHERE ap.tenant_id = $1 AND ap.id = $2 LIMIT 1`,
-          [tenantId, id],
-        );
-        return rows.length > 0 ? mapAccessPresetRow(rows[0]) : null;
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${ACCESS_PRESET_COLUMNS} ` +
+        `FROM "AccessPreset" ap ` +
+        `WHERE ap.tenant_id = $1 AND ap.id = $2 LIMIT 1`,
+      params: [tenantId, id],
+      preparedName: 'access_presets_find_one_v1',
+    });
+    return rows.length > 0 ? mapAccessPresetRow(rows[0]) : null;
   }
 
   // ---- Writes (packet17-E, 'access-presets.writes') ----

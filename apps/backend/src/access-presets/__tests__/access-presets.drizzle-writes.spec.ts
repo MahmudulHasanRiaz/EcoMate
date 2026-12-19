@@ -38,7 +38,8 @@ function makeDatabase(handler: Handler) {
       return fn({ query });
     },
   );
-  return { database: { withTenant }, withTenant, calls, options };
+  const readTenantPipelined = jest.fn(async () => []);
+  return { database: { withTenant, readTenantPipelined }, withTenant, readTenantPipelined, calls, options };
 }
 function inTenant<T>(fn: () => Promise<T>): Promise<T> {
   return runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);

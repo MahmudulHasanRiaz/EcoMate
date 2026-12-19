@@ -138,11 +138,6 @@ export type AttributeWithValuesRow = AttributeRow & {
   values: AttributeValueRow[];
 };
 
-const READ_OPTIONS = {
-  accessMode: 'read-only',
-  operationClass: 'read',
-} as const;
-
 const WRITE_OPTIONS = {
   accessMode: 'read-write',
   operationClass: 'write',
@@ -199,7 +194,7 @@ export interface UpdateAttributeInput {
 }
 
 export class AttributesDrizzleRepository {
-  constructor(private readonly database: Pick<DatabaseService, 'withTenant'>) {}
+  constructor(private readonly database: Pick<DatabaseService, 'withTenant' | 'readTenantPipelined'>) {}
 
   /**
    * Full list in one read-only tenant transaction. Mirrors the Prisma
@@ -210,38 +205,34 @@ export class AttributesDrizzleRepository {
    * sortOrder asc, id asc; grouping preserves that per-parent order.
    */
   async findAll(tenantId: string): Promise<AttributeWithValuesRow[]> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${ATTRIBUTE_COLUMNS} FROM "Attribute" ` +
-            `WHERE tenant_id = $1 ` +
-            `ORDER BY "createdAt" DESC, id ASC`,
-          [tenantId],
-        );
-        if (rows.length === 0) return [];
-
-        const valueRows = await tx.query(
-          `SELECT ${ATTRIBUTE_VALUE_COLUMNS} FROM "AttributeValue" ` +
-            `WHERE tenant_id = $1 AND "attributeId" = ANY($2::text[]) ` +
-            `ORDER BY "sortOrder" ASC, id ASC`,
-          [tenantId, rows.map((r) => r.id as string)],
-        );
-        const valuesByAttribute = new Map<string, AttributeValueRow[]>();
-        for (const valueRow of valueRows) {
-          const value = mapAttributeValueRow(valueRow);
-          const siblings = valuesByAttribute.get(value.attributeId);
-          if (siblings) siblings.push(value);
-          else valuesByAttribute.set(value.attributeId, [value]);
-        }
-
-        return rows.map((row) => ({
-          ...mapAttributeRow(row),
-          values: valuesByAttribute.get(row.id as string) ?? [],
-        }));
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${ATTRIBUTE_COLUMNS} FROM "Attribute" ` +
+        `WHERE tenant_id = $1 ` +
+        `ORDER BY "createdAt" DESC, id ASC`,
+      params: [tenantId],
+      preparedName: 'attributes_find_all_v1',
+    });
+    if (rows.length === 0) return [];
+    const valueRows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${ATTRIBUTE_VALUE_COLUMNS} FROM "AttributeValue" ` +
+        `WHERE tenant_id = $1 AND "attributeId" = ANY($2::text[]) ` +
+        `ORDER BY "sortOrder" ASC, id ASC`,
+      params: [tenantId, rows.map((r) => r.id as string)],
+      preparedName: 'attributes_find_all_values_v1',
+    });
+    const valuesByAttribute = new Map<string, AttributeValueRow[]>();
+    for (const valueRow of valueRows) {
+      const value = mapAttributeValueRow(valueRow);
+      const siblings = valuesByAttribute.get(value.attributeId);
+      if (siblings) siblings.push(value);
+      else valuesByAttribute.set(value.attributeId, [value]);
+    }
+    return rows.map((row) => ({
+      ...mapAttributeRow(row),
+      values: valuesByAttribute.get(row.id as string) ?? [],
+    }));
   }
 
   /**
@@ -254,30 +245,26 @@ export class AttributesDrizzleRepository {
     tenantId: string,
     id: string,
   ): Promise<AttributeWithValuesRow | null> {
-    return this.database.withTenant(
-      tenantId,
-      async (tx) => {
-        const rows = await tx.query(
-          `SELECT ${ATTRIBUTE_COLUMNS} FROM "Attribute" ` +
-            `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
-          [tenantId, id],
-        );
-        if (rows.length === 0) return null;
-
-        const valueRows = await tx.query(
-          `SELECT ${ATTRIBUTE_VALUE_COLUMNS} FROM "AttributeValue" ` +
-            `WHERE tenant_id = $1 AND "attributeId" = $2 ` +
-            `ORDER BY "sortOrder" ASC, id ASC`,
-          [tenantId, id],
-        );
-
-        return {
-          ...mapAttributeRow(rows[0]),
-          values: valueRows.map(mapAttributeValueRow),
-        };
-      },
-      READ_OPTIONS,
-    );
+    const rows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${ATTRIBUTE_COLUMNS} FROM "Attribute" ` +
+        `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+      params: [tenantId, id],
+      preparedName: 'attributes_find_one_v1',
+    });
+    if (rows.length === 0) return null;
+    const valueRows = await this.database.readTenantPipelined(tenantId, {
+      text:
+        `SELECT ${ATTRIBUTE_VALUE_COLUMNS} FROM "AttributeValue" ` +
+        `WHERE tenant_id = $1 AND "attributeId" = $2 ` +
+        `ORDER BY "sortOrder" ASC, id ASC`,
+      params: [tenantId, id],
+      preparedName: 'attributes_find_one_values_v1',
+    });
+    return {
+      ...mapAttributeRow(rows[0]),
+      values: valueRows.map(mapAttributeValueRow),
+    };
   }
 
   /**
