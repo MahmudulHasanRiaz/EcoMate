@@ -1,7 +1,8 @@
-import { IsNumber, IsString, IsOptional, IsDateString } from 'class-validator';
+import { IsNumber, IsString, IsOptional, IsDateString, Min } from 'class-validator';
 
 export class CreatePaymentDto {
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
   amount: number;
 
   @IsOptional()
