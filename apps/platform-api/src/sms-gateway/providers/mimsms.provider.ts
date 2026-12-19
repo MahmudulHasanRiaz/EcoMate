@@ -46,10 +46,11 @@ export class MimsmsProvider implements SmsProvider {
     input: SmsSendInput,
     config: SmsProviderConfig,
   ): Promise<SmsSendResult> {
+    const senderName = config.senderId.trim();
     const body = JSON.stringify({
       apiKey: config.apiKey,
-      userName: config.username,
-      senderName: config.senderId,
+      userName: config.username?.trim(),
+      senderName,
       transactionType: 'T',
       mobileNumber: input.to,
       message: input.message,
@@ -59,13 +60,18 @@ export class MimsmsProvider implements SmsProvider {
     const code = numericCode(parsed, res.text);
     const detail = providerDetail(parsed);
     if (code !== null && code !== 200) {
+      const meaning = CODE_MEANINGS[code];
+      const senderHint =
+        code === 208 || code === 217 || code === 218
+          ? ` Sender name sent: "${senderName}" — it must exactly match an active Sender ID in the MiMSMS panel (Utility → Sender ID).`
+          : '';
       throw new SmsGatewayError(
         code === 216
           ? 'insufficient_balance'
           : code === 401
             ? 'auth_failed'
             : 'provider_error',
-        `MiMSMS send failed (code ${code}${detail ? `: ${detail}` : ''}).`,
+        `MiMSMS send failed (code ${code}${meaning ? `: ${meaning}` : ''}${detail && detail !== meaning ? ` — ${detail}` : ''}).${senderHint}`,
       );
     }
     if (!res.ok) {
@@ -113,6 +119,27 @@ export class MimsmsProvider implements SmsProvider {
     });
   }
 }
+
+/** MiMSMS V2 response-code meanings (https://v2.smsapi.bd/). The
+ * provider body often carries only "Failed" as its message, so the
+ * code's documented meaning is what makes a rejection diagnosable:
+ * 208 = the senderName sent is not a valid Sender ID for the account
+ * (217 = not found, 218 = not active). */
+const CODE_MEANINGS: Record<number, string> = {
+  205: 'Invalid message content',
+  206: 'Invalid mobile number',
+  208: 'Invalid Sender ID',
+  209: 'Message length exceeds maximum limit',
+  213: 'Parameter mismatch',
+  216: 'Insufficient balance',
+  217: 'Sender ID not found',
+  218: 'Sender ID not active',
+  219: 'Account not active',
+  220: 'Account expired',
+  221: 'SMS sending failed',
+  401: 'IP blacklisted or invalid username/API key',
+  500: 'MiMSMS internal server error',
+};
 
 function safeJson(text: string): Record<string, unknown> | null {
   try {

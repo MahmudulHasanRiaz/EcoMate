@@ -113,6 +113,24 @@ describe('MimsmsProvider', () => {
     ).rejects.toMatchObject({ code: 'insufficient_balance' });
   });
 
+  it('maps code 208 to Invalid Sender ID and names the sender sent', async () => {
+    const { fetchFn } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({ statusCode: 208, message: 'Failed' }),
+    }));
+    await expect(
+      new MimsmsProvider(fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        { ...MIMSMS_CONFIG, senderId: ' 8809611111111 ' },
+      ),
+    ).rejects.toMatchObject({
+      code: 'provider_error',
+      message: expect.stringContaining(
+        'code 208: Invalid Sender ID',
+      ),
+    });
+  });
+
   it('never claims success on HTTP 200 with no success code', async () => {
     const { fetchFn } = mockFetch(() => ({ status: 200, text: '{}' }));
     await expect(
