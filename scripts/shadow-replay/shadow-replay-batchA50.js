@@ -5,7 +5,8 @@
 // shadowErrors0 wrong-tenant list0/detail404. Run tenant-api /app.
 require('reflect-metadata');
 const { NestFactory } = require('@nestjs/core');
-const { Module } = require('@nestjs/common');
+const { Module, Global } = require('@nestjs/common');
+const { ConfigService } = require('@nestjs/config');
 const { PrismaModule } = require('./dist/src/prisma/prisma.module');
 const { PermissionsModule } = require('./dist/src/permissions/permissions.module');
 const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
@@ -71,8 +72,11 @@ const DEFS=[
 const CLOSURES = DEFS.map(([key,mp,mn,sp,sn,list,one,seed])=>({
   key, env:key.toUpperCase().replace(/[^A-Z0-9]/g,'_'),
   mod:load(mp)[mn], svc:load(sp)[sn], list, one, seed }));
+class ConfigStubModule {}
+Global()(ConfigStubModule);
+Module({providers:[{provide:ConfigService,useValue:{get:(k,d)=>process.env[k]??d,getOrThrow:(k)=>{if(process.env[k]===undefined)throw new Error(`Config ${k} missing`);return process.env[k];}}}],exports:[ConfigService]})(ConfigStubModule);
 class EvidenceModule {}
-Module({ imports:[PrismaModule,PermissionsModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
+Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,...CLOSURES.map(c=>c.mod)] })(EvidenceModule);
 (async()=>{
   for(const k of ['DRIZZLE_DATABASE_ENABLED','DRIZZLE_SHADOW_ENABLED'])
     if(process.env[k]!=='true') throw new Error(`ENV MISMATCH ${k} — STOP`);
