@@ -162,8 +162,15 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   // restore locked state, delete synthetic row. No job triggered.
   ['backup.writes', async()=>{
     const s=svc('tenant-backup/tenant-backup.service','TenantBackupService');
+    // Visibility (tenant-backup.service tenantBackupWhere +
+    // backup-drizzle.repository setTenantBackupLockedWrite):
+    // type manual/tenant_snapshot AND manifest IS NOT NULL
+    // AND manifest <> 'null'::jsonb. Run46 seed omitted
+    // manifest -> invisible -> 'Backup not found'. Synthetic
+    // manifest marker only; status failed, no job triggered.
     const row=await T(()=>prisma.backupJob.create({data:{
       tenantId:TENANT,type:'manual',scope:'db_only',status:'failed',
+      manifest:{syntheticReplay:true,marker:S},
       errorMessage:'synthetic replay row '+S,locked:false}}),'backup seed');
     try{
       const locked=await T(()=>s.setLocked(row.id,true,{id:'replay',role:'admin'}),'backup lock');
@@ -218,7 +225,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   // cache-purge.writes = bumpVersion leg only (service:448).
   // Private bumpVersion called directly: purgeAll would clear
   // backend cache + Cloudflare/storefront fetch — excluded.
-  // Snapshot cache_version, bump (+1), wrong-tenant bump own row
+  // Snapshot cache_version, bump, wrong-tenant bump own row
   // (cleaned), restore exact snapshot via Prisma.
   ['cache-purge.writes', async()=>{
     const s=svc('cache-purge/cache-purge.service','CachePurgeService');
@@ -227,12 +234,20 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const snap=snapRow?.value??null;
     try{
       const bumped=await T(()=>s.bumpVersion(),'cache bump');
-      const expect=String((Number.parseInt(snap??'',10)||0)+1);
-      out('cache-purge.writes-bump',{before:snap,after:bumped?.version,expect});
-      if(bumped?.version!==expect) throw new Error('cache bump mismatch');
+      // Code (cache-purge.service bumpVersion + drizzle repo
+      // bumpCacheVersion): next = max(Date.now(), prev+1) —
+      // timestamp-ms, strictly increasing, NOT prev+1 (run46
+      // before 1796582398844 after 1797701510747).
+      const prevNum=Number.parseInt(snap??'',10);
+      const afterNum=Number.parseInt(bumped?.version??'',10);
+      out('cache-purge.writes-bump',{before:snap,after:bumped?.version,
+        rule:'max(Date.now(),prev+1)'});
+      if(!Number.isFinite(afterNum)||bumped?.version===snap||
+         (Number.isFinite(prevNum)&&afterNum<=prevNum))
+        throw new Error('cache bump not strictly increased');
       await W(()=>s.bumpVersion(),'cache wrong bump').catch(()=>null);
       const afterWrong=await T(()=>s.getCacheVersion(),'cache after-wrong');
-      if(afterWrong?.version!==expect) throw new Error('wrong-tenant cache bump LEAK');
+      if(afterWrong?.version!==bumped?.version) throw new Error('wrong-tenant cache bump LEAK');
     }finally{
       if(snap===null) await T(()=>prisma.systemSetting.deleteMany(
         {where:{key:'cache_version'}}),'cache restore-delete').catch(()=>null);
