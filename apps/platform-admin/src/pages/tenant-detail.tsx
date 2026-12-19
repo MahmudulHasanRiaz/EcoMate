@@ -12,7 +12,6 @@ import {
   Puzzle,
   Receipt,
   RefreshCw,
-  Search,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
