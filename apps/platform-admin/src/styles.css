@@ -4770,7 +4770,7 @@ button.sx-toggle.sx-toggle--on{background:var(--em-success-bg)}
 @media(max-width:1100px){.sx-readiness{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.sx-readiness{grid-template-columns:1fr}}
 /* Chips: missing-piece labels wrap in full — never clipped/ellipsised */
-.sx-chip{white-space:normal;line-height:15px;padding:3px 8px;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;border-radius:10px;max-width:100%}
+.sx-chip{white-space:normal;line-height:15px;padding:3px 8px;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;border-radius:4px;max-width:100%}
 .sx-chip--missing,.sx-chip--incomplete{border-style:solid}
 .sx-status{min-width:76px;justify-content:center}
 .sx-segment{background:var(--em-border-strong);width:12px}
@@ -4834,20 +4834,20 @@ th{background:var(--em-surface-raised)}
 /* Structural round: collapsible cards + searchable select */
 .collapsible-head{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer;font:inherit}
 .collapsible-title{display:block;font-size:15px;font-weight:650}
-.collapsible-desc{display:block;margin-top:2px;font-size:13px;color:var(--muted,#8b93a7)}
+.collapsible-desc{display:block;margin-top:2px;font-size:13px;color:var(--em-text-muted)}
 .collapsible-chevron{flex:none;transition:transform .15s ease}
 .collapsible-chevron.is-open{transform:rotate(180deg)}
 .collapsible-body{margin-top:14px}
 .searchable-select{position:relative;min-width:0}
 .searchable-select>input{width:100%}
-.searchable-options{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--panel,#141824);border:1px solid var(--border,#262c3d);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+.searchable-options{position:absolute;z-index:60;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;margin:0;padding:4px;list-style:none;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
 .searchable-options button{display:block;width:100%;padding:7px 9px;background:none;border:0;border-radius:4px;color:inherit;text-align:left;cursor:pointer;font:inherit}
 .searchable-options button.is-highlighted,.searchable-options button:hover{background:rgba(91,140,255,.16)}
-.searchable-empty{padding:8px 9px;color:var(--muted,#8b93a7);font-size:13px}
+.searchable-empty{padding:8px 9px;color:var(--em-text-muted);font-size:13px}
 .dialog:focus{outline:none}
 .tenant-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:0 0 14px}
-.tenant-summary>div{padding:10px 12px;border:1px solid var(--border,#262c3d);border-radius:6px;min-width:0}
-.tenant-summary dt{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted,#8b93a7)}
+.tenant-summary>div{padding:10px 12px;border:1px solid var(--em-border);border-radius:4px;min-width:0}
+.tenant-summary dt{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--em-text-muted)}
 .tenant-summary dd{margin:3px 0 0;font-weight:600;overflow-wrap:anywhere}
 
 /* MediaImageField: preview-in-place image config (no raw URL input).
@@ -4917,7 +4917,7 @@ th{background:var(--em-surface-raised)}
 .td-menu{position:relative}
 .td-menu summary{list-style:none;cursor:pointer}
 .td-menu summary::-webkit-details-marker{display:none}
-.td-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:200px;padding:6px;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:6px;box-shadow:var(--em-shadow-sm)}
+.td-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:200px;padding:6px;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:4px;box-shadow:var(--em-shadow-sm)}
 .td-menu-list button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:4px;padding:8px 10px;color:inherit;font:inherit;cursor:pointer}
 .td-menu-list button:hover:not(:disabled){background:var(--em-surface-muted)}
 .td-menu-danger{color:var(--em-danger-text)}

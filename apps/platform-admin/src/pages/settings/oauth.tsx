@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
+import { ConfirmDialog } from '../../components/ui';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
 import type { OAuthSettingsPublic } from '../../types';
@@ -93,6 +94,12 @@ export function OAuthSection({
     clientSecret: '',
   });
   const [busy, setBusy] = useState(false);
+  // Clearing stored credentials is destructive and one click used to
+  // do it with no confirm — route it through a danger ConfirmDialog.
+  const [pendingClear, setPendingClear] = useState<{
+    label: string;
+    run: () => Promise<void>;
+  } | null>(null);
 
   const oauth: OAuthSettingsPublic | undefined = settings?.oauth;
   const shopify = settings?.shopifyOAuth;
@@ -373,7 +380,10 @@ export function OAuthSection({
                   type="button"
                   className="button"
                   onClick={() =>
-                    void clearProvider(provider.id, provider.label)
+                    setPendingClear({
+                      label: provider.label,
+                      run: () => clearProvider(provider.id, provider.label),
+                    })
                   }
                   disabled={busy || !isSuperadmin}
                 >
@@ -481,7 +491,12 @@ export function OAuthSection({
               <button
                 type="button"
                 className="button"
-                onClick={() => void saveShopify(true)}
+                onClick={() =>
+                  setPendingClear({
+                    label: 'Shopify',
+                    run: () => saveShopify(true),
+                  })
+                }
                 disabled={busy || !isSuperadmin}
               >
                 Clear credentials
@@ -493,6 +508,20 @@ export function OAuthSection({
 
       <SxNote>Saved changes apply automatically — no restart needed.</SxNote>
       {!isSuperadmin ? <SxNote tone="off">Superadmin only.</SxNote> : null}
+      <ConfirmDialog
+        open={pendingClear !== null}
+        title={`Clear ${pendingClear?.label ?? ''} credentials?`}
+        body={`The stored ${pendingClear?.label ?? ''} client ID and secret will be deleted and cannot be recovered. ${pendingClear?.label ?? ''} sign-in/connect stays off until new credentials are saved.`}
+        confirmLabel="Clear credentials"
+        danger
+        busy={busy}
+        onConfirm={async () => {
+          if (!pendingClear) return;
+          await pendingClear.run();
+          setPendingClear(null);
+        }}
+        onClose={() => setPendingClear(null)}
+      />
       <div className="progress-actions">
         <button
           type="button"

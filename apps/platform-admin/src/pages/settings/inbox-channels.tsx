@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth';
+import { ConfirmDialog } from '../../components/ui';
 import { errorMessage, readJson } from '../../lib/api';
 import type { SettingsSectionProps } from './sections';
 import {
@@ -70,6 +71,11 @@ export function InboxChannelsSection({
     authUrl: '',
   });
   const [busy, setBusy] = useState(false);
+  // Clearing stored credentials is destructive and one click used to
+  // do it with no confirm — route it through a danger ConfirmDialog.
+  const [pendingClear, setPendingClear] = useState<
+    'meta' | 'whatsapp' | 'tiktok' | null
+  >(null);
 
   const inbox = settings?.inboxChannelApps;
 
@@ -209,7 +215,7 @@ export function InboxChannelsSection({
         authUrl: '',
       },
     };
-    void patch(
+    return patch(
       channel === 'meta'
         ? { meta: cleared.meta, whatsapp: { enabled: false } }
         : { [channel]: cleared[channel] },
@@ -376,7 +382,7 @@ export function InboxChannelsSection({
         </div>
         {inbox.meta.hasAppId || inbox.meta.hasAppSecret ? (
           <div className="progress-actions">
-            <button type="button" className="button" onClick={() => clearChannel('meta')} disabled={busy || !isSuperadmin}>
+            <button type="button" className="button" onClick={() => setPendingClear('meta')} disabled={busy || !isSuperadmin}>
               Clear Meta credentials
             </button>
           </div>
@@ -417,7 +423,7 @@ export function InboxChannelsSection({
         </div>
         {inbox.whatsapp.hasConfigId ? (
           <div className="progress-actions">
-            <button type="button" className="button" onClick={() => clearChannel('whatsapp')} disabled={busy || !isSuperadmin}>
+            <button type="button" className="button" onClick={() => setPendingClear('whatsapp')} disabled={busy || !isSuperadmin}>
               Clear WhatsApp credentials
             </button>
           </div>
@@ -481,7 +487,7 @@ export function InboxChannelsSection({
         </div>
         {inbox.tiktok.hasClientId || inbox.tiktok.hasClientSecret ? (
           <div className="progress-actions">
-            <button type="button" className="button" onClick={() => clearChannel('tiktok')} disabled={busy || !isSuperadmin}>
+            <button type="button" className="button" onClick={() => setPendingClear('tiktok')} disabled={busy || !isSuperadmin}>
               Clear TikTok credentials
             </button>
           </div>
@@ -499,6 +505,24 @@ export function InboxChannelsSection({
           {busy ? 'Saving…' : 'Save inbox channel settings'}
         </button>
       </div>
+      <ConfirmDialog
+        open={pendingClear !== null}
+        title={`Clear ${pendingClear === 'meta' ? 'Meta' : pendingClear === 'whatsapp' ? 'WhatsApp' : 'TikTok'} credentials?`}
+        body={
+          pendingClear === 'meta'
+            ? 'The stored Meta app credentials will be deleted and cannot be recovered. Messenger, Instagram and WhatsApp connect stay off until new credentials are saved.'
+            : `The stored ${pendingClear === 'whatsapp' ? 'WhatsApp' : 'TikTok'} credentials will be deleted and cannot be recovered. That channel connect stays off until new credentials are saved.`
+        }
+        confirmLabel="Clear credentials"
+        danger
+        busy={busy}
+        onConfirm={async () => {
+          if (!pendingClear) return;
+          await clearChannel(pendingClear);
+          setPendingClear(null);
+        }}
+        onClose={() => setPendingClear(null)}
+      />
     </section>
   );
 }

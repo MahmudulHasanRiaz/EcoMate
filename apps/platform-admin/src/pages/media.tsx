@@ -113,6 +113,9 @@ export function MediaPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [detail, setDetail] = useState<MediaAsset | null>(null);
   const [usage, setUsage] = useState<MediaUsageRef[] | null>(null);
+  // Distinct from an empty usage list: a failed check must not read
+  // as "not used anywhere".
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MediaAsset[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -241,6 +244,7 @@ export function MediaPage() {
   useEffect(() => {
     if (!detail) {
       setUsage(null);
+      setUsageError(null);
       return;
     }
     setEditName(detail.originalFilename);
@@ -248,9 +252,13 @@ export function MediaPage() {
     setNewFolder('');
     setEditTags(detail.tags.join(', '));
     setUsage(null);
+    setUsageError(null);
     fetchMediaUsage(api, detail.id)
       .then(setUsage)
-      .catch(() => setUsage([]));
+      .catch((err) => {
+        setUsage(null);
+        setUsageError(errorMessage(err));
+      });
   }, [detail, api]);
 
   useEffect(() => {
@@ -1216,11 +1224,13 @@ export function MediaPage() {
               <div>
                 <dt>Used in</dt>
                 <dd>
-                  {usage === null
-                    ? 'Checking…'
-                    : usage.length === 0
-                      ? 'Not used anywhere yet.'
-                      : usage.map((ref) => ref.label).join(' · ')}
+                  {usageError
+                    ? `Could not check usage (${usageError}) — this file may still be used somewhere.`
+                    : usage === null
+                      ? 'Checking…'
+                      : usage.length === 0
+                        ? 'Not used anywhere yet.'
+                        : usage.map((ref) => ref.label).join(' · ')}
                 </dd>
               </div>
             </dl>
@@ -1513,7 +1523,12 @@ export function MediaPage() {
           usage &&
           usage.length > 0
             ? `This file is used in: ${usage.map((u) => u.label).join(', ')}. Deleting it breaks those references.`
-            : undefined
+            : detail &&
+                confirmDelete?.length === 1 &&
+                confirmDelete[0]!.id === detail.id &&
+                usageError
+              ? 'Usage could not be checked, so this file may still be used somewhere. Deleting it could break those references.'
+              : undefined
         }
         confirmLabel="Delete"
         danger

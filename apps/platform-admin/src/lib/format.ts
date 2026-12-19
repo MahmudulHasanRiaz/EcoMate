@@ -130,10 +130,14 @@ export function formatMoney(
 ): string {
   const amount = Number(value ?? 0);
   if (!Number.isFinite(amount)) return '—';
+  // Whole amounts stay clean (no .00); a fractional amount keeps its
+  // paise instead of being rounded away.
+  const fractionDigits = Number.isInteger(amount) ? 0 : 2;
   return new Intl.NumberFormat('en-BD', {
     style: 'currency',
     currency,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
   }).format(amount);
 }
 
