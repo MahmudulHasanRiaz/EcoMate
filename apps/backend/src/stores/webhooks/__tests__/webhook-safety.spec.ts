@@ -197,13 +197,18 @@ describe('P6 courier/marketing/bKash verifiers unchanged', () => {
     const marketing = readSource('marketing/marketing-webhooks.controller.ts');
     // True invariant (2026-12-09 audit): HMAC over the exact bytes Meta
     // signed (captured rawBody), constant-time compare, and reject when
-    // secret/raw/signature is missing — never JSON.stringify(payload),
-    // whose key order/whitespace is not the signed byte string.
+    // secret/raw/signature is missing — never HMAC over
+    // JSON.stringify(payload), whose key order/whitespace is not the
+    // signed byte string. (JSON.stringify(payload) itself is allowed
+    // for the post-verification replay-dedupe fingerprint, which is
+    // not an HMAC input.)
     expect(marketing).toMatch(/Buffer\.isBuffer\(req\?\.rawBody\)/);
     expect(marketing).toMatch(/\.update\(raw \?\? Buffer\.alloc\(0\)\)/);
     expect(marketing).toMatch(/timingSafeEqualText\(provided\.toLowerCase\(\), expected\)/);
     expect(marketing).toMatch(/appSecret\?\.value &&\s*raw &&\s*provided &&/);
-    expect(marketing).not.toMatch(/JSON\.stringify\(payload\)/);
+    expect(marketing).not.toMatch(
+      /createHmac\([\s\S]*?\.update\(\s*JSON\.stringify\(/,
+    );
     const courier = readSource('courier-manager/webhook-verifier.ts');
     expect(courier).toMatch(/verifyRawHmacSha256Hex\(\s*rawBody/);
     expect(courier).not.toMatch(/raw-body-capture|isStoreWebhookPath/);

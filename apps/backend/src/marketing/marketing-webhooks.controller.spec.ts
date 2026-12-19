@@ -20,6 +20,9 @@ function makeController(secret: string | null) {
       ),
     },
     marketingRawPayload: {
+      // Replay dedupe reads recent rows (select payloadJson) before
+      // storing; [] = no recent duplicate, so the event proceeds.
+      findMany: jest.fn(async () => []),
       create: jest.fn(async (args: unknown) => {
         created.push(args);
         return {};

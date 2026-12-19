@@ -174,7 +174,13 @@ describe('P0 proof (4) — existing webhook verifiers unchanged', () => {
     // exact route. The courier verifier keeps its own mechanism.
     const marketing = readSource('marketing/marketing-webhooks.controller.ts');
     expect(marketing).toMatch(/rawBody/);
-    expect(marketing).not.toMatch(/JSON\.stringify\(payload\)/);
+    // HMAC input must be the captured raw bytes, never a re-serialised
+    // payload. JSON.stringify(payload) alone is allowed for the
+    // post-verification replay-dedupe fingerprint (not an HMAC input).
+    expect(marketing).toMatch(/\.update\(raw \?\? Buffer\.alloc\(0\)\)/);
+    expect(marketing).not.toMatch(
+      /createHmac\([\s\S]*?\.update\(\s*JSON\.stringify\(/,
+    );
 
     const courier = readSource('courier-manager/webhook-verifier.ts');
     expect(courier).toMatch(/JSON\.stringify\(body\)/);

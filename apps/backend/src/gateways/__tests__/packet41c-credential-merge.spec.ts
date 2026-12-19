@@ -126,6 +126,18 @@ const dto = {
 };
 
 describe('packet41-C gateways.credential-merge', () => {
+  // createGateway/upsertGateway encrypt credentials via
+  // EncryptionService, which throws when APP_ENCRYPTION_KEY is unset.
+  let savedKey: string | undefined;
+  beforeAll(() => {
+    savedKey = process.env.APP_ENCRYPTION_KEY;
+    process.env.APP_ENCRYPTION_KEY = 'a'.repeat(64);
+  });
+  afterAll(() => {
+    if (savedKey === undefined) delete process.env.APP_ENCRYPTION_KEY;
+    else process.env.APP_ENCRYPTION_KEY = savedKey;
+  });
+
   it('flag OFF stays Prisma and masks the sentinel', async () => {
     const { controller, prisma, withTenant } = make(false);
     const res = await inTenant(() => controller.upsertGateway('bkash', dto));
@@ -175,9 +187,17 @@ describe('packet41-C gateways.credential-merge', () => {
     expect(update!.text).toContain('jsonb_object_agg');
     expect(update!.text).toContain('g.credentials');
     expect(update!.text).not.toContain('new-key');
-    expect(update!.params).toContain(
-      JSON.stringify({ appKey: 'new-key', appSecret: '   ' }),
+    // Supplied payload travels as a bound parameter with non-blank
+    // values encrypted at rest (enc:v1:); blank stays blank so the
+    // SQL merge keeps the stored secret.
+    const supplied = update!.params?.find(
+      (p): p is string => typeof p === 'string' && p.includes('"appKey"'),
     );
+    expect(supplied).toBeDefined();
+    expect(supplied).not.toContain('new-key');
+    const suppliedCreds = JSON.parse(supplied!);
+    expect(suppliedCreds.appKey).toMatch(/^enc:v1:/);
+    expect(suppliedCreds.appSecret).toBe('   ');
     // No SELECT returns the credentials column itself.
     for (const c of calls.filter((x) => x.text.startsWith('SELECT'))) {
       expect(c.text).not.toMatch(/SELECT[^;]*\bcredentials\b(?!.*credentialKeys)/);

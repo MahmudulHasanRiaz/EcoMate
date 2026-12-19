@@ -171,6 +171,18 @@ const bankDto = {
 };
 
 describe('GatewayConfigController writes closure', () => {
+  // createGateway/upsertGateway encrypt credentials via
+  // EncryptionService, which throws when APP_ENCRYPTION_KEY is unset.
+  let savedKey: string | undefined;
+  beforeAll(() => {
+    savedKey = process.env.APP_ENCRYPTION_KEY;
+    process.env.APP_ENCRYPTION_KEY = 'a'.repeat(64);
+  });
+  afterAll(() => {
+    if (savedKey === undefined) delete process.env.APP_ENCRYPTION_KEY;
+    else process.env.APP_ENCRYPTION_KEY = savedKey;
+  });
+
   it('default off + master off + cohort mismatch: Prisma; cohort match: Drizzle', async () => {
     const off = make(happy, makeFlags({}));
     await inTenant(() =>
