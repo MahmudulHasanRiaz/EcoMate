@@ -2631,7 +2631,7 @@ export class BillingService {
         openInvoices: summary.openInvoices,
         overdueInvoices: summary.overdueInvoices,
         collectedAmount: Number(summary.collectedAmountText),
-        collectedCurrency: null,
+        collectedCurrency: summary.collectedCurrency,
       };
     }
     const [pendingProofs, openInvoices, overdueInvoices, collected] =

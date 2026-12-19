@@ -790,13 +790,15 @@ export async function billingSummary(
   openInvoices: number;
   overdueInvoices: number;
   collectedAmountText: string;
+  collectedCurrency: string | null;
 }> {
   const rows = await tx.query(
     `SELECT ` +
       `(SELECT count(*)::text FROM "PaymentProof" WHERE status = 'PENDING') AS "pendingProofs", ` +
       `(SELECT count(*)::text FROM "Invoice" WHERE status = 'OPEN') AS "openInvoices", ` +
       `(SELECT count(*)::text FROM "Invoice" WHERE status = 'OPEN' AND "dueAt" < $1) AS "overdueInvoices", ` +
-      `coalesce((SELECT sum(amount) FROM "Payment"), 0)::text AS "collectedAmount"`,
+      `coalesce((SELECT sum(amount) FROM "Payment"), 0)::text AS "collectedAmount", ` +
+      `(SELECT CASE WHEN count(DISTINCT currency) = 1 THEN min(currency) ELSE NULL END FROM "Payment") AS "collectedCurrency"`,
     [now.toISOString().replace('Z', '')],
   );
   const row = rows[0] ?? {};
@@ -805,6 +807,7 @@ export async function billingSummary(
     openInvoices: Number(row.openInvoices ?? 0),
     overdueInvoices: Number(row.overdueInvoices ?? 0),
     collectedAmountText: String(row.collectedAmount ?? '0'),
+    collectedCurrency: (row.collectedCurrency as string | null) ?? null,
   };
 }
 

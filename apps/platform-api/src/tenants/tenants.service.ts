@@ -279,11 +279,11 @@ export class TenantsService {
     const [data, total] = await this.prisma.$transaction([
       this.prisma.tenant.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (page - 1) * limit,
         take: limit,
         include: {
-          domains: true,
+          domains: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
           planVersion: true,
           subscription: { include: { planVersion: true } },
         },
@@ -313,10 +313,10 @@ export class TenantsService {
       }),
       this.prisma.tenant.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 8,
         include: {
-          domains: true,
+          domains: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
           planVersion: true,
           subscription: { include: { planVersion: true } },
         },
@@ -340,16 +340,16 @@ export class TenantsService {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id },
       include: {
-        domains: true,
+        domains: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
         // External-store bindings drive the console's External Stores
         // panel (Phase 9 §6.2) — same shape as the domains include.
-        externalStoreBindings: { orderBy: { createdAt: "asc" } },
+        externalStoreBindings: { orderBy: [{ createdAt: "asc" }, { storeId: "asc" }] },
         planVersion: true,
         subscription: { include: { planVersion: true } },
-        invoices: { orderBy: { createdAt: "desc" }, take: 20 },
+        invoices: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20 },
         // The latest provisioning job drives the console's provisioning
         // status banner + retry button (F1).
-        provisioningJobs: { orderBy: { createdAt: "desc" }, take: 1 },
+        provisioningJobs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1 },
         _count: { select: { invoices: true, payments: true } },
       },
     });

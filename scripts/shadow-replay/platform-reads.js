@@ -420,7 +420,9 @@ const envName = (key) =>
           if (isTimeout(e)) throw e;
           // Error leg is comparable: status + class only.
           const err = { $err: e?.constructor?.name || 'Error',
-            status: e?.status ?? e?.getStatus?.() ?? null };
+            status: e?.status ?? e?.getStatus?.() ?? null,
+            code: e?.code ?? null,
+            msg: String(e?.message || '').slice(0, 160) };
           return { ok: false, json: canonJson(err), shape: 'error' };
         } finally { mode = 'on'; }
       };

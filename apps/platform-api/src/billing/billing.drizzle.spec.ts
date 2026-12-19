@@ -428,7 +428,7 @@ describe('billingSummary', () => {
     const { tx, calls } = fakeTx([[
       {
         pendingProofs: '2', openInvoices: '5', overdueInvoices: '1',
-        collectedAmount: '123456.70',
+        collectedAmount: '123456.70', collectedCurrency: 'BDT',
       },
     ]]);
     const summary = await billingSummary(
@@ -441,7 +441,7 @@ describe('billingSummary', () => {
     expect(calls[0].params).toEqual(['2026-12-17T12:00:00.000']);
     expect(summary).toEqual({
       pendingProofs: 2, openInvoices: 5, overdueInvoices: 1,
-      collectedAmountText: '123456.70',
+      collectedAmountText: '123456.70', collectedCurrency: 'BDT',
     });
   });
 });
