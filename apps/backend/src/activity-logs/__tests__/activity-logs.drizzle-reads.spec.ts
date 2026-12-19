@@ -257,7 +257,7 @@ describe('ActivityLogsService closure-flag read selection', () => {
     expect(prisma.adminActivityLog.count).toHaveBeenCalledWith({ where });
     expect(prisma.adminActivityLog.findMany).toHaveBeenCalledWith({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: 10,
       take: 10,
     });

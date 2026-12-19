@@ -484,7 +484,10 @@ export class ActivityLogsService implements OnModuleDestroy {
         (this.prisma as any).adminActivityLog.count({ where }),
         (this.prisma as any).adminActivityLog.findMany({
           where,
-          orderBy: { createdAt: 'desc' },
+          // id tiebreaker matches Drizzle list: batch-flushed rows
+          // share createdAt ms, unspecified tie order shifted items
+          // between paths (shadow diff on metadata, 2026-12-19).
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           skip: (page - 1) * perPage,
           take: perPage,
         }),
