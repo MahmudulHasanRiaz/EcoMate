@@ -242,11 +242,17 @@ export class PricingService {
             metering: row.addOn.metering,
           },
           {
+            // Absent (undefined) = no override, same as null —
+            // Number(undefined) is NaN and `undefined !== null`
+            // would flag priceOverridden. Mirrors the Drizzle leg
+            // (pricing.money resolveSubscriptionPricingRow).
             priceOverride:
-              row.priceOverride === null ? null : Number(row.priceOverride),
-            intervalOverride: row.intervalOverride,
-            intervalDaysOverride: row.intervalDaysOverride,
-            meteringOverride: row.meteringOverride,
+              row.priceOverride === null || row.priceOverride === undefined
+                ? null
+                : Number(row.priceOverride),
+            intervalOverride: row.intervalOverride ?? null,
+            intervalDaysOverride: row.intervalDaysOverride ?? null,
+            meteringOverride: row.meteringOverride ?? null,
           },
         );
         const metering = effective.metering

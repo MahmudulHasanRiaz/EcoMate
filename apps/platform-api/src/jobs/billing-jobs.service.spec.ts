@@ -699,7 +699,10 @@ describe('BillingJobsService', () => {
         where: {
           subscriptionId: 'sub-1',
           endedAt: null,
-          addOn: { metering: { not: null } },
+          OR: [
+            { addOn: { metering: { not: null } } },
+            { meteringOverride: { not: null } },
+          ],
         },
       });
       expect(result.counts.invoicesCreated).toBe(0);

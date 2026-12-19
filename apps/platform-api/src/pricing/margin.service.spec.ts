@@ -215,8 +215,11 @@ describe('MarginService exports', () => {
     const { service } = makeService();
     const csv = await service.exportCsv(30);
     const lines = csv.trim().split('\n');
-    expect(lines[0]).toBe('tenant,plan,revenue_bdt,cost_bdt,margin_pct,loss_making');
-    expect(lines[1]).toContain('Loss Co');
+    expect(lines[0]).toBe(
+      '# EXAMPLE figures - not measured yet (G5). Do not quote as real.',
+    );
+    expect(lines[2]).toBe('tenant,plan,revenue_bdt,cost_bdt,margin_pct,loss_making');
+    expect(lines[3]).toContain('Loss Co');
     expect(lines[lines.length - 1]).toMatch(/^FLEET,,4100,2200,/);
   });
 

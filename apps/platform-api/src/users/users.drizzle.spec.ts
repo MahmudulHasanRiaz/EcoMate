@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { PlatformTx } from '../database';
 import {
   listPendingInvites,
@@ -216,12 +217,29 @@ describe('UsersService dual-path wiring', () => {
     expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
   });
 
-  it('flag ON + invalid enum filter: Prisma path (validation error preserved)', async () => {
+  // list() takes raw @Query() strings (no DTO @IsEnum), so an
+  // invalid enum filter is validated against the allowlists
+  // before path selection (billing.service pattern) — a 400 on
+  // both paths, never a Prisma/PG 500. Neither backend is hit.
+  it('flag ON + invalid enum filter: BadRequest, neither path consulted', async () => {
     const { service, prisma, platformDb } = makeService(true);
-    const result = await service.list({ role: 'bogus' }, actor);
-    expect(result.data[0].id).toBe('prisma-user');
+    await expect(service.list({ role: 'bogus' }, actor)).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(service.list({ role: 'bogus' }, actor)).rejects.toThrow(
+      'Unknown user role',
+    );
     expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.platformUser.findMany).toHaveBeenCalled();
+    expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
+  });
+
+  it('flag OFF + invalid enum filter: same BadRequest (flag-independent)', async () => {
+    const { service, prisma, platformDb } = makeService(false);
+    await expect(service.list({ status: 'bogus' }, actor)).rejects.toThrow(
+      'Unknown user status',
+    );
+    expect(platformDb.withPlatform).not.toHaveBeenCalled();
+    expect(prisma.platformUser.findMany).not.toHaveBeenCalled();
   });
 
   it('flag OFF: Prisma path byte-identical', async () => {

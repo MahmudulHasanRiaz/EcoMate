@@ -48,6 +48,9 @@ function makeService() {
     payment: {
       create: jest.fn().mockResolvedValue({ id: 'payment-1' }),
       aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 1500 } }),
+      groupBy: jest
+        .fn()
+        .mockResolvedValue([{ currency: 'BDT', _sum: { amount: 1500 } }]),
       count: jest.fn().mockResolvedValue(1),
       findMany: jest.fn().mockResolvedValue([]),
     },
@@ -853,7 +856,9 @@ describe('BillingService', () => {
 
   it('summarises pending proofs, open invoices and collected money', async () => {
     const { service, prisma } = makeService();
-    prisma.payment.aggregate.mockResolvedValue({ _sum: { amount: 4200 } });
+    prisma.payment.groupBy.mockResolvedValue([
+      { currency: 'BDT', _sum: { amount: 4200 } },
+    ]);
 
     const result = await service.summary();
 
@@ -862,6 +867,7 @@ describe('BillingService', () => {
       openInvoices: 2,
       overdueInvoices: 2,
       collectedAmount: 4200,
+      collectedCurrency: 'BDT',
     });
   });
 
