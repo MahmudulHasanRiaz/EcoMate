@@ -5,37 +5,66 @@ import {
   Navigate,
   Outlet,
 } from '@tanstack/react-router';
+import { lazy, Suspense, type ComponentType } from 'react';
+import { SessionSplash } from './components/session-splash';
+
+/**
+ * Route-level code splitting (2026-12-19): every page except Login was
+ * statically imported, so the login screen downloaded the whole
+ * console (1.6MB uncompressed JS) before first paint. Pages now load
+ * on first navigation; Login stays eager.
+ */
+function lazyPage(
+  load: () => Promise<Record<string, unknown>>,
+  exportName: string,
+): ComponentType {
+  const Lazy = lazy(async () => {
+    const mod = await load();
+    return { default: mod[exportName] as ComponentType };
+  });
+  return function LazyPage() {
+    return (
+      <Suspense fallback={<SessionSplash />}>
+        <Lazy />
+      </Suspense>
+    );
+  };
+}
+
 import { AppShell } from './components/app-shell';
-import { AcceptInvitePage } from './pages/accept-invite';
-import { AddOnsPage } from './pages/add-ons';
-import { AccountPage } from './pages/account';
-import { AuditPage } from './pages/audit';
-import { BillingPage } from './pages/billing';
-import { BlogPage } from './pages/blog';
-import { CaseStudiesPage } from './pages/case-studies';
-import { ClientReviewsPage } from './pages/client-reviews';
-import { DomainsPage } from './pages/domains';
-import { InboxPage } from './pages/inbox';
-import { LandingPage } from './pages/landing';
-import { LeadsPage } from './pages/leads';
+const AcceptInvitePage = lazyPage(() => import('./pages/accept-invite'), 'AcceptInvitePage');
+const AddOnsPage = lazyPage(() => import('./pages/add-ons'), 'AddOnsPage');
+const AccountPage = lazyPage(() => import('./pages/account'), 'AccountPage');
+const AuditPage = lazyPage(() => import('./pages/audit'), 'AuditPage');
+const BillingPage = lazyPage(() => import('./pages/billing'), 'BillingPage');
+const BlogPage = lazyPage(() => import('./pages/blog'), 'BlogPage');
+const CaseStudiesPage = lazyPage(() => import('./pages/case-studies'), 'CaseStudiesPage');
+const ClientReviewsPage = lazyPage(() => import('./pages/client-reviews'), 'ClientReviewsPage');
+const DomainsPage = lazyPage(() => import('./pages/domains'), 'DomainsPage');
+const InboxPage = lazyPage(() => import('./pages/inbox'), 'InboxPage');
+const LandingPage = lazyPage(() => import('./pages/landing'), 'LandingPage');
+const LeadsPage = lazyPage(() => import('./pages/leads'), 'LeadsPage');
 import { LoginPage } from './pages/login';
-import { MediaPage } from './pages/media';
-import { MetricsPage } from './pages/metrics';
-import { MarginDashboardPage } from './pages/margin-dashboard';
-import { OverviewPage } from './pages/overview';
-import { PlansPage } from './pages/plans';
-import { PublishApprovalsPage } from './pages/publish-approvals';
-import { RateCardsPage } from './pages/rate-cards';
-import { TenantCostPage } from './pages/tenant-cost';
-import { WhatIfPage } from './pages/what-if';
-import { FeaturesPage } from './pages/features';
-import { SettingsPage } from './pages/settings';
-import { DEFAULT_SETTINGS_SECTION } from './pages/settings/sections';
-import { TenantCreatePage } from './pages/tenant-create';
-import { TenantDetailPage } from './pages/tenant-detail';
-import { TenantsPage } from './pages/tenants';
-import { UsagePage } from './pages/usage';
-import { UsersPage } from './pages/users';
+const MediaPage = lazyPage(() => import('./pages/media'), 'MediaPage');
+const MetricsPage = lazyPage(() => import('./pages/metrics'), 'MetricsPage');
+const MarginDashboardPage = lazyPage(() => import('./pages/margin-dashboard'), 'MarginDashboardPage');
+const OverviewPage = lazyPage(() => import('./pages/overview'), 'OverviewPage');
+const PlansPage = lazyPage(() => import('./pages/plans'), 'PlansPage');
+const PublishApprovalsPage = lazyPage(() => import('./pages/publish-approvals'), 'PublishApprovalsPage');
+const RateCardsPage = lazyPage(() => import('./pages/rate-cards'), 'RateCardsPage');
+const TenantCostPage = lazyPage(() => import('./pages/tenant-cost'), 'TenantCostPage');
+const WhatIfPage = lazyPage(() => import('./pages/what-if'), 'WhatIfPage');
+const FeaturesPage = lazyPage(() => import('./pages/features'), 'FeaturesPage');
+const SettingsPage = lazyPage(() => import('./pages/settings'), 'SettingsPage');
+// First settings section id (sections.ts DEFAULT_SETTINGS_SECTION = [0],
+// 'branding'). Literal here so the login bundle does not pull every
+// settings section through the registry import.
+const DEFAULT_SETTINGS_SECTION_ID = 'branding';
+const TenantCreatePage = lazyPage(() => import('./pages/tenant-create'), 'TenantCreatePage');
+const TenantDetailPage = lazyPage(() => import('./pages/tenant-detail'), 'TenantDetailPage');
+const TenantsPage = lazyPage(() => import('./pages/tenants'), 'TenantsPage');
+const UsagePage = lazyPage(() => import('./pages/usage'), 'UsagePage');
+const UsersPage = lazyPage(() => import('./pages/users'), 'UsersPage');
 
 const rootRoute = createRootRoute({ component: () => <Outlet /> });
 
@@ -295,7 +324,7 @@ const settingsRoute = createRoute({
   component: () => (
     <Navigate
       to="/settings/$sectionId"
-      params={{ sectionId: DEFAULT_SETTINGS_SECTION.id }}
+      params={{ sectionId: DEFAULT_SETTINGS_SECTION_ID }}
     />
   ),
 });

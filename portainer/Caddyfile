@@ -90,6 +90,14 @@
 # (scraper has no auth; controllers rely on the edge never proxying
 # it). Stage 0 proof found the api host catch-all serving saas-api's
 # /metrics publicly — block it on every public host.
+
+# Compression (2026-12-19): no encode anywhere meant Caddy stripped
+# Accept-Encoding to upstreams, so nginx gzip never fired and the
+# console login shipped 1.6MB uncompressed JS. Encode at the edge.
+(compress) {
+	encode zstd gzip
+}
+
 (internal_metrics_block) {
 	@internal_metrics path /metrics /metrics/*
 	handle @internal_metrics {
@@ -117,6 +125,7 @@
 # --- Platform hosts (exact matches; plain automatic TLS) ---
 
 {$PLATFORM_LANDING_HOST:www.ecomate.bd} {
+	import compress
 	import internal_metrics_block
 	import internal_api_block
 	# App downloads served from OUR domain (downloads-data volume via
@@ -157,6 +166,7 @@
 }
 
 {$PLATFORM_ADMIN_HOST:console.em.commercians.com} {
+	import compress
 	import internal_metrics_block
 	import internal_api_block
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
@@ -359,6 +369,7 @@ Disallow: /
 # itself serve normally — no forced root/www pairing.
 
 :443 {
+	import compress
 	tls {
 		on_demand
 	}
@@ -591,6 +602,7 @@ shopifyapp.commercians.com {
 }
 
 {$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost} {
+	import compress
 	tls force_automate
 	import internal_metrics_block
 	import internal_api_block
@@ -618,6 +630,7 @@ shopifyapp.commercians.com {
 }
 
 {$EDGE_STAGING_ADMIN_HOST:edge-staging-admin.localhost} {
+	import compress
 	import internal_metrics_block
 	import internal_api_block
 	# Central auth (Phase 3): same-origin /api/better-auth/* goes to the
@@ -787,6 +800,7 @@ Disallow: /
 }
 
 {$EDGE_STAGING_TENANT_HOST:*.edge-staging-tenant.localhost}, {$EDGE_STAGING_TENANT_HOST_2:*.edge-staging-tenant-2.localhost} {
+	import compress
 	tls {
 		on_demand
 	}
