@@ -836,7 +836,7 @@ export async function listPostpaidGrants(
   if (tenantId) w.where.push(`"tenantId" = ${w.bind(tenantId)}`);
   const rows = await tx.query(
     `SELECT ${selectCols('', POSTPAID_GRANT_COLS)} FROM "PostpaidGrant" ` +
-      `${w.sql()}ORDER BY "createdAt" DESC, id DESC`,
+      `${w.sql()}ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     w.params,
   );
   return rows.map((row) => mapRow(POSTPAID_GRANT_COLS, row));
@@ -883,12 +883,12 @@ export async function listOffers(
   const rows = activeOnly
     ? await tx.query(
         `SELECT ${selectCols('', COUPON_COLS)} FROM "Coupon" ` +
-          `WHERE "isActive" = $1 ORDER BY "createdAt" DESC, id DESC`,
+          `WHERE "isActive" = $1 ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
         [true],
       )
     : await tx.query(
         `SELECT ${selectCols('', COUPON_COLS)} FROM "Coupon" ` +
-          `ORDER BY "createdAt" DESC, id DESC`,
+          `ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
       );
   return rows.map((row) => mapRow(COUPON_COLS, row));
 }
@@ -975,7 +975,7 @@ export async function listQuotesForTenant(
 ): Promise<BillingRow[]> {
   const rows = await tx.query(
     `SELECT ${selectCols('', QUOTE_COLS)} FROM "Quote" ` +
-      `WHERE "tenantId" = $1 ORDER BY "createdAt" DESC, id DESC`,
+      `WHERE "tenantId" = $1 ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     [tenantId],
   );
   return rows.map((row) => mapRow(QUOTE_COLS, row));
@@ -989,7 +989,7 @@ export async function listQuotesForConsole(
   if (status) w.where.push(`status = ${w.bind(status)}`);
   const rows = await tx.query(
     `SELECT ${selectCols('', QUOTE_COLS)} FROM "Quote" ` +
-      `${w.sql()}ORDER BY "createdAt" DESC, id DESC`,
+      `${w.sql()}ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     w.params,
   );
   return rows.map((row) => mapRow(QUOTE_COLS, row));
@@ -1003,7 +1003,7 @@ export async function listDepositsForConsole(
   if (status) w.where.push(`status = ${w.bind(status)}`);
   const rows = await tx.query(
     `SELECT ${selectCols('', PREPAID_DEPOSIT_COLS)} FROM "PrepaidDeposit" ` +
-      `${w.sql()}ORDER BY "createdAt" DESC, id DESC`,
+      `${w.sql()}ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     w.params,
   );
   return rows.map((row) => mapRow(PREPAID_DEPOSIT_COLS, row));
@@ -1015,7 +1015,7 @@ export async function listDepositsForTenant(
 ): Promise<BillingRow[]> {
   const rows = await tx.query(
     `SELECT ${selectCols('', PREPAID_DEPOSIT_COLS)} FROM "PrepaidDeposit" ` +
-      `WHERE "tenantId" = $1 ORDER BY "createdAt" DESC, id DESC`,
+      `WHERE "tenantId" = $1 ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     [tenantId],
   );
   return rows.map((row) => mapRow(PREPAID_DEPOSIT_COLS, row));
@@ -1029,7 +1029,7 @@ export async function listRefundsForConsole(
   if (status) w.where.push(`status = ${w.bind(status)}`);
   const rows = await tx.query(
     `SELECT ${selectCols('', REFUND_REQUEST_COLS)} FROM "RefundRequest" ` +
-      `${w.sql()}ORDER BY "createdAt" DESC, id DESC`,
+      `${w.sql()}ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     w.params,
   );
   return rows.map((row) => mapRow(REFUND_REQUEST_COLS, row));
@@ -1041,7 +1041,7 @@ export async function listRefundsForTenant(
 ): Promise<BillingRow[]> {
   const rows = await tx.query(
     `SELECT ${selectCols('', REFUND_REQUEST_COLS)} FROM "RefundRequest" ` +
-      `WHERE "tenantId" = $1 ORDER BY "createdAt" DESC, id DESC`,
+      `WHERE "tenantId" = $1 ORDER BY "createdAt" DESC, id DESC LIMIT 200`,
     [tenantId],
   );
   return rows.map((row) => mapRow(REFUND_REQUEST_COLS, row));

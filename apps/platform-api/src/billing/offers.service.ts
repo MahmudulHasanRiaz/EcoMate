@@ -144,6 +144,7 @@ export class OffersService {
     return this.prisma.coupon.findMany({
       where: activeOnly ? { isActive: true } : {},
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 

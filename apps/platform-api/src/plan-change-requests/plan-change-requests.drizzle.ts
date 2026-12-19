@@ -212,7 +212,7 @@ export async function listPlanChangeRequestsForTenant(
   const rows = await tx.query(
     `SELECT ${REQUEST_COLUMNS} ${REQUEST_FROM} ` +
       `WHERE r."tenantId" = $1 ` +
-      `ORDER BY r."createdAt" DESC, r.id DESC`,
+      `ORDER BY r."createdAt" DESC, r.id DESC LIMIT 200`,
     [tenantId],
   );
   return rows.map(mapRequestRow);
@@ -308,12 +308,12 @@ export async function listConsolePlanChangeRequests(
     ? await tx.query(
         `SELECT ${CONSOLE_COLUMNS} ${CONSOLE_FROM} ` +
           `WHERE r.status = $1::"PlanChangeRequestStatus" ` +
-          `ORDER BY r."createdAt" DESC, r.id DESC`,
+          `ORDER BY r."createdAt" DESC, r.id DESC LIMIT 200`,
         [status],
       )
     : await tx.query(
         `SELECT ${CONSOLE_COLUMNS} ${CONSOLE_FROM} ` +
-          `ORDER BY r."createdAt" DESC, r.id DESC`,
+          `ORDER BY r."createdAt" DESC, r.id DESC LIMIT 200`,
       );
   const mapped = rows.map(mapConsoleRow);
   return { rows: mapped, addOnRows: await resolveRequestedAddOnRows(

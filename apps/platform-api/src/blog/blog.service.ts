@@ -446,7 +446,12 @@ export class BlogService {
           listBlogPosts(tx, {
             page,
             limit,
-            status: query.status,
+            // Same allowlist the Prisma branch applies below.
+            status:
+              query.status &&
+              (BLOG_POST_STATUSES as readonly string[]).includes(query.status)
+                ? query.status
+                : undefined,
             search: query.search,
             categoryId: query.categoryId,
             tagId: query.tagId,

@@ -248,13 +248,15 @@ export class UsersService {
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
     const search = query.search?.trim();
 
-    // Invalid enum filters stay on Prisma so its validation error
-    // is preserved exactly; the SQL path only sees valid values.
-    if (
-      this.readsEnabled() &&
-      (!query.role || USER_ROLES.includes(query.role)) &&
-      (!query.status || USER_STATUSES.includes(query.status))
-    ) {
+    // Raw enum query params: validate against the allowlists
+    // (billing.service pattern) instead of a Prisma/PG 500.
+    if (query.role && !USER_ROLES.includes(query.role)) {
+      throw new BadRequestException('Unknown user role');
+    }
+    if (query.status && !USER_STATUSES.includes(query.status)) {
+      throw new BadRequestException('Unknown user status');
+    }
+    if (this.readsEnabled()) {
       const { data, total } = await this.platformDb!.withPlatform(
         this.operatorCtx(actor),
         (tx) =>

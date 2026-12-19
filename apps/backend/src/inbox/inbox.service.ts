@@ -882,29 +882,33 @@ export class InboxService {
       ? await drizzle.repository.listConversations(tenantId, plan, limit)
       : null;
     const { AND: _cursorAnd, ...countWhere } = where;
-    const total = listed
-      ? listed.total
-      : await this.prisma.inboxConversation.count({
-          where: { ...countWhere, ...(countAnd.length ? { AND: countAnd } : {}) } as never,
-        });
-    const rows = listed ? listed.rows : await this.prisma.inboxConversation.findMany({
-      where: where as never,
-      orderBy: orderBy as never,
-      take: limit + 1,
-      include: {
-        tags: { include: { tag: true } },
-        connection: {
-          select: {
-            id: true, channel: true, displayName: true,
-            externalAccountId: true, status: true,
-            salesChannelEntityId: true,
-            salesChannelEntity: {
-              select: { id: true, name: true, platform: true, username: true, phone: true },
+    // Count and page are independent: run them together (the
+    // response-time stats below still wait for the page ids).
+    const [total, rows] = listed
+      ? [listed.total, listed.rows]
+      : await Promise.all([
+          this.prisma.inboxConversation.count({
+            where: { ...countWhere, ...(countAnd.length ? { AND: countAnd } : {}) } as never,
+          }),
+          this.prisma.inboxConversation.findMany({
+            where: where as never,
+            orderBy: orderBy as never,
+            take: limit + 1,
+            include: {
+              tags: { include: { tag: true } },
+              connection: {
+                select: {
+                  id: true, channel: true, displayName: true,
+                  externalAccountId: true, status: true,
+                  salesChannelEntityId: true,
+                  salesChannelEntity: {
+                    select: { id: true, name: true, platform: true, username: true, phone: true },
+                  },
+                },
+              },
             },
-          },
-        },
-      },
-    });
+          }),
+        ]);
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     const viewers = this.events?.viewersFor(

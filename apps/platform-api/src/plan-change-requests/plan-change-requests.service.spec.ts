@@ -457,6 +457,7 @@ describe('PlanChangeRequestsService', () => {
       expect(prisma.planChangeRequest.findMany).toHaveBeenCalledWith({
         where: { tenantId: TENANT_ID },
         orderBy: { createdAt: 'desc' },
+        take: 200,
         include: { targetPlan: { select: { name: true } } },
       });
       expect(result).toHaveLength(2);

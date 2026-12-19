@@ -49,8 +49,9 @@ export interface AuditLogRow {
   action: string;
   entity: string;
   entityId: string | null;
-  before: unknown;
-  after: unknown;
+  // Present on detail/export rows; omitted from list rows.
+  before?: unknown;
+  after?: unknown;
   ip: string | null;
   userAgent: string | null;
   createdAt: Date;
@@ -68,6 +69,13 @@ export interface AuditListFilters {
   to?: string;
   search?: string;
 }
+
+const AUDIT_LIST_COLUMNS =
+  'a.id, a."actorType"::text AS "actorType", a."actorId", a."tenantId", ' +
+  'a.action, a.entity, a."entityId", a.ip, ' +
+  'a."userAgent", (a."createdAt" AT TIME ZONE \'UTC\') AS "createdAt", ' +
+  'u.id AS "actor_id", u.email AS "actor_email", u.name AS "actor_name", ' +
+  't.id AS "tenant_id", t.slug AS "tenant_slug", t.name AS "tenant_name"';
 
 const AUDIT_COLUMNS =
   'a.id, a."actorType"::text AS "actorType", a."actorId", a."tenantId", ' +
@@ -114,7 +122,10 @@ function wallTime(date: Date): string {
   return date.toISOString().replace(/Z$/, '');
 }
 
-function mapAuditRow(row: Record<string, unknown>): AuditLogRow {
+function mapAuditRow(
+  row: Record<string, unknown>,
+  includePayload = true,
+): AuditLogRow {
   return {
     id: row.id as string,
     actorType: row.actorType as string,
@@ -123,8 +134,9 @@ function mapAuditRow(row: Record<string, unknown>): AuditLogRow {
     action: row.action as string,
     entity: row.entity as string,
     entityId: row.entityId as string | null,
-    before: toJson(row.before),
-    after: toJson(row.after),
+    ...(includePayload
+      ? { before: toJson(row.before), after: toJson(row.after) }
+      : {}),
     ip: row.ip as string | null,
     userAgent: row.userAgent as string | null,
     createdAt: toDate(row.createdAt),
@@ -152,6 +164,8 @@ export async function listAuditLogs(
   filters: AuditListFilters,
   page: number,
   limit: number,
+  // List payloads omit before/after; export opts back in.
+  includePayload = false,
 ): Promise<{ data: AuditLogRow[]; total: number }> {
   const params: unknown[] = [];
   const conditions: string[] = [];
@@ -193,7 +207,7 @@ export async function listAuditLogs(
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = await tx.query(
-    `SELECT ${AUDIT_COLUMNS} ${AUDIT_FROM} ${where} ` +
+    `SELECT ${includePayload ? AUDIT_COLUMNS : AUDIT_LIST_COLUMNS} ${AUDIT_FROM} ${where} ` +
       `ORDER BY a."createdAt" DESC, a.id DESC ` +
       `LIMIT ${bind(limit)} OFFSET ${bind((page - 1) * limit)}`,
     params,
@@ -204,7 +218,7 @@ export async function listAuditLogs(
     countParams,
   );
   return {
-    data: rows.map(mapAuditRow),
+    data: rows.map((row) => mapAuditRow(row, includePayload)),
     total: Number(countRows[0]?.total ?? 0),
   };
 }
@@ -236,7 +250,7 @@ export async function exportAuditRows(
   filters: AuditListFilters,
   cap: number,
 ): Promise<{ rows: AuditLogRow[]; truncated: boolean }> {
-  const { data } = await listAuditLogs(tx, filters, 1, cap + 1);
+  const { data } = await listAuditLogs(tx, filters, 1, cap + 1, true);
   const truncated = data.length > cap;
   return { rows: truncated ? data.slice(0, cap) : data, truncated };
 }

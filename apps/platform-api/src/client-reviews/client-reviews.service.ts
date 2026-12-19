@@ -189,7 +189,14 @@ export class ClientReviewsService {
             page,
             limit,
             q: query.q,
-            status: query.status,
+            // Same allowlist the Prisma branch applies below.
+            status:
+              query.status &&
+              (CLIENT_REVIEW_STATUSES as readonly string[]).includes(
+                query.status,
+              )
+                ? query.status
+                : undefined,
           }),
       );
       return {

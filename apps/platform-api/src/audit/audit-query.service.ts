@@ -165,13 +165,28 @@ export class AuditQueryService {
 
     const where = this.buildWhere(query);
 
-    const [data, total] = await this.prisma.$transaction([
+    // List rows omit the before/after JSON payloads (detail/export
+    // still return them); count runs beside the page, not in a tx.
+    const [data, total] = await Promise.all([
       this.prisma.auditLog.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
-        include: { actor: { select: actorSelect }, tenant: { select: tenantSelect } },
+        select: {
+          id: true,
+          actorType: true,
+          actorId: true,
+          tenantId: true,
+          action: true,
+          entity: true,
+          entityId: true,
+          ip: true,
+          userAgent: true,
+          createdAt: true,
+          actor: { select: actorSelect },
+          tenant: { select: tenantSelect },
+        },
       }),
       this.prisma.auditLog.count({ where }),
     ]);

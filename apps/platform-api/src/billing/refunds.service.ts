@@ -174,6 +174,7 @@ export class RefundService {
     return this.prisma.refundRequest.findMany({
       where: status ? { status } : {},
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 
@@ -186,6 +187,7 @@ export class RefundService {
     return this.prisma.refundRequest.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 

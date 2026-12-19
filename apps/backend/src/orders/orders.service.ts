@@ -1523,18 +1523,33 @@ export class OrdersService {
       }
       plan.sourcePlatform = query.marketingChannel;
     }
+    // Sort allowlist: an unknown field/direction falls back to the
+    // default instead of reaching Prisma/Drizzle as a raw key (500).
+    const ORDER_SORT_FIELDS = [
+      'createdAt',
+      'updatedAt',
+      'total',
+      'subtotal',
+      'displayId',
+      'id',
+    ];
+    const sortField =
+      query.sort && ORDER_SORT_FIELDS.includes(query.sort)
+        ? query.sort
+        : 'createdAt';
+    const sortOrder = query.order === 'asc' ? 'asc' : 'desc';
     const drizzleRead = (
       repository: OrdersDrizzleRepository,
       tenantId: string,
     ) =>
-      repository.findAll(tenantId, plan, page, perPage, query.sort, query.order);
+      repository.findAll(tenantId, plan, page, perPage, sortField, sortOrder);
     const prismaRead = async () => {
     const [data, total, stats] = await Promise.all([
       this.prisma.order.findMany({
         where,
         skip: (page - 1) * perPage,
         take: perPage,
-        orderBy: { [query.sort || 'createdAt']: query.order || 'desc' },
+        orderBy: { [sortField]: sortOrder },
         include: {
           customer: {
             select: {

@@ -590,7 +590,12 @@ export class LeadsService {
           listLeads(tx, {
             page,
             limit,
-            status: query.status,
+            // Same allowlist buildWhere applies on the Prisma branch.
+            status:
+              query.status &&
+              (LEAD_STATUSES as readonly string[]).includes(query.status)
+                ? query.status
+                : undefined,
             search: query.search,
             overdue: query.overdue,
           }),

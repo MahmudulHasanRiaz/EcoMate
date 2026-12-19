@@ -103,8 +103,11 @@ describe('listAuditLogs', () => {
       name: 'A',
     });
     expect(result.data[0].tenant).toBeNull();
-    expect(result.data[0].after).toEqual({ email: 'n@test.com' });
-    expect(result.data[0].before).toBeNull();
+    // List rows omit the before/after payloads (detail/export keep them).
+    expect(calls[0].text).not.toContain('a.before');
+    expect(calls[0].text).not.toContain('a.after');
+    expect(result.data[0]).not.toHaveProperty('before');
+    expect(result.data[0]).not.toHaveProperty('after');
     expect(result.data[0].createdAt.toISOString()).toBe(
       '2026-12-17T10:00:00.000Z',
     );
@@ -197,6 +200,7 @@ describe('AuditQueryService dual-path wiring', () => {
     const list = await service.list({}, actor);
     expect(list.data[0].id).toBe('prisma-log');
     expect(platformDb.withPlatform).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalled();
+    // List count+page run via Promise.all, not a $transaction.
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });
