@@ -82,7 +82,7 @@ RUN node --input-type=module -e "for (const m of ['@ecomate/shared-types', '@fas
 # a stale/missing controller must fail the build, not production).
 RUN grep -q "EDGE_TLS_ASK_ALLOW_HOSTS" dist/src/domains/tls-ask.controller.js && grep -q "reason=no-match" dist/src/domains/tls-ask.controller.js && echo "tls-ask allowlist present in dist"
 COPY apps/platform-api/startup.sh ./startup.sh
-RUN mkdir -p /app/data/tenant-exports && \
+RUN mkdir -p /app/data/tenant-exports /app/data/media && \
     chown -R nestjs:nodejs /app/data && \
     chmod +x startup.sh
 USER root
