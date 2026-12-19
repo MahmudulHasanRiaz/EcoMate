@@ -249,7 +249,7 @@ export async function preflight(baseUrl, log = console.log) {
   }
 }
 
-const FETCH_ATTEMPTS = 8;
+const FETCH_ATTEMPTS = 20; // run108: Portainer ETIMEDOUT burst outlived 8 attempts (~52s); ride out ~5min
 const FETCH_TIMEOUT_MS = 30000; // per-attempt: a stalled response must fail+retry, never hang the job (run38)
 
 async function portainerFetch(
@@ -281,7 +281,7 @@ async function portainerFetch(
       log(
         `portainer ${init.method ?? 'GET'} ${path} attempt ${attempt}/${FETCH_ATTEMPTS} network failure: ${describeFetchError(error)}`,
       );
-      if (attempt < FETCH_ATTEMPTS) await sleep(Math.min(2000 * attempt, 10000));
+      if (attempt < FETCH_ATTEMPTS) await sleep(Math.min(2000 * attempt, 20000));
       continue;
     }
     if (!response.ok) {
