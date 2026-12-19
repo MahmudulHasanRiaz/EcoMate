@@ -165,7 +165,9 @@ describe('packet63-G companions (OFF, +18 surfaces appended)', () => {
       const distinct = new Set(
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
-      expect(distinct.size).toBe(546);
+      // docker-compose also carries shadow trios for 18 .writes
+      // closures outside the companion manifest (546 + 54).
+      expect(distinct.size).toBe(rel === 'docker-compose.yml' ? 600 : 546);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

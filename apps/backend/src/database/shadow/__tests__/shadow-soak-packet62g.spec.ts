@@ -172,7 +172,9 @@ describe('packet62-G companions (OFF, +18 coordinator surfaces pending)', () => 
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
       // Coordinator appended the +18 empty/OFF at integration.
-      expect(distinct.size).toBe(546);
+      // docker-compose also carries shadow trios for 18 .writes
+      // closures outside the companion manifest (546 + 54).
+      expect(distinct.size).toBe(rel === 'docker-compose.yml' ? 600 : 546);
       for (const name of tranche) {
         expect(distinct.has(name)).toBe(true);
       }

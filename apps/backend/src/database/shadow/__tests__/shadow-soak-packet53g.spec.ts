@@ -180,7 +180,9 @@ describe('packet53-G companions + surfaces (OFF, +18 pending coordinator)', () =
         read(rel).match(/DRIZZLE_SHADOW_CLOSURE_[A-Z0-9_]+/g) ?? [],
       );
       // Coordinator appends the packet53 +18 empty/OFF to all 4.
-      expect(distinct.size).toBe(546);
+      // docker-compose also carries shadow trios for 18 .writes
+      // closures outside the companion manifest (546 + 54).
+      expect(distinct.size).toBe(rel === 'docker-compose.yml' ? 600 : 546);
       expect(read(rel)).not.toMatch(
         /DRIZZLE_SHADOW_CLOSURE_(HR|HR_SELF_SERVICE|POS_ANALYTICS|GATEWAYS|SYSTEM_SETTINGS|COMMISSIONS)_READS[=:] ?true/,
       );
@@ -237,6 +239,16 @@ describe('packet53-G service wiring (Prisma live truth)', () => {
         },
         leaveRequest: { count: jest.fn(async () => 2) },
         task: { count: jest.fn(async () => taskCounts[ti++]) },
+        commissionEarning: {
+          aggregate: jest.fn(async () => ({
+            _sum: { amount: { toString: () => '30.00' } },
+          })),
+        },
+        commissionReversal: {
+          aggregate: jest.fn(async () => ({
+            _sum: { amount: { toString: () => '5.00' } },
+          })),
+        },
       } as never;
       const staff = {
         getStaffPerformance: jest.fn(async () => ({
@@ -281,6 +293,7 @@ describe('packet53-G service wiring (Prisma live truth)', () => {
       employees: { total: 3, active: 3 },
       attendance: { present: 2, onBreak: 1, missingCheckout: 1 },
       exceptions: { overdueTasksTotal: 2 },
+      commissionThisMonth: 25,
     });
     await shadow.drain();
     expect(repo.overviewLegs).toHaveBeenCalledWith(
@@ -317,7 +330,11 @@ describe('packet53-G service wiring (Prisma live truth)', () => {
             : { id: 'up1', username: 'u1' },
         ),
       },
-      order: { findMany: jest.fn(async () => []) },
+      order: {
+        findMany: jest.fn(async () => []),
+        groupBy: jest.fn(async () => []),
+      },
+      orderStatus: { findMany: jest.fn(async () => []) },
       checkoutLead: { count: jest.fn(async () => 0) },
       task: { findMany: jest.fn(async () => []) },
       attendanceDay: { findMany: jest.fn(async () => []) },

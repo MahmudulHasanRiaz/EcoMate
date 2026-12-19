@@ -156,24 +156,26 @@ describe('packet13e delivery golden', () => {
     }
   });
 
-  it('flag on + Drizzle error: existing catch-all -> {} charges (Prisma-failure parity)', async () => {
+  it('flag on + Drizzle error: propagates, never silent {} charges', async () => {
     const database = {
       withTenant: jest.fn().mockRejectedValue(new Error('connection refused')),
     };
     const c = new DeliveryAreasController(
       makePrisma() as never, makeCache() as never, database as never, enabled(),
     );
-    const result = await inTenant(() => c.getDistricts());
-    expect(result.every((d) => d.charge === null)).toBe(true);
+    await expect(inTenant(() => c.getDistricts())).rejects.toThrow(
+      'connection refused',
+    );
   });
 
-  it('flag on but DatabaseService unwired: catch-all -> {} (no silent Prisma)', async () => {
+  it('flag on but DatabaseService unwired: throws (no silent Prisma)', async () => {
     const prisma = makePrisma();
     const c = new DeliveryAreasController(
       prisma as never, makeCache() as never, undefined, enabled(),
     );
-    const result = await inTenant(() => c.getDistricts());
-    expect(result.every((d) => d.charge === null)).toBe(true);
+    await expect(inTenant(() => c.getDistricts())).rejects.toThrow(
+      /not wired into DeliveryAreasModule/,
+    );
     expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
   });
 

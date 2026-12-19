@@ -520,14 +520,17 @@ describe('findAll Drizzle path', () => {
     expect(sql).not.toContain('100%');
   });
 
-  it('unknown sort field throws instead of reaching SQL', async () => {
+  it('unknown sort field falls back to createdAt instead of reaching SQL', async () => {
     const prisma = makePrisma();
     const { database, query } = makeDatabase(listResponses());
     const svc = makeService(prisma, database, enabledFlags());
-    await expect(
-      inTenant(() => svc.findAll({ sort: 'id; DROP TABLE "Order"' })),
-    ).rejects.toThrow(/Unknown order sort field/);
-    expect(query).not.toHaveBeenCalled();
+    const result = await inTenant(() =>
+      svc.findAll({ sort: 'id; DROP TABLE "Order"' }),
+    );
+    expect(result.meta.total).toBe(41);
+    const sql = query.mock.calls[0][0] as string;
+    expect(sql).toContain('ORDER BY o."createdAt" DESC');
+    expect(sql).not.toContain('DROP TABLE');
   });
 });
 

@@ -241,6 +241,7 @@ describe('HrSelfServiceService closure-flag selection', () => {
     const { database } = makeDatabase([
       ...resolveSets(),
       [{ id: 'up-1', username: 'ayesha' }],
+      [{ statusName: 'Delivered', count: '1', totalSum: '1500.50' }],
       [orderRow],
       [{ assigned: '4', converted: '1' }],
       [{
