@@ -19,7 +19,7 @@ on:
       script:
         description: 'Replay script in scripts/shadow-replay/'
         required: true
-        default: writes-synthetic.js
+        default: writes-synthetic2.js
         type: choice
         options:
           - shadow-replay-next10.js
@@ -30,7 +30,7 @@ on:
       env_file:
         description: 'Env file in scripts/shadow-replay/ (blank = none)'
         required: false
-        default: writes-safe15-env.txt
+        default: writes-skip7-env.txt
         type: string
       parts:
         description: 'REPLAY_PART list space-separated (blank = auto 1 2 3 4 5 for batchA50)'
@@ -58,8 +58,8 @@ jobs:
       PORTAINER_ENDPOINT_ID: ${{ vars.ENDPOINT_ID }}
       PORTAINER_STACK_NAME: ${{ vars.STACK_NAME }}
       PORTAINER_TLS_INSECURE: "1"
-      REPLAY_SCRIPT: ${{ inputs.script || 'writes-synthetic.js' }}
-      REPLAY_ENV_FILE: ${{ inputs.env_file || 'writes-safe15-env.txt' }}
+      REPLAY_SCRIPT: ${{ inputs.script || 'writes-synthetic2.js' }}
+      REPLAY_ENV_FILE: ${{ inputs.env_file || 'writes-skip7-env.txt' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -86,6 +86,7 @@ jobs:
               shadow-replay-batchB.js) PARTS="1 2 3 4" ;;
               verify-on.js) PARTS="1" ;;
               writes-synthetic.js) PARTS="1 2" ;;
+              writes-synthetic2.js) PARTS="1 2" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
             esac
           fi
