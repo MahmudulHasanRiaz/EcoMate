@@ -1,5 +1,5 @@
 import type { MetadataRoute } from 'next';
-import { fetchBlogCategories, fetchBlogPosts } from '@/lib/blog';
+import { fetchBlogPosts } from '@/lib/blog';
 import { fetchPublicCaseStudies } from '@/lib/case-studies';
 import { fetchLandingSettings } from '@/lib/landing-settings';
 import { DOC_SECTIONS } from '@/lib/documentation';
@@ -41,7 +41,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // Published blog posts only (the fetch is fail-soft: empty when the
   // API is down). Same rule as case studies: the /blog index is
   // listed only when at least one post is published.
-  const [{ data: posts }, blogCategories] = await Promise.all([fetchBlogPosts({ limit: 100 }), fetchBlogCategories()]);
+  const { data: posts } = await fetchBlogPosts({ limit: 100 });
   const blogEntries: MetadataRoute.Sitemap =
     posts.length === 0
       ? []
@@ -52,12 +52,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
             changeFrequency: 'weekly',
             priority: 0.7,
           },
-          ...blogCategories.map((cat) => ({
-            url: `${base}/blog/category/${cat.slug}`,
-            lastModified: now,
-            changeFrequency: 'weekly' as const,
-            priority: 0.65,
-          })),
           ...posts.map((post) => ({
             url: `${base}/blog/${post.slug}`,
             lastModified: new Date(
@@ -74,21 +68,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: 'weekly',
       priority: 1,
     },
-    ...[
-      '/pricing',
-      '/features',
-      '/blog',
-      '/about',
-      '/faq',
-      '/contact',
-      '/download',
-      '/brand-guideline',
-    ].map((path) => ({
-      url: `${base}${path}`,
-      lastModified: now,
-      changeFrequency: 'weekly' as const,
-      priority: 0.8,
-    })),
     {
       url: `${base}/signup`,
       lastModified: now,
@@ -116,6 +95,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...blogEntries,
     {
       url: `${base}/terms`,
+      lastModified: now,
+      changeFrequency: 'yearly',
+      priority: 0.3,
+    },
+    {
+      url: `${base}/data-deletion`,
       lastModified: now,
       changeFrequency: 'yearly',
       priority: 0.3,
