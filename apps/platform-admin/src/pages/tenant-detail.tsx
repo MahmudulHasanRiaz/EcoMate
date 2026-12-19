@@ -17,6 +17,8 @@ import {
   usageTone,
 } from '../lib/usage';
 import type {
+  AuditLogEntry,
+  Page,
   Plan,
   PlanVersion,
   SubscriptionAddOn,
@@ -28,7 +30,6 @@ import {
   CollapsibleCard,
   ConfirmDialog,
   ErrorNote,
-  PageHeader,
   SearchableSelect,
   Skeleton,
   StatusBadge,
@@ -101,6 +102,13 @@ export function TenantDetailPage() {
   const [attachedAddOns, setAttachedAddOns] = useState<SubscriptionAddOn[]>(
     [],
   );
+  const [tab, setTab] = useState<
+    'overview' | 'billing' | 'addons' | 'usage' | 'domains' | 'activity'
+  >('overview');
+  const [activity, setActivity] = useState<AuditLogEntry[]>([]);
+  const [activityState, setActivityState] = useState<
+    'idle' | 'loading' | 'ready' | 'error'
+  >('idle');
   const [addOnsLoading, setAddOnsLoading] = useState(true);
 
   useEffect(() => {
@@ -206,6 +214,25 @@ export function TenantDetailPage() {
       cancelled = true;
     };
   }, [api, tenantId, usageReload]);
+
+  useEffect(() => {
+    if (tab !== 'activity' || activityState !== 'idle') return;
+    let cancelled = false;
+    setActivityState('loading');
+    api(`/audit?tenantId=${encodeURIComponent(tenantId)}&page=1&limit=30`)
+      .then((response) => readJson<Page<AuditLogEntry>>(response))
+      .then((result) => {
+        if (cancelled) return;
+        setActivity(result.data);
+        setActivityState('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setActivityState('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, tab, tenantId, activityState]);
 
   async function runAction(
     key: string,
@@ -544,6 +571,61 @@ export function TenantDetailPage() {
   const selectedPlan = plans.find(
     (option) => option.version.id === planVersionId,
   );
+  const currentPlanName =
+    plans.find((option) => option.version.id === version?.id)?.planName ??
+    null;
+  const nextBill =
+    tenant.subscription?.currentPeriodEnd ?? tenant.currentPeriodEnd ?? null;
+  const openInvoices = (tenant.invoices ?? []).filter(
+    (invoice) =>
+      !['PAID', 'VOID', 'CANCELLED'].includes(invoice.status.toUpperCase()),
+  );
+  const amountDue = openInvoices.reduce(
+    (sum, invoice) =>
+      sum + Number(invoice.remaining ?? invoice.total ?? 0),
+    0,
+  );
+  const primaryDomain =
+    tenant.domains?.find((domain) => domain.isPrimary) ??
+    tenant.domains?.[0] ??
+    null;
+  const addOnSubtotal = attachedAddOns
+    .filter(
+      (row) =>
+        !row.endedAt || new Date(row.endedAt).getTime() > Date.now(),
+    )
+    .reduce((sum, row) => sum + Number(row.addOn?.price ?? 0), 0);
+  const attention: string[] = [];
+  if (tenant.status === 'SUSPENDED') attention.push('Tenant is suspended — the store is offline.');
+  if (tenant.status === 'PAST_DUE') attention.push('Subscription is past due.');
+  if (provisioningJob?.status === 'FAILED') attention.push('Provisioning failed — retry from the banner above.');
+  if (openInvoices.length > 0)
+    attention.push(
+      `${openInvoices.length} open invoice${openInvoices.length === 1 ? '' : 's'} · ${formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')} due.`,
+    );
+  else if ((tenant._count?.invoices ?? 0) > (tenant._count?.payments ?? 0))
+    attention.push(
+      `${tenant._count?.invoices ?? 0} invoice(s), ${tenant._count?.payments ?? 0} payment(s) — check Billing.`,
+    );
+  if (tenant.trialEndsAt && new Date(tenant.trialEndsAt).getTime() > Date.now() && new Date(tenant.trialEndsAt).getTime() - Date.now() < 3 * 86400000)
+    attention.push(`Trial ends ${formatDate(tenant.trialEndsAt)}.`);
+  for (const metric of usage?.metrics ?? []) {
+    if (metric.over) attention.push(`${metric.label} is over its limit.`);
+    else if (metric.warning) attention.push(`${metric.label} is near its limit.`);
+  }
+  for (const binding of tenant.externalStoreBindings ?? []) {
+    if (binding.lastError)
+      attention.push(`${providerLabel(binding.provider)} sync error: ${binding.lastError.slice(0, 80)}`);
+  }
+  if (!tenant.ownerPhone) attention.push('Owner phone is missing.');
+  const tabs = [
+    ['overview', 'Overview'],
+    ['billing', 'Billing'],
+    ['addons', 'Add-ons'],
+    ['usage', 'Usage & credits'],
+    ['domains', 'Domains & stores'],
+    ['activity', 'Activity'],
+  ] as const;
 
   async function confirmAction() {
     const kind = confirm;
@@ -625,13 +707,38 @@ export function TenantDetailPage() {
 
   return (
     <>
-      <PageHeader
-        eyebrow={tenant.slug}
-        title={tenant.name}
-        description={`Owner ${tenant.ownerEmail}`}
-        actions={
-          <div className="head-actions">
+      <div className="td-sticky">
+        <p className="breadcrumb td-breadcrumb">
+          <Link to="/tenants">Tenants</Link>
+          <span>/</span>
+          <span>{tenant.name}</span>
+        </p>
+        <div className="td-head">
+          <div className="td-identity">
+            <span className="td-avatar" aria-hidden="true">
+              {tenant.name.trim().charAt(0).toUpperCase() || 'T'}
+            </span>
+            <div>
+              <h1>{tenant.name}</h1>
+              <p>
+                {tenant.slug} · {tenant.ownerEmail}
+                {currentPlanName ? ` · ${currentPlanName} ${planLabel(version)}` : ''}
+                {nextBill ? ` · Next bill ${formatDate(nextBill)}` : ''}
+              </p>
+            </div>
             <StatusBadge status={tenant.status} />
+          </div>
+          <div className="head-actions">
+            {primaryDomain ? (
+              <a
+                className="button button--ghost"
+                href={`https://${primaryDomain.host}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open store
+              </a>
+            ) : null}
             <button
               type="button"
               className="button button--ghost"
@@ -643,58 +750,69 @@ export function TenantDetailPage() {
             {deleted ? (
               <button
                 type="button"
-                className="button button--ghost"
+                className="button"
                 onClick={restoreTenant}
                 disabled={!!busy}
               >
                 {busy === 'restore' ? 'Restoring…' : 'Restore'}
               </button>
             ) : (
-              <>
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  onClick={() => setConfirm('impersonate')}
-                  disabled={!!busy}
-                >
-                  {busy === 'impersonate' ? 'Issuing…' : 'Impersonate'}
-                </button>
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  onClick={() => setConfirm('suspend')}
-                  disabled={!!busy}
-                >
-                  {busy === 'status'
-                    ? 'Updating…'
-                    : tenant.status === 'SUSPENDED'
-                      ? 'Reactivate'
-                      : 'Suspend'}
-                </button>
-              </>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setConfirm('impersonate')}
+                disabled={!!busy}
+                title="Sign in as the owner for 15 minutes — audited"
+              >
+                {busy === 'impersonate' ? 'Issuing…' : 'Impersonate'}
+              </button>
             )}
-            <button
-              type="button"
-              className="button button--danger"
-              onClick={() => setConfirm('delete')}
-              disabled={!!busy || deleted}
-            >
-              {busy === 'delete' ? 'Deleting…' : 'Delete'}
-            </button>
+            {!deleted ? (
+              <details className="td-menu">
+                <summary className="button button--ghost" aria-label="More tenant actions">
+                  ⋯
+                </summary>
+                <div className="td-menu-list">
+                  <button
+                    type="button"
+                    onClick={() => setConfirm('suspend')}
+                    disabled={!!busy}
+                  >
+                    {tenant.status === 'SUSPENDED'
+                      ? 'Reactivate tenant'
+                      : 'Suspend tenant'}
+                  </button>
+                  <button
+                    type="button"
+                    className="td-menu-danger"
+                    onClick={() => setConfirm('delete')}
+                    disabled={!!busy}
+                  >
+                    Soft-delete tenant
+                  </button>
+                </div>
+              </details>
+            ) : null}
           </div>
-        }
-      />
-      <p className="breadcrumb">
-        <Link to="/tenants">Tenants</Link>
-        <span>/</span>
-        <span>{tenant.name}</span>
-      </p>
-      <dl className="tenant-summary" aria-label="Tenant summary">
-        <div><dt>Status</dt><dd>{formatStatus(tenant.status)}</dd></div>
-        <div><dt>Owner</dt><dd>{tenant.ownerEmail}</dd></div>
-        <div><dt>Slug</dt><dd>{tenant.slug}</dd></div>
-        <div><dt>Created</dt><dd>{formatDate(tenant.createdAt)}</dd></div>
-      </dl>
+        </div>
+        <nav className="tabs td-tabs" aria-label="Tenant sections">
+          {tabs.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className="tab"
+              data-active={tab === key}
+              aria-current={tab === key ? 'page' : undefined}
+              onClick={() => setTab(key)}
+            >
+              {label}
+              {key === 'overview' && attention.length > 0 ? (
+                <span>{attention.length}</span>
+              ) : null}
+            </button>
+          ))}
+        </nav>
+      </div>
 
       {actionError ? <ErrorNote message={actionError} /> : null}
       {notice ? (
@@ -755,6 +873,63 @@ export function TenantDetailPage() {
         />
       ) : null}
 
+      {tab === 'overview' ? (
+        <>
+          <dl className="tenant-summary" aria-label="Tenant summary">
+            <div>
+              <dt>Plan</dt>
+              <dd>
+                {currentPlanName ? `${currentPlanName} ` : ''}
+                {planLabel(version)}
+              </dd>
+            </div>
+            <div>
+              <dt>Next bill</dt>
+              <dd>{formatDate(nextBill)}</dd>
+            </div>
+            <div>
+              <dt>Amount due</dt>
+              <dd>
+                {openInvoices.length > 0
+                  ? formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')
+                  : '—'}
+              </dd>
+            </div>
+            <div>
+              <dt>Usage</dt>
+              <dd>
+                {usage
+                  ? usage.metrics
+                      .filter((metric) => metric.used !== null)
+                      .slice(0, 3)
+                      .map(
+                        (metric) =>
+                          `${metric.label} ${formatLimit(metric.used)}`,
+                      )
+                      .join(' · ') || 'No counters yet'
+                  : '—'}
+              </dd>
+            </div>
+          </dl>
+          <section className="card td-attention" aria-label="Needs attention">
+            <div className="card-head">
+              <div>
+                <h2>{attention.length > 0 ? 'Needs attention' : 'Healthy'}</h2>
+                <p>
+                  {attention.length > 0
+                    ? 'The fastest path to what needs a decision.'
+                    : 'No open invoice, limit, sync or lifecycle warning right now.'}
+                </p>
+              </div>
+            </div>
+            {attention.length > 0 ? (
+              <ul className="td-attention-list">
+                {attention.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
       <CollapsibleCard title="Operations" description="Plan, trial and owner-access actions — audited on the platform">
         <div className="action-grid">
           <div className="action-block">
@@ -781,7 +956,7 @@ export function TenantDetailPage() {
               type="button"
               className="button"
               onClick={() => setConfirm('plan')}
-              disabled={!!busy || !planVersionId}
+              disabled={!!busy || !planVersionId || planVersionId === version?.id}
             >
               {busy === 'plan' ? 'Changing…' : 'Change plan'}
             </button>
@@ -819,6 +994,7 @@ export function TenantDetailPage() {
             </button>
           </div>
 
+          {tenant.status === 'TRIAL' || tenant.trialEndsAt ? (
           <div className="action-block">
             <h3>Extend trial</h3>
             <p className="muted-note">Add days to the current trial window.</p>
@@ -842,6 +1018,7 @@ export function TenantDetailPage() {
               {busy === 'trial' ? 'Extending…' : 'Extend trial'}
             </button>
           </div>
+          ) : null}
 
           <div className="action-block">
             <h3>Owner access</h3>
@@ -909,7 +1086,18 @@ export function TenantDetailPage() {
             </div>
             <div>
               <dt>Tenant ID</dt>
-              <dd className="mono">{tenant.id}</dd>
+              <dd className="mono">
+                {tenant.id}{' '}
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={() =>
+                    void navigator.clipboard?.writeText(tenant.id)
+                  }
+                >
+                  Copy
+                </button>
+              </dd>
             </div>
             <div>
               <dt>Store address</dt>
@@ -990,11 +1178,17 @@ export function TenantDetailPage() {
         </article>
       </section>
 
+        </>
+      ) : null}
+      {tab === 'addons' ? (
+        <>
       <section className="card">
         <div className="card-head">
           <div>
             <h2>Add-ons</h2>
             <p>
+              Attached subtotal{' '}
+              <strong>{formatMoney(addOnSubtotal, 'BDT')}/month</strong>.
               Trial add-ons are free during the trial and are never billed
               until the tenant confirms them at conversion — or you
               confirm one here. Ended rows are history only.
@@ -1084,6 +1278,10 @@ export function TenantDetailPage() {
         )}
       </section>
 
+        </>
+      ) : null}
+      {tab === 'domains' ? (
+        <>
       <section className="card">
         <div className="card-head">
           <div>
@@ -1176,6 +1374,10 @@ export function TenantDetailPage() {
         </p>
       </section>
 
+        </>
+      ) : null}
+      {tab === 'usage' ? (
+        <>
       <section className="card">
         <div className="card-head">
           <div>
@@ -1231,7 +1433,6 @@ export function TenantDetailPage() {
                   <th>Effective</th>
                   <th>Used</th>
                   <th>Consumption</th>
-                  <th>Snapshot day</th>
                 </tr>
               </thead>
               <tbody>
@@ -1264,7 +1465,11 @@ export function TenantDetailPage() {
                             onClick={() => saveOverride(metric)}
                             disabled={
                               !!usageBusy ||
-                              (overrideInputs[metric.key] ?? '').trim() === ''
+                              (overrideInputs[metric.key] ?? '').trim() === '' ||
+                              (overrideInputs[metric.key] ?? '').trim() ===
+                                (metric.override === null
+                                  ? ''
+                                  : String(metric.override))
                             }
                           >
                             {usageBusy === `save:${metric.key}`
@@ -1310,7 +1515,6 @@ export function TenantDetailPage() {
                           </span>
                         </div>
                       </td>
-                      <td>{metric.capturedAt ?? '—'}</td>
                     </tr>
                   );
                 })}
@@ -1328,6 +1532,10 @@ export function TenantDetailPage() {
 
       <TenantSmsBalanceCard tenantId={tenantId} />
 
+        </>
+      ) : null}
+      {tab === 'billing' ? (
+        <>
       <TenantTrustedPostpaidCard tenantId={tenantId} />
 
       <TenantMediaRetentionCard
@@ -1337,6 +1545,10 @@ export function TenantDetailPage() {
 
       <TenantPricingCard tenant={tenant} />
 
+        </>
+      ) : null}
+      {tab === 'domains' ? (
+        <>
       <section className="card">
         <div className="card-head">
           <div>
@@ -1359,13 +1571,15 @@ export function TenantDetailPage() {
               <tbody>
                 {tenant.domains.map((domain) => (
                   <tr key={domain.id}>
-                    <td className="mono">{domain.host}</td>
-                    <td>{domain.type}</td>
+                    <td className="mono"><a href={`https://${domain.host}`} target="_blank" rel="noreferrer">{domain.host}</a></td>
+                    <td>{formatStatus(domain.type)}</td>
                     <td>
                       <StatusBadge status={domain.status} />
                     </td>
                     <td>
-                      {domain.tlsStatus ? formatStatus(domain.tlsStatus) : '—'}
+                      {domain.tlsStatus
+                        ? formatStatus(domain.tlsStatus)
+                        : 'Not issued yet'}
                     </td>
                     <td>{domain.isPrimary ? 'Main' : domain.role === 'REDIRECT' ? `Redirects to ${domain.redirectToHost ?? 'main'}` : '—'}</td>
                   </tr>
@@ -1378,11 +1592,20 @@ export function TenantDetailPage() {
         )}
       </section>
 
+        </>
+      ) : null}
+      {tab === 'billing' ? (
+        <>
       <section className="card">
         <div className="card-head">
           <div>
             <h2>Billing footprint</h2>
-            <p>Counts only; invoices and proofs arrive with the billing queue.</p>
+            <p>
+              {openInvoices.length > 0
+                ? `${formatMoney(amountDue, openInvoices[0]?.currency || 'BDT')} due across ${openInvoices.length} open invoice(s).`
+                : 'No open invoice in the tenant payload.'}{' '}
+              <Link to="/billing">Open billing queue</Link>
+            </p>
           </div>
         </div>
         <div className="metric-grid metric-grid--compact">
@@ -1402,6 +1625,53 @@ export function TenantDetailPage() {
           </div>
         </div>
       </section>
+        </>
+      ) : null}
+      {tab === 'activity' ? (
+        <section className="card" aria-label="Tenant activity">
+          <div className="card-head">
+            <div>
+              <h2>Activity</h2>
+              <p>Audited platform actions for this tenant, newest first.</p>
+            </div>
+            <Link className="button button--ghost" to="/audit">
+              Full audit log
+            </Link>
+          </div>
+          {activityState === 'loading' || activityState === 'idle' ? (
+            <Skeleton />
+          ) : activityState === 'error' ? (
+            <p className="muted-note">
+              Activity could not be loaded.{' '}
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                onClick={() => setActivityState('idle')}
+              >
+                Try again
+              </button>
+            </p>
+          ) : activity.length === 0 ? (
+            <p className="muted-note">No audited activity for this tenant yet.</p>
+          ) : (
+            <ol className="td-timeline">
+              {activity.map((entry) => (
+                <li key={entry.id}>
+                  <span className="td-timeline-dot" aria-hidden="true" />
+                  <div>
+                    <strong>{formatStatus(entry.action)}</strong>
+                    <span>
+                      {entry.actor?.email ?? entry.actorType}
+                      {entry.entity ? ` · ${formatStatus(entry.entity)}` : ''}
+                    </span>
+                  </div>
+                  <time>{formatDateTime(entry.createdAt)}</time>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      ) : null}
     </>
   );
 }

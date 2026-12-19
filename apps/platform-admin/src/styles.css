@@ -4903,3 +4903,28 @@ th{background:var(--em-surface-raised)}
 .media-picker-import .button {
   flex-shrink: 0;
 }
+
+/* Tenant detail redesign: sticky identity + tabs, view-first sections */
+.td-sticky{position:sticky;top:0;z-index:30;background:var(--em-bg);padding-top:4px;margin-bottom:12px}
+.td-breadcrumb{margin-bottom:6px}
+.td-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.td-identity{display:flex;align-items:center;gap:12px;min-width:0}
+.td-identity h1{font-size:22px;line-height:28px;margin:0}
+.td-identity p{color:var(--em-text-muted);font-size:13px;margin:2px 0 0;overflow-wrap:anywhere}
+.td-avatar{width:40px;height:40px;flex:none;display:grid;place-items:center;border-radius:4px;background:var(--em-accent);color:#fff;font-weight:700;font-size:17px}
+.td-tabs{margin:10px 0 0}
+.td-menu{position:relative}
+.td-menu summary{list-style:none;cursor:pointer}
+.td-menu summary::-webkit-details-marker{display:none}
+.td-menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:200px;padding:6px;background:var(--em-surface-raised);border:1px solid var(--em-border);border-radius:6px;box-shadow:var(--em-shadow-sm)}
+.td-menu-list button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:4px;padding:8px 10px;color:inherit;font:inherit;cursor:pointer}
+.td-menu-list button:hover:not(:disabled){background:var(--em-surface-muted)}
+.td-menu-danger{color:var(--em-danger-text)}
+.td-attention-list{margin:0;padding-left:18px;display:grid;gap:6px;font-size:13.5px}
+.td-timeline{list-style:none;margin:0;padding:0;display:grid}
+.td-timeline li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--em-border)}
+.td-timeline li:last-child{border-bottom:0}
+.td-timeline-dot{width:8px;height:8px;border-radius:999px;background:var(--em-accent);align-self:center}
+.td-timeline strong{display:block;font-size:13.5px}
+.td-timeline span,.td-timeline time{color:var(--em-text-muted);font-size:12.5px}
+@media(max-width:640px){.td-head{align-items:flex-start}.td-timeline li{grid-template-columns:12px minmax(0,1fr)}.td-timeline time{grid-column:2}}
