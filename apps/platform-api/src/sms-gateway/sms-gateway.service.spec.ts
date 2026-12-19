@@ -72,6 +72,34 @@ describe('MimsmsProvider', () => {
     expect(result.segments).toBe(1);
   });
 
+  it('accepts statusCode 200 with trackingId (live V2 body shape)', async () => {
+    const { fetchFn } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({ statusCode: '200', trackingId: 'TRX123' }),
+    }));
+    const result = await new MimsmsProvider(fetchFn).send(
+      { to: '8801712345678', message: 'hi' },
+      MIMSMS_CONFIG,
+    );
+    expect(result.messageId).toBe('TRX123');
+  });
+
+  it('surfaces provider message on rejection (e.g. IP not whitelisted)', async () => {
+    const { fetchFn } = mockFetch(() => ({
+      status: 200,
+      text: JSON.stringify({ statusCode: 401, message: 'IP not whitelisted' }),
+    }));
+    await expect(
+      new MimsmsProvider(fetchFn).send(
+        { to: '8801712345678', message: 'hi' },
+        MIMSMS_CONFIG,
+      ),
+    ).rejects.toMatchObject({
+      code: 'auth_failed',
+      message: expect.stringContaining('IP not whitelisted'),
+    });
+  });
+
   it('maps code 216 to insufficient_balance', async () => {
     const { fetchFn } = mockFetch(() => ({
       status: 200,

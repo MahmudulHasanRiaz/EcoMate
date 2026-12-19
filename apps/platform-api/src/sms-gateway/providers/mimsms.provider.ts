@@ -56,7 +56,8 @@ export class MimsmsProvider implements SmsProvider {
     });
     const res = await this.post('/api/V2/SMS', body);
     const parsed = safeJson(res.text);
-    const code = numericCode(parsed);
+    const code = numericCode(parsed, res.text);
+    const detail = providerDetail(parsed);
     if (code !== null && code !== 200) {
       throw new SmsGatewayError(
         code === 216
@@ -64,7 +65,7 @@ export class MimsmsProvider implements SmsProvider {
           : code === 401
             ? 'auth_failed'
             : 'provider_error',
-        `MiMSMS send failed (code ${code}).`,
+        `MiMSMS send failed (code ${code}${detail ? `: ${detail}` : ''}).`,
       );
     }
     if (!res.ok) {
@@ -76,16 +77,11 @@ export class MimsmsProvider implements SmsProvider {
     if (code !== 200) {
       throw new SmsGatewayError(
         'provider_error',
-        'MiMSMS send failed (no success code in the provider response).',
+        `MiMSMS send failed (no success code in the provider response${detail ? `: ${detail}` : ''}).`,
       );
     }
     return {
-      messageId:
-        typeof parsed?.messageId === 'string'
-          ? parsed.messageId
-          : typeof parsed?.id === 'string'
-            ? parsed.id
-            : undefined,
+      messageId: messageIdOf(parsed),
       segments: smsSegments(input.message),
     };
   }
@@ -129,13 +125,67 @@ function safeJson(text: string): Record<string, unknown> | null {
   }
 }
 
-/** First numeric code-like field in the body, if any. */
-function numericCode(parsed: Record<string, unknown> | null): number | null {
-  if (!parsed) return null;
-  for (const key of ['code', 'status', 'response_code', 'responseCode']) {
-    const value = parsed[key];
-    if (typeof value === 'number') return value;
-    if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value);
+/** First numeric code-like field in the body, if any. MiMSMS V2 docs
+ * name only the numeric code, not its JSON field; live bodies use
+ * statusCode-style fields, so accept every known spelling, nested
+ * data/result wrappers, and a bare numeric body. */
+function numericCode(
+  parsed: Record<string, unknown> | null,
+  rawText: string,
+): number | null {
+  const keys = [
+    'statusCode', 'StatusCode', 'code', 'Code', 'status', 'Status',
+    'response_code', 'responseCode', 'ResponseCode', 'errorCode',
+  ];
+  const scopes = [parsed, nested(parsed, 'data'), nested(parsed, 'result')];
+  for (const scope of scopes) {
+    if (!scope) continue;
+    for (const key of keys) {
+      const value = scope[key];
+      if (typeof value === 'number') return value;
+      if (typeof value === 'string' && /^\d+$/.test(value.trim()))
+        return Number(value.trim());
+    }
+  }
+  const bare = rawText.trim();
+  if (/^\d+$/.test(bare)) return Number(bare);
+  return null;
+}
+
+function nested(
+  parsed: Record<string, unknown> | null,
+  key: string,
+): Record<string, unknown> | null {
+  const value = parsed?.[key];
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** Provider's own message/status text, surfaced so a rejection (IP not
+ * whitelisted, sender inactive, …) is diagnosable instead of generic. */
+function providerDetail(parsed: Record<string, unknown> | null): string | null {
+  for (const scope of [parsed, nested(parsed, 'data'), nested(parsed, 'result')]) {
+    if (!scope) continue;
+    for (const key of ['message', 'Message', 'statusMessage', 'description', 'error', 'Error']) {
+      const value = scope[key];
+      if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 200);
+    }
+    const status = scope['status'] ?? scope['Status'];
+    if (typeof status === 'string' && status.trim() && !/^\d+$/.test(status.trim()))
+      return status.trim().slice(0, 200);
   }
   return null;
+}
+
+function messageIdOf(parsed: Record<string, unknown> | null): string | undefined {
+  for (const scope of [parsed, nested(parsed, 'data'), nested(parsed, 'result')]) {
+    if (!scope) continue;
+    for (const key of ['trackingId', 'trxnId', 'messageId', 'id']) {
+      const value = scope[key];
+      if (typeof value === 'string' && value) return value;
+      if (typeof value === 'number') return String(value);
+    }
+  }
+  return undefined;
 }
