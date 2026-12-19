@@ -521,7 +521,7 @@ export class HrSelfServiceService {
         statusName:
           (g.statusId && statusNames.get(g.statusId)) || null,
         count: g._count._all,
-        totalSum: g._sum.total ?? 0,
+        totalSum: g._sum.total?.toString() ?? '0',
       }));
       assignedLeads = await this.prisma.checkoutLead.count({
         where: { assignedToId: userId },
