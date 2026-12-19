@@ -68,7 +68,7 @@ export function CompensationTab({ profile }: { profile?: MyProfileResponse }) {
             <div className="space-y-4">
               <div className="grid gap-6 sm:grid-cols-2">
                 {/* Earnings Column */}
-                <div className="space-y-2.5 p-4 rounded-xl border border-border/50 bg-muted/20">
+                <div className="space-y-2.5 p-4 rounded-lg border border-border/50 bg-muted/20">
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Earnings Breakdown
                   </p>
@@ -93,7 +93,7 @@ export function CompensationTab({ profile }: { profile?: MyProfileResponse }) {
                 </div>
 
                 {/* Deductions Column */}
-                <div className="space-y-2.5 p-4 rounded-xl border border-border/50 bg-muted/20">
+                <div className="space-y-2.5 p-4 rounded-lg border border-border/50 bg-muted/20">
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Deductions Breakdown
                   </p>
@@ -115,7 +115,7 @@ export function CompensationTab({ profile }: { profile?: MyProfileResponse }) {
               </div>
 
               {/* Net Salary Highlight */}
-              <div className="flex items-center justify-between p-4 rounded-xl border bg-primary-soft text-primary-ink">
+              <div className="flex items-center justify-between p-4 rounded-lg border bg-primary-soft text-primary-ink">
                 <div>
                   <p className="text-xs font-medium opacity-80">Official Net Monthly Salary</p>
                   <p className="text-2xl font-bold tracking-tight">

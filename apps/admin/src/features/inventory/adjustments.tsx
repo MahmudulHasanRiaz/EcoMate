@@ -197,7 +197,7 @@ export function Adjustments() {
                     <TableCell className="text-sm text-muted-foreground">{log.stockBefore}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{log.stockAfter}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      {new Date(log.performedAt).toLocaleDateString()}
+                      {new Date(log.performedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {log.performedBy && log.performedBy.toLowerCase() !== 'system' ? (

@@ -387,7 +387,7 @@ function SidebarMenuCollapsedDropdown({
           side="right"
           align="start"
           sideOffset={6}
-          className="rounded-[6px] border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[210px] p-1 animate-in fade-in zoom-in-95 duration-100"
+          className="rounded-lg border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[210px] p-1 animate-in fade-in zoom-in-95 duration-100"
         >
           <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
             {item.title} {item.badge ? `(${item.badge})` : ''}

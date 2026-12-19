@@ -75,7 +75,7 @@ function formatTimeAgo(dateStr: string): string {
   if (hours < 24) return `${hours}h ago`
   const days = Math.floor(hours / 24)
   if (days < 7) return `${days}d ago`
-  return new Date(dateStr).toLocaleDateString()
+  return new Date(dateStr).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })
 }
 
 function formatCurrency(value: number): string {
@@ -262,7 +262,7 @@ export function StockOverview() {
                       <div className="flex items-center gap-3">
                         <div className="h-9 w-9 shrink-0 rounded border bg-muted flex items-center justify-center overflow-hidden">
                           {item.image ? (
-                            <img src={item.image} alt={item.name} className="h-full w-full object-cover" />
+                            <img loading='lazy' src={item.image} alt={item.name} className="h-full w-full object-cover" />
                           ) : (
                             <Package className="h-4 w-4 text-muted-foreground/50" />
                           )}

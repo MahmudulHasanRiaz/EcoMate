@@ -42,6 +42,7 @@ import {
 } from 'lucide-react'
 import type { QueueItem, HoldFormData, HistoryEntry, ProductPhotoCatalogEntry } from './types'
 import { getCustomerDisplayName, getCustomerPhone } from '@/lib/order-display'
+import { appHref } from '@/lib/app-href'
 
 type TabType = 'scan' | 'packed' | 'held'
 
@@ -161,7 +162,7 @@ export function PackingWorkspace() {
         const parsed = JSON.parse(saved)
         if (parsed && typeof parsed === 'object') loaded = parsed
       } catch (err) {
-        console.error('Failed to parse saved checklist items', err)
+        if (import.meta.env.DEV) console.error('Failed to parse saved checklist items', err)
       }
     }
     // Claim ownership BEFORE committing so any later mutation persists against
@@ -244,7 +245,7 @@ export function PackingWorkspace() {
       try {
         await releaseLock.mutateAsync(orderId)
       } catch (err) {
-        console.error("Failed to release lock on exit", err)
+        if (import.meta.env.DEV) console.error("Failed to release lock on exit", err)
       }
       // Only drop the checklist once the lock release has actually settled —
       // otherwise a failed exit would silently destroy the packer's progress.
@@ -293,11 +294,11 @@ export function PackingWorkspace() {
         setOutOfPageCatalog(null)
         setManualSearch('')
         releaseLock.mutateAsync(selectedOrderId).catch((err) => {
-          console.error("Failed to release lock for dropped order", err)
+          if (import.meta.env.DEV) console.error("Failed to release lock for dropped order", err)
         })
       })
       .catch((err) => {
-        console.error("Failed to verify dropped order", err)
+        if (import.meta.env.DEV) console.error("Failed to verify dropped order", err)
       })
     return () => {
       cancelled = true
@@ -410,7 +411,7 @@ export function PackingWorkspace() {
           })
         }
       } catch (err) {
-        console.error("Failed to check order status", err)
+        if (import.meta.env.DEV) console.error("Failed to check order status", err)
         if (navigator.vibrate) navigator.vibrate([50, 50, 50])
         toast.error(`Order "${code}" was not found in the system.`, {
           id: 'packing-order-error',
@@ -443,7 +444,7 @@ export function PackingWorkspace() {
         }
       })
       .catch(err => {
-        console.error("Camera detection error", err)
+        if (import.meta.env.DEV) console.error("Camera detection error", err)
         setScannerError("Camera permission denied or unavailable.")
       })
   }, [])
@@ -1329,7 +1330,7 @@ export function PackingWorkspace() {
                     {/* D-A: queue customer is snapshot-mapped; helpers read snapshot first. */}
                     <p><span className="text-[var(--ink-muted)] font-bold select-none">Name:</span> {getCustomerDisplayName(activeOrder) === 'Guest' ? 'Guest User' : getCustomerDisplayName(activeOrder)}</p>
                     <p><span className="text-[var(--ink-muted)] font-bold select-none">Phone:</span> {getCustomerPhone(activeOrder) || 'N/A'}</p>
-                    <p><span className="text-[var(--ink-muted)] font-bold select-none">Created Date:</span> {new Date(activeOrder.createdAt).toLocaleString()}</p>
+                    <p><span className="text-[var(--ink-muted)] font-bold select-none">Created Date:</span> {new Date(activeOrder.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</p>
                     <p><span className="text-[var(--ink-muted)] font-bold select-none">Order Status:</span> {activeOrder.statusName}</p>
                   </div>
                 )}
@@ -1341,7 +1342,7 @@ export function PackingWorkspace() {
               <div className="flex gap-2">
                 {/* Print */}
                 <button
-                  onClick={() => window.open(`/admin/op/print/sticker/${activeOrder.id}`, '_blank')}
+                  onClick={() => window.open(appHref(`/op/print/sticker/${activeOrder.id}`), '_blank', 'noopener,noreferrer')}
                   className="shrink-0 rounded border border-[var(--border)] bg-[var(--canvas)] p-3 text-muted-foreground hover:text-white cursor-pointer"
                   title="Print sticker label"
                 >
@@ -1430,7 +1431,7 @@ export function PackingWorkspace() {
             </div>
             <div className="text-xs space-y-2 text-[var(--ink-muted)] text-start">
               <p><span className="text-[var(--ink-muted)] font-bold select-none">Order status:</span> <span className="text-success font-semibold uppercase">Packed</span></p>
-              <p><span className="text-[var(--ink-muted)] font-bold select-none">Packed Timestamp:</span> {new Date(viewedPackedOrder.updatedAt).toLocaleString()}</p>
+              <p><span className="text-[var(--ink-muted)] font-bold select-none">Packed Timestamp:</span> {new Date(viewedPackedOrder.updatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</p>
               <p><span className="text-[var(--ink-muted)] font-bold select-none">Packer user:</span> {viewedPackedOrder.packerName}</p>
             </div>
             <div className="border-t border-[var(--border)] pt-2 text-start select-none">
@@ -1458,7 +1459,7 @@ export function PackingWorkspace() {
             <div className="text-xs space-y-2 text-[var(--ink-muted)] text-start">
               <p><span className="text-[var(--ink-muted)] font-bold select-none">Order Status:</span> <span className="text-warning font-semibold uppercase">Packing Hold</span></p>
               <p><span className="text-[var(--ink-muted)] font-bold select-none">Total Items:</span> {viewedHeldOrder.totalItems}</p>
-              <p><span className="text-[var(--ink-muted)] font-bold select-none">Hold Timestamp:</span> {new Date(viewedHeldOrder.createdAt).toLocaleString()}</p>
+              <p><span className="text-[var(--ink-muted)] font-bold select-none">Hold Timestamp:</span> {new Date(viewedHeldOrder.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</p>
               {viewedHeldOrder.customer && (
                 <>
                   <p><span className="text-[var(--ink-muted)] font-bold select-none">Customer Name:</span> {getCustomerDisplayName(viewedHeldOrder)}</p>

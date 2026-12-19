@@ -27,6 +27,7 @@ import { ArrowLeft, Package, DollarSign, Percent } from 'lucide-react'
 
 
 import { EcoMateLoader } from '@/assets/ecomate-loader'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 const statusColors: Record<string, string> = { PENDING: '#F59E0B', CONVERTED: '#22C55E', NOT_CONVERTED: '#6B7280', DELETED: '#EF4444' }
 const nn = (v: number | string) => Number(v)
 
@@ -116,8 +117,9 @@ export function ConvertLead({ id }: { id: string }) {
   }, [gateways, lead?.paymentMethod])
 
   useEffect(() => {
-    apiClient.get('/products', { params: { perPage: 500 } })
-      .then(r => setAllProducts(r.data?.data || r.data || []))
+    fetchAllPages((page, perPage) =>
+      apiClient.get('/products', { params: { page, perPage } }).then((r) => r.data),
+    ).then((data) => setAllProducts(data))
       .catch(() => toast.error('Failed to load products'))
   }, [])
 

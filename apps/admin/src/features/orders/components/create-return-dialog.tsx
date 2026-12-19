@@ -228,7 +228,7 @@ export function CreateReturnDialog({
                 aria-checked={kind === o.v}
                 aria-label={o.t}
                 onClick={() => setKind(o.v)}
-                className={`rounded-xl border p-4 text-left transition-colors ${
+                className={`rounded-lg border p-4 text-left transition-colors ${
                   kind === o.v ? 'border-pink-500/60 bg-pink-500/5' : 'border-border hover:bg-muted/40'
                 }`}
               >

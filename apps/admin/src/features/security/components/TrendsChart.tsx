@@ -30,7 +30,7 @@ export const severityColors: Record<string, string> = {
 
 export function TrendsChart({ data, isLoading, interval, error, onRetry }: TrendsChartProps) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader>
         <CardTitle className="text-lg">Event Trends ({interval})</CardTitle>
       </CardHeader>
@@ -67,7 +67,7 @@ export function TrendsChart({ data, isLoading, interval, error, onRetry }: Trend
                 />
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip
-                  labelFormatter={(v) => new Date(String(v)).toLocaleString()}
+                  labelFormatter={(v) => new Date(String(v)).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                 />
                 <Area
                   type="monotone"

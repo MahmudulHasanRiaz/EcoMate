@@ -14,8 +14,7 @@ function formatDate(dateStr?: string | null) {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
-    minute: '2-digit',
-  })
+    minute: '2-digit', timeZone: 'Asia/Dhaka' })
 }
 
 export function PerformanceTab({

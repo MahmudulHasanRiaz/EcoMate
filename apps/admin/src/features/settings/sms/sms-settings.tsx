@@ -275,7 +275,7 @@ function SettingsTab() {
     <div className="space-y-4">
       <BalanceStrip />
 
-      <section className="rounded-xl border border-border/60 bg-card px-4 py-2">
+      <section className="rounded-lg border border-border/60 bg-card px-4 py-2">
         <div className="flex items-baseline justify-between pt-2">
           <h3 className="text-sm font-medium">Order status messages</h3>
           <span className="text-[11px] text-muted-foreground">
@@ -391,7 +391,7 @@ function LogsTab() {
         />
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-border/60 bg-card">
+      <div className="overflow-x-auto rounded-lg border border-border/60 bg-card">
         {isLoading ? (
           <div className="flex justify-center py-10">
             <EcoMateLoader size="lg" />

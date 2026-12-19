@@ -1,3 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Categories } from '@/features/categories'
-export const Route = createFileRoute('/_authenticated/op/categories/')({ component: Categories })
+import { requireFeature } from '@/lib/require-feature'
+export const Route = createFileRoute('/_authenticated/op/categories/')({
+  beforeLoad: () => requireFeature('admin_products'), component: Categories })

@@ -147,7 +147,7 @@ export function SystemAlerts(_props: WidgetProps) {
           {alerts.slice(0, 10).map((alert) => (
             <div
               key={alert.id}
-              className={`flex items-start gap-2.5 p-2 rounded-xl border text-left transition-colors duration-200 ${
+              className={`flex items-start gap-2.5 p-2 rounded-lg border text-left transition-colors duration-200 ${
                 alert.severity === 'critical'
                   ? 'bg-danger-soft border-danger/20'
                   : 'bg-warning-soft border-warning/20'

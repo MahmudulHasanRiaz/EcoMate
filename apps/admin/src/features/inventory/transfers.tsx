@@ -375,7 +375,7 @@ export function Transfers() {
                       return (
                         <TableRow key={req.id}>
                           <TableCell>
-                            <div className='text-sm font-medium'>{new Date(req.createdAt).toLocaleString()}</div>
+                            <div className='text-sm font-medium'>{new Date(req.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</div>
                             <div className='text-xs text-muted-foreground'>
                               {req.requestedByUser
                                 ? `${req.requestedByUser.firstName} ${req.requestedByUser.lastName}`.trim()
@@ -549,7 +549,7 @@ export function Transfers() {
                           <TableCell>
                             <Badge variant="outline" className={`text-xs ${meta.className}`}>{meta.label}</Badge>
                           </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">{new Date(t.createdAt).toLocaleString()}</TableCell>
+                          <TableCell className="text-sm text-muted-foreground">{new Date(t.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</TableCell>
                           <TableCell>
                             {t.initiatedBy && t.initiatedBy.toLowerCase() !== 'system' ? (
                               <UserBadge email={t.initiatedBy} showEmail={false} size="sm" />
@@ -624,7 +624,7 @@ export function Transfers() {
                     <span className="font-medium text-foreground">{viewTransfer.source.name}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                     <span className="font-medium text-foreground">{viewTransfer.destination.name}</span>
-                    <span className="text-muted-foreground">· {new Date(viewTransfer.createdAt).toLocaleString()}</span>
+                    <span className="text-muted-foreground">· {new Date(viewTransfer.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</span>
                   </DialogDescription>
                 </DialogHeader>
 
@@ -636,7 +636,7 @@ export function Transfers() {
                   <div>
                     <span className="text-muted-foreground text-xs">Completed</span>
                     <div className="font-medium">
-                      {viewTransfer.completedAt ? new Date(viewTransfer.completedAt).toLocaleString() : '—'}
+                      {viewTransfer.completedAt ? new Date(viewTransfer.completedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                     </div>
                   </div>
                 </div>
@@ -718,7 +718,7 @@ export function Transfers() {
                             </TableCell>
                             <TableCell className="text-xs">{m.performedBy}</TableCell>
                             <TableCell className="text-xs text-muted-foreground">
-                              {new Date(m.performedAt).toLocaleString()}
+                              {new Date(m.performedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -836,7 +836,7 @@ export function Transfers() {
 
             <div className="space-y-2">
               <Label>Stock Impact Preview</Label>
-              <div className="rounded-xl border bg-muted/20 p-3 sm:p-4 space-y-3">
+              <div className="rounded-lg border bg-muted/20 p-3 sm:p-4 space-y-3">
                 {selectedProduct ? (
                   <>
                     <div className="flex items-center justify-between text-sm">

@@ -427,7 +427,7 @@ export function CmsPagesSettings() {
                 <p className='text-xs text-muted-foreground'>
                   Version {pages.find(p => p.id === editingId)?.version ?? 1} · Last updated{' '}
                   {pages.find(p => p.id === editingId)?.updatedAt
-                    ? new Date(pages.find(p => p.id === editingId)!.updatedAt).toLocaleDateString()
+                    ? new Date(pages.find(p => p.id === editingId)!.updatedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })
                     : '—'}
                 </p>
               )}
@@ -523,7 +523,7 @@ export function CmsPagesSettings() {
                 <p className='text-xs text-muted-foreground'>
                   Version {templateEditing.version ?? 1}
                   {templateEditing.updatedAt
-                    ? ` · Last updated ${new Date(templateEditing.updatedAt).toLocaleDateString()}`
+                    ? ` · Last updated ${new Date(templateEditing.updatedAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}`
                     : ''}
                 </p>
               </div>

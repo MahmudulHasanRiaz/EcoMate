@@ -19,7 +19,7 @@ export function GeneralError({
   // Raw axios/network internals are never shown to users — details go to the
   // console only (compact styling, no stack dump in the UI).
   if (error) {
-    console.error(error)
+    if (import.meta.env.DEV) console.error(error)
   }
 
   return (

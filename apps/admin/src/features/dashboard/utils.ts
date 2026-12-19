@@ -1,8 +1,10 @@
+import { formatMoney } from '@/lib/format'
+
 export function formatCurrency(n: number): string {
   // D19: same narrowSymbol fix as D16's journal/reports/employees
   // formatters — without it en-US + BDT renders the "BDT 500" code, which
   // is what the dashboard widgets and system alerts showed until now.
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'BDT', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(n)
+  return formatMoney(n)
 }
 
 export function formatNumber(n: number): string {
@@ -10,7 +12,7 @@ export function formatNumber(n: number): string {
 }
 
 export function formatDate(d: string | Date): string {
-  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(d))
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Dhaka' }).format(new Date(d))
 }
 
 export function timeAgo(d: string | Date): string {

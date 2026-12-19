@@ -91,7 +91,10 @@ export function OrderEditLockGuard({ orderId, disabled }: { orderId: string | un
       stoppedRef.current = true
       clearTimeout(t)
       clearInterval(interval)
-      apiClient.delete(`/orders/${orderId}/lock`).catch(() => {})
+      apiClient.delete(`/orders/${orderId}/lock`).catch(() =>
+        // Retry once so the lock does not sit held until expiry.
+        apiClient.delete(`/orders/${orderId}/lock`).catch(() => {}),
+      )
     }
   }, [orderId, canLock, disabled, acquire, heartbeat])
 

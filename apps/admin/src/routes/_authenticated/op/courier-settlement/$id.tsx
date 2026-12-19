@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { InvoiceDetailPage } from '@/features/courier-settlement/invoice-detail'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { requireFeature } from '@/lib/require-feature'
 
 const FEATURE = 'admin_courier_settlement'
 
@@ -22,5 +23,6 @@ function InvoiceRoute() {
 }
 
 export const Route = createFileRoute('/_authenticated/op/courier-settlement/$id')({
+  beforeLoad: () => requireFeature('admin_courier_settlement'),
   component: InvoiceRoute,
 })

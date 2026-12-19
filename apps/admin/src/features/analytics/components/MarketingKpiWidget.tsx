@@ -27,7 +27,7 @@ export function MarketingKpiWidget({ dateRange }: Props) {
     <WidgetShell title="Marketing KPIs" isLoading={isLoading} error={error ?? undefined} onRetry={() => refetch()} icon={<Globe className="h-4 w-4" />} iconTone="cyan">
       <div className="grid grid-cols-2 gap-4 p-2">
         {stats.map(s => (
-          <div key={s.label} className="rounded-xl border border-border/50 bg-muted/20 px-3 py-2.5 transition-colors duration-200 hover:bg-accent-cyan-soft/40">
+          <div key={s.label} className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2.5 transition-colors duration-200 hover:bg-accent-cyan-soft/40">
             <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wider">{s.label}</p>
             <p className="kpi-value text-foreground mt-0.5">
               {isLoading ? '...' : s.value}

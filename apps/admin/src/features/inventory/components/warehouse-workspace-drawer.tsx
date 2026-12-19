@@ -518,7 +518,7 @@ export function WarehouseWorkspaceDrawer({ open, onOpenChange, warehouse }: Ware
                           activityData.map((log: any) => (
                             <TableRow key={log.id}>
                               <TableCell className="text-xs">
-                                {log.performedAt ? new Date(log.performedAt).toLocaleString() : '—'}
+                                {log.performedAt ? new Date(log.performedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                               </TableCell>
                               <TableCell>
                                 <Badge variant="outline" className="text-[10px]">{log.type || '—'}</Badge>

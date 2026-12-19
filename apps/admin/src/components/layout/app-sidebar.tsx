@@ -84,7 +84,7 @@ function InboxSettingsGear() {
             side='right'
             align='end'
             sideOffset={6}
-            className='rounded-[6px] border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[220px] p-1'
+            className='rounded-lg border border-border/80 shadow-xl bg-popover/95 backdrop-blur-md min-w-[220px] p-1'
           >
             <DropdownMenuLabel className='px-2.5 py-1.5 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider'>
               Inbox settings

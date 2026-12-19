@@ -65,7 +65,7 @@ export function SummaryCards({ data, isLoading, error, onRetry }: SummaryCardsPr
     return (
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
         {cards.map((c) => (
-          <Card key={c.key} className="chart-card rounded-2xl">
+          <Card key={c.key} className="chart-card rounded-lg">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-medium text-muted-foreground">{c.label}</CardTitle>
             </CardHeader>
@@ -81,7 +81,7 @@ export function SummaryCards({ data, isLoading, error, onRetry }: SummaryCardsPr
   if (error && !data) {
     return (
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
-        <Card className="chart-card rounded-2xl md:col-span-3 lg:col-span-6">
+        <Card className="chart-card rounded-lg md:col-span-3 lg:col-span-6">
           <CardContent>
             <WidgetError error={error} onRetry={onRetry} />
           </CardContent>
@@ -95,14 +95,14 @@ export function SummaryCards({ data, isLoading, error, onRetry }: SummaryCardsPr
   return (
     <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
       {error ? (
-        <Card className="chart-card rounded-2xl md:col-span-3 lg:col-span-6">
+        <Card className="chart-card rounded-lg md:col-span-3 lg:col-span-6">
           <CardContent>
             <StaleDataBanner error={error} onRetry={onRetry} />
           </CardContent>
         </Card>
       ) : null}
       {cards.map((c) => (
-        <Card key={c.key} className={`chart-card rounded-2xl border ${c.border}`}>
+        <Card key={c.key} className={`chart-card rounded-lg border ${c.border}`}>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">{c.label}</CardTitle>
           </CardHeader>

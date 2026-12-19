@@ -220,7 +220,7 @@ function MappingsDialog({
 
   const { data: employees, isLoading: employeesLoading } = useQuery({
     queryKey: ['employees', 'attendance-device-mapping-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   useEffect(() => {

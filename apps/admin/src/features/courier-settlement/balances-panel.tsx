@@ -91,7 +91,7 @@ export function BalancesPanel() {
         </Card>
       </div>
 
-      <Card className="chart-card rounded-2xl animate-rise" style={riseStyle(2)}>
+      <Card className="chart-card rounded-lg animate-rise" style={riseStyle(2)}>
         <CardHeader className="pb-2">
           <div className="flex items-center gap-2.5">
             <span className="chart-card-header-icon bg-success-soft text-success border border-success/25">

@@ -159,7 +159,7 @@ export function SettingsPanel() {
 
   return (
     <div className="space-y-4">
-      <Card className="chart-card rounded-2xl animate-rise">
+      <Card className="chart-card rounded-lg animate-rise">
         <CardHeader>
           <div className="flex items-center gap-2.5">
             <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">
@@ -191,7 +191,7 @@ export function SettingsPanel() {
               const archived = (r.versions ?? []).slice().reverse()
               const isOpen = openHistory.has(r.id)
               return (
-              <div key={r.id} className="rounded-xl border border-border/50">
+              <div key={r.id} className="rounded-lg border border-border/50">
                 <div className="flex flex-wrap items-center gap-2 border-b border-border/50 bg-muted/40 px-3 py-2">
                   <span className="text-sm font-semibold capitalize">{r.courier}</span>
                   <span className="font-mono text-xs text-muted-foreground">
@@ -256,7 +256,7 @@ export function SettingsPanel() {
                     <Field label="Residual tolerance" value={`±${r.tolerance}`} mono />
                     <Field
                       label="Effective from"
-                      value={r.approvedAt ? new Date(r.approvedAt).toLocaleString() : '—'}
+                      value={r.approvedAt ? new Date(r.approvedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                     />
                     <Field label="Approved by" value={r.approvedById ?? '—'} />
                     <Field label="Note" value={r.note ?? '—'} />
@@ -272,7 +272,7 @@ export function SettingsPanel() {
                           <span className="font-medium tabular-nums">v{r.version ?? 1}</span>
                           <span className="text-muted-foreground">current · {prettyRule(r.netRule)}</span>
                           <span className="ml-auto text-muted-foreground">
-                            {r.approvedAt ? new Date(r.approvedAt).toLocaleString() : 'pending'}
+                            {r.approvedAt ? new Date(r.approvedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : 'pending'}
                           </span>
                         </li>
                         {archived.map((v) => (
@@ -286,7 +286,7 @@ export function SettingsPanel() {
                               {v.snapshot?.tolerance ?? '—'}
                             </span>
                             <span className="ml-auto text-muted-foreground">
-                              {v.approvedAt ? new Date(v.approvedAt).toLocaleString() : ''}
+                              {v.approvedAt ? new Date(v.approvedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : ''}
                             </span>
                           </li>
                         ))}
@@ -305,7 +305,7 @@ export function SettingsPanel() {
         </CardContent>
       </Card>
 
-      <Card id="cs-rule-builder" className="chart-card rounded-2xl">
+      <Card id="cs-rule-builder" className="chart-card rounded-lg">
         <CardHeader>
           <CardTitle>
             {editing ? `Create new version — ${editing.courier}` : 'Add finance rule'}
@@ -492,7 +492,7 @@ export function SettingsPanel() {
                   ) : null}
                 </div>
                 {testResult ? (
-                  <div className="grid grid-cols-1 gap-2 rounded-xl border border-border/50 bg-muted/40 px-3 py-2 text-xs sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2 rounded-lg border border-border/50 bg-muted/40 px-3 py-2 text-xs sm:grid-cols-3">
                     <div>
                       <span className="text-muted-foreground">Charges </span>
                       <span className="font-medium tabular-nums">{testResult.charges}</span>

@@ -84,7 +84,7 @@ export function OverviewPanel() {
   }
   if (isError || !data) {
     return (
-      <div className="rounded-xl border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
+      <div className="rounded-lg border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
         Failed to load the courier settlement overview. The figures below would be incomplete, so
         nothing is shown.
       </div>
@@ -92,9 +92,9 @@ export function OverviewPanel() {
   }
 
   const { kpis, waterfall, invoicesByState, invariant } = data
-  const rangeLabel = `${new Date(data.range.from).toLocaleDateString()} – ${new Date(
+  const rangeLabel = `${new Date(data.range.from).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })} – ${new Date(
     data.range.to,
-  ).toLocaleDateString()}`
+  ).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}`
   const scoped = period !== 'all'
   const flowDelta = invariant.currentEffectiveCharges - invariant.periodCharges
 
@@ -114,7 +114,7 @@ export function OverviewPanel() {
         <p className="text-xs text-muted-foreground">
           Flow figures follow the selected period; position figures are current.
         </p>
-        <div className="inline-flex min-h-9 flex-wrap items-center gap-1 rounded-xl border border-border/50 bg-muted p-1 sm:flex-nowrap sm:gap-0">
+        <div className="inline-flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-border/50 bg-muted p-1 sm:flex-nowrap sm:gap-0">
           {PERIODS.map((p) => (
             <button
               key={p.value}
@@ -150,7 +150,7 @@ export function OverviewPanel() {
           <Kpi title="Courier cost" value={kpis.courierCost} sub="finalized effective charges" tone="bad" />
           <Kpi title="Shipping margin" value={kpis.shippingMargin} />
         </div>
-        <Card className="chart-card rounded-2xl">
+        <Card className="chart-card rounded-lg">
           <CardHeader className="pb-2">
             <div className="flex items-center gap-2.5">
               <span className="chart-card-header-icon bg-success-soft text-success border border-success/25">
@@ -162,7 +162,7 @@ export function OverviewPanel() {
           <CardContent>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
               {steps.map((s) => (
-                <div key={s.label} className="rounded-xl border border-border/50 bg-muted/20 p-2 text-center transition-colors duration-200">
+                <div key={s.label} className="rounded-lg border border-border/50 bg-muted/20 p-2 text-center transition-colors duration-200">
                   <div className="text-xs text-muted-foreground">{s.label}</div>
                   <div className="mt-1 text-sm font-semibold tabular-nums">
                     {s.value < 0 ? `−${bdt(Math.abs(s.value))}` : bdt(s.value)}
@@ -218,7 +218,7 @@ export function OverviewPanel() {
             </Card>
           </div>
 
-          <Card className="chart-card rounded-2xl">
+          <Card className="chart-card rounded-lg">
             <CardHeader className="pb-2">
               <div className="flex items-center gap-2.5">
                 <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">
@@ -251,7 +251,7 @@ export function OverviewPanel() {
       {/* ── Stock-vs-flow check: basis-aware ── */}
       {scoped ? (
         <div
-          className="rounded-xl border border-border/50 bg-muted/40 p-3 text-sm text-muted-foreground"
+          className="rounded-lg border border-border/50 bg-muted/40 p-3 text-sm text-muted-foreground"
           role="status"
         >
           Stock-vs-flow check runs on an <span className="font-medium">All time</span> basis — this
@@ -262,7 +262,7 @@ export function OverviewPanel() {
         </div>
       ) : (
         <div
-          className={`rounded-xl border p-3 text-sm ${
+          className={`rounded-lg border p-3 text-sm ${
             invariant.equal
               ? 'border-success/30 bg-success-soft text-success'
               : 'border-danger/30 bg-danger-soft text-danger'

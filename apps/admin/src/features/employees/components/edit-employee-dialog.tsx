@@ -101,7 +101,7 @@ export function EditEmployeeDialog({
   const { data: presets, isLoading: presetsLoading } = useAccessPresetsQuery(1, '')
   const { data: managers } = useQuery({
     queryKey: ['employees', 'manager-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100, status: 'active' }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll({ status: 'active' }),
   })
 
   // Rotation query for this employee

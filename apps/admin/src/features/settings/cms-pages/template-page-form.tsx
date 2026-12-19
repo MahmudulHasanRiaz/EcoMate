@@ -133,7 +133,7 @@ function ImageField({ field, value, onChange }: { field: SimpleFieldDef; value: 
     <div className='space-y-1.5'>
       <Label className='text-sm font-medium'>{field.label}</Label>
       <div className='flex items-center gap-3'>
-        {value && <img src={mediaUrl(value)} alt='' className='h-12 w-12 rounded border object-cover' />}
+        {value && <img loading='lazy' src={mediaUrl(value)} alt='' className='h-12 w-12 rounded border object-cover' />}
         <Input value={value} onChange={e => onChange(e.target.value)} placeholder='Media path or URL' />
         <Button type='button' variant='outline' onClick={() => setOpen(true)}>Browse</Button>
       </div>

@@ -487,7 +487,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
         {access === 'checking' ? (
           <p className='text-sm text-muted-foreground'>Checking access…</p>
         ) : access === 'unavailable' ? (
-          <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
+          <div className='w-full max-w-sm rounded-lg border bg-card p-5 text-center'>
             <h1 className='text-base font-semibold'>Access check unavailable</h1>
             <p className='mt-2 text-sm text-muted-foreground'>
               We could not verify your access to this store right now. This
@@ -506,7 +506,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
             </button>
           </div>
         ) : (
-          <div className='w-full max-w-sm rounded-[6px] border bg-card p-5 text-center'>
+          <div className='w-full max-w-sm rounded-lg border bg-card p-5 text-center'>
             <h1 className='text-base font-semibold'>No access to this store</h1>
             <p className='mt-2 text-sm text-muted-foreground'>
               This account is not a member of this store&apos;s admin. Sign in

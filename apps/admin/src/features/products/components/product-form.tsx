@@ -203,7 +203,7 @@ export function ProductForm({ open, onOpenChange, currentRow, mode }: Props) {
   const notifySaveErrorMsgRef = useRef<string | null>(null)
   const notifySaveErrorAtRef = useRef(0)
   const notifyDraftSaveFailure = (e: any, force = false) => {
-    console.error('[draft-save]', e?.response?.data || e?.message || e)
+    if (import.meta.env.DEV) console.error('[draft-save]', e?.response?.data || e?.message || e)
     const raw = e?.response?.data?.message
     const msg = Array.isArray(raw) ? raw.join('. ') : (raw || 'The draft could not be saved to the server')
     // Throttle repeats of the SAME cause (autosave ticks every edit), but
@@ -1693,7 +1693,7 @@ setSelectedAttrs([]); setSelectedValues({}); setNewValueInput({});
                     </p>
                     {isEdit && (
                        <Button type="button" variant="default" size="sm" onClick={() => {
-                         window.open(appHref(`/op/inventory?productId=${currentRow?.id}`), '_blank')
+                         window.open(appHref(`/op/inventory?productId=${currentRow?.id}`), '_blank', 'noopener,noreferrer')
                        }}>
                          Open Inventory
                        </Button>

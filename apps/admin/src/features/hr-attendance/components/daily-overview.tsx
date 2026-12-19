@@ -79,7 +79,7 @@ export function DailyOverview({ date }: { date: Date }) {
 
       {/* Live Session State Chips (if data available) */}
       {data && (
-        <div className='flex flex-wrap items-center gap-3 px-3 py-2 rounded-xl border border-border/60 bg-muted/20 text-xs'>
+        <div className='flex flex-wrap items-center gap-3 px-3 py-2 rounded-lg border border-border/60 bg-muted/20 text-xs'>
           <span className='font-semibold text-muted-foreground'>Live Shift Telemetry:</span>
           <div className='flex items-center gap-1.5'>
             <span className='h-2 w-2 rounded-full bg-emerald-500 animate-pulse' />

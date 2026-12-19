@@ -366,7 +366,7 @@ export function StickerTemplate({ order }: { order: any }) {
         <div className="border-t border-dashed border-gray-300 my-1" />
 
         {/* Customer Information Card */}
-        <div className="bg-[#f8fafc] border border-gray-100 rounded-xl px-2 py-1 space-y-0.5">
+        <div className="bg-[#f8fafc] border border-gray-100 rounded-lg px-2 py-1 space-y-0.5">
           {/* Row 1: Name (left 50%) + Divider + Phone (right 50%) */}
           <div className="flex items-center justify-between gap-1">
             {/* Left half: Customer Name */}
@@ -397,7 +397,7 @@ export function StickerTemplate({ order }: { order: any }) {
         </div>
 
         {/* Codes Section: Order QR Code (left) + Courier Barcode (right) */}
-        <div className="bg-[#f8fafc] rounded-xl px-2 py-1.5 my-1 grid grid-cols-[1.14fr_0.86fr] gap-1.5 items-center">
+        <div className="bg-[#f8fafc] rounded-lg px-2 py-1.5 my-1 grid grid-cols-[1.14fr_0.86fr] gap-1.5 items-center">
           {/* Left: QR Code + Order Info */}
           <div className="flex items-center gap-1.5 pr-1.5 border-r border-dashed border-gray-300 min-w-0">
             <div className="flex-shrink-0 bg-white p-0.5 rounded-md border border-gray-200/80 shadow-2xs">

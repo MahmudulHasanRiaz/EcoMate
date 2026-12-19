@@ -322,7 +322,7 @@ export function StoreConnectDialog({ open, onOpenChange, onCreated }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) reset(); onOpenChange(v) }}>
-      <DialogContent className="max-w-lg rounded-[6px]">
+      <DialogContent className="max-w-lg rounded-lg">
         <DialogHeader>
           <DialogTitle>Connect a store</DialogTitle>
         </DialogHeader>

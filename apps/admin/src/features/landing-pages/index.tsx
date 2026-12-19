@@ -73,7 +73,7 @@ function SectionProductPicker({ onAdd }: { onAdd: (p: any) => void }) {
           setResults(items)
           setOpen(items.length > 0)
         })
-        .catch(() => {})
+        .catch(() => toast.error('Product search failed'))
         .finally(() => setSearching(false))
     }, 300)
     return () => { clearTimeout(searchRef.current) }
@@ -419,7 +419,7 @@ export function LandingPages() {
           setProductResults(items)
           setShowProductDropdown(items.length > 0)
         })
-        .catch(() => {})
+        .catch(() => toast.error('Product search failed'))
         .finally(() => setSearching(false))
     }, 300)
     return () => { clearTimeout(searchRef.current) }
@@ -892,7 +892,7 @@ export function LandingPages() {
                       <div className='flex items-center justify-end gap-1'>
                         {p.isActive && !p.isDraft && (
                           <Button variant='ghost' size='sm' className='h-8 w-8 p-0' title='View'
-                            onClick={() => window.open(buildStorefrontPageUrl(p.slug), '_blank')}>
+                            onClick={() => window.open(buildStorefrontPageUrl(p.slug), '_blank', 'noopener,noreferrer')}>
                             <ExternalLink className='h-4 w-4' />
                           </Button>
                         )}
@@ -943,7 +943,7 @@ export function LandingPages() {
 
       {/* Create/Edit Dialog */}
       <Dialog open={formOpen} onOpenChange={(v) => { if (!v) requestClose() }}>
-        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-[6px] p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
+        <DialogContent className={`flex max-h-[92dvh] flex-col overflow-hidden rounded-lg p-0 ${pageType === 'custom' ? '!max-w-[960px]' : '!max-w-[800px]'}`}>
           <DialogHeader className='px-6 pt-6 pb-0'>
             <DialogTitle>{editRow ? `Edit: ${editRow.title}` : 'New Landing Page'}</DialogTitle>
                       </DialogHeader>
@@ -1214,7 +1214,7 @@ export function LandingPages() {
                             className='w-full flex items-center gap-3 px-3 py-2.5 text-sm hover:bg-muted/50 text-left transition-colors'
                           >
                             {p.images?.[0] ? (
-                              <img src={p.images[0]} alt='' className='w-8 h-8 rounded object-cover bg-muted' />
+                              <img loading='lazy' src={p.images[0]} alt='' className='w-8 h-8 rounded object-cover bg-muted' />
                             ) : (
                               <div className='w-8 h-8 rounded bg-muted flex items-center justify-center text-xs text-muted-foreground'>?</div>
                             )}
@@ -1259,7 +1259,7 @@ export function LandingPages() {
               <div className='flex gap-2'>
                 <Button variant='outline' size='sm' onClick={() => {
                   if (hasUnsaved) toast('Storefront preview shows the last saved version — save to include your changes.')
-                  window.open(buildPreviewUrl(editRow.slug), '_blank')
+                  window.open(buildPreviewUrl(editRow.slug), '_blank', 'noopener,noreferrer')
                 }}>
                   <ExternalLink className='h-4 w-4 mr-1' /> Preview
                 </Button>

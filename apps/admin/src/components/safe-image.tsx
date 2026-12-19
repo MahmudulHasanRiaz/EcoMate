@@ -154,7 +154,7 @@ function SafeImageContent({
     // placeholder. Fall through to the inline placeholder on error.
     const blur = !blurFailed && typeof blurUrl === 'string' && blurUrl ? blurUrl : null
     return (
-      <img
+      <img loading='lazy'
         src={blur || PLACEHOLDER_DATA_URI}
         alt={alt || ''}
         className={className}
@@ -168,7 +168,7 @@ function SafeImageContent({
   }
 
   return (
-    <img
+    <img loading='lazy'
       src={activeSrc}
       alt={alt || ''}
       className={className}
@@ -180,7 +180,6 @@ function SafeImageContent({
           setAttempt(attempts.length)
         }
       }}
-      loading='lazy'
       {...props}
     />
   )

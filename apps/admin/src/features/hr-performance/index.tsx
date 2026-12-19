@@ -102,7 +102,7 @@ export function HrPerformancePage() {
 
   const { data: employees = [] } = useQuery({
     queryKey: ['employees', 'performance-picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((res) => res.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   const activeDates =
@@ -132,7 +132,7 @@ export function HrPerformancePage() {
         </div>
 
         {/* Global Filter Bar */}
-        <div className='flex flex-wrap items-center gap-3 p-4 rounded-xl border border-border/60 bg-card'>
+        <div className='flex flex-wrap items-center gap-3 p-4 rounded-lg border border-border/60 bg-card'>
           {/* Preset Buttons */}
           <div className='flex items-center gap-1 overflow-x-auto'>
             {[

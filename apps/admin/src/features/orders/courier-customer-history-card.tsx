@@ -140,7 +140,7 @@ export function CourierCustomerHistoryCard({
   }
 
   return (
-    <Card className='rounded-xl border border-border/70 bg-card shadow-2xs overflow-hidden'>
+    <Card className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
       <CardHeader className='p-4 pb-2.5 space-y-1.5'>
         <div className='flex items-center justify-between gap-2'>
           <CardTitle className='text-sm font-semibold tracking-tight'>Customer History</CardTitle>
@@ -207,7 +207,7 @@ export function CourierCustomerHistoryCard({
                 <Fragment key={key}>
                 <div className={`${GRID} py-1 px-1 -mx-1 rounded-md hover:bg-muted/30 transition-colors`}>
                   <div className='flex min-w-0 items-center gap-2'>
-                    <img
+                    <img loading='lazy'
                       src={courierLogos[key]}
                       alt={`${meta.name} logo`}
                       className='h-4.5 w-4.5 shrink-0 rounded-xs bg-muted/60 object-contain p-0.5'

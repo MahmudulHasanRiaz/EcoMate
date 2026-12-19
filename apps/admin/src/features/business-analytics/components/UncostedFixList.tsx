@@ -13,7 +13,7 @@ import { appHref } from '@/lib/app-href'
  */
 export function UncostedFixList({ uncosted }: { uncosted: UncostedData }) {
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center gap-2.5">
           <span className="chart-card-header-icon bg-warning-soft text-warning border border-warning/25">

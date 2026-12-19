@@ -57,7 +57,7 @@ export function TagInput({
     } catch (err) {
       // Surface the failure instead of showing an empty list that
       // looks like "no tags exist".
-      console.error('Failed to load tags', err)
+      if (import.meta.env.DEV) console.error('Failed to load tags', err)
       setTags([])
       setFetchError(true)
     } finally {

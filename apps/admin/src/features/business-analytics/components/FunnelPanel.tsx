@@ -26,7 +26,7 @@ function funnelBarClass(key: string): string {
 export function FunnelPanel({ stages }: { stages: SalesFunnelStage[] }) {
   const max = Math.max(1, ...stages.filter((s) => s.instrumented).map((s) => s.orders ?? 0))
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center gap-2.5">
           <span className="chart-card-header-icon bg-info-soft text-info border border-info/25">

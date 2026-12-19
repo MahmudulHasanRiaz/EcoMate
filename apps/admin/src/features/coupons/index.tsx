@@ -208,7 +208,7 @@ export function Coupons() {
                   {usageData.data?.length ? usageData.data.map((u: Record<string, unknown>) => (
                     <TableRow key={u['id'] as string}>
                       <TableCell className='font-mono'>{(u['order'] as Record<string, unknown>)?.displayId as string}</TableCell>
-                      <TableCell>{new Date(u['usedAt'] as string).toLocaleString()}</TableCell>
+                      <TableCell>{new Date(u['usedAt'] as string).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}</TableCell>
                       <TableCell>৳{u['discount'] as string}</TableCell>
                     </TableRow>
                   )) : <TableRow><TableCell colSpan={3} className='text-center py-4 text-muted-foreground'>No usage recorded</TableCell></TableRow>}

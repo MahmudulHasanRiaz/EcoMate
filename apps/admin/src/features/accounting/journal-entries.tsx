@@ -19,13 +19,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { PageInfo } from '@/components/page-info'
+import { QueryError } from '@/components/query-error'
+import { formatMoney } from '@/lib/format'
 
 function formatCurrency(amount: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'BDT', currencyDisplay: 'narrowSymbol' }).format(amount)
+  return formatMoney(amount, 2)
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 export function JournalEntries() {
@@ -44,7 +46,7 @@ export function JournalEntries() {
     lines: [] as { accountId: string; debit: string; credit: string; description: string }[],
   })
 
-  const { data: entriesData, isLoading, error: entriesError } = useQuery({
+  const { data: entriesData, isLoading, error: entriesError, isError, refetch } = useQuery({
     queryKey: ['journal-entries', page, selectedPeriodId],
     queryFn: () => accountingApi.listJournalEntries({ page, perPage, periodId: selectedPeriodId || undefined }).then(r => r.data),
   })
@@ -56,7 +58,7 @@ export function JournalEntries() {
 
   const { data: accountsData, isLoading: accountsLoading } = useQuery({
     queryKey: ['accounts-flat'],
-    queryFn: () => accountingApi.listAccounts({ perPage: 200 }).then(r => r.data),
+    queryFn: () => accountingApi.listAllAccounts(),
   })
 
   const periods = Array.isArray(periodsData?.data) ? periodsData.data : []
@@ -138,6 +140,7 @@ export function JournalEntries() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        {isError && <QueryError message='Failed to load journal entries.' onRetry={() => refetch()} />}
         <div className='flex flex-wrap items-end justify-between gap-2'>
           <div className='flex items-center gap-1.5'>
             <h2 className='text-2xl font-bold tracking-tight'>Journal Entries</h2>

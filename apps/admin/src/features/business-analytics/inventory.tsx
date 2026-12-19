@@ -188,7 +188,7 @@ export function ValueBasisBanner({ value, formulaVersion }: { value: InventoryVa
       </div>
       <p className="text-xs text-muted-foreground">{value.basisStatement ? plainLine(value.basisStatement) : INVENTORY_VALUE_BASIS_STATEMENT}</p>
       {closingOnly ? (
-        <div role="alert" className="flex gap-2 rounded-xl border border-warning/30 bg-warning-soft p-3 text-xs text-warning" data-testid="closing-only-note">
+        <div role="alert" className="flex gap-2 rounded-lg border border-warning/30 bg-warning-soft p-3 text-xs text-warning" data-testid="closing-only-note">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
           <span>{value.basisNote ? plainLine(value.basisNote) : INVENTORY_CLOSING_ONLY_NOTE}</span>
         </div>
@@ -229,7 +229,7 @@ export function TurnoverCards({ value, formulaVersion }: { value: InventoryValue
  */
 export function MovementTable({ data }: { data: InventoryMovementData }) {
   return (
-    <Card data-testid="movement-table" className="chart-card rounded-2xl">
+    <Card data-testid="movement-table" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <CardTitle className="text-sm font-medium">Movement Classes</CardTitle>
@@ -302,7 +302,7 @@ export function MovementTable({ data }: { data: InventoryMovementData }) {
 export function LostSalesCard({ data, formulaVersion }: { data: InventoryStockoutsData; formulaVersion?: string }) {
   const kpi: KpiValue = data.lostSales
   return (
-    <Card data-testid="lost-sales" className="chart-card rounded-2xl">
+    <Card data-testid="lost-sales" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <CardTitle className="text-sm font-medium">Lost Sales</CardTitle>
@@ -332,7 +332,7 @@ export function LostSalesCard({ data, formulaVersion }: { data: InventoryStockou
 /** Age buckets of the reconstructed remainder. */
 export function AgingTable({ value }: { value: InventoryValueData }) {
   return (
-    <Card data-testid="aging-table" className="chart-card rounded-2xl">
+    <Card data-testid="aging-table" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">Aging</CardTitle>
         <p className="text-[11px] text-muted-foreground">{plainLine(value.aging.dateBasis)}</p>
@@ -366,7 +366,7 @@ export function AgingTable({ value }: { value: InventoryValueData }) {
 /** Ledger drill-down: quantities only, never unitCost. */
 export function LedgerTable({ data }: { data: InventoryLedgerData }) {
   return (
-    <Card data-testid="ledger-table" className="chart-card rounded-2xl">
+    <Card data-testid="ledger-table" className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium">Stock Ledger</CardTitle>
         <p className="text-[11px] text-muted-foreground">{plainLine(data.dateBasis)}. Counts only, no money.</p>
@@ -389,7 +389,7 @@ export function LedgerTable({ data }: { data: InventoryLedgerData }) {
               <tbody>
                 {data.rows.map((r) => (
                   <tr key={`${r.source}-${r.id}`} className="border-t border-border/50 transition-colors hover:bg-muted/40">
-                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{new Date(r.createdAt).toLocaleDateString('en-GB')}</td>
+                    <td className="py-2 pr-3 tabular-nums sticky left-0 bg-card z-10">{new Date(r.createdAt).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })}</td>
                     <td className="py-2 pr-3">{r.source}</td>
                     <td className="py-2 pr-3 tabular-nums text-right">
                       {r.direction === 'OUT' ? '-' : '+'}

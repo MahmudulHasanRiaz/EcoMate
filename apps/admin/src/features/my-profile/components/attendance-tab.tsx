@@ -172,7 +172,7 @@ export function AttendanceTab() {
         <CardContent className="pt-5 space-y-4">
           {/* Shift Progress Bar */}
           {state !== 'not_checked_in' && (
-            <div className="space-y-1.5 p-3 rounded-xl border border-border/50 bg-muted/20">
+            <div className="space-y-1.5 p-3 rounded-lg border border-border/50 bg-muted/20">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span className="flex items-center gap-1.5 font-medium">
                   <Sparkles className="size-3.5 text-amber-500" />
@@ -198,7 +198,7 @@ export function AttendanceTab() {
 
           {/* 4-Stat Metric Cards */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="p-3.5 rounded-xl border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
+            <div className="p-3.5 rounded-lg border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
               <div className="size-9 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <LogIn className="size-4" />
               </div>
@@ -212,7 +212,7 @@ export function AttendanceTab() {
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
+            <div className="p-3.5 rounded-lg border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
               <div className="size-9 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
                 <LogOut className="size-4" />
               </div>
@@ -226,7 +226,7 @@ export function AttendanceTab() {
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
+            <div className="p-3.5 rounded-lg border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
               <div className="size-9 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
                 <Timer className="size-4" />
               </div>
@@ -240,7 +240,7 @@ export function AttendanceTab() {
               </div>
             </div>
 
-            <div className="p-3.5 rounded-xl border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
+            <div className="p-3.5 rounded-lg border border-border/60 bg-muted/30 hover:bg-muted/40 transition-colors flex items-center gap-3">
               <div className="size-9 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
                 <Coffee className="size-4" />
               </div>
@@ -316,7 +316,7 @@ export function AttendanceTab() {
               )}
 
               {state === 'checked_out' && (
-                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-foreground flex items-center gap-2.5">
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-foreground flex items-center gap-2.5">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>You have completed your work session for today.</span>
                 </div>

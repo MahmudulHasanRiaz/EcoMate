@@ -29,8 +29,8 @@ import type { AnalyticsFilters, ExpenseAnalyticsFilters, ProductAnalyticsFilters
 // topics and inventory rides the inventory topic (TOPIC_QUERY_KEYS in
 // lib/use-tenant-realtime.ts), so those hooks only need the 5-minute
 // safety poll. Products / sales / customers / marketing analytics have
-// no topic key mapping yet — they keep the 60s poll so their freshness
-// does not regress until a topic covers them.
+// covered by the orders topic invalidation (TOPIC_QUERY_KEYS.orders
+// lists every business-analytics-* key), so safety poll is enough.
 export function useBusinessOverview(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: overviewQueryKey(filters),
@@ -43,7 +43,7 @@ export function useAnalyticsProducts(filters: ProductAnalyticsFilters) {
   return useQuery({
     queryKey: productsQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getProducts(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -51,7 +51,7 @@ export function useAnalyticsProductDetail(id: string, filters: ProductAnalyticsF
   return useQuery({
     queryKey: productDetailQueryKey(id, filters),
     queryFn: () => businessAnalyticsApi.getProductDetail(id, filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -59,7 +59,7 @@ export function useUncostedProducts(filters: ProductAnalyticsFilters) {
   return useQuery({
     queryKey: uncostedProductsQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getUncostedProducts(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -67,7 +67,7 @@ export function useSalesSummary(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: salesSummaryQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getSalesSummary(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -75,7 +75,7 @@ export function useSalesSettlement(filters: AnalyticsFilters, page: number, page
   return useQuery({
     queryKey: salesSettlementQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getSalesSettlement(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }
@@ -84,7 +84,7 @@ export function useCustomersSummary(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: customersSummaryQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getCustomersSummary(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -92,7 +92,7 @@ export function useCustomerCohorts(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: customerCohortsQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getCustomerCohorts(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -100,7 +100,7 @@ export function useCustomersList(filters: AnalyticsFilters, page: number, pageSi
   return useQuery({
     queryKey: customersListQueryKey(filters, page, pageSize, segment),
     queryFn: () => businessAnalyticsApi.getCustomers(filters, page, pageSize, segment).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }
@@ -109,7 +109,7 @@ export function useMarketingSummary(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: marketingSummaryQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getMarketingSummary(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -117,7 +117,7 @@ export function useMarketingCampaigns(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: marketingCampaignsQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getMarketingCampaigns(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -125,7 +125,7 @@ export function useMarketingUndated(filters: AnalyticsFilters, page: number, pag
   return useQuery({
     queryKey: marketingUndatedQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getMarketingUndated(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }

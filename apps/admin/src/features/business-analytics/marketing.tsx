@@ -69,7 +69,7 @@ export function SpendDateBasisBanner({ cost, formulaVersion }: { cost: Marketing
 /** §8.13 — attribution/P&L period mismatch is expected, never a defect. Compact notice, not a card. */
 export function AttributionMismatchNotice({ disclosure }: { disclosure: string }) {
   return (
-    <div data-testid="attribution-mismatch" className="flex items-start gap-3 rounded-xl border border-info/30 bg-info-soft p-3">
+    <div data-testid="attribution-mismatch" className="flex items-start gap-3 rounded-lg border border-info/30 bg-info-soft p-3">
       <Info className="h-4 w-4 text-info shrink-0 mt-0.5" aria-hidden />
       <p className="text-xs text-muted-foreground">{plainLine(disclosure) || ATTRIBUTION_MISMATCH_STATEMENT}</p>
     </div>
@@ -193,7 +193,7 @@ export function UndatedFixList({
                   <td className="py-2 pr-3 tabular-nums text-right">{formatBDT(r.calculatedCost)}</td>
                   <td className="py-2 pr-3 text-xs text-muted-foreground">{r.source}</td>
                   <td className="py-2 pr-3 text-xs text-muted-foreground">
-                    {r.allocatedAt ? new Date(r.allocatedAt).toLocaleString() : '—'}
+                    {r.allocatedAt ? new Date(r.allocatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                     <span className="block text-[10px]">For reference only. Not counted.</span>
                   </td>
                 </tr>
@@ -290,7 +290,7 @@ export default function MarketingAnalytics() {
             <div className="animate-rise" style={riseStyle(1)}>
               <AnalyticsSection title="Attributed revenue" subtext="Delivered orders by source and channel. Ad-report dates, not profit spend dates.">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <Card className="chart-card rounded-2xl">
+                  <Card className="chart-card rounded-lg">
                     <CardHeader className="pb-2">
                       <CardTitle className="text-sm font-medium">Revenue by Marketing Source</CardTitle>
                       <p className="text-[11px] text-muted-foreground">{plainLine(data.data.sources.dateBasis)}</p>
@@ -323,7 +323,7 @@ export default function MarketingAnalytics() {
                     </CardContent>
                   </Card>
 
-                  <Card className="chart-card rounded-2xl">
+                  <Card className="chart-card rounded-lg">
                     <CardHeader className="pb-2">
                       <CardTitle className="text-sm font-medium">Revenue by Sales Channel</CardTitle>
                       <p className="text-[11px] text-muted-foreground">{plainLine(data.data.channels.dateBasis)}</p>
@@ -385,7 +385,7 @@ export default function MarketingAnalytics() {
             </div>
 
             <div className="animate-rise" style={riseStyle(3)}>
-              <Card data-testid="unrecognised-spend" className="chart-card rounded-2xl">
+              <Card data-testid="unrecognised-spend" className="chart-card rounded-lg">
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <CardTitle className="text-sm font-medium">Ad Spend on Orders That Never Delivered</CardTitle>

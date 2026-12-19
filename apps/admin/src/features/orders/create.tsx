@@ -1269,7 +1269,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
         </div>
 
         {isEdit && itemsBlocked && (
-          <div className='flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive'>
+          <div className='flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive'>
             <AlertTriangle className='h-4 w-4 mt-0.5 shrink-0' />
             <span>
               <strong>Items are locked.</strong> This order is{' '}
@@ -1281,7 +1281,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
         )}
 
         {isEdit && itemsWarn && !itemsBlocked && (
-          <div className='flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400'>
+          <div className='flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400'>
             <AlertTriangle className='h-4 w-4 mt-0.5 shrink-0' />
             <span>
               <strong>Heads up.</strong> This order is <strong>{editStatusName}</strong>{' '}
@@ -1298,7 +1298,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
           <div className='xl:col-span-7 2xl:col-span-8 space-y-4 sm:space-y-6'>
 
             {/* Customer Information Card */}
-            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-xl'>
+            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-lg'>
               <CardHeader className='bg-muted/30 border-b border-border/50 py-3 px-4 sm:py-3.5 sm:px-6'>
                 <div className='flex items-center justify-between'>
                   <div className='flex items-center gap-2.5'>
@@ -1334,7 +1334,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                     {searchingCustomer && <EcoMateLoader size="sm" className="absolute right-3 top-1/2 -translate-y-1/2" />}
                   </div>
                   {customerDropdownOpen && customerResults.length > 0 && (
-                    <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-xl shadow-xl overflow-hidden'>
+                    <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-lg shadow-xl overflow-hidden'>
                       <div className='px-3.5 py-1.5 bg-muted/40 border-b text-[11px] text-muted-foreground font-medium'>
                         Matching Customers ({customerResults.length})
                       </div>
@@ -1493,7 +1493,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                 </div>
 
                 {useDiffShipping && (
-                  <div className='p-3.5 bg-muted/30 border border-border/60 rounded-xl space-y-3 pt-3'>
+                  <div className='p-3.5 bg-muted/30 border border-border/60 rounded-lg space-y-3 pt-3'>
                     <div className='flex items-center gap-1.5 text-xs font-semibold text-foreground'>
                       <MapPin className='h-3.5 w-3.5 text-primary' />
                       Alternative Shipping Destination
@@ -1537,7 +1537,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
             </Card>
 
             {/* Ordered Items Card */}
-            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-xl'>
+            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-lg'>
               <CardHeader className='bg-muted/30 border-b border-border/50 py-3 px-4 sm:py-3.5 sm:px-6'>
                 <div className='flex items-center justify-between'>
                   <div className='flex items-center gap-2.5'>
@@ -1603,7 +1603,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                       }}
                       placeholder='Search by product name, SKU or scan barcode...'
                       disabled={itemsBlocked}
-                      className='w-full h-11 pl-10 pr-10 rounded-xl border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed'
+                      className='w-full h-11 pl-10 pr-10 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed'
                       autoComplete='off'
                     />
                     {productSearching ? (
@@ -1621,7 +1621,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
 
                   {/* Dropdown Menu */}
                   {showProductDropdown && (manualMode || productResults.length > 0 || (productSearch.trim().length > 0 && !productSearching)) && (
-                    <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-xl shadow-xl overflow-hidden'>
+                    <div className='absolute z-30 mt-1.5 w-full bg-background border rounded-lg shadow-xl overflow-hidden'>
                       {manualMode ? (
                         <div className='p-3.5 space-y-2.5'>
                           <p className='text-xs font-semibold text-foreground'>Manual item</p>
@@ -1764,13 +1764,13 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
 
                 {/* Cart Area */}
                 {cartItems.length === 0 ? (
-                  <div className='flex flex-col items-center justify-center py-12 border border-dashed rounded-xl text-muted-foreground bg-muted/10'>
+                  <div className='flex flex-col items-center justify-center py-12 border border-dashed rounded-lg text-muted-foreground bg-muted/10'>
                     <ShoppingCart className='h-12 w-12 mb-2 opacity-20' />
                     <p className='text-sm font-medium'>No products in this order</p>
                     <p className='text-xs text-muted-foreground mt-0.5'>Search and select items above to add to cart</p>
                   </div>
                 ) : (
-                  <div className='border border-border/70 rounded-xl overflow-hidden'>
+                  <div className='border border-border/70 rounded-lg overflow-hidden'>
                     {/* Desktop Table View */}
                     <div className='hidden md:block overflow-x-auto'>
                       <Table>
@@ -1965,7 +1965,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
             </Card>
 
             {/* Order Notes Card */}
-            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-xl'>
+            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-lg'>
               <CardHeader className='bg-muted/30 border-b border-border/50 py-3 px-4 sm:py-3.5 sm:px-6'>
                 <div className='flex items-center gap-2.5'>
                   <div className='h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-semibold shrink-0'>
@@ -2012,7 +2012,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
           <div className='xl:col-span-5 2xl:col-span-4 space-y-4 sm:space-y-6'>
 
             {/* Order Summary Card */}
-            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-xl'>
+            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-lg'>
               <CardHeader className='bg-muted/30 border-b border-border/50 py-3 px-4 sm:py-3.5 sm:px-6'>
                 <div className='flex items-center gap-2.5'>
                   <div className='h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-semibold shrink-0'>
@@ -2027,7 +2027,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                 </div>
               </CardHeader>
               <CardContent className='p-4 sm:p-6 space-y-4'>
-                <div className='bg-muted/50 rounded-xl p-3.5 space-y-2 text-sm border border-border/40'>
+                <div className='bg-muted/50 rounded-lg p-3.5 space-y-2 text-sm border border-border/40'>
                   <div className='flex justify-between items-center'>
                     <span className='text-muted-foreground'>Subtotal</span>
                     <span className='font-medium text-foreground'>৳{fmt(subtotal)}</span>
@@ -2146,7 +2146,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
               Settlement card was removed (owner round 2026-11-01): its
               recorded-only numbers contradicted the confirmed figures. */}
             {/* Payment Details Card */}
-            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-xl'>
+            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-lg'>
               <CardHeader className='bg-muted/30 border-b border-border/50 py-3 px-4 sm:py-3.5 sm:px-6'>
                 <div className='flex items-center gap-2.5'>
                   <div className='h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-semibold shrink-0'>
@@ -2212,7 +2212,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                           </p>
                         )}
                         {paymentMode === 'full' && (
-                          <div className='p-3.5 bg-muted/40 rounded-xl border border-border/60 space-y-3'>
+                          <div className='p-3.5 bg-muted/40 rounded-lg border border-border/60 space-y-3'>
                             <div>
                               <Label className='text-xs font-semibold block text-foreground mb-1'>Amount (৳)</Label>
                               <Input
@@ -2268,7 +2268,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                       </>
                     )}
                     {exMoney && (
-                      <div className='bg-muted/50 rounded-xl p-3.5 space-y-2 text-sm border border-border/40'>
+                      <div className='bg-muted/50 rounded-lg p-3.5 space-y-2 text-sm border border-border/40'>
                         <div className='flex justify-between items-center'>
                           <span className='text-muted-foreground'>This exchange</span>
                           <span className='font-medium text-foreground'>৳{fmt(total)}</span>
@@ -2325,7 +2325,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
                       </select>
                     </div>
                     {paymentMode === 'partial' && !showCollectedRows && (
-                      <div className='p-3.5 bg-muted/40 rounded-xl border border-border/60 space-y-2'>
+                      <div className='p-3.5 bg-muted/40 rounded-lg border border-border/60 space-y-2'>
                         <div>
                           <Label className='text-xs font-semibold block text-foreground mb-1'>Advance Paid Amount (৳) *</Label>
                           <Input
@@ -2369,7 +2369,7 @@ export function OrderFormPage({ mode = 'create', orderId }: OrderFormPageProps) 
             </Card>
 
             {/* Sales Channel & Attribution Card */}
-            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-xl'>
+            <Card className='overflow-hidden border border-border/70 shadow-xs rounded-lg'>
               <CardHeader className='bg-muted/30 border-b border-border/50 py-3 px-4 sm:py-3.5 sm:px-6'>
                 <div className='flex items-center gap-2.5'>
                   <div className='h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center font-semibold shrink-0'>

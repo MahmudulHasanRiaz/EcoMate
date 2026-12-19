@@ -1,8 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Inventory } from '@/features/inventory'
 import { sanitizeSearchParam } from '@/features/inventory/utils/search-param'
+import { requireFeature } from '@/lib/require-feature'
 
 export const Route = createFileRoute('/_authenticated/op/inventory/')({
+  beforeLoad: () => requireFeature('admin_inventory'),
   component: Inventory,
   // Deep links + state preservation: the Stock page keeps its search text,
   // warehouse filter and view mode in these params so navigating to a

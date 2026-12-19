@@ -495,7 +495,13 @@ export function ThreadView({
 
   useEffect(() => {
     if (conversation.unreadCount > 0) {
-      inboxApi.markRead(conversation.id).catch(() => {})
+      inboxApi.markRead(conversation.id).catch(() =>
+        // One retry; a persistent failure leaves a stale unread badge,
+        // so surface it instead of swallowing.
+        inboxApi.markRead(conversation.id).catch(() =>
+          toast.error('Could not mark conversation as read'),
+        ),
+      )
     }
     // Only on opening a thread, not on every unread-count change.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -262,7 +262,7 @@ export function StagedList({
         aria-expanded={isExpanded}
         aria-label={`${isExpanded ? 'Hide details for' : 'Show details for'} ${r.primary}`}
         onClick={() => setExpandedKey(isExpanded ? null : r.key)}
-        className="relative shrink-0 rounded-xl border border-border/70 bg-muted/40 overflow-hidden cursor-pointer hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="relative shrink-0 rounded-lg border border-border/70 bg-muted/40 overflow-hidden cursor-pointer hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/40"
         style={{ width: 56, height: 56 }}
       >
         {thumbInner}
@@ -270,7 +270,7 @@ export function StagedList({
     ) : (
       <div
         data-staged-thumb
-        className="relative shrink-0 rounded-xl border border-border/70 bg-muted/40 overflow-hidden"
+        className="relative shrink-0 rounded-lg border border-border/70 bg-muted/40 overflow-hidden"
         style={{ width: 56, height: 56 }}
       >
         {thumbInner}
@@ -283,7 +283,7 @@ export function StagedList({
         data-staged-chevron
         aria-expanded={isExpanded}
         aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${r.primary}`}
-        className={`${HIT} flex shrink-0 items-center justify-center rounded-xl border border-border/70 bg-card text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer`}
+        className={`${HIT} flex shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40 cursor-pointer`}
         onClick={() => setExpandedKey(isExpanded ? null : r.key)}
       >
         {isExpanded ? <ChevronUp className="h-5 w-5" /> : <ChevronDown className="h-5 w-5" />}
@@ -333,7 +333,7 @@ export function StagedList({
                   <a
                     href={`tel:${r.phone}`}
                     aria-label={`Call ${r.customerName}`}
-                    className={`${HIT} flex items-center justify-center rounded-xl border border-border/70 bg-card text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40`}
+                    className={`${HIT} flex items-center justify-center rounded-lg border border-border/70 bg-card text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40`}
                   >
                     <Phone className="h-4 w-4" />
                   </a>
@@ -343,7 +343,7 @@ export function StagedList({
                       target="_blank"
                       rel="noreferrer noopener"
                       aria-label={`WhatsApp ${r.customerName}`}
-                      className={`${HIT} flex items-center justify-center rounded-xl border border-[#25D366]/50 bg-[#25D366]/15 text-[#128C4B] dark:text-[#25D366] transition-colors hover:bg-[#25D366]/25 focus-visible:ring-2 focus-visible:ring-primary/40`}
+                      className={`${HIT} flex items-center justify-center rounded-lg border border-[#25D366]/50 bg-[#25D366]/15 text-[#128C4B] dark:text-[#25D366] transition-colors hover:bg-[#25D366]/25 focus-visible:ring-2 focus-visible:ring-primary/40`}
                     >
                       <IconWhatsapp className="h-4 w-4" />
                     </a>
@@ -390,7 +390,7 @@ export function StagedList({
                 href={orderHref(r)}
                 target="_blank"
                 rel="noreferrer"
-                className={`${HIT} flex items-center justify-center rounded-xl border border-border/70 bg-card text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40`}
+                className={`${HIT} flex items-center justify-center rounded-lg border border-border/70 bg-card text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary/40`}
                 title={openLabelFor(r)}
                 aria-label={`${openLabelFor(r)} in a new tab`}
               >
@@ -398,7 +398,7 @@ export function StagedList({
               </a>
               {chevron}
               <button
-                className={`${HIT} flex items-center justify-center rounded-xl border border-destructive/40 bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20 focus-visible:ring-2 focus-visible:ring-destructive/40 cursor-pointer`}
+                className={`${HIT} flex items-center justify-center rounded-lg border border-destructive/40 bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20 focus-visible:ring-2 focus-visible:ring-destructive/40 cursor-pointer`}
                 title="Remove from staged list"
                 aria-label={`Remove ${r.primary} from staged list`}
                 onClick={() => onRemove(r.key)}
@@ -425,7 +425,7 @@ export function StagedList({
               {(r.expand.items ?? []).map((it, i) => (
                 <div
                   key={`${r.key}-item-${i}`}
-                  className="flex flex-wrap items-center gap-3 rounded-xl border border-border/50 bg-card px-3 py-3"
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border/50 bg-card px-3 py-3"
                 >
                   <SafeImage
                     src={it.image ?? undefined}
@@ -518,7 +518,7 @@ export function StagedList({
   }
 
   return (
-    <div className="rounded-xl border border-border/70 bg-muted/20 overflow-hidden" aria-label={title}>
+    <div className="rounded-lg border border-border/70 bg-muted/20 overflow-hidden" aria-label={title}>
       {/* header: count + search + clear — no KPI card */}
       <div className="flex flex-col gap-1.5 p-2.5 pb-2">
         <div className="flex items-center justify-between gap-2">

@@ -173,7 +173,7 @@ export function ExchangeScopeDialog({
             <button
               type='button'
               onClick={goFull}
-              className='rounded-xl border border-border p-4 text-left hover:bg-muted/40 transition-colors'
+              className='rounded-lg border border-border p-4 text-left hover:bg-muted/40 transition-colors'
             >
               <div className='text-sm font-semibold mb-1'>Full exchange</div>
               <p className='text-xs text-muted-foreground leading-relaxed'>
@@ -184,7 +184,7 @@ export function ExchangeScopeDialog({
             <button
               type='button'
               onClick={() => setStep('partial')}
-              className='rounded-xl border border-border p-4 text-left hover:bg-muted/40 transition-colors'
+              className='rounded-lg border border-border p-4 text-left hover:bg-muted/40 transition-colors'
             >
               <div className='text-sm font-semibold mb-1'>Partial exchange</div>
               <p className='text-xs text-muted-foreground leading-relaxed'>

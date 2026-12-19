@@ -315,16 +315,16 @@ export function ImportWizard({
                     What this invoice says
                   </h4>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Gross COD collected" value={money(preview.money.grossCollected)} />
                     </div>
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Courier charges" value={money(preview.money.charges)} />
                     </div>
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Net settlement" value={money(preview.money.net)} strong />
                     </div>
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure
                         label="Expected COD"
                         value={unmatched > 0 ? '—' : money(preview.money.expectedCod)}
@@ -338,16 +338,16 @@ export function ImportWizard({
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Cash we receive" value={money(preview.money.cashReceived)} muted />
                     </div>
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Cash we pay out" value={money(preview.money.cashDisbursed)} muted />
                     </div>
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Unexplained residual" value={money(preview.money.residual)} muted />
                     </div>
-                    <div className="rounded-xl border border-border/50 bg-muted/20">
+                    <div className="rounded-lg border border-border/50 bg-muted/20">
                       <Figure label="Shipping margin impact" value={money(-preview.money.charges)} muted />
                     </div>
                   </div>
@@ -364,7 +364,7 @@ export function ImportWizard({
                   <dl className="grid gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
                     <Meta label="Courier" value={preview.identity.courier} capitalize />
                     <Meta label="Provider invoice no" value={preview.identity.invoiceNo ?? '—'} />
-                    <Meta label="Invoice date" value={new Date(preview.identity.invoiceDate).toLocaleDateString()} />
+                    <Meta label="Invoice date" value={new Date(preview.identity.invoiceDate).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })} />
                     <Meta label="Detected format" value={preview.identity.format} mono />
                     <Meta label="File" value={preview.identity.filename} />
                     <Meta label="Size" value={`${((preview.identity.fileSize ?? 0) / 1024).toFixed(1)} KB`} />
@@ -396,13 +396,13 @@ export function ImportWizard({
                 </section>
 
                 {!preview.identity.proven ? (
-                  <p className="rounded-xl border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
+                  <p className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
                     No approved financial rule for this format — you can import and review it, but
                     finalization stays disabled until a rule is approved in Rules.
                   </p>
                 ) : null}
                 {preview.duplicateFile ? (
-                  <p className="rounded-xl border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
+                  <p className="rounded-lg border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
                     This exact file already exists. Confirming creates a flagged duplicate
                     (<span className="font-mono">DUPLICATE_FILE</span>) so it can never silently
                     double-count.
@@ -436,7 +436,7 @@ export function ImportWizard({
                 className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4"
               >
                 {unmatched > 0 ? (
-                  <p className="rounded-xl border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
+                  <p className="rounded-lg border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
                     Previous-settlement check unavailable — {unmatched} unmatched row(s). The check
                     can only cover rows matched to an order.
                   </p>
@@ -517,7 +517,7 @@ export function ImportWizard({
                       {findings.map((f) => (
                         <li
                           key={`${f.severity}-${f.ruleId}-${f.message}`}
-                          className={`flex items-start gap-2.5 rounded-xl border px-2.5 py-2 text-sm transition-colors ${
+                          className={`flex items-start gap-2.5 rounded-lg border px-2.5 py-2 text-sm transition-colors ${
                             f.severity === 'red'
                               ? 'border-danger/30 bg-danger-soft'
                               : 'border-warning/30 bg-warning-soft'

@@ -143,7 +143,7 @@ export default function CreateEmployeePage() {
   const { data: shiftPresets = [] } = useShiftPresetsQuery()
   const { data: allEmployees } = useQuery({
     queryKey: ['employees', 'picker'],
-    queryFn: () => employeesApi.list({ page: 1, perPage: 100 }).then((r) => r.data.data),
+    queryFn: () => employeesApi.listAll(),
   })
 
   const [step, setStep] = useState<'search' | 'basics' | 'compensation' | 'bank' | 'review'>('search')

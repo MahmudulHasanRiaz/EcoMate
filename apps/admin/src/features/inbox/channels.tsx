@@ -84,7 +84,7 @@ function HintInfo({
           <Info className='size-3.5' aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align='end' collisionPadding={12} className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-[6px] p-3'>
+      <PopoverContent align='end' collisionPadding={12} className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-lg p-3'>
         <ul className='flex flex-col gap-1.5 text-xs leading-snug text-muted-foreground'>
           {items.map((line) => (
             <li key={line}>{line}</li>

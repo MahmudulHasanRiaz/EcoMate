@@ -82,6 +82,18 @@ export const TOPIC_QUERY_KEYS: Record<TenantTopic, QueryKey[]> = {
     ['order'],
     ['packing', 'queue'],
     ['packing', 'stats'],
+    // Business analytics move with orders (sales/customers/products/
+    // marketing attribution); invalidate instead of 60s polling.
+    ['business-analytics-products'],
+    ['business-analytics-products-uncosted'],
+    ['business-analytics-sales-summary'],
+    ['business-analytics-sales-settlement'],
+    ['business-analytics-customers-summary'],
+    ['business-analytics-customers-cohorts'],
+    ['business-analytics-customers-list'],
+    ['business-analytics-marketing-summary'],
+    ['business-analytics-marketing-campaigns'],
+    ['business-analytics-marketing-undated'],
   ],
   packing: [['packing']],
   payments: [

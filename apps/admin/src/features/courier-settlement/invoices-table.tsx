@@ -53,7 +53,7 @@ export function InvoicesTable({ onResumeDraft }: { onResumeDraft?: (id: string) 
   const meta = data?.meta
 
   return (
-    <Card className="chart-card rounded-2xl animate-rise">
+    <Card className="chart-card rounded-lg animate-rise">
       <CardContent className="p-0">
         <div className="flex flex-wrap items-center gap-2 border-b p-3">
           <Input
@@ -140,7 +140,7 @@ export function InvoicesTable({ onResumeDraft }: { onResumeDraft?: (id: string) 
                   <TableCell className="capitalize">{inv.courier}</TableCell>
                   <TableCell className="font-mono text-xs">{inv.invoiceNo ?? '—'}</TableCell>
                   <TableCell>
-                    {inv.invoiceDate ? new Date(inv.invoiceDate).toLocaleDateString() : '—'}
+                    {inv.invoiceDate ? new Date(inv.invoiceDate).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{inv.rowCount}</TableCell>
                   <TableCell className="text-right tabular-nums">

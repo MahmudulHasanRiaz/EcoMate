@@ -138,7 +138,7 @@ export function ReturnsList() {
           <span className='text-xs text-muted-foreground'>{total} total</span>
         </div>
 
-        <div className='rounded-xl border border-border/70 bg-card/60 p-2.5 shadow-2xs space-y-2'>
+        <div className='rounded-lg border border-border/70 bg-card/60 p-2.5 shadow-2xs space-y-2'>
           <div className='flex flex-wrap items-center gap-2'>
             <Input
               placeholder='Search returns…'
@@ -195,13 +195,13 @@ export function ReturnsList() {
         {/* Stale-data guard: a failed refetch must never read as fresh — keep
             the last loaded rows but flag them under a retryable banner. */}
         {isError && data ? (
-          <div className='flex items-center justify-between gap-2 rounded-[6px] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
+          <div className='flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs'>
             <span>{classifyApiError(error).message} Showing last loaded data.</span>
             <Button variant='outline' size='sm' className='shrink-0' onClick={() => refetch()}>Retry</Button>
           </div>
         ) : null}
 
-        <Card className='rounded-xl border border-border/70 bg-card shadow-2xs overflow-hidden'>
+        <Card className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
           <CardContent className='p-0'>
             <div className='overflow-x-auto'>
               <Table>
@@ -254,7 +254,7 @@ export function ReturnsList() {
                         {r.refundId ? <span title={`Refund ${r.refundId}`}>—</span> : '—'}
                       </TableCell>
                       <TableCell className='text-[11px] text-muted-foreground'>
-                        {new Date(r.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })}
+                        {new Date(r.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', timeZone: 'Asia/Dhaka' })}
                       </TableCell>
                     </TableRow>
                   )) : (

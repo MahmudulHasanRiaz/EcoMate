@@ -20,6 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
+import { fetchAllPages } from '@/lib/fetch-all-pages'
 
 const ALLOCATION_MODES = ['product_value', 'equal', 'quantity'] as const
 type AllocationMode = (typeof ALLOCATION_MODES)[number]
@@ -55,7 +56,7 @@ function CampaignMatchingPanel() {
   })
   const { data: campaigns } = useQuery({
     queryKey: ['marketing-campaigns-for-aliases'],
-    queryFn: () => marketingApi.campaigns.list({ perPage: 100 }).then(r => r.data),
+    queryFn: () => fetchAllPages((page, perPage) => marketingApi.campaigns.list({ page, perPage }).then((r) => r.data)).then((data) => ({ data })),
   })
 
   useEffect(() => {

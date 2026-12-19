@@ -56,7 +56,7 @@ export function ProductsTable({ data, pageCount, totalCount, pagination, onPagin
 
   return (
     <div className='flex flex-1 flex-col gap-4'>
-      <div className='rounded-xl border border-border/70 bg-card shadow-2xs overflow-hidden'>
+      <div className='rounded-lg border border-border/70 bg-card shadow-2xs overflow-hidden'>
         <div className='overflow-x-auto'>
           <Table>
             <TableHeader className='bg-muted/40 dark:bg-muted/20 sticky top-0 z-10 border-b border-border/70 backdrop-blur-xs'>

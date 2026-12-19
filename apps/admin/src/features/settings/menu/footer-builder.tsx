@@ -62,7 +62,7 @@ export function FooterBuilder({
     staleTime: 60000,
   })
   const { data: brands = [] } = useQuery({
-    queryKey: ['brands'],
+    queryKey: ['brands', 'footer-picker'],
     queryFn: () =>
       apiClient.get<any>('/brands').then((r) => {
         const d = r.data?.data || r.data || []

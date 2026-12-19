@@ -78,8 +78,8 @@ export function RenewTab({ canManage }: RenewTabProps) {
   if (isLoading) {
     return (
       <div className='space-y-4'>
-        <Skeleton className='h-40 w-full rounded-xl' />
-        <Skeleton className='h-64 w-full rounded-xl' />
+        <Skeleton className='h-40 w-full rounded-lg' />
+        <Skeleton className='h-64 w-full rounded-lg' />
       </div>
     )
   }
@@ -219,7 +219,7 @@ export function RenewTab({ canManage }: RenewTabProps) {
                   </p>
                 ) : null}
                 {method.qrMediaUrl ? (
-                  <img
+                  <img loading='lazy'
                     src={method.qrMediaUrl}
                     alt={`${method.name} QR code`}
                     className='mt-2 h-28 w-28 rounded-md border bg-white object-contain p-1'

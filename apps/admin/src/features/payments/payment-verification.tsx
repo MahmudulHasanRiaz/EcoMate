@@ -199,7 +199,7 @@ export function PaymentVerificationPage() {
           <CardContent className="space-y-3">
             {order.paymentProof?.screenshot && (
               <div className="rounded-md overflow-hidden border max-w-md">
-                <img
+                <img loading='lazy'
                   src={order.paymentProof.screenshot}
                   alt="Payment screenshot"
                   className="w-full object-cover"
@@ -516,7 +516,7 @@ function AllPaymentsLedger() {
                         <VerifiedByChip row={p} />
                       </td>
                       <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
-                        {new Date(p.recordedAt || p.createdAt).toLocaleString()}
+                        {new Date(p.recordedAt || p.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                       </td>
                       <td className="px-4 py-2.5">
                         {isPending ? (

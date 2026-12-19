@@ -6,7 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Eye, Keyboard, MessagesSquare, Search, SlidersHorizontal, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -230,9 +230,12 @@ function ConversationList({
     orderState: orderState || undefined,
     sort,
   }
-  const conversationsQuery = useQuery({
+  const conversationsQuery = useInfiniteQuery({
     queryKey: ['inbox-conversations', filters],
-    queryFn: () => inboxApi.conversationsPage(filters),
+    queryFn: ({ pageParam }) =>
+      inboxApi.conversationsPage({ ...filters, cursor: pageParam, limit: 50 }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
     staleTime: 15_000,
     // History must never blank back to a loading screen on refetch
     // (e.g. right after disconnect invalidates this query).
@@ -240,8 +243,8 @@ function ConversationList({
   })
 
   const overview = overviewQuery.data
-  const conversations = conversationsQuery.data?.data ?? []
-  const total = conversationsQuery.data?.total
+  const conversations = conversationsQuery.data?.pages.flatMap((p) => p.data) ?? []
+  const total = conversationsQuery.data?.pages[0]?.total
   const staff = staffQuery.data ?? []
   const tags = tagsQuery.data ?? []
 
@@ -754,7 +757,7 @@ function ConversationList({
                       {conversation.priority === 'high' && (
                         <span className='size-2 shrink-0 rounded-full bg-warning' title='High priority' />
                       )}
-                      <span className={cn('min-w-0 flex-1 truncate text-sm', conversation.unreadCount > 0 ? 'font-semibold' : 'font-medium')}>
+                      <span data-no-translate className={cn('min-w-0 flex-1 truncate text-sm', conversation.unreadCount > 0 ? 'font-semibold' : 'font-medium')}>
                         {conversation.customerName}
                       </span>
                       {conversation.unreadCount > 0 && (
@@ -767,7 +770,7 @@ function ConversationList({
                       </span>
                     </span>
                     {conversation.lastMessagePreview && (
-                      <span className='line-clamp-1 text-xs text-muted-foreground'>
+                      <span data-no-translate className='line-clamp-1 text-xs text-muted-foreground'>
                         {conversation.lastMessagePreview}
                       </span>
                     )}
@@ -810,6 +813,18 @@ function ConversationList({
               )
             })}
           </ul>
+        )}
+        {conversationsQuery.hasNextPage && (
+          <div className='p-3 text-center'>
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={conversationsQuery.isFetchingNextPage}
+              onClick={() => conversationsQuery.fetchNextPage()}
+            >
+              {conversationsQuery.isFetchingNextPage ? 'Loading…' : 'Load more conversations'}
+            </Button>
+          </div>
         )}
       </div>
     </div>

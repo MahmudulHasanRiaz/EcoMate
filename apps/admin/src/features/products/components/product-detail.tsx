@@ -29,7 +29,7 @@ function normalizeNewlines(html: string): string {
 }
 
 // SECURITY (2026-10-25): product descriptions are staff-authored HTML
-// rendered raw — a stored <script>/<img onerror> or javascript: link in
+// rendered raw — a stored <script>/<img loading='lazy' onerror> or javascript: link in
 // any description executed in every admin's browser. DOMPurify at render
 // (same policy family as the storefront sanitizer) strips scripts, event
 // handlers and javascript: URLs while keeping formatting tags.

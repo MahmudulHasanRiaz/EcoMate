@@ -25,7 +25,7 @@ function getInitials(firstName?: string, lastName?: string, email?: string): str
 }
 
 function formatDate(d: string): string {
-  return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+  return new Date(d).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Asia/Dhaka' })
 }
 
 interface UserBadgeProps {

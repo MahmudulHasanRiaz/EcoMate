@@ -1,3 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { MarketingCampaignDetail } from '@/features/marketing/campaign-detail'
-export const Route = createFileRoute('/_authenticated/op/marketing/campaigns/$id')({ component: MarketingCampaignDetail })
+import { requireFeature } from '@/lib/require-feature'
+export const Route = createFileRoute('/_authenticated/op/marketing/campaigns/$id')({
+  beforeLoad: () => requireFeature('marketing_attribution'), component: MarketingCampaignDetail })

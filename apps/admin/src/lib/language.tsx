@@ -1057,6 +1057,201 @@ const PHRASES: Record<string, string> = {
   'Where orders created in the selected period stand now':
     'সিলেক্ট করা সময়ে তৈরি অর্ডারগুলো এখন কোথায় আছে',
   'What happened in the selected period': 'সিলেক্ট করা সময়ে কী হয়েছে',
+  // Deep-audit fill: HR/blocking/packing/help/scanner/commissions/
+  // gateways/media/courier/settings/marketing/orders/inventory labels.
+  'Pick': 'পিক করুন',
+  'Commission': 'কমিশন',
+  'Rack': 'র‍্যাক',
+  'Shelf': 'শেলফ',
+  'Time Window (minutes)': 'টাইম উইন্ডো (মিনিট)',
+  'Shop domain': 'শপ ডোমেইন',
+  'Connect with Shopify': 'Shopify দিয়ে কানেক্ট করুন',
+  'Recent scans': 'সাম্প্রতিক স্ক্যান',
+  'Success': 'সফল',
+  'Ended': 'শেষ হয়েছে',
+  'Rows': 'রো',
+  'Acknowledged': 'স্বীকার করা হয়েছে',
+  'Exceptions': 'এক্সেপশন',
+  'Media path or URL': 'মিডিয়া পাথ বা URL',
+  'Courier Integrations': 'কুরিয়ার ইন্টিগ্রেশন',
+  'Platform': 'প্ল্যাটফর্ম',
+  'Currency': 'কারেন্সি',
+  'Ad account': 'অ্যাড অ্যাকাউন্ট',
+  'Ad Account': 'অ্যাড অ্যাকাউন্ট',
+  'Post': 'পোস্ট',
+  'Platform amount': 'প্ল্যাটফর্মের টাকা',
+  'Reconcile': 'রিকনসাইল করুন',
+  'Select Variant': 'ভ্যারিয়েন্ট সিলেক্ট করুন',
+  'Assigned To': 'অ্যাসাইন করা হয়েছে',
+  'Change Status': 'স্ট্যাটাস বদলান',
+  'Transfer': 'ট্রান্সফার',
+  'Bin': 'বিন',
+  'Initial Balance': 'শুরুর ব্যালেন্স',
+  'Release': 'রিলিজ করুন',
+  'Negative Stock': 'নেগেটিভ স্টক',
+  'Total Value': 'মোট মূল্য',
+  'Physical Qty': 'ফিজিক্যাল পরিমাণ',
+  'Present': 'উপস্থিত',
+  'Max Orders': 'সর্বোচ্চ অর্ডার',
+  'Block Duration (minutes)': 'ব্লক সময় (মিনিট)',
+  'Held': 'ধরা আছে',
+  'Queue': 'কিউ',
+  'Before you start': 'শুরু করার আগে',
+  'Connect store': 'স্টোর কানেক্ট করুন',
+  'WooCommerce store': 'WooCommerce স্টোর',
+  'Store URL': 'স্টোর URL',
+  'Manual connect (fallback)': 'ম্যানুয়াল কানেক্ট (ব্যাকআপ)',
+  'After connecting': 'কানেক্ট করার পর',
+  'If something goes wrong': 'কিছু ভুল হলে',
+  'New Password': 'নতুন পাসওয়ার্ড',
+  'Confirm New Password': 'নতুন পাসওয়ার্ড আবার দিন',
+  'Use email sign-in instead': 'বরং ইমেইল দিয়ে সাইন ইন করুন',
+  'Use phone sign-in code instead': 'বরং ফোনের সাইন-ইন কোড ব্যবহার করুন',
+  'Login code': 'লগইন কোড',
+  'Scan task': 'স্ক্যান টাস্ক',
+  'How it works': 'কীভাবে কাজ করে',
+  'How scanning works': 'স্ক্যানিং কীভাবে কাজ করে',
+  'Rules': 'রুল',
+  'Commission Rules': 'কমিশন রুল',
+  'Total Earned': 'মোট আয়',
+  'Unpaid': 'বকেয়া',
+  'When': 'কখন',
+  'All reversal statuses': 'সব রিভার্সাল স্ট্যাটাস',
+  'Reversed': 'রিভার্স করা',
+  'All payroll statuses': 'সব পে-রোল স্ট্যাটাস',
+  'Rule': 'রুল',
+  'Reverse': 'রিভার্স করুন',
+  'Always': 'সবসময়',
+  'Edit rules': 'রুল এডিট করুন',
+  'Edit account': 'অ্যাকাউন্ট এডিট করুন',
+  'Delete account': 'অ্যাকাউন্ট মুছে ফেলুন',
+  'All files': 'সব ফাইল',
+  'Rename folder': 'ফোল্ডারের নাম বদলান',
+  'Folder name': 'ফোল্ডারের নাম',
+  'Expected COD': 'প্রত্যাশিত COD',
+  'COD outstanding': 'বকেয়া COD',
+  'Acknowledge': 'স্বীকার করুন',
+  'Edit mapping': 'ম্যাপিং এডিট করুন',
+  'Provider invoice no': 'প্রোভাইডার ইনভয়েস নম্বর',
+  'Invoice date': 'ইনভয়েসের তারিখ',
+  'Consignment': 'কনসাইনমেন্ট',
+  'Residual': 'বাকি অংশ',
+  'Class': 'ক্লাস',
+  'Activity': 'অ্যাক্টিভিটি',
+  'All time': 'সব সময়',
+  'Expected': 'প্রত্যাশিত',
+  'Clear search': 'সার্চ মুছুন',
+  'View page': 'পেজ দেখুন',
+  'Result': 'রেজাল্ট',
+  'Allow search engines to index the store': 'সার্চ ইঞ্জিনকে স্টোর ইনডেক্স করতে দিন',
+  'New Arrivals': 'নতুন এসেছে',
+  'Popular Items': 'জনপ্রিয় আইটেম',
+  'Filter / Sort': 'ফিল্টার / সর্ট',
+  'Inventory Management': 'ইনভেন্টরি ম্যানেজমেন্ট',
+  'Media Storage': 'মিডিয়া স্টোরেজ',
+  'Enter Access Key': 'অ্যাক্সেস কী দিন',
+  'All features': 'সব ফিচার',
+  'Deduped': 'ডিডুপ করা',
+  'Missing': 'নেই',
+  'Replayed': 'রিপ্লে করা',
+  'Count': 'সংখ্যা',
+  'Manage Ad Accounts': 'অ্যাড অ্যাকাউন্ট ম্যানেজ করুন',
+  'Connection': 'কানেকশন',
+  'Select connection': 'কানেকশন সিলেক্ট করুন',
+  'Disconnect': 'ডিসকানেক্ট করুন',
+  'Attributed orders': 'অ্যাট্রিবিউট করা অর্ডার',
+  'All campaigns': 'সব ক্যাম্পেইন',
+  'Search campaigns': 'ক্যাম্পেইন খুঁজুন',
+  'Ad accounts': 'অ্যাড অ্যাকাউন্ট',
+  'Search ad accounts': 'অ্যাড অ্যাকাউন্ট খুঁজুন',
+  'Actual BDT cost': 'আসল BDT খরচ',
+  'Select ad account': 'অ্যাড অ্যাকাউন্ট সিলেক্ট করুন',
+  'Select wallet used for payment': 'পেমেন্টের ওয়ালেট সিলেক্ট করুন',
+  'Spend Snapshots': 'খরচের স্ন্যাপশট',
+  'Payment date': 'পেমেন্টের তারিখ',
+  'Reason (optional)': 'কারণ (ঐচ্ছিক)',
+  'View Order': 'অর্ডার দেখুন',
+  'Customer Notes': 'কাস্টমার নোট',
+  'Customer Info': 'কাস্টমার তথ্য',
+  'Delivery Address': 'ডেলিভারি ঠিকানা',
+  'Manual item': 'ম্যানুয়াল আইটেম',
+  'Add manual item': 'ম্যানুয়াল আইটেম যোগ করুন',
+  'Order Summary': 'অর্ডার সামারি',
+  'Total Amount': 'মোট টাকা',
+  'Payment Details': 'পেমেন্টের বিবরণ',
+  'Select city...': 'সিটি সিলেক্ট করুন...',
+  'Select zone...': 'জোন সিলেক্ট করুন...',
+  'Assign to...': 'অ্যাসাইন করুন...',
+  'Exchange': 'এক্সচেঞ্জ',
+  'Copy Order ID': 'অর্ডার ID কপি করুন',
+  'Print Invoice': 'ইনভয়েস প্রিন্ট করুন',
+  'Customer Note': 'কাস্টমার নোট',
+  'Send to Courier': 'কুরিয়ারে পাঠান',
+  'Adjustment': 'অ্যাডজাস্টমেন্ট',
+  'Add Bin': 'বিন যোগ করুন',
+  'Delete Bin Location': 'বিন লোকেশন মুছে ফেলুন',
+  'Select warehouse': 'ওয়্যারহাউস সিলেক্ট করুন',
+  'Movement Ledger': 'মুভমেন্ট লেজার',
+  'Reservations & Allocations': 'রিজার্ভেশন ও অ্যালোকেশন',
+  'Reserved Qty': 'রিজার্ভ করা পরিমাণ',
+  'Managed': 'ম্যানেজড',
+  'Movement Type': 'মুভমেন্টের ধরন',
+  'Low Stock': 'স্টক কম',
+  'Quick Drawer': 'কুইক ড্রয়ার',
+  'Full Detail Page': 'পুরো বিবরণের পেজ',
+  'Dead Stock': 'ডেড স্টক',
+  'Stock Qty': 'স্টকের পরিমাণ',
+  'Lot Remaining': 'লটে বাকি',
+  'On Hand': 'হাতে আছে',
+  'Search product or SKU...': 'প্রোডাক্ট বা SKU খুঁজুন...',
+  'Route': 'রুট',
+  'Partial failure': 'আংশিক ব্যর্থ',
+  'Main Warehouse': 'মেইন ওয়্যারহাউস',
+  'Physical Count': 'ফিজিক্যাল গণনা',
+  'Damage': 'নষ্ট',
+  'Lost': 'হারানো',
+  'Found': 'পাওয়া গেছে',
+  'Correction': 'সংশোধন',
+  'Select reason': 'কারণ সিলেক্ট করুন',
+  'Scan barcode': 'বারকোড স্ক্যান করুন',
+  'Warehouse Details': 'ওয়্যারহাউসের বিবরণ',
+  'HR Management': 'HR ম্যানেজমেন্ট',
+  'Operational Attention Required': 'অপারেশনে মনোযোগ দরকার',
+  'Resolve Attendance': 'অ্যাটেনড্যান্স ঠিক করুন',
+  'Review Leaves': 'ছুটি রিভিউ করুন',
+  'Time Tracked Today': 'আজ ট্র্যাক করা সময়',
+  'Total Worked Time': 'মোট কাজের সময়',
+  'Total Break Time': 'মোট ব্রেকের সময়',
+  'Overtime Recorded': 'রেকর্ড করা ওভারটাইম',
+  'Task Productivity': 'টাস্ক প্রোডাক্টিভিটি',
+  'Created Today': 'আজ তৈরি',
+  'Completed Today': 'আজ শেষ',
+  'Total Pending Tasks': 'মোট পেন্ডিং টাস্ক',
+  'Orders Handled': 'হ্যান্ডল করা অর্ডার',
+  'Recent Payments': 'সাম্প্রতিক পেমেন্ট',
+  'Workforce Status': 'কর্মীদের স্ট্যাটাস',
+  'Active Employees': 'অ্যাক্টিভ এমপ্লয়ি',
+  'Terminated': 'চাকরি শেষ',
+  'Resigned': 'রিজাইন করা',
+  'Inactive / Suspended': 'ইনঅ্যাক্টিভ / সাসপেন্ড',
+  'Total Staff': 'মোট স্টাফ',
+  'Working Now': 'এখন কাজ করছেন',
+  'On Break': 'ব্রেকে আছেন',
+  'Absent': 'অনুপস্থিত',
+  'On Leave': 'ছুটিতে আছেন',
+  'Late': 'দেরি',
+  'Failed to load reviews.': 'রিভিউ লোড হয়নি।',
+  'Failed to load customers.': 'কাস্টমার লোড হয়নি।',
+  'Failed to load media.': 'মিডিয়া লোড হয়নি।',
+  'Failed to load accounts.': 'অ্যাকাউন্ট লোড হয়নি।',
+  'Failed to load journal entries.': 'জার্নাল এন্ট্রি লোড হয়নি।',
+  'Failed to load expenses.': 'খরচ লোড হয়নি।',
+  'Failed to load purchase orders.': 'পারচেজ অর্ডার লোড হয়নি।',
+  'Failed to load categories.': 'ক্যাটাগরি লোড হয়নি।',
+  'Load more conversations': 'আরো কনভারসেশন দেখুন',
+  'Search customer, mobile, product or review…': 'কাস্টমার, মোবাইল, প্রোডাক্ট বা রিভিউ খুঁজুন…',
+  'Product search failed': 'প্রোডাক্ট সার্চ ব্যর্থ হয়েছে',
+  'Could not mark conversation as read': 'কনভারসেশন পড়া হিসেবে মার্ক করা যায়নি',
 }
 
 /** Word-level fallback for compound labels: everyday transliteration. */
@@ -1237,7 +1432,7 @@ const originals = new WeakMap<Text, string>()
 const attrOriginals = new WeakMap<Element, Map<string, string>>()
 const ATTRS = ['placeholder', 'title', 'aria-label']
 
-export function translateText(raw: string): string {
+export function translateText(raw: string, exactOnly = false): string {
   const trimmed = raw.trim()
   if (!trimmed || !/[A-Za-z]/.test(trimmed)) return raw
   if (/^\S+@\S+\.\S+$/.test(trimmed)) return raw
@@ -1245,9 +1440,11 @@ export function translateText(raw: string): string {
   if (/^[+\d][\d\s-]{6,}$/.test(trimmed)) return raw
   const exact = PHRASES[trimmed]
   if (exact) return raw.replace(trimmed, exact)
-  // Compound label: translate known words, leave unknown (names/SKUs) alone.
-  // Only when at least half the words are known, so user content that
-  // happens to contain an English word is not half-translated.
+  if (exactOnly) return raw
+  // Compound label: translate only when EVERY word is known. A
+  // half-known label is either user data (product/customer names) or
+  // a mixed-language label — both must stay untouched, never
+  // half-translated.
   const tokens = trimmed.split(/(\s+)/)
   const words = tokens.filter((t) => /[A-Za-z]/.test(t))
   if (!words.length) return raw
@@ -1260,7 +1457,7 @@ export function translateText(raw: string): string {
     known++
     return m[1] + hit + m[3]
   })
-  if (known === 0 || known / words.length < 0.5) return raw
+  if (known === 0 || known !== words.length) return raw
   return raw.replace(trimmed, out.join(''))
 }
 
@@ -1274,7 +1471,7 @@ function translateNode(root: Node) {
     if (!parent || SKIP_TAGS.has(parent.tagName)) continue
     if (parent.closest('[data-no-translate], [contenteditable="true"]')) continue
     if (!originals.has(t)) originals.set(t, t.data)
-    const next = translateText(originals.get(t)!)
+    const next = translateText(originals.get(t)!, !!parent.closest('td'))
     if (t.data !== next) t.data = next
   }
   if (root instanceof Element) translateAttrs(root)

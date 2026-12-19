@@ -13,9 +13,11 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table'
 import { activityLogsApi } from './api'
+import { useDebouncedValue } from '@/lib/use-debounced-value'
 
 export function ActivityLogs() {
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
   const [actor, setActor] = useState('')
   const [category, setCategory] = useState('')
   const [from, setFrom] = useState('')
@@ -32,10 +34,10 @@ export function ActivityLogs() {
     queryFn: activityLogsApi.categories,
   })
   const { data, isLoading, isError } = useQuery({
-    queryKey: ['activity-logs', search, actor, category, from, to, page],
+    queryKey: ['activity-logs', debouncedSearch, actor, category, from, to, page],
     queryFn: () =>
       activityLogsApi.list({
-        search: search || undefined,
+        search: debouncedSearch || undefined,
         actorUserId: actor || undefined,
         category: category || undefined,
         from: from ? new Date(from).toISOString() : undefined,

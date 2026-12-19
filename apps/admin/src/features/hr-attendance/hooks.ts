@@ -261,7 +261,7 @@ export function useMyAttendanceTodayQuery(enabled: boolean) {
     queryFn: () => hrMyAttendanceApi.today().then((r) => r.data),
     enabled,
     // The clock sits on every page; keep it fresh without hammering the API.
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
     retry: false,
   })
 }

@@ -135,7 +135,10 @@ export class ReviewsService {
   async findByProductSlug(slug: string, page: number = 1, limit: number = 10) {
     page = Math.max(1, page);
     limit = Math.max(1, Math.min(100, limit));
-    const drizzle = this.drizzleRead();
+    const search = query.search?.trim();
+    // Search runs on the Prisma path only (Drizzle repo has no search
+    // filter yet); bypass drizzle/shadow so results stay correct.
+    const drizzle = search ? null : this.drizzleRead();
     if (drizzle) {
       const result = await drizzle.repository.findByProductSlug(
         drizzle.tenantId,
@@ -179,7 +182,7 @@ export class ReviewsService {
         meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
       };
     };
-    const repo = this.drizzleReads;
+    const repo = search ? undefined : this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
       shadowReadOrNull(
@@ -216,6 +219,7 @@ export class ReviewsService {
   async findAll(query: {
     status?: string;
     productId?: string;
+    search?: string;
     page?: number;
     perPage?: number;
   }) {
@@ -230,7 +234,10 @@ export class ReviewsService {
         : query.status === 'approved'
           ? true
           : undefined;
-    const drizzle = this.drizzleRead();
+    const search = query.search?.trim();
+    // Search runs on the Prisma path only (Drizzle repo has no search
+    // filter yet); bypass drizzle/shadow so results stay correct.
+    const drizzle = search ? null : this.drizzleRead();
     if (drizzle) {
       const result = await drizzle.repository.findAll(
         drizzle.tenantId,
@@ -252,6 +259,14 @@ export class ReviewsService {
       const where: Record<string, unknown> = {};
       if (approved !== undefined) where.approved = approved;
       if (query.productId) where.productId = query.productId;
+      if (search) {
+        where.OR = [
+          { customerName: { contains: search, mode: 'insensitive' } },
+          { mobile: { contains: search } },
+          { text: { contains: search, mode: 'insensitive' } },
+          { product: { name: { contains: search, mode: 'insensitive' } } },
+        ];
+      }
       const [data, total] = await Promise.all([
         this.prisma.review.findMany({
           where,
@@ -276,7 +291,7 @@ export class ReviewsService {
         },
       };
     };
-    const repo = this.drizzleReads;
+    const repo = search ? undefined : this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
       shadowReadOrNull(
@@ -385,7 +400,10 @@ export class ReviewsService {
 
   async findLatest(limit: number = 6) {
     limit = Math.min(100, Math.max(1, Math.floor(limit) || 6));
-    const drizzle = this.drizzleRead();
+    const search = query.search?.trim();
+    // Search runs on the Prisma path only (Drizzle repo has no search
+    // filter yet); bypass drizzle/shadow so results stay correct.
+    const drizzle = search ? null : this.drizzleRead();
     if (drizzle) {
       return drizzle.repository.findLatest(drizzle.tenantId, limit);
     }
@@ -401,7 +419,7 @@ export class ReviewsService {
         orderBy: { createdAt: 'desc' },
         take: limit,
       });
-    const repo = this.drizzleReads;
+    const repo = search ? undefined : this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
       shadowReadOrNull(

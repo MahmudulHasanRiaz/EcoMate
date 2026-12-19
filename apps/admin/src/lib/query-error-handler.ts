@@ -35,13 +35,18 @@ export function handleQueryError(error: unknown) {
       })
       return
     }
-    if (error.response?.status === 500) {
-      const url = error.config?.url
-      toast.error(url ? `Internal Server Error — ${url}` : 'Internal Server Error!', {
-        // A stable id: repeated failures of background queries refresh this
-        // one toast instead of stacking a new one every refetch cycle.
-        id: 'query-cache-500',
-      })
-    }
+    // Every other failure also surfaces: a page rendering the failure
+    // as an empty list / ৳0 must not be the only signal. Deduped by
+    // endpoint so background refetches refresh one toast.
+    const url = error.config?.url
+    const status = error.response?.status
+    toast.error(
+      status === 500
+        ? url
+          ? `Internal Server Error — ${url}`
+          : 'Internal Server Error!'
+        : classifyApiError(error).message,
+      { id: `query-cache-${status ?? 'network'}-${url ?? ''}` },
+    )
   }
 }

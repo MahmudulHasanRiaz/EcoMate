@@ -164,7 +164,7 @@ export function PersonalTab({ profile }: { profile: MyProfileResponse }) {
         </CardHeader>
         <CardContent>
           {primaryBank ? (
-            <div className="p-4 rounded-xl border border-border/60 bg-muted/20 space-y-3">
+            <div className="p-4 rounded-lg border border-border/60 bg-muted/20 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-semibold text-base">{primaryBank.bankName}</span>

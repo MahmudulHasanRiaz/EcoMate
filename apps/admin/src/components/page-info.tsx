@@ -56,7 +56,7 @@ export function PageInfo({
         data-no-translate
         align='start'
         collisionPadding={12}
-        className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-[6px] p-3 text-sm'
+        className='w-auto max-w-[min(20rem,calc(100vw-1.5rem))] rounded-lg p-3 text-sm'
       >
         {bn ? (textBn ?? translateText(text)) : text}
       </PopoverContent>

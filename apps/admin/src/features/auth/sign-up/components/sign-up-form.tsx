@@ -159,7 +159,7 @@ export function SignUpForm({
               <FormControl>
                 <Input
                   autoComplete='username'
-                  placeholder='john_doe'
+                  placeholder='username'
                   className='auth-field'
                   {...field}
                 />

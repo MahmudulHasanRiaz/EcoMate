@@ -46,13 +46,13 @@ export function CreditBalanceCard({ customerId }: { customerId: string }) {
       </CardHeader>
       <CardContent className='px-4 sm:px-5 pb-4'>
         {isLoading ? (
-          <div className='h-16 rounded-xl border bg-card animate-pulse' />
+          <div className='h-16 rounded-lg border bg-card animate-pulse' />
         ) : entries.length === 0 ? (
-          <p className='text-sm text-muted-foreground rounded-xl border border-dashed px-3 py-4 text-center'>
+          <p className='text-sm text-muted-foreground rounded-lg border border-dashed px-3 py-4 text-center'>
             No credit yet for this customer.
           </p>
         ) : (
-          <div className='overflow-x-auto rounded-xl border'>
+          <div className='overflow-x-auto rounded-lg border'>
             <table className='w-full text-xs sm:text-sm'>
               <tbody>
                 {entries.map((e) => {

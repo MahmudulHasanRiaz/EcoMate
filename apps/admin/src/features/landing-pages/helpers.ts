@@ -183,7 +183,7 @@ const escapeClosingTag = (code: string, tag: string) =>
 /** Preview-only placeholder so the platform checkout mount is visible
  *  while designing (the real form is rendered by the platform live). */
 const CHECKOUT_MOUNT_PREVIEW_CSS =
-  '#ecomate-checkout-mount:empty{border:2px dashed #94a3b8;border-radius:8px;padding:32px 16px;text-align:center;color:#64748b;font:14px system-ui,sans-serif}' +
+  '#ecomate-checkout-mount:empty{border:2px dashed #94a3b8;border-radius:4px;padding:32px 16px;text-align:center;color:#64748b;font:14px system-ui,sans-serif}' +
   '#ecomate-checkout-mount:empty::after{content:"Checkout form (rendered by the platform)"}'
 
 /**

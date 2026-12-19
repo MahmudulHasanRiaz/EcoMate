@@ -130,7 +130,7 @@ export function PnlWaterfall({ pnl }: { pnl: OverviewData['pnl'] }) {
         : `Net Profit is partial — ${missing} cost(s) are missing. See missing items above.`
 
   return (
-    <Card className="chart-card rounded-2xl">
+    <Card className="chart-card rounded-lg">
       <CardHeader className="pb-2">
         <SectionHeader
           icon={ListOrdered}

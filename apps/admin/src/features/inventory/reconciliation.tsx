@@ -397,7 +397,7 @@ export function Reconciliation() {
                 {report ? (
                   <>
                     <p className='text-sm text-muted-foreground'>
-                      Generated {new Date(report.generatedAt).toLocaleString()} · Inventory
+                      Generated {new Date(report.generatedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })} · Inventory
                       Management {report.imEnabled ? 'ON' : 'OFF'}
                     </p>
 

@@ -37,7 +37,7 @@ export function InfoTip({ label, text }: { label: string; text: string }) {
         data-no-translate
         side='top'
         collisionPadding={12}
-        className='w-64 max-w-[calc(100vw-1.5rem)] rounded-[6px] text-xs leading-relaxed'
+        className='w-64 max-w-[calc(100vw-1.5rem)] rounded-lg text-xs leading-relaxed'
       >
         {bn ? translateText(text) : text}
       </PopoverContent>

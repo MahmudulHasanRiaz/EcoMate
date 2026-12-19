@@ -110,7 +110,7 @@ function TotalsGrid({ totals }: { totals: Record<string, number> }) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
       {TOTAL_KEYS.map((k) => (
-        <div key={k} className="rounded-xl border border-border/50 bg-muted/20 p-3 transition-colors duration-200">
+        <div key={k} className="rounded-lg border border-border/50 bg-muted/20 p-3 transition-colors duration-200">
           <div className="text-xs text-muted-foreground">{TOTAL_LABEL[k]}</div>
           <div className="mt-1 text-lg font-semibold tabular-nums">{bdt(totals[k])}</div>
         </div>
@@ -260,7 +260,7 @@ function ReconciliationTab({ rows }: { rows: InvoiceRow[] }) {
         Effective values (adjustments applied, superseded rows excluded) — the figures every
         financial surface uses.
       </p>
-      <div className="overflow-x-auto rounded-xl border border-border/50">
+      <div className="overflow-x-auto rounded-lg border border-border/50">
         <Table className="dash-table">
           <TableHeader>
             <TableRow>
@@ -372,7 +372,7 @@ function ExceptionsTab({
     return <p className="py-8 text-center text-muted-foreground">No exceptions.</p>
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-border/50">
+    <div className="overflow-x-auto rounded-lg border border-border/50">
       <Table className="dash-table">
         <TableHeader>
           <TableRow>
@@ -441,7 +441,7 @@ function AdjustmentsTab({ invoiceId }: { invoiceId: string }) {
     return <p className="py-8 text-center text-muted-foreground">No adjustments yet.</p>
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-border/50">
+    <div className="overflow-x-auto rounded-lg border border-border/50">
       <Table className="dash-table">
         <TableHeader>
           <TableRow>
@@ -573,9 +573,9 @@ function ActivityTab({ invoiceId }: { invoiceId: string }) {
   return (
     <ol className="space-y-2">
       {data.map((a) => (
-        <li key={a.id} className="flex flex-wrap items-start gap-3 rounded-xl border border-border/50 bg-muted/20 p-3 transition-colors duration-200 hover:bg-muted/40">
+        <li key={a.id} className="flex flex-wrap items-start gap-3 rounded-lg border border-border/50 bg-muted/20 p-3 transition-colors duration-200 hover:bg-muted/40">
           <span className="font-mono text-xs text-muted-foreground shrink-0">
-            {new Date(a.timestamp).toLocaleString()}
+            {new Date(a.timestamp).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
           </span>
           <Badge variant="outline" className="shrink-0" title={a.action}>
             {activityActionLabel(a.action)}
@@ -611,8 +611,8 @@ function OverviewTab({
       <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
         <Figure label="Courier" value={invoice.courier} capitalize />
         <Figure label="Provider invoice no" value={invoice.invoiceNo ?? '—'} />
-        <Figure label="Invoice date" value={new Date(invoice.invoiceDate).toLocaleDateString()} />
-        <Figure label="Imported" value={new Date(invoice.createdAt).toLocaleString()} />
+        <Figure label="Invoice date" value={new Date(invoice.invoiceDate).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })} />
+        <Figure label="Imported" value={new Date(invoice.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })} />
         <Figure label="Rows (page shown)" value={`${rows.length} of ${invoice.rowCount}`} />
         <Figure label="Matched on this page" value={`${matched} of ${rows.length}`} />
         <Figure label="Open RED" value={String(red)} />
@@ -620,12 +620,12 @@ function OverviewTab({
         <Figure label="Accounting" value={accountingStatusLabel(invoice.accountingStatus)} />
         <Figure
           label="Snapshot"
-          value={historical ? `v${historical.version} · ${new Date(historical.takenAt).toLocaleString()}` : 'none yet'}
+          value={historical ? `v${historical.version} · ${new Date(historical.takenAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}` : 'none yet'}
         />
         <Figure label="Effective net" value={bdt(effective.effectiveTotals?.net)} strong />
         <Figure label="Rows under revisions" value={String(effective.supersededRows ?? 0)} />
       </div>
-      <div className="rounded-xl border border-border/50 bg-muted/20 p-3 text-sm text-muted-foreground">
+      <div className="rounded-lg border border-border/50 bg-muted/20 p-3 text-sm text-muted-foreground">
         Current effective totals are shown above the tabs and never change when you switch tabs —
         the sheet is always the raw file, Reconciliation is always the effective figures, and
         Activity is the audit trail.
@@ -646,7 +646,7 @@ function Figure({
   capitalize?: boolean
 }) {
   return (
-    <div className="rounded-xl border border-border/50 p-3">
+    <div className="rounded-lg border border-border/50 p-3">
       <div className="text-xs text-muted-foreground">{label}</div>
       <div
         className={`${strong ? 'text-lg font-semibold' : 'text-sm font-medium'} tabular-nums truncate ${
@@ -744,7 +744,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
   if (isError || !data)
     return (
       <Main className="flex flex-col gap-4 sm:gap-6">
-        <div className="rounded-xl border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
+        <div className="rounded-lg border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
           Invoice not found or you lack permission.
         </div>
       </Main>
@@ -800,7 +800,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
           <p className="text-sm text-muted-foreground">
             {invoice.courier}
             {invoice.invoiceNo ? ` · ${invoice.invoiceNo}` : ''} ·{' '}
-            {new Date(invoice.invoiceDate).toLocaleDateString()} · {invoice.rowCount} rows
+            {new Date(invoice.invoiceDate).toLocaleDateString('en-US', { timeZone: 'Asia/Dhaka' })} · {invoice.rowCount} rows
             {invoice.accountingStatus ? ` · accounting: ${accountingStatusLabel(invoice.accountingStatus)}` : ''}
           </p>
         </div>
@@ -849,7 +849,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
       </div>
 
       {state === 'IMPORTING' ? (
-        <div className="rounded-xl border border-info/30 bg-info-soft p-3 text-sm text-info">
+        <div className="rounded-lg border border-info/30 bg-info-soft p-3 text-sm text-info">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium">
               Importing in background
@@ -872,16 +872,16 @@ export function InvoiceDetailPage({ id }: { id: string }) {
       ) : null}
 
       {openRed > 0 ? (
-        <p className="rounded-xl border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
+        <p className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
           {openRed} RED finding(s) must be resolved — finalization is refused until they are.
         </p>
       ) : openYellow > 0 ? (
-        <p className="rounded-xl border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
+        <p className="rounded-lg border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
           {openYellow} warning(s) — acknowledgement required before finalization.
         </p>
       ) : null}
 
-      <Card className="chart-card rounded-2xl">
+      <Card className="chart-card rounded-lg">
         <CardHeader className="pb-2">
           <div className="flex items-center gap-2.5">
             <span className="chart-card-header-icon bg-success-soft text-success border border-success/25">
@@ -893,7 +893,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
         <CardContent className="space-y-3">
           <TotalsGrid totals={effective.effectiveTotals as unknown as Record<string, number>} />
           {divergent ? (
-            <div className="rounded-xl border border-accent-violet/30 bg-accent-violet-soft p-3 text-sm text-accent-violet">
+            <div className="rounded-lg border border-accent-violet/30 bg-accent-violet-soft p-3 text-sm text-accent-violet">
               <p className="font-medium">
                 Revised — historical at finalization differs from current effective
                 {divergent.version ? ` (snapshot v${divergent.version})` : ''}.
@@ -920,7 +920,7 @@ export function InvoiceDetailPage({ id }: { id: string }) {
           ) : historical ? (
             <p className="text-xs text-muted-foreground">
               Snapshot v{historical.version} taken{' '}
-              {new Date(historical.takenAt).toLocaleString()} still equals the current effective
+              {new Date(historical.takenAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })} still equals the current effective
               state.
             </p>
           ) : null}

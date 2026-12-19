@@ -81,9 +81,6 @@ export function HelpCenterPage() {
             )
           })}
         </div>
-        <p className="mt-4 text-sm text-muted-foreground">
-          More tutorials will be added here as they arrive.
-        </p>
       </Main>
     </>
   )

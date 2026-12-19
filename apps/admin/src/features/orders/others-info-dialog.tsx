@@ -68,7 +68,7 @@ export function OthersInfoDialog({
           <DialogDescription className='text-xs'>
             {data ? (
               <>
-                {data.displayId} · captured {new Date(data.createdAt).toLocaleString()}
+                {data.displayId} · captured {new Date(data.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
               </>
             ) : (
               'Order context, attribution and purchase delivery evidence.'

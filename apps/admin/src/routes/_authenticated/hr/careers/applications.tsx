@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { CareersApplicationsPage } from '@/features/hr/careers'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
+import { requireFeature } from '@/lib/require-feature'
 
 const FEATURE = 'admin_hr_careers'
 
@@ -21,5 +22,6 @@ function CareersApplicationsRoute() {
 }
 
 export const Route = createFileRoute('/_authenticated/hr/careers/applications')({
+  beforeLoad: () => requireFeature('admin_hr_careers'),
   component: CareersApplicationsRoute,
 })

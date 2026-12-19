@@ -270,7 +270,7 @@ export function UsersActionDialog({
                     </FormLabel>
                     <FormControl>
                       <Input
-                        placeholder='john_doe'
+                        placeholder='username'
                         className='col-span-4'
                         {...field}
                       />

@@ -170,7 +170,7 @@ export function AnalyticsFilterBar({ value, onChange }: Props) {
   const { data: categories, isPending: categoriesPending } = useQuery({
     queryKey: ['filter-bar-categories'],
     // GET /categories returns a bare array (not a paginated envelope).
-    queryFn: () => categoriesApi.list({ perPage: 100 }).then((r) => r.data),
+    queryFn: () => categoriesApi.list().then((r) => r.data),
     staleTime: 5 * 60_000,
   })
 

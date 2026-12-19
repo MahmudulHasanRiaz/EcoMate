@@ -222,8 +222,7 @@ export function MovementHistory() {
       day: 'numeric',
       year: 'numeric',
       hour: '2-digit',
-      minute: '2-digit',
-    })
+      minute: '2-digit', timeZone: 'Asia/Dhaka' })
   }
 
   return (
@@ -472,7 +471,7 @@ export function MovementHistory() {
                         <div className="flex items-center gap-3">
                           <div className="h-9 w-9 shrink-0 rounded border bg-muted flex items-center justify-center overflow-hidden">
                             {log.image ? (
-                              <img src={log.image} alt={log.productName} className="h-full w-full object-cover" />
+                              <img loading='lazy' src={log.image} alt={log.productName} className="h-full w-full object-cover" />
                             ) : (
                               <Package className="h-4 w-4 text-muted-foreground/50" />
                             )}

@@ -57,12 +57,14 @@ export class ReviewsController {
     @Query('perPage') perPage?: string,
     @Query('status') status?: string,
     @Query('productId') productId?: string,
+    @Query('search') search?: string,
   ) {
     return this.svc.findAll({
       page: page ? parseInt(page) : undefined,
       perPage: perPage ? parseInt(perPage) : undefined,
       status,
       productId,
+      search,
     });
   }
 

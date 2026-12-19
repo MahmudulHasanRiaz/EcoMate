@@ -27,15 +27,10 @@ import { sidebarData } from './layout/data/sidebar-data'
 import { filterNavItems } from './layout/data/sidebar-filter'
 import { useEntitlementsStore } from '@/stores/entitlements-store'
 import { ScrollArea } from './ui/scroll-area'
+import { formatMoney } from '@/lib/format'
 
 function formatCurrency(n: number) {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'BDT',
-    currencyDisplay: 'narrowSymbol',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(n)
+  return formatMoney(n)
 }
 
 export function CommandPalette() {

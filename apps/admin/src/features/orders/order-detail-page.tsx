@@ -89,6 +89,7 @@ import { DISPATCH_STATUSES, getDispatchIdentifierLabels } from '@/features/dispa
 import { formatCourierDispatchToast } from '@/features/dispatch/courier-errors'
 import { STATUS_COLORS as statusColors } from '@/features/orders/status-transitions'
 import { countTimelineSources, filterTimeline, loadTimelineFilter, saveTimelineFilter, timelineActorBadge, type TimelineFilter } from '@/features/orders/timeline-filter'
+import { appHref } from '@/lib/app-href'
 
 const nn = (v: number | string) => Number(v)
 const fmt = (v: number | string) => nn(v).toFixed(2)
@@ -218,7 +219,7 @@ function LegacyRtnBlock({ order, rtnOrder }: { order: any; rtnOrder: any }) {
       )}
       {order.kind === 'RETURN' && (
         <div className='text-xs text-muted-foreground flex flex-col gap-1.5 p-3 rounded-lg bg-muted/40 border border-border/50'>
-          <span>Returned At: <strong className='text-foreground'>{order.returnedAt ? new Date(order.returnedAt).toLocaleString() : '—'}</strong></span>
+          <span>Returned At: <strong className='text-foreground'>{order.returnedAt ? new Date(order.returnedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }) : '—'}</strong></span>
           <span>Stock Restored: <strong className='text-foreground'>{order.stockRestored ? 'Yes' : 'No'}</strong></span>
         </div>
       )}
@@ -751,7 +752,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
             <ProfileDropdown />
           </Header>
           <Main className='flex flex-1 items-center justify-center'>
-            <div className='max-w-md w-full rounded-xl border border-amber-500/25 bg-amber-500/5 p-8 text-center'>
+            <div className='max-w-md w-full rounded-lg border border-amber-500/25 bg-amber-500/5 p-8 text-center'>
               <Lock className='h-10 w-10 mx-auto mb-4 text-amber-500' />
               <h2 className='text-lg font-bold mb-2'>Order is being edited</h2>
               <p className='text-sm text-muted-foreground mb-6'>
@@ -871,7 +872,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
           {order.kind === 'EXCHANGE' && <ExchangeOrderSection order={order} />}
 
           {/* ── Executive Order Header Banner ──────────────────────── */}
-          <div className='rounded-2xl border border-border/70 bg-card/75 backdrop-blur-md p-3 sm:p-6 shadow-2xs space-y-3 sm:space-y-4'>
+          <div className='rounded-lg border border-border/70 bg-card/75 backdrop-blur-md p-3 sm:p-6 shadow-2xs space-y-3 sm:space-y-4'>
             {/* Top context & identification row */}
             <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border/50 pb-4'>
               <div className='flex items-center gap-2.5 flex-wrap'>
@@ -923,9 +924,9 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
             </div>
 
             {order.trashedAt && (
-              <div className='rounded-xl border border-destructive/30 bg-destructive/8 p-3.5 text-sm text-destructive flex items-center gap-2.5'>
+              <div className='rounded-lg border border-destructive/30 bg-destructive/8 p-3.5 text-sm text-destructive flex items-center gap-2.5'>
                 <AlertTriangle className='h-4 w-4 shrink-0' />
-                <span>This order was moved to trash on {new Date(order.trashedAt).toLocaleString()} and is excluded from regular reports.</span>
+                <span>This order was moved to trash on {new Date(order.trashedAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })} and is excluded from regular reports.</span>
               </div>
             )}
 
@@ -952,7 +953,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                     )
                   })()}
                   {order.trackingUrl && (
-                    <Button size='icon' variant='ghost' className='h-5.5 w-5.5 text-muted-foreground hover:text-foreground' title='Track shipment' onClick={() => window.open(order.trackingUrl!, '_blank')}>
+                    <Button size='icon' variant='ghost' className='h-5.5 w-5.5 text-muted-foreground hover:text-foreground' title='Track shipment' onClick={() => window.open(order.trackingUrl!, '_blank', 'noopener,noreferrer')}>
                       <ExternalLink className='h-3 w-3' />
                     </Button>
                   )}
@@ -1048,10 +1049,10 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                   <DropdownMenuContent align='end' className='w-48'>
                     {/* Exchange lives ONLY in the Plus (+) OrderActionMenu —
                       never in this ⋯ menu. */}
-                    <DropdownMenuItem onClick={() => window.open(`/admin/op/print/sticker/${order.id}`, '_blank')}>
+                    <DropdownMenuItem onClick={() => window.open(appHref(`/op/print/sticker/${order.id}`), '_blank', 'noopener,noreferrer')}>
                       <Printer className='h-4 w-4 mr-2' /> Print Sticker
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => window.open(`/admin/op/print/invoice/${order.id}`, '_blank')}>
+                    <DropdownMenuItem onClick={() => window.open(appHref(`/op/print/invoice/${order.id}`), '_blank', 'noopener,noreferrer')}>
                       <Printer className='h-4 w-4 mr-2' /> Print Invoice
                     </DropdownMenuItem>
                     {!order.trashedAt ? (
@@ -1862,7 +1863,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                 <Badge variant='secondary' className='text-[10px] h-4 font-normal'>Customer</Badge>
                               )}
                               <span className='text-xs text-muted-foreground inline-flex items-center gap-1 ml-auto'>
-                                <Clock className='h-3 w-3' />{new Date(t.timestamp).toLocaleString()}
+                                <Clock className='h-3 w-3' />{new Date(t.timestamp).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                               </span>
                             </div>
                             {t.note && (
@@ -2036,7 +2037,7 @@ export function OrderDetailPage({ id, backTo = '/op/orders', backLabel = 'Back' 
                                     )}
                                   </TableCell>
                                   <TableCell className='text-xs text-muted-foreground pr-4 sm:pr-6 text-right'>
-                                    {new Date(d.createdAt).toLocaleString()}
+                                    {new Date(d.createdAt).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })}
                                   </TableCell>
                                 </TableRow>
                               )

@@ -19,7 +19,7 @@ const STATUS_TONE: Record<string, string> = {
 
 const fmtTime = (iso: string) => {
   try {
-    return new Date(iso).toLocaleString()
+    return new Date(iso).toLocaleString('en-US', { timeZone: 'Asia/Dhaka' })
   } catch {
     return iso
   }

@@ -1,3 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Coupons } from '@/features/coupons'
-export const Route = createFileRoute('/_authenticated/op/coupons/')({ component: Coupons })
+import { requireFeature } from '@/lib/require-feature'
+export const Route = createFileRoute('/_authenticated/op/coupons/')({
+  beforeLoad: () => requireFeature('admin_coupons'), component: Coupons })

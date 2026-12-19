@@ -52,7 +52,7 @@ export interface RuleDraft {
 export function emptyDraft(employeeId: string, purpose: CommissionPurpose): RuleDraft {
   return {
     id: null,
-    localId: `new-${Math.random().toString(36).slice(2, 9)}`,
+    localId: `new-${crypto.randomUUID()}`,
     rule: {
       employeeId,
       purpose,
