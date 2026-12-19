@@ -41,7 +41,7 @@ const PROVIDER_STEPS: Record<SmsProvider, string[]> = {
   mimsms: [
     'Username is the MiMSMS panel login email.',
     'Paste the API key.',
-    'Set the sender name, then save and send a test SMS.',
+    'Copy the exact active Sender ID from MiMSMS panel → Utility → Sender ID into the Sender ID field below (masking name or non-masking number), then save and send a test SMS.',
   ],
   bulksmsbd: [
     'Paste the API key.',
@@ -217,7 +217,7 @@ export function SmsGatewaySection({
         ...(needsSenderId
           ? [
               {
-                label: selected === 'mimsms' ? 'Sender name' : 'Sender ID',
+                label: 'Sender ID',
                 done: Boolean(senderId.trim()),
               },
             ]
@@ -359,14 +359,18 @@ export function SmsGatewaySection({
           {needsSenderId ? (
             <label className="inline-field">
               <SxLabel saved={Boolean(gateway.senderId)}>
-                {selected === 'mimsms' ? 'Sender name' : 'Sender ID'}
+                Sender ID
               </SxLabel>
               <input
                 value={senderId}
                 onChange={(event) => setSenderId(event.target.value)}
-                placeholder={selected === 'mimsms' ? 'EcoMate' : 'e.g. EcoMate'}
+                placeholder={
+                  selected === 'mimsms'
+                    ? 'Exact Sender ID from MiMSMS panel → Utility → Sender ID'
+                    : 'Exact Sender ID from the provider panel'
+                }
                 aria-label="Sender ID"
-                maxLength={100}
+                maxLength={64}
                 disabled={!isSuperadmin}
               />
             </label>
