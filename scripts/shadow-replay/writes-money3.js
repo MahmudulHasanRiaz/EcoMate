@@ -640,12 +640,24 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   },
   'courier-settlement.adjustments': async(c,svc,state)=>{
     const beforeAccounts=await courierAccountsBefore(c);
+    // Adjustment journals post at entryDate=today; test tenant has no
+    // open period covering today (run70). Seed synthetic open period
+    // only if none exists; never touch real periods. Deleted in cleanup.
+    const now=new Date();
+    const openPeriod=await inCtx(c.key+' open-period-check',()=>prisma.financialPeriod.findFirst(
+      {where:{startDate:{lte:now},endDate:{gte:now},isClosed:false},select:{id:true}}));
+    const synthPeriod=openPeriod?null:await inCtx(c.key+' seed-period',()=>prisma.financialPeriod.create({data:{
+      tenantId:TENANT,name:'Synth adj '+S,
+      startDate:new Date(now.getTime()-86400000),
+      endDate:new Date(now.getTime()+86400000)},select:{id:true}}));
+    out(c.key+'-period',{existing:!!openPeriod,synthetic:!!synthPeriod});
     const {invoiceId,rowId}=await seedInvoice(c,'READY_FOR_REVIEW',
       {collected:770.25,charges:55.25,net:715.00});
     let adjId=null,revId=null; const journals=[];
     const cleanupAll=async()=>{
       await cleanupInvoice(c,invoiceId); // adjustments cascade
       for(const j of journals) await cleanupJournal(c,j);
+      if(synthPeriod) await cleanupPrisma(c,'financialPeriod',synthPeriod.id);
       await cleanupCreatedCourierAccounts(c,beforeAccounts);
     };
     state.cleanupFns.push(cleanupAll);
@@ -771,7 +783,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const seed=await seedOrder(c,1000.25,{statusName});
     const rule=await inCtx(c.key+' seed-rule',()=>prisma.commissionRule.create({data:{
       tenantId:TENANT,employeeId:empId,triggerStatusId:seed.statusId,
-      amountType:'percentage',amount:10,isActive:true},select:{id:true}}));
+      amountType:'percent',amount:10,isActive:true},select:{id:true}}));
     const cleanupAll=async()=>{
       await inCtx(c.key+' cleanup-earnings',()=>prisma.commissionEarning.deleteMany(
         {where:{orderId:seed.orderId}})).catch(()=>{});
@@ -963,7 +975,7 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     state.cleanupFns.push(cleanupAll);
     const config={...((before?.config&&typeof before.config==='object')?before.config:{}),
       perStatus:{...(((before?.config||{}).perStatus)||{}),
-        [statusName]:{enabled:true,template:'Synth {order_id} {total}'}}};
+        [statusName]:{enabled:true,template:'Synth {{order_id}} {{total}}'}}};
     if(before) await inCtx(c.key+' setting-set',()=>prisma.notificationSetting.update(
       {where:{id:before.id},data:{enabled:true,config}}));
     else await inCtx(c.key+' setting-set',()=>prisma.notificationSetting.create(
