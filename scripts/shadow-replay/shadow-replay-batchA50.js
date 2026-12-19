@@ -332,8 +332,17 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
           ? await prisma.employee.findFirst({where:{id:EMP.id},select:{id:true,betterAuthUserId:true}})
           : await prisma.employee.findFirst({orderBy:{createdAt:'asc'},select:{id:true,betterAuthUserId:true}});
         if(!row&&!EMP.id){
+          // Live DB still has Employee_betterAuthUserId_fkey (schema
+          // says dropped — drift, run #11 P2003). Seed must reference
+          // a real central user id: reuse first UserProfile link in
+          // the test tenant, else create a replay-only profile.
+          let prof=await prisma.userProfile.findFirst({where:{betterAuthUserId:{not:null}},orderBy:{createdAt:'asc'},select:{betterAuthUserId:true}});
+          if(!prof){
+            const link='shadow-replay-'+randomUUID();
+            prof=await prisma.userProfile.create({data:{tenantId:TENANT,firstName:'Shadow',lastName:'Replay',username:'shadow-replay-'+Date.now().toString(36),email:'shadow-replay-'+Date.now().toString(36)+'@example.invalid',phoneNumber:'+8801000000000',betterAuthUserId:link},select:{betterAuthUserId:true}});
+          }
           row=await prisma.employee.create({data:{tenantId:TENANT,
-            betterAuthUserId:'shadow-replay-'+randomUUID(),
+            betterAuthUserId:prof.betterAuthUserId,
             employeeId:'SHADOW-REPLAY-'+Date.now().toString(36).toUpperCase(),
             joiningDate:new Date()},
             select:{id:true,betterAuthUserId:true}});
