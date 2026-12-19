@@ -14,9 +14,9 @@ beforeEach(() => {
   vi.mocked(toastError).mockClear()
 })
 
-function axiosError(status: number, url?: string) {
+function axiosError(status: number, url?: string, data?: unknown) {
   const err = new AxiosError(`Request failed with status code ${status}`)
-  err.response = { status } as never
+  err.response = { status, data } as never
   if (url) err.config = { url } as never
   return err
 }
@@ -45,8 +45,24 @@ describe('handleQueryError', () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
-  it('stays silent on non-500 statuses and non-Axios errors', () => {
+  it('toasts a deduped permission message on a generic 403', () => {
     handleQueryError(axiosError(403, '/access-presets'))
+
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(toastError).toHaveBeenCalledWith('You do not have permission for this action.', {
+      id: 'query-cache-403',
+    })
+  })
+
+  it('toasts the plan message when the 403 carries FEATURE_NOT_INCLUDED', () => {
+    handleQueryError(axiosError(403, '/v1/feeds/config', { code: 'FEATURE_NOT_INCLUDED' }))
+
+    expect(toastError).toHaveBeenCalledWith('This feature is not included in your plan.', {
+      id: 'query-cache-403',
+    })
+  })
+
+  it('stays silent on other statuses and non-Axios errors', () => {
     handleQueryError(axiosError(503, '/access-presets'))
     handleQueryError(new Error('network'))
 

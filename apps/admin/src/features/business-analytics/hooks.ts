@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { SAFETY_POLL_MS } from '@/lib/use-tenant-realtime'
 import {
   businessAnalyticsApi,
   customerCohortsQueryKey,
@@ -24,11 +25,17 @@ import {
 } from './api'
 import type { AnalyticsFilters, ExpenseAnalyticsFilters, ProductAnalyticsFilters } from './types'
 
+// Polling vs realtime: overview + expenses ride the dashboard/orders
+// topics and inventory rides the inventory topic (TOPIC_QUERY_KEYS in
+// lib/use-tenant-realtime.ts), so those hooks only need the 5-minute
+// safety poll. Products / sales / customers / marketing analytics have
+// no topic key mapping yet — they keep the 60s poll so their freshness
+// does not regress until a topic covers them.
 export function useBusinessOverview(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: overviewQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getOverview(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -127,7 +134,7 @@ export function useInventoryValue(filters: AnalyticsFilters) {
   return useQuery({
     queryKey: inventoryValueQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getInventoryValue(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -135,7 +142,7 @@ export function useInventoryMovement(filters: AnalyticsFilters, page: number, pa
   return useQuery({
     queryKey: inventoryMovementQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getInventoryMovement(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }
@@ -144,7 +151,7 @@ export function useInventoryStockouts(filters: AnalyticsFilters, page: number, p
   return useQuery({
     queryKey: inventoryStockoutsQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getInventoryStockouts(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }
@@ -153,7 +160,7 @@ export function useInventoryLedger(filters: AnalyticsFilters, page: number, page
   return useQuery({
     queryKey: inventoryLedgerQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getInventoryLedger(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }
@@ -162,7 +169,7 @@ export function useExpensesSummary(filters: ExpenseAnalyticsFilters) {
   return useQuery({
     queryKey: expensesSummaryQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getExpensesSummary(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -170,7 +177,7 @@ export function useExpensesTrend(filters: ExpenseAnalyticsFilters) {
   return useQuery({
     queryKey: expensesTrendQueryKey(filters),
     queryFn: () => businessAnalyticsApi.getExpensesTrend(filters).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
   })
 }
 
@@ -178,7 +185,7 @@ export function useExpensesCategories(filters: ExpenseAnalyticsFilters, page: nu
   return useQuery({
     queryKey: expensesCategoriesQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getExpensesCategories(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }
@@ -187,7 +194,7 @@ export function useExpensesList(filters: ExpenseAnalyticsFilters, page: number, 
   return useQuery({
     queryKey: expensesListQueryKey(filters, page, pageSize),
     queryFn: () => businessAnalyticsApi.getExpensesList(filters, page, pageSize).then((r) => r.data),
-    refetchInterval: 60_000,
+    refetchInterval: SAFETY_POLL_MS,
     placeholderData: (prev) => prev,
   })
 }

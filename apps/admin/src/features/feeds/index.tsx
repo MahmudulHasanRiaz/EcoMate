@@ -60,13 +60,20 @@ const FEED_PLATFORM_FEATURES: Record<string, string> = {
 };
 
 function getFeedUrl(token: string, platform: string): string {
-  const api = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+  // Backend route is /api/v1/feeds/catalog/... (global prefix 'api' in
+  // apps/backend main.ts + @Controller('v1/feeds')). VITE_API_URL is the
+  // apiClient base and already ends in /api, so it must NOT be stripped
+  // (the old code produced host/v1/... = 404 for absolute API URLs).
+  // Default mirrors apiClient's '/api' — never a localhost fallback,
+  // which would leak into a copied production feed URL.
+  const api = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+  const path = `/v1/feeds/catalog/${token}/${platform}`;
 
   if (api.startsWith('http')) {
-    return `${api.replace(/\/api$/, '')}/v1/feeds/catalog/${token}/${platform}`;
+    return `${api}${path}`;
   }
 
-  return `${window.location.origin}${api}/v1/feeds/catalog/${token}/${platform}`;
+  return `${window.location.origin}${api}${path}`;
 }
 
 export function FeedsPage() {
