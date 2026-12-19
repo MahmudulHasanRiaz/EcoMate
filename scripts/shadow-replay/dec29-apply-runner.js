@@ -171,7 +171,7 @@ async function negativeTest(client) {
     let cand;
     try {
       cand = (await client.query(
-        `SELECT c.id AS child_id, p.id AS foreign_parent_id
+        `SELECT c.id AS child_id, c.tenant_id AS child_tenant_id, p.id AS foreign_parent_id
            FROM ${q(child)} c
            JOIN ${q(parent)} p ON p.tenant_id <> c.tenant_id
           WHERE c.${q(fk)} IS NOT NULL AND c.${q(fk)} <> p.id
@@ -181,6 +181,10 @@ async function negativeTest(client) {
     await client.query('BEGIN');
     try {
       await client.query(`SET LOCAL lock_timeout = '5s'`);
+      // Guard trigger raises P0001 when app.tenant_id is unset, masking
+      // the FK check (run53). Set tenant context to the child row's
+      // tenant so the composite FK 23503 is what surfaces.
+      await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [cand.child_tenant_id]);
       await client.query(
         `UPDATE ${q(child)} SET ${q(fk)} = $1 WHERE id = $2`,
         [cand.foreign_parent_id, cand.child_id]);
