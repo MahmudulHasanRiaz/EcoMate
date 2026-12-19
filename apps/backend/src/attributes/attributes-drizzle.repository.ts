@@ -39,12 +39,12 @@ import type {
  * $inferSelects, so this file cannot drift from them without a type
  * error.
  *
- * The `values` include is parent-first + one bounded values query
- * ("attributeId" = ANY($ids)), never a relational deep join (skill:
- * deep-OFFSET / JSON-building trap) and never N+1. Both queries run
- * in one read-only tenant transaction, so parent and values are one
- * snapshot. The values query is skipped when there is no parent row
- * (empty list / missing id).
+ * The `values` include is ONE pipelined query: parent columns +
+ * correlated json_agg(json_build_object(...) ORDER BY sortOrder,id)
+ * over tenant-scoped values, COALESCE '[]' — one round trip total
+ * (batch-5 shadow p95 fix; two pipelined calls cost 2x BEGIN/GUC/
+ * COMMIT). json (not jsonb) + mapAttributeValueRow per element
+ * preserves Prisma key order; empty values = [].
  *
  * Tenant isolation is defence-in-depth: withTenant sets the tx-local
  * app.tenant_id GUC (RLS FORCE + tenant_isolation policy on both
@@ -77,23 +77,29 @@ import type {
  * exactly. Only tenant_id needs an alias; the rest are already the
  * quoted camelCase column names from the baseline migration.
  */
-const ATTRIBUTE_COLUMNS = [
-  'tenant_id AS "tenantId"',
-  'id',
-  'name',
-  '"swatchFit"',
-  `("createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+/** Single-query parent+values projection (a = Attribute alias). */
+const ATTRIBUTE_WITH_VALUES_COLUMNS = [
+  'a.tenant_id AS "tenantId"',
+  'a.id',
+  'a.name',
+  'a."swatchFit"',
+  `(a."createdAt" AT TIME ZONE 'UTC') AS "createdAt"`,
+  `COALESCE((SELECT json_agg(json_build_object(` +
+    `'tenantId', av.tenant_id, 'id', av.id, 'value', av.value, ` +
+    `'hexCode', av."hexCode", 'image', av.image, ` +
+    `'attributeId', av."attributeId", 'sortOrder', av."sortOrder") ` +
+    `ORDER BY av."sortOrder" ASC, av.id ASC) ` +
+    `FROM "AttributeValue" av ` +
+    `WHERE av.tenant_id = $1 AND av."attributeId" = a.id), '[]'::json) AS values`,
 ].join(', ');
 
-const ATTRIBUTE_VALUE_COLUMNS = [
-  'tenant_id AS "tenantId"',
-  'id',
-  'value',
-  '"hexCode"',
-  'image',
-  '"attributeId"',
-  '"sortOrder"',
-].join(', ');
+function mapWithValues(row: Record<string, unknown>): AttributeWithValuesRow {
+  const raw = Array.isArray(row.values) ? row.values : [];
+  return {
+    ...mapAttributeRow(row),
+    values: raw.map((v) => mapAttributeValueRow(v as Record<string, unknown>)),
+  };
+}
 
 function toDate(value: unknown): Date {
   // pg returns a Date for timestamptz; a string can only arrive from a
@@ -196,75 +202,31 @@ export interface UpdateAttributeInput {
 export class AttributesDrizzleRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenant' | 'readTenantPipelined'>) {}
 
-  /**
-   * Full list in one read-only tenant transaction. Mirrors the Prisma
-   * findAll exactly: no filter, no pagination/meta (the service
-   * returns the bare array), parents createdAt desc, each parent's
-   * values sortOrder asc (+ id tiebreakers, see header). Values for
-   * all parents come from one bounded ANY($2) query ordered
-   * sortOrder asc, id asc; grouping preserves that per-parent order.
-   */
+  /** Full list, ONE pipelined query (parent + json_agg values). */
   async findAll(tenantId: string): Promise<AttributeWithValuesRow[]> {
     const rows = await this.database.readTenantPipelined(tenantId, {
       text:
-        `SELECT ${ATTRIBUTE_COLUMNS} FROM "Attribute" ` +
-        `WHERE tenant_id = $1 ` +
-        `ORDER BY "createdAt" DESC, id ASC`,
+        `SELECT ${ATTRIBUTE_WITH_VALUES_COLUMNS} FROM "Attribute" a ` +
+        `WHERE a.tenant_id = $1 ` +
+        `ORDER BY a."createdAt" DESC, a.id ASC`,
       params: [tenantId],
-      preparedName: 'attributes_find_all_v1',
+      preparedName: 'attributes_find_all_v2',
     });
-    if (rows.length === 0) return [];
-    const valueRows = await this.database.readTenantPipelined(tenantId, {
-      text:
-        `SELECT ${ATTRIBUTE_VALUE_COLUMNS} FROM "AttributeValue" ` +
-        `WHERE tenant_id = $1 AND "attributeId" = ANY($2::text[]) ` +
-        `ORDER BY "sortOrder" ASC, id ASC`,
-      params: [tenantId, rows.map((r) => r.id as string)],
-      preparedName: 'attributes_find_all_values_v1',
-    });
-    const valuesByAttribute = new Map<string, AttributeValueRow[]>();
-    for (const valueRow of valueRows) {
-      const value = mapAttributeValueRow(valueRow);
-      const siblings = valuesByAttribute.get(value.attributeId);
-      if (siblings) siblings.push(value);
-      else valuesByAttribute.set(value.attributeId, [value]);
-    }
-    return rows.map((row) => ({
-      ...mapAttributeRow(row),
-      values: valuesByAttribute.get(row.id as string) ?? [],
-    }));
+    return rows.map(mapWithValues);
   }
 
-  /**
-   * Single attribute by id within the tenant, with its values, or
-   * null (service throws the identical 404). The values query runs
-   * only when the attribute exists, in the same read-only tenant
-   * transaction.
-   */
   async findOne(
     tenantId: string,
     id: string,
   ): Promise<AttributeWithValuesRow | null> {
     const rows = await this.database.readTenantPipelined(tenantId, {
       text:
-        `SELECT ${ATTRIBUTE_COLUMNS} FROM "Attribute" ` +
-        `WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        `SELECT ${ATTRIBUTE_WITH_VALUES_COLUMNS} FROM "Attribute" a ` +
+        `WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1`,
       params: [tenantId, id],
-      preparedName: 'attributes_find_one_v1',
+      preparedName: 'attributes_find_one_v2',
     });
-    if (rows.length === 0) return null;
-    const valueRows = await this.database.readTenantPipelined(tenantId, {
-      text:
-        `SELECT ${ATTRIBUTE_VALUE_COLUMNS} FROM "AttributeValue" ` +
-        `WHERE tenant_id = $1 AND "attributeId" = $2 ` +
-        `ORDER BY "sortOrder" ASC, id ASC`,
-      params: [tenantId, id],
-      preparedName: 'attributes_find_one_values_v1',
-    });
-    return {
-      ...mapAttributeRow(rows[0]),
-      values: valueRows.map(mapAttributeValueRow),
-    };
+    return rows.length === 0 ? null : mapWithValues(rows[0]);
   }
 
   /**

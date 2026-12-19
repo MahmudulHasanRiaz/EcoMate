@@ -97,12 +97,11 @@ function makePrisma() {
 }
 
 /**
- * Fake DatabaseService: records withTenant args, serves queued row
- * sets per tx.query call (parent query first, values query second —
- * exactly the repository's parent-first contract).
+ * Fake DatabaseService: serves queued row sets per pipelined call;
+ * reads are ONE query (parent + json_agg values), so one queued set.
  */
 function makeDatabase(
-  queued: Record<string, unknown>[][] = [[colorRow], [redRow, blueRow]],
+  queued: Record<string, unknown>[][] = [[{ ...colorRow, values: [redRow, blueRow] }]],
 ) {
   const queue = [...queued];
   const query = jest.fn(async (_text: string, _params?: unknown[]) => {
@@ -380,15 +379,15 @@ describe('AttributesService closure-flag read selection', () => {
     expect(withTenant).not.toHaveBeenCalled();
   });
 
-  it('list enable: findAll parent-first, tenant predicate on BOTH tables, nested shape/key order', async () => {
+  it('list enable: findAll ONE query, tenant predicate on BOTH tables, nested shape/key order', async () => {
     const prisma = makePrisma();
-    // Parents already createdAt-desc as SQL returns them; values
+    // Single query returns parents with nested values array.
     // interleaved across parents in global sortOrder/id order, as
-    // the single ANY query returns them — grouping must restore
-    // per-parent sortOrder order.
     const { database, withTenant, query } = makeDatabase([
-      [colorRow, sizeRow],
-      [redRow, largeRow, blueRow],
+      [
+        { ...colorRow, values: [redRow, blueRow] },
+        { ...sizeRow, values: [largeRow] },
+      ],
     ]);
     const service = new AttributesService(
       prisma as never,
@@ -398,27 +397,21 @@ describe('AttributesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findAll());
 
-    expect(withTenant).toHaveBeenCalledTimes(2);
-    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.objectContaining({ preparedName: expect.any(String) }));
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.objectContaining({ preparedName: 'attributes_find_all_v2' }));
+    expect(query).toHaveBeenCalledTimes(1);
 
-    const [parentSql, parentParams] = query.mock.calls[0];
-    expect(parentSql).toContain('FROM "Attribute"');
-    expect(parentSql).toContain('tenant_id AS "tenantId"');
-    expect(parentSql).toContain(`("createdAt" AT TIME ZONE 'UTC')`);
-    expect(parentSql).toContain('WHERE tenant_id = $1');
-    expect(parentSql).toContain('ORDER BY "createdAt" DESC, id ASC');
-    expect(parentSql).not.toContain('LIMIT');
-    expect(parentParams).toEqual([TENANT_ID]);
-
-    const [valueSql, valueParams] = query.mock.calls[1];
-    expect(valueSql).toContain('FROM "AttributeValue"');
-    expect(valueSql).toContain('tenant_id AS "tenantId"');
-    expect(valueSql).toContain(
-      'WHERE tenant_id = $1 AND "attributeId" = ANY($2::text[])',
-    );
-    expect(valueSql).toContain('ORDER BY "sortOrder" ASC, id ASC');
-    expect(valueParams).toEqual([TENANT_ID, ['attr-color', 'attr-size']]);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('FROM "Attribute" a');
+    expect(sql).toContain('json_agg(json_build_object(');
+    expect(sql).toContain('FROM "AttributeValue" av');
+    expect(sql).toContain('av.tenant_id = $1 AND av."attributeId" = a.id');
+    expect(sql).toContain('ORDER BY av."sortOrder" ASC, av.id ASC');
+    expect(sql).toContain(`(a."createdAt" AT TIME ZONE 'UTC')`);
+    expect(sql).toContain('WHERE a.tenant_id = $1');
+    expect(sql).toContain('ORDER BY a."createdAt" DESC, a.id ASC');
+    expect(sql).not.toContain('LIMIT');
+    expect(params).toEqual([TENANT_ID]);
 
     // Bare array, no pagination/meta invented; values nested after
     // scalars, grouped per parent in sortOrder order.
@@ -434,7 +427,7 @@ describe('AttributesService closure-flag read selection', () => {
     expect(prisma.attribute.findMany).not.toHaveBeenCalled();
   });
 
-  it('list enable: findAll empty parents skips the values query', async () => {
+  it('list enable: findAll empty = [] one query', async () => {
     const prisma = makePrisma();
     const { database, query } = makeDatabase([[]]);
     const service = new AttributesService(
@@ -448,7 +441,7 @@ describe('AttributesService closure-flag read selection', () => {
 
   it('list enable: attribute with no values gets values: [], never a missing key', async () => {
     const prisma = makePrisma();
-    const { database } = makeDatabase([[sizeRow], []]);
+    const { database } = makeDatabase([[{ ...sizeRow, values: [] }]]);
     const service = new AttributesService(
       prisma as never,
       database as never,
@@ -459,9 +452,9 @@ describe('AttributesService closure-flag read selection', () => {
     expect('values' in result[0]).toBe(true);
   });
 
-  it('override true (no list entry): findOne parent + values, Prisma untouched', async () => {
+  it('override true (no list entry): findOne ONE query parent+values, Prisma untouched', async () => {
     const prisma = makePrisma();
-    const { database, query } = makeDatabase([[colorRow], [redRow, blueRow]]);
+    const { database, query } = makeDatabase([[{ ...colorRow, values: [redRow, blueRow] }]]);
     const service = new AttributesService(
       prisma as never,
       database as never,
@@ -473,15 +466,12 @@ describe('AttributesService closure-flag read selection', () => {
 
     const result = await inTenant(() => service.findOne('attr-color'));
 
-    expect(query).toHaveBeenCalledTimes(2);
-    const [parentSql, parentParams] = query.mock.calls[0];
-    expect(parentSql).toContain('WHERE tenant_id = $1 AND id = $2 LIMIT 1');
-    expect(parentParams).toEqual([TENANT_ID, 'attr-color']);
-    const [valueSql, valueParams] = query.mock.calls[1];
-    expect(valueSql).toContain('FROM "AttributeValue"');
-    expect(valueSql).toContain('WHERE tenant_id = $1 AND "attributeId" = $2');
-    expect(valueSql).toContain('ORDER BY "sortOrder" ASC, id ASC');
-    expect(valueParams).toEqual([TENANT_ID, 'attr-color']);
+    expect(query).toHaveBeenCalledTimes(1);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain('WHERE a.tenant_id = $1 AND a.id = $2 LIMIT 1');
+    expect(sql).toContain('json_agg(json_build_object(');
+    expect(sql).toContain('av.tenant_id = $1 AND av."attributeId" = a.id');
+    expect(params).toEqual([TENANT_ID, 'attr-color']);
 
     expect(result).toEqual({ ...colorRow, values: [redRow, blueRow] });
     expect(Object.keys(result)).toEqual([...Object.keys(colorRow), 'values']);
@@ -521,7 +511,7 @@ describe('AttributesService closure-flag read selection', () => {
     await expect(
       inTenant(() => service.findOne('attr-color')),
     ).resolves.toEqual({ ...colorRow, values: [redRow, blueRow] });
-    expect(withTenant).toHaveBeenCalledTimes(2);
+    expect(withTenant).toHaveBeenCalledTimes(1);
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
 
@@ -578,7 +568,7 @@ describe('AttributesService closure-flag read selection', () => {
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled: findOne missing row throws identical 404, values query skipped', async () => {
+  it('enabled: findOne missing row throws identical 404', async () => {
     const prisma = makePrisma();
     const { database, query } = makeDatabase([[], []]);
     const service = new AttributesService(
@@ -593,7 +583,7 @@ describe('AttributesService closure-flag read selection', () => {
     await expect(inTenant(() => service.findOne('nope'))).rejects.toThrow(
       'Attribute not found',
     );
-    // One parent query per call; the values query never runs.
+    // One query per call.
     expect(query).toHaveBeenCalledTimes(2);
     expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
   });
@@ -717,7 +707,7 @@ describe('AttributesService closure-flag read selection', () => {
         await expect(
           inTenant(() => service.findOne('attr-color')),
         ).resolves.toEqual({ ...colorRow, values: [redRow, blueRow] });
-        expect(withTenant).toHaveBeenCalledTimes(2);
+        expect(withTenant).toHaveBeenCalledTimes(1);
         expect(prisma.attribute.findFirst).not.toHaveBeenCalled();
       } finally {
         await moduleRef.close();
