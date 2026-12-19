@@ -27,3 +27,4 @@
   process.exit(fail ? 2 : 0);
 })();
 // verify 333
+// verify compose default
