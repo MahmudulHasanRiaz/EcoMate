@@ -306,3 +306,47 @@ test('generic env-set: --env/--env-file parse, merge preserves, env-only deploy'
   assert.equal(calls, 2);
   assert.equal(r.envChanges.length, 1);
 });
+
+test('digest pinning: --pin and --set tag@digest, strict validation', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const { updates } = parseArgs([
+    '--tag', '2774e17', '--services', 'tenant-api,caddy',
+    '--pin', `tenant-api=${digest}`,
+  ]);
+  assert.equal(updates.get('tenant-api'), `2774e17@${digest}`);
+  assert.equal(updates.get('caddy'), '2774e17'); // unpinned stays tag-only
+  assert.equal(validateTag(`2774e17@${digest}`), `2774e17@${digest}`);
+  const viaSet = parseArgs(['--set', `caddy=2774e17@${digest}`]);
+  assert.equal(viaSet.updates.get('caddy'), `2774e17@${digest}`);
+  assert.throws(() => validateTag('2774e17@sha256:xyz'), /Invalid image tag/);
+  assert.throws(
+    () => parseArgs(['--tag', '2774e17', '--services', 'caddy', '--pin', `tenant-api=${digest}`]),
+    /not being deployed/,
+  );
+  assert.throws(
+    () => parseArgs(['--tag', '2774e17', '--services', 'caddy', '--pin', 'caddy=sha256:xyz']),
+    /invalid digest/,
+  );
+  assert.throws(
+    () => parseArgs(['--set', `caddy=2774e17@${digest}`, '--pin', `caddy=${digest}`]),
+    /already digest-pinned/,
+  );
+});
+
+test('imageHasTag digest-pinned: exact digest required, tag alone fails', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const other = `sha256:${'b'.repeat(64)}`;
+  assert.equal(imageHasTag(`ghcr.io/x/backend:2774e17@${digest}`, `2774e17@${digest}`), true);
+  assert.equal(imageHasTag(`ghcr.io/x/backend@${digest}`, `2774e17@${digest}`), true);
+  assert.equal(imageHasTag(`ghcr.io/x/backend:2774e17@${other}`, `2774e17@${digest}`), false);
+  assert.equal(imageHasTag('ghcr.io/x/backend:2774e17', `2774e17@${digest}`), false);
+});
+
+test('legacy IMAGE_TAG digest is never seeded across services', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const { env } = mergeStackEnv(
+    [{ name: 'IMAGE_TAG', value: `abc1234@${digest}` }],
+    new Map([['tenant-api', '2774e17']]),
+  );
+  assert.equal(env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value, 'abc1234');
+});

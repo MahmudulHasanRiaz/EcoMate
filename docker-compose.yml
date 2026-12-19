@@ -2696,6 +2696,7 @@ services:
       EDGE_STAGING_LANDING_HOST: ${EDGE_STAGING_LANDING_HOST:-edge-staging-landing.localhost}
       EDGE_STAGING_APEX_HOST: ${EDGE_STAGING_APEX_HOST:-edge-staging-apex.localhost}
       EDGE_STAGING_ADMIN_HOST: ${EDGE_STAGING_ADMIN_HOST:-edge-staging-admin.localhost}
+      EDGE_STAGING_ADMIN_ALIAS_HOST: ${EDGE_STAGING_ADMIN_ALIAS_HOST:-edge-staging-admin-alias.localhost}
       EDGE_STAGING_API_HOST: ${EDGE_STAGING_API_HOST:-edge-staging-api.localhost}
       EDGE_STAGING_AUTH_HOST: ${EDGE_STAGING_AUTH_HOST:-edge-staging-auth.localhost}
       EDGE_STAGING_TENANT_HOST: ${EDGE_STAGING_TENANT_HOST:-*.edge-staging-tenant.localhost}

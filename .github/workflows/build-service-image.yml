@@ -2,6 +2,11 @@ name: Build service image
 
 # Shared build logic for one service image (called by ci.yml; the dispatch
 # form's per-service toggles select which images build).
+# Build-once: every build also records a release-manifest fragment
+# (service -> image:tag@digest, from build-push-action's digest output)
+# as a workflow artifact; ci.yml's release-manifest job aggregates the
+# fragments of the run into release-manifest-<short-sha>.json so Deploy
+# SaaS can promote the exact staging-verified digest to production.
 # Buildx (docker-container driver for amd64 emulation on the arm64 runner)
 # → push to GHCR with `latest` + short-sha tags → GHA layer cache scoped
 # per service, so an image whose inputs did not change rebuilds from cache
@@ -33,12 +38,26 @@ on:
         required: false
         type: string
         default: ''
+    outputs:
+      digest:
+        description: Pushed image digest (sha256:<64 hex>)
+        value: ${{ jobs.build.outputs.digest }}
+      image:
+        description: Image repository (ghcr.io/<owner>/ecomate-saas-<service>)
+        value: ${{ jobs.build.outputs.image }}
+      tag:
+        description: Immutable short-SHA tag pushed for this build
+        value: ${{ jobs.build.outputs.tag }}
 
 jobs:
   build:
     name: ${{ inputs.service }}
     runs-on: ${{ fromJSON(inputs.runners) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ steps.fragment.outputs.image }}
+      tag: ${{ steps.fragment.outputs.tag }}
 
     steps:
       - uses: actions/checkout@v5
@@ -69,6 +88,7 @@ jobs:
             type=sha,prefix=
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -82,3 +102,40 @@ jobs:
           cache-from: type=gha,scope=${{ inputs.service }}
           cache-to: type=gha,mode=max,scope=${{ inputs.service }}
           build-args: ${{ inputs.build-args }}
+
+      # Release-manifest fragment for this service. Values are
+      # charset-restricted (service slug, short SHA, sha256 digest, GHCR
+      # image from metadata-action), so printf JSON is safe here; the
+      # aggregate step (scripts/release-manifest.mjs) re-validates every
+      # field before recording it.
+      - name: Record release-manifest fragment
+        id: fragment
+        env:
+          SERVICE: ${{ inputs.service }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -eu
+          tag="${GITHUB_SHA::7}"
+          image="$(printf '%s\n' "$TAGS" | head -n 1)"
+          image="${image%:*}"
+          case "$SERVICE" in *[!a-z0-9-]*) echo "::error::bad service slug: $SERVICE"; exit 1;; esac
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::build-push returned no digest: $DIGEST"; exit 1;; esac
+          [ "${#DIGEST}" -eq 71 ] || { echo "::error::digest is not sha256:<64 hex>: $DIGEST"; exit 1; }
+          mkdir -p release-fragment
+          printf '{"service":"%s","image":"%s","tag":"%s","digest":"%s"}\n' \
+            "$SERVICE" "$image" "$tag" "$DIGEST" \
+            > "release-fragment/release-fragment-${SERVICE}.json"
+          cat "release-fragment/release-fragment-${SERVICE}.json"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "### ${SERVICE}" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${image}:${tag}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release-manifest fragment
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-fragment-${{ inputs.service }}-${{ github.sha }}
+          path: release-fragment/release-fragment-${{ inputs.service }}.json
+          retention-days: 90
+          if-no-files-found: error

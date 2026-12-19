@@ -9,6 +9,10 @@
   },
   "env": [
     {
+      "name": "EDGE_STAGING_ADMIN_ALIAS_HOST",
+      "value": ""
+    },
+    {
       "name": "DRIZZLE_CLOSURE_ATTRIBUTES_ADD_VALUE_EXISTENCE",
       "value": ""
     },

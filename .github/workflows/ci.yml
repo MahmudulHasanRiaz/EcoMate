@@ -10,6 +10,12 @@ name: Build Images
 #   go-api is the Go service (folder apps/inbox-intake): its gate is the
 #   standalone go-quality job, NOT guards/unit (see that job's comment).
 # Deployment stays manual too (Deploy SaaS workflow pulls these images).
+# Build-once: each built service records its pushed digest in a
+# release-manifest fragment artifact; the release-manifest job below
+# aggregates them into release-manifest-<short-sha>.json (artifact,
+# 90 days) — the record Deploy SaaS pins when promoting the exact
+# staging-verified image to production. A partial build still records
+# what published, flagged complete:false with the missing services.
 on:
   workflow_dispatch:
     inputs:
@@ -875,3 +881,69 @@ jobs:
     with:
       service: shopify-app
       runners: ${{ inputs.runner == 'github' && '["ubuntu-latest"]' || '["self-hosted", "macos", "arm64"]' }}
+
+  # Aggregate this run's per-service digest fragments into the release
+  # manifest for this SHA. Runs when at least one image built, even if a
+  # sibling build failed (always() + a success check): the digests that
+  # DID publish must be recorded, with complete:false naming the gap.
+  # Skipped entirely when nothing built (gate-only dispatch).
+  release-manifest:
+    name: release manifest
+    needs:
+      - build-backend
+      - build-storefront
+      - build-admin
+      - build-pos
+      - build-platform-api
+      - build-platform-admin
+      - build-landing
+      - build-caddy
+      - build-auth-service
+      - build-migration-runner
+      - build-go-api
+      - build-shopify-app
+    if: ${{ always() && !cancelled() && contains(needs.*.result, 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Download digest fragments for this SHA
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-fragment-*-${{ github.sha }}
+          path: release-fragments
+          merge-multiple: true
+
+      - name: Aggregate release manifest
+        id: manifest
+        env:
+          RELEASE_INPUTS_JSON: ${{ toJSON(inputs) }}
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA::7}"
+          node scripts/release-manifest.mjs aggregate \
+            --fragments release-fragments \
+            --out "release-manifest-${short}.json" \
+            --sha "$GITHUB_SHA" \
+            --ref "$GITHUB_REF" \
+            --event "$GITHUB_EVENT_NAME" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "short=${short}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest-${{ steps.manifest.outputs.short }}
+          path: release-manifest-${{ steps.manifest.outputs.short }}.json
+          retention-days: 90
+          if-no-files-found: error

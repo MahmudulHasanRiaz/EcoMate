@@ -629,6 +629,15 @@ shopifyapp.commercians.com {
 	}
 }
 
+# Console alias: console.staging -> canonical saas.staging (308).
+# Production stack sets EDGE_STAGING_ADMIN_ALIAS_HOST=
+# console.staging.em.commercians.com; default .localhost = inert.
+{$EDGE_STAGING_ADMIN_ALIAS_HOST:edge-staging-admin-alias.localhost} {
+	handle {
+		redir https://{$EDGE_STAGING_ADMIN_HOST:edge-staging-admin.localhost}{uri} permanent
+	}
+}
+
 {$EDGE_STAGING_ADMIN_HOST:edge-staging-admin.localhost} {
 	import compress
 	import internal_metrics_block

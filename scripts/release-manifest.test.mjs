@@ -1,0 +1,96 @@
+// Run: node --test scripts/release-manifest.test.mjs
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  aggregateManifest,
+  expectedServices,
+  pinsForServices,
+} from './release-manifest.mjs';
+
+const SHA = '2774e17aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.slice(0, 40);
+const DIGEST = `sha256:${'a'.repeat(64)}`;
+const DIGEST2 = `sha256:${'b'.repeat(64)}`;
+
+function fragment(service, digest = DIGEST) {
+  return {
+    service,
+    image: `ghcr.io/mahmudulhasanriaz/ecomate-saas-${service}`,
+    tag: SHA.slice(0, 7),
+    digest,
+  };
+}
+
+test('expectedServices: all/push expect everything, toggles expect ticked', () => {
+  assert.equal(expectedServices({ all: true }, 'workflow_dispatch').length, 12);
+  assert.equal(expectedServices({}, 'push').length, 12);
+  assert.deepEqual(
+    expectedServices({ all: false, backend: true, caddy: true }, 'workflow_dispatch'),
+    ['backend', 'caddy'],
+  );
+});
+
+test('aggregate records digests and flags partial manifests', () => {
+  const manifest = aggregateManifest({
+    fragments: [fragment('backend'), fragment('caddy', DIGEST2)],
+    sha: SHA,
+    expected: ['backend', 'caddy', 'admin'],
+  });
+  assert.equal(manifest.shortSha, '2774e1' + SHA[6]);
+  assert.equal(manifest.complete, false);
+  assert.deepEqual(manifest.missing, ['admin']);
+  assert.equal(
+    manifest.services.backend.ref,
+    `ghcr.io/mahmudulhasanriaz/ecomate-saas-backend:${SHA.slice(0, 7)}@${DIGEST}`,
+  );
+});
+
+test('aggregate rejects wrong-SHA, bad-digest and conflicting fragments', () => {
+  assert.throws(
+    () => aggregateManifest({ fragments: [{ ...fragment('backend'), tag: '0000000' }], sha: SHA }),
+    /tag .* != short SHA/,
+  );
+  assert.throws(
+    () => aggregateManifest({ fragments: [fragment('backend', 'sha256:xyz')], sha: SHA }),
+    /invalid digest/,
+  );
+  assert.throws(
+    () =>
+      aggregateManifest({
+        fragments: [fragment('backend'), fragment('backend', DIGEST2)],
+        sha: SHA,
+      }),
+    /conflicting digests/,
+  );
+  assert.throws(() => aggregateManifest({ fragments: [], sha: SHA }), /nothing was built/);
+});
+
+test('pins map compose services to image suffixes and fail closed', () => {
+  const manifest = aggregateManifest({
+    fragments: [fragment('backend'), fragment('platform-admin', DIGEST2)],
+    sha: SHA,
+    expected: ['backend', 'platform-admin'],
+  });
+  assert.deepEqual(
+    pinsForServices(manifest, ['tenant-api', 'tenant-worker', 'saas-console-admin'], SHA.slice(0, 7)),
+    [
+      { service: 'tenant-api', suffix: 'backend', digest: DIGEST },
+      { service: 'tenant-worker', suffix: 'backend', digest: DIGEST },
+      { service: 'saas-console-admin', suffix: 'platform-admin', digest: DIGEST2 },
+    ],
+  );
+  // Service not in the manifest: refuse, never fall back to tag-only.
+  assert.throws(
+    () => pinsForServices(manifest, ['caddy'], SHA.slice(0, 7)),
+    /has no caddy image/,
+  );
+  // Manifest from another build than the deployed tag: refuse.
+  assert.throws(
+    () => pinsForServices(manifest, ['tenant-api'], '0000000'),
+    /refusing to pin digests from another build/,
+  );
+  assert.throws(
+    () => pinsForServices(manifest, ['nope'], SHA.slice(0, 7)),
+    /unknown compose service/,
+  );
+});
