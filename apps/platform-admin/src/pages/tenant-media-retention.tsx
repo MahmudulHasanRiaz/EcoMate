@@ -127,7 +127,7 @@ export function TenantMediaRetentionCard({
           type="button"
           className="button button--accent"
           onClick={() => void save()}
-          disabled={busy}
+          disabled={busy || days.trim() === (tenant.mediaRetentionDays == null ? '' : String(tenant.mediaRetentionDays))}
         >
           {busy ? 'Saving…' : 'Save media retention'}
         </button>

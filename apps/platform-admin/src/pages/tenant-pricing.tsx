@@ -4,6 +4,7 @@ import {
   ConfirmDialog,
   ErrorNote,
   Modal,
+  SearchableSelect,
   Skeleton,
   StatusBadge,
 } from '../components/ui';
@@ -577,16 +578,14 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
                 </label>
               </div>
               {preview ? (
-                <p className="muted-note">
-                  {preview.bill.lines.map((line) => line.description).join(' · ')}
-                  {' — '}
-                  <strong>
-                    {formatMoney2dp(
-                      preview.bill.total,
-                      effective?.baseFee?.currency ?? version.currency,
-                    )}
-                  </strong>
-                </p>
+                <ul className="td-invoice-list" aria-label="Preview bill lines">
+                  {preview.bill.lines.map((line, i) => (
+                    <li key={`${line.description}-${i}`}><span>{line.description}</span>
+                      <strong>{formatMoney2dp(line.quantity * line.unitPrice, effective?.baseFee?.currency ?? version.currency)}</strong></li>
+                  ))}
+                  <li><span><strong>Total</strong></span>
+                    <strong>{formatMoney2dp(preview.bill.total, effective?.baseFee?.currency ?? version.currency)}</strong></li>
+                </ul>
               ) : null}
             </>
           )}
@@ -645,7 +644,7 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
                       type="button"
                       className="button button--accent"
                       onClick={() => void saveOverride(key)}
-                      disabled={busy === `override:${key}`}
+                      disabled={busy === `override:${key}` || input.value.trim() === '' || (() => { const cur = (overrides?.overrides ?? []).find((r) => r.key === key); return cur ? String(cur.value) === input.value.trim() && (cur.note ?? '') === input.note : false; })()}
                     >
                       {busy === `override:${key}` ? 'Saving…' : 'Save override'}
                     </button>
@@ -793,19 +792,8 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
             <div className="inline-form">
               <label>
                 Attach add-on
-                <select
-                  value={attachAddOnId}
-                  onChange={(event) => setAttachAddOnId(event.target.value)}
-                >
-                  <option value="">Pick an add-on…</option>
-                  {attachable.map((addOn) => (
-                    <option key={addOn.id} value={addOn.id}>
-                      {addOn.name} —{' '}
-                      {formatMoney(addOn.price, addOn.currency)}/
-                      {addOn.interval === 'YEARLY' ? 'yr' : 'mo'}
-                    </option>
-                  ))}
-                </select>
+                <SearchableSelect value={attachAddOnId} onChange={setAttachAddOnId} ariaLabel="Attach add-on" placeholder="Pick an add-on…"
+                  options={attachable.map((addOn) => ({ value: addOn.id, label: `${addOn.name} — ${formatMoney(addOn.price, addOn.currency)}/${addOn.interval === 'YEARLY' ? 'yr' : 'mo'}` }))} />
               </label>
               <label>
                 Effective
@@ -913,7 +901,7 @@ export function TenantPricingCard({ tenant }: { tenant: Tenant }) {
                 type="button"
                 className="button button--accent"
                 onClick={() => void saveBlocking()}
-                disabled={busy === 'blocking'}
+                disabled={busy === 'blocking' || (blockingMode === (blocking?.override?.mode ?? blocking?.planBlocking?.mode ?? 'grace_then_block') && blockingNote === (blocking?.override?.note ?? '') && blockingAreas.slice().sort().join() === ((blocking?.override?.blockedAreas ?? blocking?.planBlocking?.blockedAreas ?? []).filter((a) => SELECTABLE_BLOCKING_AREAS.includes(a))).slice().sort().join())}
               >
                 {busy === 'blocking' ? 'Saving…' : 'Save blocking override'}
               </button>
