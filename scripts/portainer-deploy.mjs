@@ -250,6 +250,7 @@ export async function preflight(baseUrl, log = console.log) {
 }
 
 const FETCH_ATTEMPTS = 20;
+const FETCH_TIMEOUT_MS = 30000; // per-attempt: a stalled response must fail+retry, never hang the job (run38)
 
 async function portainerFetch(
   fetchImpl,
@@ -266,6 +267,7 @@ async function portainerFetch(
     try {
       response = await fetchImpl(url, {
         ...init,
+        signal: init.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
         headers: {
           'X-API-Key': apiKey,
           'Content-Type': 'application/json',

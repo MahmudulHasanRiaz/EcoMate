@@ -67,6 +67,7 @@ jobs:
           node-version: '24'
 
       - name: Set shadow env on stack (generic env-set, redeploys)
+        timeout-minutes: 12
         if: env.REPLAY_ENV_FILE != ''
         run: node scripts/portainer-deploy.mjs --env-file "scripts/shadow-replay/${REPLAY_ENV_FILE}"
 
