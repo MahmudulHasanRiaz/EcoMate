@@ -216,7 +216,15 @@ async function makeTenant(state, opts = {}) {
   state.auditId(tenant.id); state.auditId(plan.id);
   state.onCleanup(async () => {
     // Tenant delete cascades most children; plan after tenant.
-    await state.prisma.subscription.deleteMany({ where: { id: subscription.id } });
+    // Delete EVERY subscription referencing this planVersion first:
+    // tenants.money changePlan repoints the main tenant's
+    // subscription onto the target fixture's planVersion, and
+    // Subscription.planVersionId FK is RESTRICT (Tenant's is
+    // SetNull) — deleting planVersion/plan before those rows
+    // fails Subscription_planVersionId_fkey in LIFO cleanup.
+    await state.prisma.subscription.deleteMany({
+      where: { OR: [{ id: subscription.id },
+                    { planVersionId: planVersion.id }] } });
     await state.prisma.tenant.deleteMany({ where: { id: tenant.id } });
     await state.prisma.planVersion.deleteMany({ where: { id: planVersion.id } });
     await state.prisma.plan.deleteMany({ where: { id: plan.id } });
