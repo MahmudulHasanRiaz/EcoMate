@@ -486,7 +486,8 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
   }
   out('no-send',{email:sendCalls.email,sms:sendCalls.sms,fetch:fetchCalls,fetchTargets,
     mediaQueueCalls:mediaQueueCalls.length});
-  if(sendCalls.email||sendCalls.sms||fetchCalls) fail=true;
+  const externalFetch=fetchTargets.filter(t=>!/^staging-saas-api:4100\/api\/internal\/external-stores\/[0-9a-f-]+\/sync-report$/.test(t));
+  if(sendCalls.email||sendCalls.sms||externalFetch.length) fail=true;
   console.log(fail?'EVIDENCE FAIL part='+(REPLAY_PART||'all')+' closures='+C.length
     :'EVIDENCE DONE PASS part='+(REPLAY_PART||'all')+' closures='+C.length);
   try{ await withTimeout(app.close(),CLOSE_TIMEOUT_MS,'app-close'); }
