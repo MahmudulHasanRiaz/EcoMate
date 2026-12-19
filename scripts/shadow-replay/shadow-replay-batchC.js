@@ -47,6 +47,23 @@ const { randomUUID } = require('crypto');
 const TENANT = process.env.REPLAY_TENANT || 'b06fb91f-57c4-41d6-b334-750996783b95';
 const SLUG = process.env.REPLAY_SLUG || 'features-test-store';
 const TARGET = Number(process.env.REPLAY_TARGET || 20);
+// Hang-hardening (run #8 exec hung 35+ min; run #7 took ~2.5 min):
+// no replay step may wait unbounded. withTimeout races the promise;
+// the underlying operation may keep running in the background —
+// evidence records TIMEOUT and the closure FAILs, never a silent pass.
+const PROBE_TIMEOUT_MS = Number(process.env.REPLAY_PROBE_TIMEOUT_MS || 30000);
+const SEED_TIMEOUT_MS = 15000;
+const CONTEXT_TIMEOUT_MS = Number(process.env.REPLAY_CONTEXT_TIMEOUT_MS || 120000);
+const DRAIN_TIMEOUT_MS = 30000;
+const CLOSE_TIMEOUT_MS = 15000;
+if(!(PROBE_TIMEOUT_MS>0)||!(CONTEXT_TIMEOUT_MS>0))
+  throw new Error('REPLAY_PROBE_TIMEOUT_MS/REPLAY_CONTEXT_TIMEOUT_MS invalid — STOP');
+const withTimeout = (promise, ms, label) => { let t; return Promise.race([
+  Promise.resolve(promise),
+  new Promise((_,rej)=>{ t=setTimeout(()=>rej(new Error(
+    `TIMEOUT ${label} after ${ms}ms (underlying operation may still be running)`)),ms); }),
+]).finally(()=>clearTimeout(t)); };
+const isTimeout = (e)=>/^TIMEOUT /.test(String(e?.message||''));
 // [key, modulePath, moduleName, svcPath, svcName, trigger, opt]
 // opt: '' | 'throw' (trigger expected to throw after probe) |
 //      'seed:<ENV>' | 'seed-row:...' | 'heavy' | 'blocker:<reason>'
@@ -153,15 +170,24 @@ const CACHE_BUST = {};
     if(process.env[`DRIZZLE_CLOSURE_${env}`]||flippedList.includes(d[0]))
       throw new Error(`BLOCKER ${d[0]} closure ON — STOP`);
   }
-  const app=await NestFactory.createApplicationContext(EvidenceModule,{logger:['warn','error']});
+  let app;
+  try{ app=await withTimeout(
+    NestFactory.createApplicationContext(EvidenceModule,{logger:['warn','error']}),
+    CONTEXT_TIMEOUT_MS,'context-creation'); }
+  catch(e){ if(isTimeout(e)){ console.error('EVIDENCE FAILED context-timeout',e.message);
+      process.exit(1); } throw e; }
   const shadow=app.get(SHADOW_COMPARE,{strict:false});
   const cache=app.get(CacheService,{strict:false});
   const ctx={tenantId:TENANT,slug:SLUG};
   const out=(l,v)=>console.log('EVIDENCE',l,JSON.stringify(v));
-  let fail=false, pass=0, skipLive=0;
+  let fail=false, fatal=false, pass=0, skipLive=0;
   const mem=(l)=>{const m=process.memoryUsage();
     out(l,{rssMB:Math.round(m.rss/1048576),heapUsedMB:Math.round(m.heapUsed/1048576)});};
   mem('part-memory-after-context');
+  let drainBroken=false;
+  const drain=async(key)=>{ if(drainBroken) return;
+    try{ await withTimeout(shadow.drain(),DRAIN_TIMEOUT_MS,key+' shadow-drain'); }
+    catch(e){ drainBroken=true; out('FAIL',key+' '+String(e?.message||e)); fail=true; } };
   try{
     if(REPLAY_PART===0||REPLAY_PART===1)
       for(const d of BLOCKERS) out(d[0]+'-SKIP-BLOCKER',d[6]);
@@ -192,7 +218,7 @@ const CACHE_BUST = {};
       for(const [name,fn] of seedSpecs){
         if(E[name]){ out('seed-'+name,{source:'env'}); continue; }
         try{
-          const row=await fn();
+          const row=await withTimeout(fn(),SEED_TIMEOUT_MS,'seed:'+name);
           const val=row?.id??row?.name??row?.platform;
           if(val){ E[name]=val; out('seed-'+name,{source:'auto-lookup',found:true}); }
           else out('seed-'+name,{source:'auto-lookup',found:false});
@@ -201,6 +227,7 @@ const CACHE_BUST = {};
     });
     for(const d of SELECTED){
       const [key,mp,mn,sp,sn,trig,opt]=d;
+      out('start',{key,part:REPLAY_PART||'all',ts:new Date().toISOString()});
       if(opt.startsWith('seed-row:')&&process.env.REPLAY_SMTP_SEEDED!=='1'){
         // smtp-settings.public-presence: without an smtpConfig row with
         // password the trigger writes / 0 shadow runs. SKIP unless the
@@ -221,18 +248,22 @@ const CACHE_BUST = {};
       // drained before the paced loop so metrics stay comparable.
       let seedResult=null, seedIds=[];
       if(opt===''){
-        try{ seedResult=await runWithTenant(ctx,()=>trig(svc,E,TENANT)); }catch(e){}
+        try{ seedResult=await withTimeout(runWithTenant(ctx,()=>trig(svc,E,TENANT)),PROBE_TIMEOUT_MS,key+' seed-capture'); }
+        catch(e){ if(isTimeout(e)){ out('FAIL',key+' '+e.message); fail=true; } }
         const rows=Array.isArray(seedResult)?seedResult:(seedResult?.data||seedResult?.items||[]);
         seedIds=(Array.isArray(rows)?rows:[]).map(r=>r?.id).filter(x=>typeof x==='string'&&x.length>=8);
-        await shadow.drain();
+        await drain(key);
       }
-      const bust=async()=>{ for(const k of CACHE_BUST[key]||[]) { try{await cache.delete(k);}catch(e){} } };
-      await shadow.drain(); const t0=Date.now();
-      let thrown=0, firstErr=null;
+      const bust=async()=>{ for(const k of CACHE_BUST[key]||[]) { try{await withTimeout(cache.delete(k),PROBE_TIMEOUT_MS,key+' cache-bust');}catch(e){} } };
+      await drain(key); const t0=Date.now();
+      let thrown=0, firstErr=null, timedOut=false;
       for(let i=0;i<TARGET;i++){
-        try{ await runWithTenant(ctx,async()=>{ await bust(); await trig(svc,E,TENANT); }); }
-        catch(e){ thrown++; if(!firstErr) firstErr={status:e?.status,msg:String(e?.message||e).slice(0,200)}; }
-        await shadow.drain();
+        try{ await runWithTenant(ctx,async()=>{ await bust();
+          await withTimeout(trig(svc,E,TENANT),PROBE_TIMEOUT_MS,key+' probe'); }); }
+        catch(e){ thrown++; if(!firstErr) firstErr={status:e?.status,msg:String(e?.message||e).slice(0,200)};
+          if(isTimeout(e)){ timedOut=true; out('FAIL',key+' '+e.message); fail=true; } }
+        await drain(key);
+        if(timedOut) break; // already FAIL; do not repeat a hanging probe
         if((i+1)%5===0) out(key+'-paced-'+(i+1),shadow.metrics(key).shadowRuns);
       }
       out(key+'-thrown',{thrown,firstErr});
@@ -240,11 +271,11 @@ const CACHE_BUST = {};
       // a random tenant; FAIL only if the result contains the seed id or
       // the test-tenant uuid (presence/static triggers may legitimately
       // return tenant-independent data, so emptiness is not asserted).
-      await shadow.drain();
+      await drain(key);
       let wt={outcome:'unknown'};
       try{
-        const r=await runWithTenant({tenantId:randomUUID(),slug:'evidence-wrong-tenant'},
-          ()=>trig(svc,E,TENANT));
+        const r=await withTimeout(runWithTenant({tenantId:randomUUID(),slug:'evidence-wrong-tenant'},
+          ()=>trig(svc,E,TENANT)),PROBE_TIMEOUT_MS,key+' wrong-tenant');
         const s=JSON.stringify(r)??'';
         const seedVal=seedEnv?E[seedEnv]:null;
         const leakedSeedIds=seedIds.filter(sid=>s.includes(sid));
@@ -253,9 +284,10 @@ const CACHE_BUST = {};
           containsTenant:s.includes(TENANT),
           leakedSeedIds:leakedSeedIds.length};
         if(wt.containsSeed||wt.containsTenant||leakedSeedIds.length){ out('FAIL',key+' wrong-tenant LEAK'); fail=true; }
-      }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160)}; }
+      }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160)};
+        if(isTimeout(e)){ out('FAIL',key+' '+e.message); fail=true; } }
       out(key+'-wrong-tenant',wt);
-      await shadow.drain();
+      await drain(key);
       const m=shadow.metrics(key);
       const droppedRatio=m.runs?(m.droppedConcurrency||0)/m.runs:1;
       const p95Excess=(m.shadowLatency?.p95Ms??0)-(m.prismaLatency?.p95Ms??0);
@@ -270,10 +302,14 @@ const CACHE_BUST = {};
       out(key+'-kill-switch',shadow.killSwitchState?shadow.killSwitchState():null);
       mem(key+'-memory'); global.gc?.();
     }
-    out('SUMMARY',{pass,skipLive,blockers:BLOCKERS.length,selected:SELECTED.length,fail});
-    // PASS only if every selected live closure passed; SKIP never passes.
-    const ok=!fail&&skipLive===0&&pass===SELECTED.length;
-    console.log((ok?'EVIDENCE DONE PASS':'EVIDENCE FAIL')+` part=${REPLAY_PART||'all'}/${PART_COUNT} closures=${SELECTED.length} pass=${pass} skipLive=${skipLive}`);
-    if(!ok) process.exitCode=2;
-  } finally { await app.close(); }
+  } catch(e){ console.error('EVIDENCE FAILED',e); fail=true; fatal=true; }
+  out('SUMMARY',{pass,skipLive,blockers:BLOCKERS.length,selected:SELECTED.length,fail});
+  // PASS only if every selected live closure passed; SKIP never passes.
+  // Verdict BEFORE close; bounded close + explicit exit so open
+  // handles (queues/redis/pool) can never hang the part afterwards.
+  const ok=!fail&&skipLive===0&&pass===SELECTED.length;
+  console.log((ok?'EVIDENCE DONE PASS':'EVIDENCE FAIL')+` part=${REPLAY_PART||'all'}/${PART_COUNT} closures=${SELECTED.length} pass=${pass} skipLive=${skipLive}`);
+  try{ await withTimeout(app.close(),CLOSE_TIMEOUT_MS,'app-close'); }
+  catch(e){ out('close-timeout-or-error',String(e?.message||e).slice(0,200)); }
+  process.exit(fatal?1:(ok?0:2));
 })().catch(e=>{console.error('EVIDENCE FAILED',e);process.exit(1);});

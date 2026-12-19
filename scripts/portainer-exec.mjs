@@ -33,6 +33,39 @@ export function demux(buffer) {
   return off === 0 ? buf.toString('utf8') : out;
 }
 
+
+// Incremental docker multiplexed-stream demux: feed chunks as they
+// arrive, get back complete-frame text immediately (a hung exec must
+// still show evidence up to the hang point, not buffer it all).
+export class FrameDemux {
+  constructor() { this.buf = Buffer.alloc(0); this.plain = false; }
+  push(chunk) {
+    this.buf = Buffer.concat([this.buf, Buffer.from(chunk)]);
+    if (this.plain) { const s = this.buf.toString('utf8'); this.buf = Buffer.alloc(0); return s; }
+    let out = '';
+    while (this.buf.length >= 8) {
+      const type = this.buf[0];
+      const len = this.buf.readUInt32BE(4);
+      if (type > 2 || len > 16 * 1024 * 1024) { // not a frame header: plain text
+        this.plain = true;
+        out += this.buf.toString('utf8');
+        this.buf = Buffer.alloc(0);
+        break;
+      }
+      if (this.buf.length < 8 + len) break;
+      out += this.buf.subarray(8, 8 + len).toString('utf8');
+      this.buf = this.buf.subarray(8 + len);
+    }
+    return out;
+  }
+  end() {
+    if (!this.buf.length) return '';
+    const s = demux(this.buf);
+    this.buf = Buffer.alloc(0);
+    return s;
+  }
+}
+
 export function parseExecArgs(argv) {
   const o = { stack: 'ecomate-staging', service: 'tenant-api', timeoutMs: 600000 };
   for (let i = 0; i < argv.length; i += 1) {
@@ -68,7 +101,7 @@ async function api(fetchImpl, base, key, path, init = {}, retries = 3) {
   throw last;
 }
 
-export async function execInService({ baseUrl, apiKey, endpointId, stack, service, cmd, fetchImpl = fetch, log = console.log }) {
+export async function execInService({ baseUrl, apiKey, endpointId, stack, service, cmd, timeoutMs = 600000, fetchImpl = fetch, log = console.log, write = (s) => process.stdout.write(s) }) {
   const filters = encodeURIComponent(JSON.stringify({ label: [`com.docker.swarm.service.name=${stack}_${service}`] }));
   const list = await (await api(fetchImpl, baseUrl, apiKey,
     `/api/endpoints/${endpointId}/docker/containers/json?filters=${filters}`)).json();
@@ -78,11 +111,41 @@ export async function execInService({ baseUrl, apiKey, endpointId, stack, servic
     `/api/endpoints/${endpointId}/docker/containers/${containerId}/exec`,
     { method: 'POST', body: JSON.stringify({ AttachStdout: true, AttachStderr: true, Tty: false, WorkingDir: '/app', Cmd: ['sh', '-c', cmd] }) })).json();
   // Start is not retried: a retry could run the command twice.
-  const started = await api(fetchImpl, baseUrl, apiKey,
-    `/api/endpoints/${endpointId}/docker/exec/${created.Id}/start`,
-    { method: 'POST', body: JSON.stringify({ Detach: false, Tty: false }) }, 1);
-  const output = demux(Buffer.from(await started.arrayBuffer()));
-  process.stdout.write(output);
+  // Hard timeout: a stuck Portainer/Docker stream must fail the part
+  // in minutes, never hang the workflow (run #8 hung 36 min here;
+  // timeoutMs was parsed but previously never enforced).
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let output = '';
+  try {
+    const started = await api(fetchImpl, baseUrl, apiKey,
+      `/api/endpoints/${endpointId}/docker/exec/${created.Id}/start`,
+      { method: 'POST', body: JSON.stringify({ Detach: false, Tty: false }), signal: ctrl.signal }, 1);
+    const demuxer = new FrameDemux();
+    if (started.body?.getReader) {
+      const reader = started.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const text = demuxer.push(value);
+        if (text) { output += text; write(text); }
+      }
+    } else {
+      const text = demuxer.push(Buffer.from(await started.arrayBuffer()));
+      output += text; write(text);
+    }
+    const tail = demuxer.end();
+    if (tail) { output += tail; write(tail); }
+  } catch (e) {
+    if (ctrl.signal.aborted) {
+      const err = new Error(`exec timed out after ${timeoutMs}ms — remote process may still be running in container ${containerId.slice(0, 12)}`);
+      err.code = 'EXEC_TIMEOUT';
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   const info = await (await api(fetchImpl, baseUrl, apiKey,
     `/api/endpoints/${endpointId}/docker/exec/${created.Id}/json`)).json();
   return { output, exitCode: info.ExitCode ?? 1 };
@@ -98,11 +161,11 @@ async function main() {
     baseUrl: process.env.PORTAINER_URL.replace(/\/$/, ''),
     apiKey: process.env.PORTAINER_API_KEY,
     endpointId: process.env.PORTAINER_ENDPOINT_ID,
-    stack: o.stack, service: o.service, cmd: o.cmd,
+    stack: o.stack, service: o.service, cmd: o.cmd, timeoutMs: o.timeoutMs,
   });
   process.exit(exitCode);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((e) => { console.error(`portainer-exec: ${e.message}`); process.exit(1); });
+  main().catch((e) => { console.error(`portainer-exec: ${e.message}`); process.exit(e.code === 'EXEC_TIMEOUT' ? 124 : 1); });
 }

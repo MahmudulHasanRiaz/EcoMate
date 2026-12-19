@@ -42,6 +42,23 @@ const load = (p) => require(`./dist/src/${p}`);
 const TENANT = process.env.REPLAY_TENANT || 'b06fb91f-57c4-41d6-b334-750996783b95';
 const SLUG = process.env.REPLAY_SLUG || 'features-test-store';
 const TARGET = Number(process.env.REPLAY_TARGET || 20);
+// Hang-hardening (run #8 exec hung 35+ min; run #7 took ~2.5 min):
+// no replay step may wait unbounded. withTimeout races the promise;
+// the underlying operation may keep running in the background —
+// evidence records TIMEOUT and the closure FAILs, never a silent pass.
+const PROBE_TIMEOUT_MS = Number(process.env.REPLAY_PROBE_TIMEOUT_MS || 30000);
+const SEED_TIMEOUT_MS = 15000;
+const CONTEXT_TIMEOUT_MS = Number(process.env.REPLAY_CONTEXT_TIMEOUT_MS || 120000);
+const DRAIN_TIMEOUT_MS = 30000;
+const CLOSE_TIMEOUT_MS = 15000;
+if(!(PROBE_TIMEOUT_MS>0)||!(CONTEXT_TIMEOUT_MS>0))
+  throw new Error('REPLAY_PROBE_TIMEOUT_MS/REPLAY_CONTEXT_TIMEOUT_MS invalid — STOP');
+const withTimeout = (promise, ms, label) => { let t; return Promise.race([
+  Promise.resolve(promise),
+  new Promise((_,rej)=>{ t=setTimeout(()=>rej(new Error(
+    `TIMEOUT ${label} after ${ms}ms (underlying operation may still be running)`)),ms); }),
+]).finally(()=>clearTimeout(t)); };
+const isTimeout = (e)=>/^TIMEOUT /.test(String(e?.message||''));
 const rowsOf = (r) => (Array.isArray(r) ? r : r?.data || r?.items || []);
 // pos-analytics probe session: auto-looked-up real test-tenant POS
 // session when one exists (set after context creation below),
@@ -181,12 +198,21 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
     if(process.env[`DRIZZLE_CLOSURE_${c.env}`]||process.env[`DRIZZLE_CLOSURE_${c.env}_TENANTS`]||flippedList.includes(c.key))
       throw new Error(`${c.key} closure ON — STOP`);
   }
-  const app=await NestFactory.createApplicationContext(EvidenceModule,{logger:['warn','error']});
+  let app;
+  try{ app=await withTimeout(
+    NestFactory.createApplicationContext(EvidenceModule,{logger:['warn','error']}),
+    CONTEXT_TIMEOUT_MS,'context-creation'); }
+  catch(e){ if(isTimeout(e)){ console.error('EVIDENCE FAILED context-timeout',e.message);
+      process.exit(1); } throw e; }
   const shadow=app.get(SHADOW_COMPARE,{strict:false}), cache=app.get(CacheService,{strict:false}), ctx={tenantId:TENANT,slug:SLUG};
-  const out=(l,v)=>console.log('EVIDENCE',l,JSON.stringify(v)); let fail=false;
+  const out=(l,v)=>console.log('EVIDENCE',l,JSON.stringify(v)); let fail=false, fatal=false;
   const mem=(l)=>{const m=process.memoryUsage();
     out(l,{rssMB:Math.round(m.rss/1048576),heapUsedMB:Math.round(m.heapUsed/1048576)});};
   mem('part-memory-after-context');
+  let drainBroken=false;
+  const drain=async(key)=>{ if(drainBroken) return;
+    try{ await withTimeout(shadow.drain(),DRAIN_TIMEOUT_MS,key+' shadow-drain'); }
+    catch(e){ drainBroken=true; out('FAIL',key+' '+String(e?.message||e)); fail=true; } };
   if(CLOSURES.some(c=>c.key==='pos-analytics.reads')&&POS_SESSION.source==='dummy'){
     // Prefer a real open POS session (pos-analytics.service.ts:
     // 199-213: not-found / not-open / non-showroom all throw after
@@ -194,9 +220,9 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
     // showroom additionally exercises the aggregate path).
     try{
       const prisma=app.get(PrismaService,{strict:false});
-      const row=await runWithTenant(ctx,async()=>
+      const row=await withTimeout(runWithTenant(ctx,async()=>
         await prisma.posSession.findFirst({where:{status:'open'},orderBy:{createdAt:'asc'},select:{id:true,status:true}}) ||
-        await prisma.posSession.findFirst({orderBy:{createdAt:'asc'},select:{id:true,status:true}}));
+        await prisma.posSession.findFirst({orderBy:{createdAt:'asc'},select:{id:true,status:true}})),SEED_TIMEOUT_MS,'seed:pos-analytics-session');
       if(row?.id){ POS_SESSION.id=row.id; POS_SESSION.source='auto-lookup'; POS_SESSION.status=row.status; }
     }catch(e){ out('pos-analytics-session-lookup-error',String(e?.message||e).slice(0,200)); }
     out('pos-analytics-session',{source:POS_SESSION.source,status:POS_SESSION.status||null,
@@ -285,12 +311,14 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
     'delivery-areas.reads':['delivery_areas:district_charges']};
   try{
     for(const c of CLOSURES){
+      out('start',{key:c.key,part:REPLAY_PART||'all',ts:new Date().toISOString()});
       const svc=app.get(c.svc,{strict:false}); let id, seedResult=null;
-      let thrown=0, firstErr=null;
-      const noteErr=(e)=>{thrown++; if(!firstErr) firstErr={status:e?.status,msg:String(e?.message||e).slice(0,200)};};
-      const bust=async()=>{ for(const k of CACHE_BUST[c.key]||[]) { try{await cache.delete(k);}catch(e){} } };
+      let thrown=0, firstErr=null, timedOut=false;
+      const noteErr=(e)=>{thrown++; if(!firstErr) firstErr={status:e?.status,msg:String(e?.message||e).slice(0,200)};
+        if(isTimeout(e)){ timedOut=true; out('FAIL',c.key+' '+e.message); fail=true; }};
+      const bust=async()=>{ for(const k of CACHE_BUST[c.key]||[]) { try{await withTimeout(cache.delete(k),PROBE_TIMEOUT_MS,c.key+' cache-bust');}catch(e){} } };
       const probe=async(i)=>{
-        const r = i%2&&c.one&&id ? await c.one(svc,id) : await c.list(svc,i);
+        const r = await withTimeout(i%2&&c.one&&id ? c.one(svc,id) : c.list(svc,i),PROBE_TIMEOUT_MS,c.key+' probe');
         if(c.key==='import.reads'){ const sm=r?.summary||{};
           if(!(sm.errors===1 && !(sm.productsCreated||0) && !(sm.productsUpdated||0) && !(sm.variantsImported||0))){
             out('FAIL','import.reads orphan invariant broken '+JSON.stringify(sm)); fail=true; } }
@@ -299,13 +327,18 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
       await runWithTenant(ctx,async()=>{
         await bust();
         let rows=[]; try{seedResult=await probe(0);rows=rowsOf(seedResult);}catch(e){noteErr(e);}
-        if(!rows.length&&c.seed){await c.seed(svc);await bust();seedResult=await c.list(svc);rows=rowsOf(seedResult);out(c.key+'-seeded',rows.length);}
+        if(!rows.length&&c.seed){ try{
+          await withTimeout(c.seed(svc),PROBE_TIMEOUT_MS,c.key+' seed'); await bust();
+          seedResult=await withTimeout(c.list(svc),PROBE_TIMEOUT_MS,c.key+' seed-list');
+          rows=rowsOf(seedResult); out(c.key+'-seeded',rows.length);
+        }catch(e){ noteErr(e); } }
         id=rows[0]?.id; out(c.key+'-seed-count',rows.length);
       });
-      await shadow.drain(); const t0=Date.now();
+      await drain(c.key); const t0=Date.now();
       for(let i=0;i<TARGET;i++){
         await runWithTenant(ctx,async()=>{ await bust(); try{await probe(i);}catch(e){noteErr(e);} });
-        await shadow.drain();
+        await drain(c.key);
+        if(timedOut) break; // already FAIL; do not repeat a hanging probe
         if((i+1)%5===0) out(c.key+'-paced-'+(i+1),shadow.metrics(c.key).shadowRuns);
       }
       out(c.key+'-thrown',{thrown,firstErr});
@@ -314,7 +347,7 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
         const ov=WT_OVERRIDES[c.key];
         const seedIds=rowsOf(seedResult).map(r=>r?.id).filter(x=>typeof x==='string'&&x.length>=8);
         let wrong, wtErr=null;
-        try{wrong=await c.list(svc);}catch(e){wtErr=e;}
+        try{wrong=await withTimeout(c.list(svc),PROBE_TIMEOUT_MS,c.key+' wrong-tenant');}catch(e){wtErr=e;}
         if(wtErr){
           const ok=!!ov?.throwOk?.(wtErr);
           out(c.key+'-wrong-tenant',{outcome:'threw',status:wtErr?.status,
@@ -336,13 +369,13 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
           }else if(n!==0){
             out('FAIL',c.key+' wrong-tenant list='+n+' LEAK/unproven');fail=true;}
         }
-        if(c.one&&id){ try{const r=await c.one(svc,id);
+        if(c.one&&id){ try{const r=await withTimeout(c.one(svc,id),PROBE_TIMEOUT_MS,c.key+' wrong-tenant-detail');
             const empty=r==null||(Array.isArray(r)&&!r.length);
             out(c.key+'-wrong-tenant-detail',empty?'null-ok':'LEAK-FAIL');
             if(!empty)fail=true;}
-          catch(e){out(c.key+'-wrong-tenant-detail',{status:e?.status}); if(e?.status!==404)fail=true;} }
+          catch(e){out(c.key+'-wrong-tenant-detail',{status:e?.status,msg:String(e?.message||e).slice(0,160)}); if(e?.status!==404)fail=true;} }
       });
-      await shadow.drain(); const m=shadow.metrics(c.key);
+      await drain(c.key); const m=shadow.metrics(c.key);
       out(c.key+'-metrics',m); out(c.key+'-elapsed-ms',Date.now()-t0);
       const droppedRatio=m.runs?(m.droppedConcurrency||0)/m.runs:1;
       const p95Excess=(m.shadowLatency?.p95Ms??0)-(m.prismaLatency?.p95Ms??0);
@@ -354,7 +387,11 @@ Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,SecurityStubMo
       out(c.key+'-kill-switch',shadow.killSwitchState?shadow.killSwitchState():null);
       mem(c.key+'-memory'); global.gc?.();
     }
-    console.log((fail?'EVIDENCE FAIL':'EVIDENCE DONE PASS')+` part=${REPLAY_PART||'all'}/${PART_COUNT} closures=${CLOSURES.length}`);
-    if(fail) process.exitCode=2;
-  } finally { await app.close(); }
+  } catch(e){ console.error('EVIDENCE FAILED',e); fail=true; fatal=true; }
+  // Verdict BEFORE close; bounded close + explicit exit so open
+  // handles (queues/redis/pool) can never hang the part afterwards.
+  console.log((fail?'EVIDENCE FAIL':'EVIDENCE DONE PASS')+` part=${REPLAY_PART||'all'}/${PART_COUNT} closures=${CLOSURES.length}`);
+  try{ await withTimeout(app.close(),CLOSE_TIMEOUT_MS,'app-close'); }
+  catch(e){ out('close-timeout-or-error',String(e?.message||e).slice(0,200)); }
+  process.exit(fatal?1:(fail?2:0));
 })().catch(e=>{console.error('EVIDENCE FAILED',e);process.exit(1);});

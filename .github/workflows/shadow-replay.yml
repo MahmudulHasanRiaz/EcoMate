@@ -74,6 +74,7 @@ jobs:
         run: sleep 60
 
       - name: Exec replay inside tenant-api
+        timeout-minutes: 20
         env:
           REPLAY_PARTS: ${{ inputs.parts }}
         run: |
@@ -87,6 +88,7 @@ jobs:
           fi
           run_one() {
             {
+              echo "pkill -f '^node .*replay[.]js' || true"
               echo "cat > /app/replay.js <<'REPLAY_EOF'"
               cat "scripts/shadow-replay/${REPLAY_SCRIPT}"
               echo "REPLAY_EOF"
@@ -99,6 +101,7 @@ jobs:
             node scripts/portainer-exec.mjs \
               --stack "${PORTAINER_STACK_NAME:-ecomate-staging}" \
               --service tenant-api \
+              --timeout-ms 300000 \
               --cmd-file /tmp/run-replay.sh
           }
           if [ -z "$PARTS" ]; then
