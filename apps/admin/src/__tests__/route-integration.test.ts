@@ -19,7 +19,6 @@ import ProductAnalytics from '../features/business-analytics/products'
 import ProductAnalyticsDetail from '../features/business-analytics/product-detail'
 import { isRedirect } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
-import { Route as OpChannelsRoute } from '../routes/_authenticated/op/channels/index'
 import { Route as OpChannelsStoresRoute } from '../routes/_authenticated/op/channels/stores/index'
 import { Route as OpChannelsStoresIdRoute } from '../routes/_authenticated/op/channels/stores/$id/index'
 import { Route as OpChannelsStoresIdImportRoute } from '../routes/_authenticated/op/channels/stores/$id/import'
@@ -28,7 +27,6 @@ import { Route as OpChannelsSyncCenterRoute } from '../routes/_authenticated/op/
 import { Route as OpProductsStoreAvailabilityRoute } from '../routes/_authenticated/op/products/store-availability'
 import { Route as MonSettingsStoreAvailabilityRoute } from '../routes/_authenticated/mon/settings/store-availability/index'
 import {
-  ChannelsOverview,
   ChannelsStores,
   ChannelStoreDetail,
   ChannelStoreImport,
@@ -176,7 +174,8 @@ describe('Phase 9 central-commerce routes (channels UI)', () => {
   beforeEach(() => setEntitlements([]))
 
   const storeRoutes = [
-    ['channels overview', OpChannelsRoute, ChannelsOverview, 'admin_stores'],
+    // channels overview is built-in (no admin_stores gate): external-
+    // website lock must not hide Sales Channels/POS/showroom.
     ['channels stores list', OpChannelsStoresRoute, ChannelsStores, 'admin_stores'],
     ['channels store detail', OpChannelsStoresIdRoute, ChannelStoreDetail, 'admin_stores'],
     ['channels store import', OpChannelsStoresIdImportRoute, ChannelStoreImport, 'admin_stores'],
@@ -243,3 +242,4 @@ describe('Monitoring help center route', () => {
     expect(MonHelpCenterRoute.options.component).toBe(HelpCenterPage)
   })
 })
+
