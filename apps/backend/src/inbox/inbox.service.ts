@@ -309,16 +309,19 @@ export class InboxService {
         this.prisma.inboxConversation.groupBy({
           by: ['status'],
           where: { tenantId },
+          orderBy: { status: 'asc' },
           _count: { _all: true },
         }),
         this.prisma.inboxConversation.groupBy({
           by: ['channel'],
           where: { tenantId },
+          orderBy: { channel: 'asc' },
           _count: { _all: true },
         }),
         this.prisma.inboxConversation.groupBy({
           by: ['connectionId'],
           where: { tenantId },
+          orderBy: { connectionId: 'asc' },
           _count: { _all: true },
           _sum: { unreadCount: true },
         }),

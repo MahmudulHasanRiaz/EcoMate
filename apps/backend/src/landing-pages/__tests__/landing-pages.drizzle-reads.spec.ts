@@ -278,7 +278,7 @@ describe('LandingPagesService closure-flag read selection', () => {
       where,
       skip: 20,
       take: 20,
-      orderBy: { updatedAt: 'desc' },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     });
     expect(prisma.landingPage.count).toHaveBeenCalledWith({ where });
 

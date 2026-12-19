@@ -275,7 +275,7 @@ export class LandingPagesService {
           where,
           skip: (page - 1) * perPage,
           take: perPage,
-          orderBy: { updatedAt: 'desc' },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
         }),
         this.prisma.landingPage.count({ where }),
       ]);

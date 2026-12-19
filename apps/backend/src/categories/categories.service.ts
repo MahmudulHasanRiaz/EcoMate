@@ -169,7 +169,7 @@ export class CategoriesService {
     const prismaRead = () =>
       this.prisma.category.findMany({
         where: { showInMenu: true, isActive: true },
-        orderBy: { menuSortOrder: 'asc' },
+        orderBy: [{ menuSortOrder: 'asc' }, { id: 'asc' }],
       });
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
@@ -198,7 +198,7 @@ export class CategoriesService {
     const prismaRead = () =>
       this.prisma.category.findMany({
         where: { isActive: true },
-        orderBy: { sortOrder: 'asc' },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       });
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
@@ -232,10 +232,10 @@ export class CategoriesService {
         where:
           filter.isActive !== undefined ? { isActive: filter.isActive } : {},
         include: {
-          children: { where: { isActive: true } },
+          children: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
           _count: { select: { productCategories: true } },
         },
-        orderBy: { sortOrder: 'asc' },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       });
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
@@ -261,7 +261,7 @@ export class CategoriesService {
       this.prisma.category.findFirst({
         where: { id },
         include: {
-          children: true,
+          children: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
           parent: true,
           _count: { select: { productCategories: true } },
         },

@@ -470,21 +470,25 @@ describe('ImportService preload selection', () => {
 
     expect(result.summary.errors).toBe(1);
     expect(result.errors[0].errorType).toBe('ORPHAN_VARIATIONS');
-    expect(prisma.category.findMany).toHaveBeenCalledWith();
-    expect(prisma.tag.findMany).toHaveBeenCalledWith();
-    expect(prisma.brand.findMany).toHaveBeenCalledWith();
+    expect(prisma.category.findMany).toHaveBeenCalledWith({ orderBy: { id: 'asc' } });
+    expect(prisma.tag.findMany).toHaveBeenCalledWith({ orderBy: { id: 'asc' } });
+    expect(prisma.brand.findMany).toHaveBeenCalledWith({ orderBy: { id: 'asc' } });
     expect(prisma.attribute.findMany).toHaveBeenCalledWith({
-      include: { values: true },
+      orderBy: { id: 'asc' },
+      include: { values: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
     });
     expect(prisma.media.findMany).toHaveBeenCalledWith({
       where: { sourceUrl: { not: null } },
       select: { sourceUrl: true, url: true },
+      orderBy: { id: 'asc' },
     });
     expect(prisma.product.findMany).toHaveBeenCalledWith({
       select: { id: true, sku: true, slug: true, availabilityMode: true },
+      orderBy: { id: 'asc' },
     });
     expect(prisma.productVariant.findMany).toHaveBeenCalledWith({
       select: { id: true, sku: true },
+      orderBy: { id: 'asc' },
     });
     expect(prisma.category.aggregate).toHaveBeenCalledWith({
       _max: { sortOrder: true },

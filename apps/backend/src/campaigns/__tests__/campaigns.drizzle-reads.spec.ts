@@ -349,7 +349,7 @@ describe('CampaignsService closure-flag read selection', () => {
       { id: 'prisma-template' },
     ]);
     expect(prisma.emailTemplate.findMany).toHaveBeenCalledWith({
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     await expect(service.findTemplate('template-1')).resolves.toEqual({
       id: 'prisma-template',
@@ -365,7 +365,7 @@ describe('CampaignsService closure-flag read selection', () => {
       where: { status: 'sent' },
       skip: 20,
       take: 20,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: { template: { select: { id: true, name: true } } },
     });
     expect(prisma.emailCampaign.count).toHaveBeenCalledWith({

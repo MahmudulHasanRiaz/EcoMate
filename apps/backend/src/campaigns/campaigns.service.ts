@@ -218,7 +218,7 @@ export class CampaignsService {
     // campaign send/writes are never shadowed/dual-executed.
     const prismaRead = () =>
       this.prisma.emailTemplate.findMany({
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
@@ -324,7 +324,7 @@ export class CampaignsService {
           where,
           skip: (page - 1) * perPage,
           take: perPage,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           include: { template: { select: { id: true, name: true } } },
         }),
         this.prisma.emailCampaign.count({ where }),

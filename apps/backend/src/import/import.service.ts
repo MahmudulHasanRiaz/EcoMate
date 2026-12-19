@@ -51,8 +51,6 @@ import { StockService } from '../stock/stock.service';
 // Value import: Nest needs the runtime token for DI. Acyclic: the
 // stock-status module never imports the import module.
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
-import { TenantEventsService } from '../realtime/tenant-events.service';
-import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 import { ProductsService } from '../products/products.service';
 import { TenantLimitsService } from '../entitlements/tenant-limits.service';
 import * as Papa from 'papaparse';
@@ -123,10 +121,6 @@ export class ImportService {
     @Optional()
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
-    // WS-first topic publisher (ADR-010), appended last so positional
-    // manual constructions keep their meaning. Optional so unit
-    // constructions without RealtimeModule keep working; fail-closed.
-    @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
     this.drizzleReads = database
       ? new ImportDrizzleRepository(database)
@@ -145,12 +139,6 @@ export class ImportService {
     variantId?: string | null,
     reason?: string,
   ): void {
-    // WS-first (ADR-010): product/import stock writes publish
-    // inventory + dashboard at the same post-commit point.
-    publishTenantTopics(this.tenantEvents, ['inventory', 'dashboard'], {
-      action: reason ?? 'stock_changed',
-      id: productId,
-    });
     try {
       void this.stockStatus
         ?.notifyStockChanged(productId, variantId ?? null, reason)
@@ -313,21 +301,25 @@ export class ImportService {
     // before any row is written; product/order/stock writes are
     // never shadowed/dual-executed.
     const prismaPreload = async (): Promise<ProductImportPreload> => {
-      const categories = await this.prisma.category.findMany();
-      const tags = await this.prisma.tag.findMany();
-      const brands = await this.prisma.brand.findMany();
+      const categories = await this.prisma.category.findMany({ orderBy: { id: 'asc' } });
+      const tags = await this.prisma.tag.findMany({ orderBy: { id: 'asc' } });
+      const brands = await this.prisma.brand.findMany({ orderBy: { id: 'asc' } });
       const attributes = await this.prisma.attribute.findMany({
-        include: { values: true },
+        orderBy: { id: 'asc' },
+        include: { values: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
       });
       const mediaItems = await this.prisma.media.findMany({
         where: { sourceUrl: { not: null } },
         select: { sourceUrl: true, url: true },
+        orderBy: { id: 'asc' },
       });
       const dbProducts = await this.prisma.product.findMany({
         select: { id: true, sku: true, slug: true, availabilityMode: true },
+        orderBy: { id: 'asc' },
       });
       const dbVariants = await this.prisma.productVariant.findMany({
         select: { id: true, sku: true },
+        orderBy: { id: 'asc' },
       });
       const maxSortOrderResult = await this.prisma.category.aggregate({
         _max: { sortOrder: true },
