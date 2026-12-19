@@ -60,7 +60,15 @@ const databaseWith = (
     async (_t: string, fn: (tx: { query: typeof query }) => unknown) =>
       fn({ query }),
   );
-  return { database: { withTenant } as never, withTenant };
+  const readTenantPipelined = jest.fn(
+    async (_t: string, q: { text: string; params?: unknown[] }) =>
+      query(q.text, q.params),
+  );
+  return {
+    database: { withTenant, readTenantPipelined } as never,
+    withTenant,
+    readTenantPipelined,
+  };
 };
 
 describe('wiring census: all 161 dual-read closures, no money/stock site', () => {
@@ -450,7 +458,9 @@ describe('warehouses.reads findAll/findOne', () => {
         findFirst: jest.fn().mockResolvedValue({ id: 'w1', binLocations: [] }),
       },
     };
-    const { database, withTenant } = databaseWith(async () => []);
+    const { database, withTenant, readTenantPipelined } = databaseWith(
+      async () => [],
+    );
     const shadow = shadowFor('warehouses.reads', on);
     const service = new WarehousesService(
       prisma as never,
@@ -458,25 +468,28 @@ describe('warehouses.reads findAll/findOne', () => {
       flagsOff(),
       shadow,
     );
-    return { service, withTenant, shadow };
+    return { service, withTenant, readTenantPipelined, shadow };
   };
 
   it('OFF: Prisma truth, zero shadow queries', async () => {
-    const { service, withTenant } = make(false);
+    const { service, withTenant, readTenantPipelined } = make(false);
     await expect(inTenant(() => service.findAll())).resolves.toEqual([
       { id: 'w1' },
     ]);
     await inTenant(() => service.findOne('w1'));
     expect(withTenant).not.toHaveBeenCalled();
+    expect(readTenantPipelined).not.toHaveBeenCalled();
   });
 
   it('ON for cohort: Prisma still truth, Drizzle compared detached', async () => {
-    const { service, withTenant, shadow } = make(true);
+    const { service, withTenant, readTenantPipelined, shadow } = make(true);
     await expect(inTenant(() => service.findAll())).resolves.toEqual([
       { id: 'w1' },
     ]);
     await shadow.drain();
-    expect(withTenant).toHaveBeenCalled();
+    expect(
+      withTenant.mock.calls.length + readTenantPipelined.mock.calls.length,
+    ).toBeGreaterThan(0);
     expect(shadow.metrics('warehouses.reads').shadowRuns).toBe(1);
   });
 });
