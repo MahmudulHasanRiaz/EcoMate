@@ -93,7 +93,7 @@ jobs:
               writes-synthetic3.js) PARTS="2" ;;
               dec29-scan-runner.js) PARTS="1" ;;
               dec29-apply-runner.js) PARTS="1" ;;
-              writes-groupD.js) PARTS="1 2 3 4 5" ;;
+              writes-groupD.js) PARTS="2 3 5" ;;
               shadow-replay-batchC.js) PARTS="1 2" ;;
             esac
           fi

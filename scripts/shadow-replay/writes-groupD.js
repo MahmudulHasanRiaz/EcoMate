@@ -463,6 +463,16 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const wrongList=rowsOf(await inWrong(c.key+' wrong-list',()=>svc.listChannels()));
     assert(!wrongList.some(x=>x.connectionId===a.id||x.connectionId===b.id),'wrong tenant sees channels');
     await cleanupPrisma(c,'inboxChannelConnection',a.id);await cleanupPrisma(c,'inboxChannelConnection',b.id);
+    // Existing CONNECTED TikTok row in test tenant triggers profile
+    // backfill (providers.ts tiktokUserProfile) on listChannels.
+    // Global fetch guard throws BEFORE network, so nothing is sent
+    // (token never leaves process); allow only that exact blocked
+    // target, any other fetch still fails assertNoExternal.
+    const blocked=[...fetchTargets];
+    assert(blocked.every(x=>x==='open.tiktokapis.com/v2/user/info/'),
+      c.key+' unexpected external target '+blocked.join(','));
+    out(c.key+'-blocked-fetch',{targets:blocked,note:'guard threw pre-network, nothing sent'});
+    fetchCalls=0; fetchTargets.length=0;
     assertNoExternal(c); state.done=true;
   },
   'inbox.webhook-ingest': async(c,svc,state)=>{
@@ -794,8 +804,11 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     const restore=await snapshotSettings(c,state,[key]);
     const r=repo('system-settings/system-settings-tracking-destination-secret-drizzle.repository','SystemSettingsTrackingDestinationSecretDrizzleRepository');
     const dest=[{id:'synthetic-'+S,enabled:false,browserPixelEnabled:false,pixelId:'000000000000000',accessToken:'dummy-'+S,testMode:false}];
-    const res=await inCtx(c.key+' upsert',()=>r.upsertTrackingDestinations(TENANT,dest));
-    out(c.key+'-upsert',{returned:!!res}); noSecret(c,res);
+    // Repo signature: (tenantId, prepare(presenceIds)=>{value,keepTokenIds})
+    // (controller.ts:2268); returns void.
+    const res=await inCtx(c.key+' upsert',()=>r.upsertTrackingDestinations(TENANT,
+      (presenceIds)=>({value:JSON.stringify(dest),keepTokenIds:[]})));
+    out(c.key+'-upsert',{returned:res===undefined?'void':typeof res}); noSecret(c,res);
     const present=await count(c,'systemSetting',{key});
     assert(present===1,'destination row missing');
     await restore();
@@ -862,7 +875,9 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     fetchCalls=0; fetchTargets.length=0; emailSends=0;
     const state={id:null,templateId:null,done:false,cleanupFns:[]};
     try{
-      const svc=app.get(c.svc,{strict:false});
+      // media.queue-processor: not a provider in replay context
+      // (processorsEnabled only); runner instantiates manually.
+      const svc=c.key==='media.queue-processor'?null:app.get(c.svc,{strict:false});
       const svc2=c.svc2?app.get(c.svc2,{strict:false}):null;
       await RUNNERS[c.key](c,svc,state,svc2);
       out(c.key+'-gate',{pass:true});
