@@ -14,6 +14,7 @@ import {
   InternalServerErrorException,
   Optional,
   Res,
+  Logger,
 } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { PrismaService } from '../prisma/prisma.service';
@@ -352,6 +353,7 @@ export function redactSecretSettings(
 
 @Controller('system-settings')
 export class SystemSettingsController {
+  private readonly logger = new Logger(SystemSettingsController.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
@@ -1186,7 +1188,11 @@ export class SystemSettingsController {
           select: { id: true, name: true, amount: true, sortOrder: true },
         });
         shippingOptions = opts.map((o) => ({ ...o, amount: Number(o.amount) }));
-      } catch {}
+      } catch (err) {
+        // Fallback stays (unmigrated tenant tables), but never silent:
+        // checkout losing shipping options must leave a trace.
+        this.logger.error(`Failed to load shipping options for storefront config: ${err instanceof Error ? err.message : String(err)}`);
+      }
 
       // Get active zone groups
       let shippingZones: {
@@ -1212,7 +1218,9 @@ export class SystemSettingsController {
           amount: z.amount ? Number(z.amount) : null,
           districts: z.districts as string[],
         }));
-      } catch {}
+      } catch (err) {
+        this.logger.error(`Failed to load shipping zones for storefront config: ${err instanceof Error ? err.message : String(err)}`);
+      }
 
       let homepageSections: any[] = [];
       try {
@@ -1479,7 +1487,12 @@ export class SystemSettingsController {
               for (const o of opts) {
                 paymentOptions[o.type] = o.enabled;
               }
-            } catch {}
+            } catch (err) {
+              // Defaults re-enable every payment method, so a silent
+              // failure here can resurrect a disabled COD/full-payment
+              // option at checkout — log loudly.
+              this.logger.error(`Failed to load payment options for storefront config: ${err instanceof Error ? err.message : String(err)}`);
+            }
             return paymentOptions;
           })(),
         },

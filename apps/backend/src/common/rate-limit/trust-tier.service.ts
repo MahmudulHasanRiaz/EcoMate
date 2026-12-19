@@ -15,10 +15,11 @@ export class TrustTierService {
   private readonly logger = new Logger(TrustTierService.name);
   private readonly cookieSecret: string;
 
-  // Pre-fix hardcoded fallback. VERIFY-ONLY so cookies issued before this
-  // fix (24h TTL) keep working; never used to sign new cookies.
-  private static readonly LEGACY_COOKIE_SECRET =
-    'dev-ratelimit-cookie-secret-change-in-production';
+  // The pre-fix hardcoded fallback secret is NOT accepted for
+  // verification either: it is public knowledge, so verify-only
+  // acceptance let anyone forge a fresh trusted-tier cookie forever.
+  // Cookies signed with it simply fail verification and are re-issued
+  // under the real secret (24h TTL, one-time tier reset).
 
   constructor(private readonly config: ConfigService) {
     const configured = this.config.get<string>('RATE_LIMIT_COOKIE_SECRET');
@@ -52,22 +53,14 @@ export class TrustTierService {
   }
 
   private hmacMatches(payload: string, hmac: string): boolean {
-    for (const secret of [
-      this.cookieSecret,
-      TrustTierService.LEGACY_COOKIE_SECRET,
-    ]) {
-      const expected = crypto
-        .createHmac('sha256', secret)
-        .update(payload)
-        .digest('base64url');
-      if (
-        hmac.length === expected.length &&
-        crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(expected))
-      ) {
-        return true;
-      }
-    }
-    return false;
+    const expected = crypto
+      .createHmac('sha256', this.cookieSecret)
+      .update(payload)
+      .digest('base64url');
+    return (
+      hmac.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(expected))
+    );
   }
 
   /**
