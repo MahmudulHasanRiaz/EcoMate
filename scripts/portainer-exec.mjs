@@ -67,7 +67,7 @@ export class FrameDemux {
 }
 
 export function parseExecArgs(argv) {
-  const o = { stack: 'ecomate-staging', service: 'tenant-api', timeoutMs: 600000 };
+  const o = { stack: 'ecomate-staging', service: 'tenant-api', timeoutMs: 600000, retries: 0 };
   for (let i = 0; i < argv.length; i += 1) {
     const next = () => { i += 1; if (i >= argv.length) throw new Error(`Missing value for ${argv[i - 1]}`); return argv[i]; };
     const a = argv[i];
@@ -76,6 +76,7 @@ export function parseExecArgs(argv) {
     else if (a === '--cmd') o.cmd = next();
     else if (a === '--cmd-file') o.cmd = readFileSync(next(), 'utf8');
     else if (a === '--timeout-ms') o.timeoutMs = Number(next());
+    else if (a === '--retries') o.retries = Number(next());
     else throw new Error(`Unknown argument: ${a}`);
   }
   if (!o.cmd) throw new Error('Pass --cmd or --cmd-file');
@@ -101,12 +102,28 @@ async function api(fetchImpl, base, key, path, init = {}, retries = 3) {
   throw last;
 }
 
-export async function execInService({ baseUrl, apiKey, endpointId, stack, service, cmd, timeoutMs = 600000, fetchImpl = fetch, log = console.log, write = (s) => process.stdout.write(s) }) {
+export async function execInService({ baseUrl, apiKey, endpointId, stack, service, cmd, timeoutMs = 600000, retries = 0, fetchImpl = fetch, log = console.log, write = (s) => process.stdout.write(s) }) {
   const filters = encodeURIComponent(JSON.stringify({ label: [`com.docker.swarm.service.name=${stack}_${service}`] }));
   const list = await (await api(fetchImpl, baseUrl, apiKey,
     `/api/endpoints/${endpointId}/docker/containers/json?filters=${filters}`)).json();
   const containerId = pickContainer(list, stack, service);
   log(`exec target ${stack}_${service} container ${containerId.slice(0, 12)}`);
+  // Opt-in retry (replay only): stream died before ANY output arrived
+  // (runs #8/#9 part 1: terminated / fetch failed). The command may
+  // have started in the container, so only enable for commands that
+  // are safe to re-run and kill their own orphans first.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await execOnce({ baseUrl, apiKey, endpointId, containerId, cmd, timeoutMs, fetchImpl, write });
+    } catch (e) {
+      if (attempt >= retries || e.code === 'EXEC_TIMEOUT' || e.outputReceived) throw e;
+      log(`portainer-exec: stream failed before output (${e.message}) — retry ${attempt + 1}/${retries} in 5s`);
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
+}
+
+async function execOnce({ baseUrl, apiKey, endpointId, containerId, cmd, timeoutMs, fetchImpl, write }) {
   const created = await (await api(fetchImpl, baseUrl, apiKey,
     `/api/endpoints/${endpointId}/docker/containers/${containerId}/exec`,
     { method: 'POST', body: JSON.stringify({ AttachStdout: true, AttachStderr: true, Tty: false, WorkingDir: '/app', Cmd: ['sh', '-c', cmd] }) })).json();
@@ -137,6 +154,7 @@ export async function execInService({ baseUrl, apiKey, endpointId, stack, servic
     const tail = demuxer.end();
     if (tail) { output += tail; write(tail); }
   } catch (e) {
+    e.outputReceived = output.length > 0;
     if (ctrl.signal.aborted) {
       const err = new Error(`exec timed out after ${timeoutMs}ms — remote process may still be running in container ${containerId.slice(0, 12)}`);
       err.code = 'EXEC_TIMEOUT';
@@ -161,7 +179,7 @@ async function main() {
     baseUrl: process.env.PORTAINER_URL.replace(/\/$/, ''),
     apiKey: process.env.PORTAINER_API_KEY,
     endpointId: process.env.PORTAINER_ENDPOINT_ID,
-    stack: o.stack, service: o.service, cmd: o.cmd, timeoutMs: o.timeoutMs,
+    stack: o.stack, service: o.service, cmd: o.cmd, timeoutMs: o.timeoutMs, retries: o.retries,
   });
   process.exit(exitCode);
 }

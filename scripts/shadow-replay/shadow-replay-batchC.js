@@ -24,6 +24,7 @@ require('reflect-metadata');
 const { NestFactory } = require('@nestjs/core');
 const { Module, Global } = require('@nestjs/common');
 const { ConfigService } = require('@nestjs/config');
+const { BullModule } = require('@nestjs/bullmq');
 const { CacheModule } = require('./dist/src/cache/cache.module');
 const { CacheService } = require('./dist/src/cache/cache.service');
 const { FeatureFlagsModule } = require('./dist/src/feature-flags/feature-flags.module');
@@ -47,6 +48,7 @@ const { randomUUID } = require('crypto');
 const TENANT = process.env.REPLAY_TENANT || 'b06fb91f-57c4-41d6-b334-750996783b95';
 const SLUG = process.env.REPLAY_SLUG || 'features-test-store';
 const TARGET = Number(process.env.REPLAY_TARGET || 20);
+const rowsOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : Array.isArray(r?.items) ? r.items : []); // array only: object shapes (overview {data:{...}}) must not break .map/.length (run #9 pos-analytics)
 // Hang-hardening (run #8 exec hung 35+ min; run #7 took ~2.5 min):
 // no replay step may wait unbounded. withTimeout races the promise;
 // the underlying operation may keep running in the background —
@@ -143,8 +145,51 @@ const mediaQueueStub = new Proxy({}, {
 class MediaQueueStubModule {}
 Global()(MediaQueueStubModule);
 Module({providers:[{provide:MediaQueueService,useValue:mediaQueueStub}],exports:[MediaQueueService]})(MediaQueueStubModule);
+// Bull root config (run #9 parts 2-4 hung 120s, ECONNREFUSED
+// 127.0.0.1:6379): split parts registerQueue via their modules but
+// may not include a QueueModule importer (only notifications imports
+// it, A50 part 5). BullModule.forRootAsync lives only in @Global
+// QueueModule (queue/queue.module.ts); without it Bull defaults to
+// Redis localhost:6379, ioredis retries forever and Nest context
+// init never completes. Factory below replicates queue.module.ts
+// Redis env parsing exactly. Do NOT import real QueueModule instead:
+// MediaQueueService.onModuleInit side effects (live queue pause/
+// resume, recover scheduler, boot backfill) — MediaQueueStubModule
+// already covers that token. Duplicate forRootAsync when a part
+// module does import QueueModule (notifications): same env factory,
+// same config, harmless.
+const bullRootModule = BullModule.forRootAsync({
+  useFactory: () => {
+    let host = process.env['REDIS_HOST'] || 'localhost';
+    let port = Number(process.env['REDIS_PORT']) || 6379;
+    let password = process.env['REDIS_PASSWORD'] || undefined;
+    let username, db, tls;
+    const redisUrl = process.env['REDIS_URL'];
+    if (redisUrl && !process.env['REDIS_HOST']) {
+      try {
+        const url = new URL(redisUrl);
+        host = url.hostname || host;
+        port = Number(url.port) || port;
+        username = url.username ? decodeURIComponent(url.username) : undefined;
+        password = url.password ? decodeURIComponent(url.password) : password;
+        const parsedDb = Number(url.pathname.replace(/^\//, ''));
+        db = Number.isInteger(parsedDb) && parsedDb >= 0 ? parsedDb : undefined;
+        tls = url.protocol === 'rediss:' ? {} : undefined;
+      } catch {}
+    }
+    return {
+      connection: { host, port, username, password, db, tls },
+      defaultJobOptions: {
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 2000 },
+        removeOnComplete: 100,
+        removeOnFail: 1000,
+      },
+    };
+  },
+});
 class EvidenceModule {}
-Module({ imports:[PrismaModule,PermissionsModule,ConfigStubModule,MediaQueueStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,...mods] })(EvidenceModule);
+Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule,MediaQueueStubModule,CacheModule,FeatureFlagsModule,SecurityModule,StockModule,...mods] })(EvidenceModule);
 // Cache-bust before every probe where a list path caches (A50:
 // categories/delivery-areas). No B trigger path caches (verified
 // 2026-12-19: products.findAll / system-settings trigger uncached;
@@ -250,7 +295,7 @@ const CACHE_BUST = {};
       if(opt===''){
         try{ seedResult=await withTimeout(runWithTenant(ctx,()=>trig(svc,E,TENANT)),PROBE_TIMEOUT_MS,key+' seed-capture'); }
         catch(e){ if(isTimeout(e)){ out('FAIL',key+' '+e.message); fail=true; } }
-        const rows=Array.isArray(seedResult)?seedResult:(seedResult?.data||seedResult?.items||[]);
+        const rows=rowsOf(seedResult);
         seedIds=(Array.isArray(rows)?rows:[]).map(r=>r?.id).filter(x=>typeof x==='string'&&x.length>=8);
         await drain(key);
       }

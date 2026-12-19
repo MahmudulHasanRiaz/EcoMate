@@ -63,3 +63,19 @@ test('execInService streams output and enforces timeout', async () => {
     (e) => e.code === 'EXEC_TIMEOUT' && /timed out after 100ms/.test(e.message),
   );
 });
+
+test('execInService retries once when stream dies before output (opt-in)', async () => {
+  const frame = (s) => { const b = Buffer.from(s); const h = Buffer.alloc(8); h[0] = 1; h.writeUInt32BE(b.length, 4); return Buffer.concat([h, b]); };
+  const json = (obj) => ({ ok: true, json: async () => obj });
+  let starts = 0;
+  const flaky = async (url) => {
+    if (url.includes('/containers/json')) return json([{ Id: 'abc123', State: 'running', Labels: { 'com.docker.swarm.service.name': 'ecomate-staging_tenant-api' } }]);
+    if (url.endsWith('/exec')) return json({ Id: 'exec1' });
+    if (url.endsWith('/start')) { starts += 1; if (starts === 1) throw new Error('fetch failed'); return { ok: true, body: new ReadableStream({ start(c) { c.enqueue(frame('ok\n')); c.close(); } }) }; }
+    if (url.endsWith('/json')) return json({ ExitCode: 0 });
+    throw new Error('unexpected ' + url);
+  };
+  const r = await execInService({ baseUrl: 'https://x', apiKey: 'k', endpointId: 6, stack: 'ecomate-staging', service: 'tenant-api', cmd: 'echo ok', timeoutMs: 5000, retries: 1, fetchImpl: flaky, log: () => {}, write: () => {} });
+  assert.equal(r.exitCode, 0);
+  assert.equal(starts, 2);
+});

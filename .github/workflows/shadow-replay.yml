@@ -101,7 +101,7 @@ jobs:
             node scripts/portainer-exec.mjs \
               --stack "${PORTAINER_STACK_NAME:-ecomate-staging}" \
               --service tenant-api \
-              --timeout-ms 300000 \
+              --timeout-ms 300000 --retries 1 \
               --cmd-file /tmp/run-replay.sh
           }
           if [ -z "$PARTS" ]; then
