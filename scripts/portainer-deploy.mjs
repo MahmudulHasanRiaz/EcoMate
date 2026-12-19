@@ -249,7 +249,7 @@ export async function preflight(baseUrl, log = console.log) {
   }
 }
 
-const FETCH_ATTEMPTS = 8;
+const FETCH_ATTEMPTS = 20;
 
 async function portainerFetch(
   fetchImpl,
@@ -279,7 +279,7 @@ async function portainerFetch(
       log(
         `portainer ${init.method ?? 'GET'} ${path} attempt ${attempt}/${FETCH_ATTEMPTS} network failure: ${describeFetchError(error)}`,
       );
-      if (attempt < FETCH_ATTEMPTS) await sleep(2000 * attempt);
+      if (attempt < FETCH_ATTEMPTS) await sleep(Math.min(2000 * attempt, 10000));
       continue;
     }
     if (!response.ok) {
