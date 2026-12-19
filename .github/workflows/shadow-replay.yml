@@ -93,7 +93,7 @@ jobs:
               cat "scripts/shadow-replay/${REPLAY_SCRIPT}"
               echo "REPLAY_EOF"
               if [ -n "$1" ]; then
-                echo "REPLAY_PART=$1 node --expose-gc --max-old-space-size=512 /app/replay.js"
+                echo "REPLAY_PART=$1 node --expose-gc --max-old-space-size=768 /app/replay.js"
               else
                 echo "node /app/replay.js"
               fi

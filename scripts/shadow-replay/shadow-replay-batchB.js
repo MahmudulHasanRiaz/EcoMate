@@ -362,7 +362,14 @@ const CACHE_BUST = {};
           containsTenant:s.includes(TENANT),
           leakedSeedIds:leakedSeedIds.length};
         if(wt.containsSeed||wt.containsTenant||leakedSeedIds.length){ out('FAIL',key+' wrong-tenant LEAK'); fail=true; }
-      }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160)};
+      }catch(e){ wt={outcome:'threw',status:e?.status,msg:String(e?.message||e).slice(0,160),
+          // Feature gate before data access (wrong tenant has no
+          // plan record; e.g. job-postings/careers-feature.ts:23,
+          // gateways/courier-manager feature asserts) is isolation
+          // proof, same class as A50 job-applications/job-postings
+          // run #10. Recorded explicitly; other throws keep the
+          // existing record-only behaviour for presence triggers.
+          isolationOk:e?.status===403&&/is not included in your plan/.test(String(e?.message||''))};
         if(isTimeout(e)){ out('FAIL',key+' '+e.message); fail=true; } }
       out(key+'-wrong-tenant',wt);
       await drain(key);
@@ -378,7 +385,12 @@ const CACHE_BUST = {};
       if((m.shadowErrors||0)>0){out('FAIL',key+' shadowErrors>0');bad=true;}
       if(bad) fail=true; else pass++;
       out(key+'-kill-switch',shadow.killSwitchState?shadow.killSwitchState():null);
-      mem(key+'-memory'); global.gc?.();
+      mem(key+'-memory');
+      // NO forced global.gc() (A50 run #10 part 2: heapUsed 428MB
+      // of the 512MB cap, forced Mark-Compact -> FATAL heap OOM,
+      // no verdict line). V8's own GC reclaims transient probe
+      // garbage; release retained probe results instead.
+      seedResult=null; seedIds=[];
     }
   } catch(e){ console.error('EVIDENCE FAILED',e); fail=true; fatal=true; }
   out('SUMMARY',{pass,skipLive,blockers:BLOCKERS.length,selected:SELECTED.length,fail});

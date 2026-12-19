@@ -36,6 +36,7 @@ const { MediaQueueService } = require('./dist/src/media/media-queue/media-queue.
 // processorsEnabled(): tenant-api WORKER_MODE=api, producers only.
 const { StockModule } = require('./dist/src/stock/stock.module');
 const { PrismaService } = require('./dist/src/prisma/prisma.service');
+const { TenantRegistryService } = require('./dist/src/tenancy/tenant-registry.service');
 const { SHADOW_COMPARE } = require('./dist/src/database/shadow');
 const { runWithTenant } = require('./dist/src/tenancy/tenant-context');
 const { randomUUID } = require('crypto');
@@ -68,6 +69,29 @@ const rowsOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : 
 // line 'pos-analytics-session' states which was used.
 const POS_SESSION = { id: process.env.REPLAY_POS_SESSION_ID || 'shadow-probe',
   source: process.env.REPLAY_POS_SESSION_ID ? 'env' : 'dummy' };
+// feature-flags.reads probe state (run #10 shadowRuns 0):
+// TenantEntitlementsService.getQuotaState() reads the registry
+// record via currentRecord() (tenant-entitlements.service.ts:
+// 371-378 resolveById/resolveBySlug — NOT the tenant ctx, which
+// carries only tenantId/slug, tenant-context.ts:5-38) and returns
+// null before the shadow site (:276) when there is no record /
+// quotaState, included===null, postpaid, or quota-cache hit
+// (:226-255). The replay process has no registry sync, so the
+// probe installs a REPLAY-ONLY synthetic registry record (below,
+// restored/removed after every call) with id=TENANT so the shadow
+// leg counts the test tenant's real orders, finite included,
+// postpaid false, period covering now; clearQuotaCache() before
+// each call forces the cache-miss shadow path every probe.
+// Wrong-tenant ctx resolves no record -> null (isolation intact).
+const QUOTA = { registry: null };
+// hr-schedule/hr-self-service probe employee (run #10 shadowRuns
+// 0): REPLAY_EMPLOYEE_ID/REPLAY_LINK_ID were unset, so both probes
+// 404'd in ensureEmployee/resolveEmployee before their shadow
+// sites. Auto-looked-up (or seeded) after context creation below;
+// env vars override per field.
+const EMP = { id: process.env.REPLAY_EMPLOYEE_ID || null,
+  linkId: process.env.REPLAY_LINK_ID || null,
+  source: (process.env.REPLAY_EMPLOYEE_ID||process.env.REPLAY_LINK_ID)?'env':'pending' };
 const DEFS=[
 ['accounting.reads','accounting/accounting.module','AccountingModule','accounting/accounting.service','AccountingService',s=>s.findAllEntries(1,1),(s,id)=>s.getEntry(id),null],
 ['addresses.reads','addresses/addresses.module','AddressesModule','addresses/addresses.service','AddressesService',s=>s.findAll('shadow-seed-user'),null,null],
@@ -96,12 +120,26 @@ const DEFS=[
 ['employees.reads','employees/employees.module','EmployeesModule','employees/employees.service','EmployeesService',s=>s.findAll(),(s,id)=>s.findOne(id),null],
 ['entitlements.reads','entitlements/entitlements.module','EntitlementsModule','entitlements/tenant-limits.service','TenantLimitsService',s=>s.getCourierAccountCounts(),null,null],
 ['exchange.reads','exchange/exchange.module','ExchangeModule','exchange/exchange.service','ExchangeService',s=>s.getSettlementPreview('00000000-0000-0000-0000-000000000000'),null,null],
-['feature-flags.reads','tenancy/tenancy.module','TenancyModule','tenancy/tenant-entitlements.service','TenantEntitlementsService',s=>s.getQuotaState(),null,null],
+['feature-flags.reads','tenancy/tenancy.module','TenancyModule','tenancy/tenant-entitlements.service','TenantEntitlementsService',async s=>{
+  // REPLAY-ONLY synthetic quota record (see QUOTA above): shape =
+  // TenantRegistryRecord (tenant-registry.service.ts:25-82);
+  // features left undefined so canUse behaviour is unchanged.
+  const prior=QUOTA.registry?.resolveBySlug(SLUG);
+  QUOTA.registry?.upsert({id:TENANT,slug:SLUG,status:'TRIAL',hosts:[],
+    quotaState:{included:1000000,
+      periodStart:new Date(Date.now()-30*864e5).toISOString(),
+      periodEnd:new Date(Date.now()+30*864e5).toISOString(),
+      posGraceOrders:0,postpaid:false}});
+  s.clearQuotaCache();
+  try{ return await s.getQuotaState(); }
+  finally{ if(prior) QUOTA.registry?.upsert(prior); else QUOTA.registry?.remove(SLUG);
+    s.clearQuotaCache(); }
+},null,null],
 ['feed.reads','feed/feed.module','FeedModule','feed/feed.service','FeedService',s=>s.listConfigs(),null,null],
 ['gateways.reads','gateways/gateway.module','GatewayModule','gateways/gateway-config.controller','GatewayConfigController',s=>s.findAllAdmin(),null,null],
 ['hr-attendance.reads','hr-attendance/hr-attendance.module','HrAttendanceModule','hr-attendance/hr-attendance.service','HrAttendanceService',s=>s.listAdjustments(undefined,1,20),null,null],
-['hr-schedule.reads','hr-schedule/hr-schedule.module','HrScheduleModule','hr-schedule/hr-schedule.service','HrScheduleService',s=>s.getSchedule(process.env.REPLAY_EMPLOYEE_ID),null,null],
-['hr-self-service.reads','hr-self-service/hr-self-service.module','HrSelfServiceModule','hr-self-service/hr-self-service.service','HrSelfServiceService',s=>s.getProfile({betterAuthUserId:process.env.REPLAY_LINK_ID}),null,null],
+['hr-schedule.reads','hr-schedule/hr-schedule.module','HrScheduleModule','hr-schedule/hr-schedule.service','HrScheduleService',s=>s.getSchedule(EMP.id),null,null],
+['hr-self-service.reads','hr-self-service/hr-self-service.module','HrSelfServiceModule','hr-self-service/hr-self-service.service','HrSelfServiceService',s=>s.getProfile({betterAuthUserId:EMP.linkId}),null,null],
 ['hr.reads','hr/hr.module','HrModule','hr/hr.service','HrService',s=>s.getOverview({includePayroll:false}),null,null],
 ['import.reads','import/import.module','ImportModule','import/import.service','ImportService',s=>s.importFromCsv('SKU,Type,Parent\nSOAK-ORPHAN,variation,SOAK-MISSING-PARENT\n'),null,null],
 ['inbox.reads','inbox/inbox.module','InboxModule','inbox/inbox.service','InboxService',s=>s.overview(),null,null],
@@ -272,6 +310,40 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     out('pos-analytics-session',{source:POS_SESSION.source,status:POS_SESSION.status||null,
       proves:POS_SESSION.source==='dummy'?'error-path equivalence only':'real session resolve (+aggregates if open/showroom)'});
   }
+  if(CLOSURES.some(c=>c.key==='feature-flags.reads')){
+    try{ QUOTA.registry=app.get(TenantRegistryService,{strict:false}); }
+    catch(e){ out('feature-flags-registry-lookup-error',String(e?.message||e).slice(0,200)); }
+    out('feature-flags-quota-seed',{registry:!!QUOTA.registry,
+      syntheticRecordId:TENANT,included:1000000,postpaid:false,
+      note:'replay-only record, restored/removed after each probe; order count is real test-tenant data'});
+  }
+  if(CLOSURES.some(c=>['hr-schedule.reads','hr-self-service.reads'].includes(c.key))){
+    // Auto-lookup first test-tenant employee (id + betterAuthUserId)
+    // via the PrismaService tenant proxy, same pattern as batch B
+    // seed lookup; env override wins per field. No employee row ->
+    // seed one minimal REPLAY-ONLY employee (required fields per
+    // schema Employee: betterAuthUserId, employeeId, joiningDate;
+    // tenantId explicit). Wrong-tenant probes keep the real ids,
+    // so ensureEmployee/resolveEmployee must still 404 there.
+    try{
+      const prisma=app.get(PrismaService,{strict:false});
+      await withTimeout(runWithTenant(ctx,async()=>{
+        let row=EMP.id
+          ? await prisma.employee.findFirst({where:{id:EMP.id},select:{id:true,betterAuthUserId:true}})
+          : await prisma.employee.findFirst({orderBy:{createdAt:'asc'},select:{id:true,betterAuthUserId:true}});
+        if(!row&&!EMP.id){
+          row=await prisma.employee.create({data:{tenantId:TENANT,
+            betterAuthUserId:'shadow-replay-'+randomUUID(),
+            employeeId:'SHADOW-REPLAY-'+Date.now().toString(36).toUpperCase(),
+            joiningDate:new Date()},
+            select:{id:true,betterAuthUserId:true}});
+          EMP.source='seeded';
+        } else if(row&&EMP.source==='pending') EMP.source='auto-lookup';
+        if(row){ EMP.id=EMP.id||row.id; EMP.linkId=EMP.linkId||row.betterAuthUserId; }
+      }),SEED_TIMEOUT_MS,'seed:employee');
+    }catch(e){ out('employee-lookup-error',String(e?.message||e).slice(0,200)); }
+    out('employee-seed',{source:EMP.source,found:!!EMP.id,linked:!!EMP.linkId});
+  }
   // Wrong-tenant probe is content-aware (DEC-25): FAIL if the seed
   // tenant uuid or any seed row id appears in the wrong-tenant
   // result, or (no override) rowsOf(wrong).length>0, or the call
@@ -340,11 +412,49 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
     // customer-credit.service.ts:191-222 balance() is a number;
     // dummy customer in wrong tenant must sum to 0.
     'customer-credit.reads':{check:(seed,wrong)=>Number(wrong)===0},
-    // hr.service.ts:55,214-288 overview object; wrong tenant has
-    // no employees/attendance/tasks/orders.
-    'hr.reads':{check:(seed,wrong)=>wrong?.employees?.total===0&&
-      wrong?.attendance?.total===0&&wrong?.tasks?.pendingTotal===0&&
-      wrong?.orderOperations?.totalOrdersHandled===0},
+    // hr.service.ts:55 getOverview return shape (:215-288):
+    // employees{total,active,inactive,on_leave,suspended,
+    // terminated,resigned}, queues{pendingLeaveRequests},
+    // commissionThisMonth, attendance{date,total,present,absent,
+    // onLeave,weeklyOff,late,currentlyWorking,onBreak,
+    // missingCheckout,workedMinutes,breakMinutes,overtimeMinutes},
+    // tasks{createdToday,completedToday,pendingTotal,
+    // completionRateToday}, orderOperations{periodLabel,handled,
+    // confirmed,confirmationRate,delivered,deliveryRateFromConfirmed,
+    // endToEndDeliveryRate,returned,returnRate,cancelled,
+    // cancellationRate}, exceptions{missingCheckout,
+    // pendingLeaveRequests,overdueTasksTotal}; payroll/
+    // recentPayments only when includePayroll (probe passes
+    // false). Empty tenant still returns this ~770-byte structure
+    // (run #10) — every numeric field must be exactly 0 (missing
+    // field = NaN = fail), date/periodLabel strings allowed.
+    // NOTE orderOperations has NO totalOrdersHandled field (that
+    // was the run #10 override bug: undefined!==0 always failed).
+    'hr.reads':{check:(seed,wrong)=>{
+      if(!wrong||typeof wrong!=='object') return false;
+      const e=wrong.employees||{},a=wrong.attendance||{},t=wrong.tasks||{},
+        o=wrong.orderOperations||{},x=wrong.exceptions||{},q=wrong.queues||{};
+      const nums=[e.total,e.active,e.inactive,e.on_leave,e.suspended,
+        e.terminated,e.resigned,q.pendingLeaveRequests,
+        wrong.commissionThisMonth,a.total,a.present,a.absent,a.onLeave,
+        a.weeklyOff,a.late,a.currentlyWorking,a.onBreak,a.missingCheckout,
+        a.workedMinutes,a.breakMinutes,a.overtimeMinutes,t.createdToday,
+        t.completedToday,t.pendingTotal,t.completionRateToday,o.handled,
+        o.confirmed,o.confirmationRate,o.delivered,
+        o.deliveryRateFromConfirmed,o.endToEndDeliveryRate,o.returned,
+        o.returnRate,o.cancelled,o.cancellationRate,x.missingCheckout,
+        x.pendingLeaveRequests,x.overdueTasksTotal];
+      return nums.every(v=>Number(v)===0)&&!wrong.payroll&&
+        (!wrong.recentPayments||wrong.recentPayments.length===0);
+    }},
+    // job-postings/careers-feature.ts:23,28 + job-applications
+    // service feature assert: wrong tenant has no plan record, so
+    // the admin_hr feature gate throws 403 before any data access
+    // (run #10 both closures) — that throw IS isolation proof.
+    'job-applications.reads':{throwOk:(e)=>e?.status===403&&
+      /is not included in your plan/.test(String(e?.message||''))},
+    'job-postings.reads':{throwOk:(e)=>e?.status===403&&
+      /is not included in your plan/.test(String(e?.message||''))},
     // inbox.service.ts:297-410 overview object; wrong tenant has
     // no conversations.
     'inbox.reads':{check:(seed,wrong)=>wrong?.total===0&&
@@ -417,7 +527,11 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
             const empty=r==null||(Array.isArray(r)&&!r.length);
             out(c.key+'-wrong-tenant-detail',empty?'null-ok':'LEAK-FAIL');
             if(!empty)fail=true;}
-          catch(e){out(c.key+'-wrong-tenant-detail',{status:e?.status,msg:String(e?.message||e).slice(0,160)}); if(e?.status!==404)fail=true;} }
+          catch(e){out(c.key+'-wrong-tenant-detail',{status:e?.status,msg:String(e?.message||e).slice(0,160)});
+            // 404 = not visible; an override throwOk (e.g. 403
+            // feature gate, job-postings run #10) is equally
+            // isolation proof for the detail read.
+            if(e?.status!==404&&!ov?.throwOk?.(e))fail=true;} }
       });
       await drain(c.key); const m=shadow.metrics(c.key);
       out(c.key+'-metrics',m); out(c.key+'-elapsed-ms',Date.now()-t0);
@@ -429,7 +543,14 @@ Module({ imports:[bullRootModule,PrismaModule,PermissionsModule,ConfigStubModule
       if(droppedRatio>0.05){out('FAIL',c.key+' droppedRatio>0.05');fail=true;}
       if((m.shadowErrors||0)>0){out('FAIL',c.key+' shadowErrors>0');fail=true;}
       out(c.key+'-kill-switch',shadow.killSwitchState?shadow.killSwitchState():null);
-      mem(c.key+'-memory'); global.gc?.();
+      mem(c.key+'-memory');
+      // NO forced global.gc() (run #10 part 2: heapUsed 428MB of
+      // the 512MB cap, forced Mark-Compact -> FATAL heap OOM, no
+      // verdict line, after the last gate had passed). Forcing a
+      // full GC near the heap limit is what kills the part; V8's
+      // own GC reclaims transient probe garbage without the
+      // compaction spike. Release retained probe results instead.
+      seedResult=null;
     }
   } catch(e){ console.error('EVIDENCE FAILED',e); fail=true; fatal=true; }
   // Verdict BEFORE close; bounded close + explicit exit so open
