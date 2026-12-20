@@ -1,8 +1,10 @@
 /**
- * drizzle-kit config PREP (Packet 40 batch C) — flag OFF, Boss-gated.
+ * drizzle-kit config PREP (Packet 40 batch C) — Boss-gated.
  *
- * Adoption is per-DB Boss-approved (DRIFT-GATE-AB.md / design §7):
- * Prisma remains the DDL owner for auth-service until that DB's cutover.
+ * Adoption is per-DB Boss-approved (DRIFT-GATE-AB.md / design §7).
+ * Prisma removal deleted the Prisma DDL path; until drizzle-kit
+ * adoption is approved, no tool in this image applies auth DDL
+ * (historical SQL retained in prisma/migrations/).
  * This file alone enables nothing:
  *  - no drizzle-kit dependency is installed (DEC-23 pin 0.31.11 owed),
  *  - no committed drizzle/ migration folder or journal exists,

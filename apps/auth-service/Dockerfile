@@ -1,8 +1,10 @@
 # Central auth service — follows apps/backend + apps/platform-api shape:
 # node:24.22.1-alpine multi-stage, npm install with cache mount (repo
 # convention; the brief's `npm ci` is NOT what the other Dockerfiles use),
-# workspace install from the repo root, prisma generate + build in the
-# builder, non-root runtime user, wget HEALTHCHECK against /health.
+# workspace install from the repo root, build in the builder, non-root
+# runtime user, wget HEALTHCHECK against /health.
+# Prisma removal: no prisma generate, no prisma/ copy, no migrate step
+# (Drizzle is the only database path; DDL ownership is coordinator-owned).
 FROM node:24.22.1-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
@@ -18,7 +20,6 @@ RUN --mount=type=cache,target=/root/.npm npm install
 RUN if [ -d apps/auth-service/node_modules ]; then cp -r apps/auth-service/node_modules/. node_modules/; fi
 COPY apps/auth-service apps/auth-service
 WORKDIR /app/apps/auth-service
-RUN npx prisma generate
 RUN npm run build
 
 FROM node:24.22.1-alpine AS runner
@@ -27,8 +28,6 @@ RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nestjs
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/apps/auth-service/dist ./dist
-COPY --from=builder /app/apps/auth-service/prisma ./prisma
-COPY --from=builder /app/apps/auth-service/prisma.config.ts ./
 COPY --from=builder /app/apps/auth-service/package.json ./
 # Runtime-presence gate: a green build must mean a runnable image. Import
 # every external package dist/ needs (see src/ imports) from the runner
@@ -38,7 +37,7 @@ COPY --from=builder /app/apps/auth-service/package.json ./
 # better-auth crash-loop (run #48 image) at build time instead of on staging.
 # No nodemailer: this service has no SMTP of its own (src/mailer.ts posts to
 # the platform auth-mail endpoint); Build #185 failed on that stale entry.
-RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/crypto', 'better-auth/adapters/prisma', 'better-auth/cookies', 'better-auth/plugins/organization', 'better-auth/plugins/two-factor', 'better-auth/plugins/email-otp', 'better-auth/plugins/admin', 'better-auth/plugins/generic-oauth', 'better-auth/plugins/phone-number', '@better-auth/prisma-adapter', '@better-auth/core', '@better-auth/utils', '@prisma/adapter-pg', '@prisma/client-runtime-utils', '@prisma/debug', 'bcryptjs', 'dotenv/config', 'prisma/config', 'pg']) { await import(m); console.log('runtime dep ok:', m); }"
+RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/api', 'better-auth/crypto', 'better-auth/cookies', 'better-auth/plugins/organization', 'better-auth/plugins/organization/access', 'better-auth/plugins/two-factor', 'better-auth/plugins/email-otp', 'better-auth/plugins/admin', 'better-auth/plugins/admin/access', 'better-auth/plugins/access', 'better-auth/plugins/generic-oauth', 'better-auth/plugins/phone-number', '@better-auth/drizzle-adapter', '@better-auth/core', '@better-auth/core/api', '@better-auth/core/error', '@better-auth/utils', '@better-auth/utils/hmac', 'bcryptjs', 'dotenv/config', 'drizzle-orm', 'drizzle-orm/node-postgres', 'drizzle-orm/pg-core', 'pg']) { await import(m); console.log('runtime dep ok:', m); }"
 COPY apps/auth-service/startup.sh ./startup.sh
 RUN chmod +x startup.sh
 USER root

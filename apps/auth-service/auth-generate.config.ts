@@ -1,8 +1,7 @@
 // Schema-generation helper — loads the service's real buildAuthOptions
-// with a memory adapter so `npx auth generate` can emit the Prisma schema
-// without a generated Prisma client existing yet. NOT imported by the
-// service (tsconfig includes src/ only). Keep for regeneration; see the
-// schema header for the exact command.
+// with a memory adapter so `npx auth generate` can emit the auth schema
+// without a DB connection. NOT imported by the service (tsconfig
+// includes src/ only). Keep for regeneration.
 import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { buildAuthOptions } from './src/auth-options.js';
