@@ -18,11 +18,7 @@ import {
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ReviewsDrizzleRepository } from './reviews-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 // Public review shape — `mobile` is NEVER selected here. Admin `findAll`
 // keeps full rows (mobile included, admin-only endpoint).
@@ -85,11 +81,9 @@ export class ReviewsService {
   private drizzleRead(): {
     repository: ReviewsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('reviews.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "reviews.reads" is enabled but DatabaseService ' +
@@ -114,14 +108,10 @@ export class ReviewsService {
   private drizzleWrite(): {
     repository: ReviewsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('reviews.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "reviews.writes" is enabled but DatabaseService ' +
@@ -136,7 +126,7 @@ export class ReviewsService {
     page = Math.max(1, page);
     limit = Math.max(1, Math.min(100, limit));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.findByProductSlug(
         drizzle.tenantId,
         slug,
@@ -154,63 +144,6 @@ export class ReviewsService {
         },
       };
     }
-    // Packet42-G shadow dual-read (reviews.reads): both thunks
-    // assemble the identical {data, meta} shape before compare;
-    // Prisma 404 propagates with no shadow run (runRead semantics).
-    const prismaRead = async () => {
-      const product = await this.prisma.product.findFirst({
-        where: { slug },
-        select: { id: true },
-      });
-      if (!product) throw new NotFoundException('Product not found');
-      const where = { productId: product.id, approved: true };
-      const [data, total] = await Promise.all([
-        this.prisma.review.findMany({
-          where,
-          select: PUBLIC_REVIEW_SELECT,
-          skip: (page - 1) * limit,
-          take: limit,
-          orderBy: { createdAt: 'desc' },
-        }),
-        this.prisma.review.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'reviews.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const result = await repo.findByProductSlug(
-                tenantId,
-                slug,
-                page,
-                limit,
-              );
-              if (!result) {
-                throw new NotFoundException('Product not found');
-              }
-              return {
-                data: result.data,
-                meta: {
-                  total: result.total,
-                  page,
-                  limit,
-                  totalPages: Math.ceil(result.total / limit),
-                },
-              };
-            }
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findAll(query: {
@@ -291,14 +224,8 @@ export class ReviewsService {
     const repo = search ? undefined : this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
     return (
-      shadowReadOrNull(
-        this.shadow,
-        'reviews.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const result = await repo.findAll(tenantId, page, perPage, {
+      (async () => {
+              const result = await repo!.findAll(tenantId!, page, perPage, {
                 approved,
                 productId: query.productId,
               });
@@ -311,9 +238,7 @@ export class ReviewsService {
                   totalPages: Math.ceil(result.total / perPage),
                 },
               };
-            }
-          : null,
-      ) ?? prismaRead()
+            })() ?? prismaRead()
     );
   }
 
@@ -337,7 +262,7 @@ export class ReviewsService {
       );
     }
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.create(
         drizzle.tenantId,
         {
@@ -350,85 +275,28 @@ export class ReviewsService {
         dto.customerName || undefined,
       );
     }
-    const product = await this.prisma.product.findFirst({
-      where: { id: dto.productId },
-    });
-    if (!product) throw new NotFoundException('Product not found');
-    const existing = await this.prisma.review.findFirst({
-      where: {
-        productId: dto.productId,
-        OR: [
-          { mobile },
-          ...(dto.customerName ? [{ customerName: dto.customerName }] : []),
-        ],
-      },
-    });
-    if (existing) {
-      throw new BadRequestException('You have already reviewed this product');
-    }
-    return this.prisma.review.create({
-      data: {
-        productId: dto.productId,
-        customerName: dto.customerName || 'Verified Buyer',
-        rating,
-        text: dto.text,
-        mobile,
-        approved: false,
-      },
-    });
   }
 
   async approve(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const updated = await drizzle.repository.approve(drizzle.tenantId, id);
       notifyBridgeReview(this.moduleRef, id);
       return updated;
     }
-    const review = await this.prisma.review.findFirst({ where: { id } });
-    if (!review) throw new NotFoundException('Review not found');
-    const updated = await this.prisma.review.update({
-      where: { id },
-      data: { approved: true },
-    });
-    notifyBridgeReview(this.moduleRef, id);
-    return updated;
   }
 
   async findLatest(limit: number = 6) {
     limit = Math.min(100, Math.max(1, Math.floor(limit) || 6));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findLatest(drizzle.tenantId, limit);
     }
-    const prismaRead = () =>
-      this.prisma.review.findMany({
-        where: { approved: true },
-        select: {
-          ...PUBLIC_REVIEW_SELECT,
-          product: {
-            select: { id: true, name: true, slug: true, images: true },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: limit,
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'reviews.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findLatest(tenantId, limit) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       // Notify ordering parity: 404 before notify (exists leg),
       // rejected verdict before the row disappears, delete re-checks.
       if (!(await drizzle.repository.exists(drizzle.tenantId, id))) {
@@ -437,10 +305,5 @@ export class ReviewsService {
       notifyBridgeReview(this.moduleRef, id, 'rejected');
       return drizzle.repository.remove(drizzle.tenantId, id);
     }
-    const review = await this.prisma.review.findFirst({ where: { id } });
-    if (!review) throw new NotFoundException('Review not found');
-    // Bridge stores get the rejected verdict before the row disappears.
-    notifyBridgeReview(this.moduleRef, id, 'rejected');
-    return this.prisma.review.delete({ where: { id } });
   }
 }

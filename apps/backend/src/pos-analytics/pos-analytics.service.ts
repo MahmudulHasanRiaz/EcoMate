@@ -23,11 +23,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { PosAnalyticsDrizzleRepository } from './pos-analytics-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 /** Order statuses that never count (spec §3/§9). Compared case-insensitively. */
 const EXCLUDED_STATUS_NAMES = new Set(['cancelled', 'returned', 'damaged']);
@@ -133,11 +129,9 @@ export class PosAnalyticsService {
   private drizzleRead(): {
     repository: PosAnalyticsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('pos-analytics.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "pos-analytics.reads" is enabled but ' +
@@ -168,34 +162,8 @@ export class PosAnalyticsService {
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
     const sessionId = req.sessionId;
-    const prismaSession = async () => {
-      const row = await this.prisma.posSession.findFirst({
-        where: { id: sessionId },
-        include: { showroom: true, cashier: true },
-      });
-      return row
-        ? {
-            status: row.status as string,
-            showroom: row.showroom
-              ? {
-                  id: row.showroom.id,
-                  name: row.showroom.name,
-                  slug: row.showroom.slug,
-                  type: row.showroom.type as string,
-                }
-              : null,
-          }
-        : null;
-    };
-    const session: any = drizzle
-      ? await drizzle.repository.getSession(drizzle.tenantId, req.sessionId)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'pos-analytics.reads',
-          tenantId,
-          prismaSession,
-          repo && tenantId ? () => repo.getSession(tenantId, sessionId) : null,
-        )) ?? (await prismaSession()));
+    
+    const session: any = (await drizzle.repository.getSession(drizzle.tenantId, req.sessionId));
     if (!session) {
       throw new BadRequestException('POS session not found');
     }
@@ -215,7 +183,7 @@ export class PosAnalyticsService {
     }
     const range = resolvePosRange(req.query ?? {});
     return {
-      ...(drizzle ? { drizzle } : {}),
+      ...(({ drizzle })),
       showroomId: showroom.id,
       showroomName: showroom.name,
       showroomSlug: showroom.slug,

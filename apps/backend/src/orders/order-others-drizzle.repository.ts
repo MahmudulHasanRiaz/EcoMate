@@ -304,13 +304,11 @@ export class OrderOthersDrizzleRepository {
 export function ordersDrizzleOthersRead(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: OrderOthersDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: OrderOthersDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('orders.others-read' as ClosureKey, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "orders.others-read" is enabled but DatabaseService is ' +

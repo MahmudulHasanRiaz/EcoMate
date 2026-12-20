@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
   COD_ALIASES,
@@ -320,17 +320,11 @@ export function selectPaymentsSettlementAccount(
 ): {
   database: Pick<DatabaseService, 'withTenant'>;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled(
-      'payments.settlement-account' as ClosureKey,
-      tenantId,
-    )
-  )
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "payments.settlement-account" is enabled but ' +

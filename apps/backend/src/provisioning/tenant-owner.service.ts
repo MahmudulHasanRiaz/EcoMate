@@ -48,12 +48,7 @@ export class TenantOwnerService {
       this.flags,
       this.drizzleBootstrap,
     );
-    const user = drizzle
-      ? await drizzle.repository.findOwnerByEmail(drizzle.tenantId, dto.email)
-      : await this.prisma.userProfile.findFirst({
-          where: { email: dto.email },
-          select: { id: true, email: true },
-        });
+    const user = (await drizzle.repository.findOwnerByEmail(drizzle.tenantId, dto.email));
     if (user && this.centralAuth) {
       const record = this.registry?.resolveById(dto.tenantId);
       const host = record?.mainHost ?? record?.hosts?.[0] ?? undefined;

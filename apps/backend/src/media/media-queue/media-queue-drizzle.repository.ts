@@ -153,13 +153,11 @@ export class MediaQueueDrizzleRepository {
 export function mediaQueueDrizzleScans(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: MediaQueueDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: MediaQueueDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('media.queue-scans' as ClosureKey, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "media.queue-scans" is enabled but DatabaseService is ' +

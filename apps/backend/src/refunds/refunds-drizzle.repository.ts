@@ -100,10 +100,9 @@ const REFUNDS_CREATE_APPROVE_KEY = 'refunds.create-approve' as ClosureKey;
 export function selectRefundsCreateApprove(
   flags: ClosureFlagsService | undefined,
   repository: RefundsDrizzleRepository | undefined,
-): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+): { repository: RefundsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(REFUNDS_CREATE_APPROVE_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "refunds.create-approve" is enabled but DatabaseService ' +
@@ -122,10 +121,9 @@ const REFUNDS_CREATE_TARGET_STATUS_KEY =
 export function selectRefundsCreateTargetStatus(
   flags: ClosureFlagsService | undefined,
   repository: RefundsDrizzleRepository | undefined,
-): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+): { repository: RefundsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(REFUNDS_CREATE_TARGET_STATUS_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "refunds.create-target-status" is enabled but ' +
@@ -143,9 +141,9 @@ const REFUNDS_CANCEL_TOO_KEY = 'refunds.cancel-too' as ClosureKey;
 export function selectRefundsCancelToo(
   flags: ClosureFlagsService | undefined,
   repository: RefundsDrizzleRepository | undefined,
-): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+): { repository: RefundsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(REFUNDS_CANCEL_TOO_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "refunds.cancel-too" is enabled but ' +
@@ -176,9 +174,9 @@ const REFUNDS_WRITES_KEY = 'refunds.writes' as ClosureKey;
 export function selectRefundsWrites(
   flags: ClosureFlagsService | undefined,
   repository: RefundsDrizzleRepository | undefined,
-): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+): { repository: RefundsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(REFUNDS_WRITES_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "refunds.writes" is enabled but DatabaseService is not ' +
@@ -215,9 +213,9 @@ const CLOSURE_KEY = 'refunds.reads' as ClosureKey;
 export function selectRefundsReads(
   flags: ClosureFlagsService | undefined,
   repository: RefundsDrizzleRepository | undefined,
-): { repository: RefundsDrizzleRepository; tenantId: string } | null {
+): { repository: RefundsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "refunds.reads" is enabled but DatabaseService is not ' +

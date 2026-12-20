@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { TenantTx } from '../database/database.types';
 import { normalizePhone } from '../common/utils/phone-utils';
@@ -289,12 +289,10 @@ function rethrowMapped(err: unknown): never {
 export function selectOrdersWrites(
   flags: ClosureFlagsService | undefined,
   repository: OrdersDrizzleRepository | undefined,
-): { repository: OrdersDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: OrdersDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('orders.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "orders.writes" is enabled but DatabaseService is not wired ' +
@@ -396,10 +394,10 @@ export function selectOrdersHarder(
   flags: ClosureFlagsService | undefined,
   repository: OrdersDrizzleRepository | undefined,
   key: 'orders.update' | 'orders.status-transition',
-): { repository: OrdersDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: OrdersDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

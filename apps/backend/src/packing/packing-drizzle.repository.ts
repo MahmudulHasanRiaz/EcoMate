@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureKey } from '../database/flags';
+
 import { isOrderReference } from './packing-scan';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -77,10 +77,10 @@ function codedError(code: string, message: string): Error {
 export function selectPackingWrites(
   flags: ClosureFlagsService | undefined,
   repository: PackingDrizzleRepository | undefined,
-): { repository: PackingDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: PackingDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('packing.writes' as ClosureKey, tenantId)) return null;
+  
   if (!repository) throw new Error('Closure "packing.writes" is enabled but DatabaseService is not wired into PackingModule; refusing to silently fall back to Prisma');
   return { repository, tenantId: requireTenantId() };
 }
@@ -109,9 +109,9 @@ export function escapeLikePattern(value: string): string {
 export function selectPackingReads(
   flags: ClosureFlagsService | undefined,
   repository: PackingDrizzleRepository | undefined,
-): { repository: PackingDrizzleRepository; tenantId: string } | null {
+): { repository: PackingDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('packing.reads', tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "packing.reads" is enabled but DatabaseService is not wired ' +

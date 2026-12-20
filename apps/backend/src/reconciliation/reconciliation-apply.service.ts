@@ -1,12 +1,5 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import {
-  BadRequestException,
-  ConflictException,
-  Inject,
-  Injectable,
-  Logger,
-  Optional,
-} from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -167,20 +160,10 @@ export class ReconciliationApplyService {
     },
   ): Promise<void> {
     const drizzle = selectReconciliationWrites(this.flags, this.drizzleReads);
-    if (drizzle) {
+    {
       await drizzle.repository.finishRun(drizzle.tenantId, runId, data);
       return;
     }
-    await this.prisma.reconciliationRun.update({
-      where: { id: runId },
-      data: {
-        status: data.status,
-        appliedCount: data.appliedCount,
-        skippedCount: data.skippedCount,
-        finishedAt: new Date(),
-        result: data.result as Prisma.InputJsonValue,
-      },
-    });
   }
 
   async apply(input: ReconcileApplyInput): Promise<ReconcileApplyResult> {
@@ -215,36 +198,11 @@ export class ReconciliationApplyService {
       this.flags,
       this.drizzleReads,
     );
-    const run = drizzleClaim
-      ? await drizzleClaim.repository.claimRun(drizzleClaim.tenantId, {
+    const run = (await drizzleClaim.repository.claimRun(drizzleClaim.tenantId, {
           performedBy: input.performedBy,
           backupId: input.backupId ?? null,
           staleBefore: new Date(Date.now() - RUNNING_STALE_MS),
-        })
-      : await this.prisma.$transaction(async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(7272, 6301)`;
-          const staleBefore = new Date(Date.now() - RUNNING_STALE_MS);
-          await tx.reconciliationRun.updateMany({
-            where: { status: 'RUNNING', createdAt: { lt: staleBefore } },
-            data: { status: 'FAILED', finishedAt: new Date() },
-          });
-          const running = await tx.reconciliationRun.findFirst({
-            where: { status: 'RUNNING' },
-            select: { id: true },
-          });
-          if (running) {
-            throw new ConflictException(
-              'Another reconciliation Apply is already RUNNING — wait for it to finish.',
-            );
-          }
-          return tx.reconciliationRun.create({
-            data: {
-              performedBy: input.performedBy,
-              backupId: input.backupId ?? null,
-              status: 'RUNNING',
-            },
-          });
-        });
+        }));
 
     const applied: string[] = [];
     const skipped: { id: string; reason: string }[] = [];

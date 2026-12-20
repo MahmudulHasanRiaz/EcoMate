@@ -2,11 +2,7 @@ import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   OrdersDrizzleRepository,
   selectOrdersWrites,
@@ -136,11 +132,9 @@ export class OrderStaffPerformanceService {
   private drizzleRead(): {
     repository: OrdersDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('orders.reads' as ClosureKey, tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "orders.reads" is enabled but DatabaseService ' +
@@ -424,15 +418,13 @@ export class OrderStaffPerformanceService {
     }
 
     const drizzle = this.drizzleRead();
-    const staffPage = drizzle
-      ? await drizzle.repository.staffEmployeesPage(
+    const staffPage = (await drizzle.repository.staffEmployeesPage(
           drizzle.tenantId,
           query.employeeId,
           query.departmentId,
           page,
           perPage,
-        )
-      : null;
+        ));
     const [employees, totalEmployeesCount]: [any[], number] = staffPage
       ? [staffPage.employees, staffPage.total]
       : await Promise.all([
@@ -451,21 +443,10 @@ export class OrderStaffPerformanceService {
 
     // Gather all UserProfile IDs for these employees
     const baUserIds = employees.map((e) => e.betterAuthUserId).filter(Boolean);
-    const profiles: any[] = drizzle
-      ? await drizzle.repository.profilesByCentralIds(
+    const profiles: any[] = (await drizzle.repository.profilesByCentralIds(
           drizzle.tenantId,
           baUserIds as string[],
-        )
-      : await this.prisma.userProfile.findMany({
-          where: { betterAuthUserId: { in: baUserIds } },
-          select: {
-            id: true,
-            betterAuthUserId: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        });
+        ));
     // Display names/emails live on UserProfile now (the tenant BA row
     // is deleted) — one map feeds the rows below.
     const displayByCentralId = new Map(
@@ -501,8 +482,7 @@ export class OrderStaffPerformanceService {
     const userIds = Array.from(reverseProfileMap.keys());
 
     // Also include direct order assignments for attribution fallback
-    const [events, assignedOrders]: [any[], any[]] = drizzle
-      ? await Promise.all([
+    const [events, assignedOrders]: [any[], any[]] = (await Promise.all([
           drizzle.repository.staffEventsInRange(
             drizzle.tenantId,
             empIds,
@@ -516,35 +496,7 @@ export class OrderStaffPerformanceService {
             startDate,
             endDate,
           ),
-        ])
-      : await Promise.all([
-          this.prisma.orderStaffEvent.findMany({
-            where: {
-              OR: [{ employeeId: { in: empIds } }, { userId: { in: userIds } }],
-              createdAt: { gte: startDate, lt: endDate },
-            },
-            select: {
-              orderId: true,
-              employeeId: true,
-              userId: true,
-              action: true,
-              toStatus: true,
-              createdAt: true,
-            },
-          }),
-          this.prisma.order.findMany({
-            where: {
-              assignedToId: { in: userIds },
-              createdAt: { gte: startDate, lt: endDate },
-              trashedAt: null,
-            },
-            select: {
-              id: true,
-              assignedToId: true,
-              createdAt: true,
-            },
-          }),
-        ]);
+        ]));
 
     // Map orderId -> employeeId attribution
     // An employee handles an order if they have an event in range or were assigned in range
@@ -583,20 +535,10 @@ export class OrderStaffPerformanceService {
     // Fetch order details for all handled orders (status, total, timeline)
     const orderDetails: any[] =
       allHandledOrderIds.size > 0
-        ? drizzle
-          ? await drizzle.repository.staffOrderDetails(
+        ? (await drizzle.repository.staffOrderDetails(
               drizzle.tenantId,
               Array.from(allHandledOrderIds),
-            )
-          : await this.prisma.order.findMany({
-              where: { id: { in: Array.from(allHandledOrderIds) } },
-              select: {
-                id: true,
-                total: true,
-                status: { select: { name: true } },
-                timeline: true,
-              },
-            })
+            ))
         : [];
 
     const orderDetailMap = new Map(orderDetails.map((o) => [o.id, o]));
@@ -785,16 +727,13 @@ export class OrderStaffPerformanceService {
       : new Date(now.getTime() + 86400000);
 
     const drizzle = this.drizzleRead();
-    const userId = drizzle
-      ? await drizzle.repository.resolveUserIdByEmployeeId(
+    const userId = (await drizzle.repository.resolveUserIdByEmployeeId(
           drizzle.tenantId,
           query.employeeId,
-        )
-      : await this.resolveUserIdByEmployeeId(query.employeeId);
+        ));
 
     // Find all order IDs this employee touched
-    const [events, assignedOrders]: [any[], any[]] = drizzle
-      ? await Promise.all([
+    const [events, assignedOrders]: [any[], any[]] = (await Promise.all([
           drizzle.repository
             .drilldownEventOrderIds(
               drizzle.tenantId,
@@ -814,29 +753,7 @@ export class OrderStaffPerformanceService {
                 )
                 .then((ids) => ids.map((id) => ({ id })))
             : [],
-        ])
-      : await Promise.all([
-          this.prisma.orderStaffEvent.findMany({
-            where: {
-              OR: [
-                { employeeId: query.employeeId },
-                ...(userId ? [{ userId }] : []),
-              ],
-              createdAt: { gte: startDate, lt: endDate },
-            },
-            select: { orderId: true },
-          }),
-          userId
-            ? this.prisma.order.findMany({
-                where: {
-                  assignedToId: userId,
-                  createdAt: { gte: startDate, lt: endDate },
-                  trashedAt: null,
-                },
-                select: { id: true },
-              })
-            : [],
-        ]);
+        ]));
 
     const orderIdSet = new Set<string>();
     for (const e of events) orderIdSet.add(e.orderId);
@@ -846,44 +763,10 @@ export class OrderStaffPerformanceService {
       return { data: [], meta: { page, perPage, total: 0, totalPages: 0 } };
     }
 
-    const orders: any[] = drizzle
-      ? await drizzle.repository.drilldownOrders(
+    const orders: any[] = (await drizzle.repository.drilldownOrders(
           drizzle.tenantId,
           Array.from(orderIdSet),
-        )
-      : await this.prisma.order.findMany({
-          where: {
-            id: { in: Array.from(orderIdSet) },
-            trashedAt: null,
-          },
-          select: {
-            id: true,
-            displayId: true,
-            total: true,
-            createdAt: true,
-            guestName: true,
-            guestPhone: true,
-            // The stage filter below still reads the timeline to decide which
-            // cohort this order belongs to.
-            timeline: true,
-            status: { select: { id: true, name: true, color: true } },
-            customer: { select: { name: true, phone: true } },
-            // The drilldown UI renders "Latest Action" and "Action Date", which
-            // were dead columns: the field was declared on the frontend type but
-            // never sent. Take the most recent one so those columns are real.
-            staffEvents: {
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-              select: {
-                action: true,
-                fromStatus: true,
-                toStatus: true,
-                createdAt: true,
-              },
-            },
-          },
-          orderBy: { createdAt: 'desc' },
-        });
+        ));
 
     // Filter by stage
     const filtered = orders.filter((ord) => {
@@ -970,7 +853,7 @@ export class OrderStaffPerformanceService {
     const pageSize = Math.min(opts.pageSize ?? 500, 2000);
 
     const dw = this.drizzleWrite();
-    if (dw) {
+    {
       const page = await dw.repository.staffBackfillPage(
         dw.tenantId,
         pageSize,
@@ -1032,86 +915,6 @@ export class OrderStaffPerformanceService {
         hasMore: orders.length === pageSize,
       };
     }
-
-    const orders = await this.prisma.order.findMany({
-      where: { timeline: { not: '[]' } },
-      select: { id: true, timeline: true, assignedToId: true, createdAt: true },
-      orderBy: { id: 'asc' },
-      take: pageSize,
-    });
-
-    if (orders.length === 0) {
-      return { scanned: 0, inserted: 0, lastOrderId: null, hasMore: false };
-    }
-
-    const orderIds = orders.map((o) => o.id);
-
-    // Every distinct actor across every timeline entry, resolved in one pass.
-    const actors = new Set<string>();
-    for (const ord of orders) {
-      const timeline = Array.isArray(ord.timeline)
-        ? (ord.timeline as any[])
-        : [];
-      for (const entry of timeline) {
-        const actor = entry?.performedBy;
-        if (!actor || NON_STAFF_ACTORS.has(String(actor))) continue;
-        actors.add(String(actor));
-      }
-    }
-
-    // Existing events for these orders, so a re-run is a no-op. One query
-    // instead of one findFirst per timeline entry.
-    const existing = await this.prisma.orderStaffEvent.findMany({
-      where: { orderId: { in: orderIds } },
-      select: { orderId: true, userId: true, action: true, toStatus: true },
-    });
-    const seen = new Set(
-      existing.map(
-        (e) => `${e.orderId}|${e.userId}|${e.action}|${e.toStatus ?? ''}`,
-      ),
-    );
-
-    const employeesByActor = await this.resolveEmployeesByActors([...actors]);
-
-    const pending: Prisma.OrderStaffEventCreateManyInput[] = [];
-    for (const ord of orders) {
-      const timeline = Array.isArray(ord.timeline)
-        ? (ord.timeline as any[])
-        : [];
-      for (const entry of timeline) {
-        const actor = entry?.performedBy;
-        if (!actor || NON_STAFF_ACTORS.has(String(actor))) continue;
-
-        const action = actionForStatus(entry.status);
-        const key = `${ord.id}|${actor}|${action}|${entry.status ?? ''}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-
-        const ts = entry.timestamp ? new Date(entry.timestamp) : ord.createdAt;
-        pending.push({
-          orderId: ord.id,
-          userId: String(actor),
-          employeeId: employeesByActor.get(String(actor)) ?? null,
-          action,
-          fromStatus: entry.oldStatus ?? null,
-          toStatus: entry.status ?? null,
-          note: entry.note ?? null,
-          createdAt: isNaN(ts.getTime()) ? ord.createdAt : ts,
-        });
-      }
-    }
-
-    if (pending.length > 0) {
-      await this.prisma.orderStaffEvent.createMany({ data: pending });
-    }
-
-    const lastOrderId = orderIds[orderIds.length - 1];
-    return {
-      scanned: orders.length,
-      inserted: pending.length,
-      lastOrderId,
-      hasMore: orders.length === pageSize,
-    };
   }
 
   /**
@@ -1121,46 +924,5 @@ export class OrderStaffPerformanceService {
    * email, depending on which code path wrote the entry, so all three shapes
    * are resolved together rather than one at a time.
    */
-  private async resolveEmployeesByActors(
-    actors: string[],
-  ): Promise<Map<string, string>> {
-    const result = new Map<string, string>();
-    if (actors.length === 0) return result;
-
-    const [profilesByEmail, byProfile, byEmployeeId] = await Promise.all([
-      // Email actors resolve through UserProfile (emails live there
-      // now) to the central id, then to the employee row.
-      this.prisma.userProfile.findMany({
-        where: { email: { in: actors } },
-        select: { email: true, betterAuthUserId: true },
-      }),
-      this.prisma.employee.findMany({
-        where: { betterAuthUserId: { in: actors } },
-        select: { id: true, betterAuthUserId: true },
-      }),
-      this.prisma.employee.findMany({
-        where: { id: { in: actors } },
-        select: { id: true },
-      }),
-    ]);
-
-    // NOTE: the old email branch stored the CENTRAL user id as the
-    // event's employeeId — a latent mismatch (the other branches store
-    // the Employee row id). Email actors now resolve to the row id too.
-    const employeeIdByCentralId = new Map(
-      byProfile.map((e) => [e.betterAuthUserId, e.id] as const),
-    );
-    for (const p of profilesByEmail) {
-      if (!p.betterAuthUserId) continue;
-      const empId = employeeIdByCentralId.get(p.betterAuthUserId);
-      if (empId) result.set(p.email, empId);
-    }
-    for (const emp of byProfile) {
-      result.set(emp.betterAuthUserId, emp.id);
-    }
-    for (const emp of byEmployeeId) {
-      result.set(emp.id, emp.id);
-    }
-    return result;
-  }
+  
 }

@@ -1,5 +1,5 @@
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
 
 /**
@@ -27,13 +27,11 @@ const READ_OPTIONS = {
 export function selectObservabilitySecret(
   flags: ClosureFlagsService | undefined,
   repository: ObservabilityDrizzleRepository | undefined,
-): { repository: ObservabilityDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: ObservabilityDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('observability.secret' as ClosureKey, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "observability.secret" is enabled but DatabaseService ' +

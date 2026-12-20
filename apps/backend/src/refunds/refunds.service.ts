@@ -24,22 +24,9 @@ import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  RefundsDrizzleRepository,
-  type RefundRow,
-  RefundsTargetCancelledPinnedError,
-  selectRefundsCancelToo,
-  selectRefundsCreateApprove,
-  selectRefundsCreateTargetStatus,
-  selectRefundsReads,
-  selectRefundsWrites,
-} from './refunds-drizzle.repository';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+
+import { RefundsDrizzleRepository, RefundsTargetCancelledPinnedError, selectRefundsCancelToo, selectRefundsCreateApprove, selectRefundsCreateTargetStatus, selectRefundsReads, selectRefundsWrites } from './refunds-drizzle.repository';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
@@ -157,7 +144,7 @@ export class RefundsService {
     if (query.orderId) where.orderId = query.orderId;
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const { data, total } = await drizzle.repository.listRefunds(
         drizzle.tenantId,
         { status: query.status, orderId: query.orderId },
@@ -169,92 +156,15 @@ export class RefundsService {
         meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
       };
     }
-
-    // Packet48-G shadow dual-read (assembled page compared);
-    // refund create/approve/cancel money legs never dual-execute.
-    const prismaRead = async (): Promise<{
-      data: RefundRow[];
-      meta: { total: number; page: number; perPage: number; totalPages: number };
-    }> => {
-      const [data, total] = await Promise.all([
-        this.prisma.refund.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { createdAt: 'desc' },
-          include: {
-            order: { select: { displayId: true } },
-            processor: {
-              select: { id: true, firstName: true, lastName: true },
-            },
-          },
-        }),
-        this.prisma.refund.count({ where }),
-      ]);
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'refunds.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const { data, total } = await repo.listRefunds(
-                tenantId,
-                { status: query.status, orderId: query.orderId },
-                page,
-                perPage,
-              );
-              return {
-                data,
-                meta: {
-                  total,
-                  page,
-                  perPage,
-                  totalPages: Math.ceil(total / perPage),
-                },
-              };
-            }
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const refund = await drizzle.repository.refundById(drizzle.tenantId, id);
       if (!refund) throw new NotFoundException('Refund not found');
       return refund;
     }
-    const prismaRead = (): Promise<RefundRow | null> =>
-      this.prisma.refund.findFirst({
-        where: { id },
-        include: {
-          order: { select: { displayId: true } },
-          processor: {
-            select: { id: true, firstName: true, lastName: true },
-          },
-        },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const refund = await (shadowReadOrNull(
-      this.shadow,
-      'refunds.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId ? () => repo.refundById(tenantId, id) : null,
-    ) ?? prismaRead());
-    if (!refund) throw new NotFoundException('Refund not found');
-    return refund;
   }
 
   async create(dto: CreateRefundDto, recordedBy?: string, actorEmail?: string) {
@@ -280,7 +190,7 @@ export class RefundsService {
     // packet; converting it here would widen this key.
     if (dto.cancelToo) {
       const drizzle = selectRefundsCancelToo(this.flags, this.drizzleReads);
-      if (drizzle) {
+      {
         await drizzle.repository.assertCancelTooPrechecks(
           drizzle.tenantId,
           dto,
@@ -312,7 +222,7 @@ export class RefundsService {
         this.flags,
         this.drizzleReads,
       );
-      if (drizzle) {
+      {
         try {
           const { refund, mirrors } = await drizzle.repository.createRefund(
             drizzle.tenantId,
@@ -332,7 +242,7 @@ export class RefundsService {
     }
     if (!dto.cancelToo && !dto.targetStatusId) {
       const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
-      if (drizzle) {
+      {
         const { refund, mirrors } = await drizzle.repository.createRefund(
           drizzle.tenantId,
           dto,
@@ -921,7 +831,7 @@ export class RefundsService {
     // 'refunds.writes' safe leg; approved->rejected stays pinned).
     if (dto.status === 'approved' || dto.status === 'completed') {
       const drizzle = selectRefundsCreateApprove(this.flags, this.drizzleReads);
-      if (drizzle) {
+      {
         const updated = await drizzle.repository.transitionRefund(
           drizzle.tenantId,
           id,
@@ -953,7 +863,7 @@ export class RefundsService {
     // Every other transition stays Prisma pinned (money apply).
     if (refund.status === 'pending' && dto.status === 'rejected') {
       const drizzle = selectRefundsWrites(this.flags, this.drizzleReads);
-      if (drizzle) {
+      {
         const rejected = await drizzle.repository.rejectPendingRefund(
           drizzle.tenantId,
           id,

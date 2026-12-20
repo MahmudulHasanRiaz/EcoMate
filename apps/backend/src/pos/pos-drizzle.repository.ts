@@ -152,10 +152,9 @@ const READ_OPTIONS = {
 export function selectPosReads(
   flags: ClosureFlagsService | undefined,
   repository: PosDrizzleRepository | undefined,
-): { repository: PosDrizzleRepository; tenantId: string } | null {
+): { repository: PosDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('pos.reads', tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "pos.reads" is enabled but DatabaseService is not wired ' +
@@ -834,9 +833,9 @@ function selectPosMoney(
   key: ClosureKey,
   flags: ClosureFlagsService | undefined,
   repository: PosDrizzleRepository | undefined,
-): { repository: PosDrizzleRepository; tenantId: string } | null {
+): { repository: PosDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(key, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +
@@ -866,12 +865,11 @@ export function selectPosSessionClose(
 export function selectPosTransferRequest(
   flags: ClosureFlagsService | undefined,
   repository: PosDrizzleRepository | undefined,
-): { repository: PosDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: PosDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('pos.transfer-request' as ClosureKey, tenantId))
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "pos.transfer-request" is enabled but DatabaseService ' +
@@ -886,12 +884,11 @@ export function selectPosTransferRequest(
 export function selectPosCustomerLookupCreate(
   flags: ClosureFlagsService | undefined,
   repository: PosDrizzleRepository | undefined,
-): { repository: PosDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: PosDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('pos.customer-lookup-create', tenantId))
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "pos.customer-lookup-create" is enabled but ' +

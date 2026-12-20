@@ -8,11 +8,7 @@ import {
   mediaDrizzleQueueProcessor,
 } from './media-queue-processor-drizzle.repository';
 import { getTenantContext } from '../../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../../database/shadow';
 import { Job } from 'bullmq';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
@@ -81,21 +77,10 @@ export class MediaQueueProcessor extends TenantWorkerHost<MediaJob> {
     // Packet63-G shadow (OFF): media load dual-read compare
     // only; status writes + derivative generation below are
     // never dual-executed.
-    const prismaLeg = () =>
-      this.prisma.media.findFirst({
-        where: { id: mediaId },
-      });
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.queueProcessorRepo;
-    const media = dual
-      ? await dual.repository.load(dual.tenantId, mediaId)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'media.queue-processor',
-          tenantId,
-          prismaLeg,
-          repo && tenantId ? () => repo.load(tenantId, mediaId) : null,
-        ) ?? prismaLeg());
+    const media = (await dual.repository.load(dual.tenantId, mediaId));
 
     if (!media) {
       this.logger.warn(`Media ${mediaId} not found, skipping`);
@@ -103,24 +88,14 @@ export class MediaQueueProcessor extends TenantWorkerHost<MediaJob> {
     }
 
     if (!media.mimeType.startsWith('image/')) {
-      if (dual) {
+      {
         await dual.repository.markReadyNoDerivatives(dual.tenantId, mediaId);
-      } else {
-        await this.prisma.media.update({
-          where: { id: mediaId },
-          data: { processingStatus: 'READY' },
-        });
       }
       return;
     }
 
-    if (dual) {
+    {
       await dual.repository.markProcessing(dual.tenantId, mediaId);
-    } else {
-      await this.prisma.media.update({
-        where: { id: mediaId },
-        data: { processingStatus: 'PROCESSING', updatedAt: new Date() },
-      });
     }
 
     try {
@@ -149,23 +124,13 @@ export class MediaQueueProcessor extends TenantWorkerHost<MediaJob> {
           ),
       });
 
-      if (dual) {
+      {
         await dual.repository.markReady(
           dual.tenantId,
           mediaId,
           manifest,
           blurUrl,
         );
-      } else {
-        await this.prisma.media.update({
-          where: { id: mediaId },
-          data: {
-            processingStatus: 'READY',
-            derivativeManifest: manifest,
-            blurUrl,
-            updatedAt: new Date(),
-          },
-        });
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -173,17 +138,8 @@ export class MediaQueueProcessor extends TenantWorkerHost<MediaJob> {
 
       // Best-effort status update — if this fails too, log but still rethrow original
       try {
-        if (dual) {
+        {
           await dual.repository.markFailed(dual.tenantId, mediaId, msg);
-        } else {
-          await this.prisma.media.update({
-            where: { id: mediaId },
-            data: {
-              processingStatus: 'FAILED',
-              processingError: msg,
-              updatedAt: new Date(),
-            },
-          });
         }
       } catch (updateErr) {
         this.logger.error(

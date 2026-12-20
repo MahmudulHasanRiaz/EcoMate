@@ -20,11 +20,7 @@ import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SourcePlatformsService } from './source-platforms.service';
 import { SalesChannelDrizzleRepository } from './sales-channel-drizzle.repository';
@@ -104,11 +100,9 @@ export class SalesChannelService {
   private drizzleRead(): {
     repository: SalesChannelDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('sales-channel.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "sales-channel.reads" is enabled but DatabaseService ' +
@@ -129,23 +123,10 @@ export class SalesChannelService {
     const drizzle = this.drizzleRead();
     // Packet45-G shadow dual-read (sales-channel.reads), OFF
     // default; normalised null so missing-row shapes compare equal.
-    const prismaRead = async (): Promise<string | null> =>
-      (
-        await this.prisma.systemSetting.findFirst({
-          where: { key: 'storefront_url' },
-        })
-      )?.value ?? null;
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const settingValue = drizzle
-      ? await drizzle.repository.findStorefrontUrl(drizzle.tenantId)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'sales-channel.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findStorefrontUrl(tenantId) : null,
-        ) ?? prismaRead());
+    const settingValue = (await drizzle.repository.findStorefrontUrl(drizzle.tenantId));
     const candidate =
       settingValue ||
       process.env.APP_URL ||

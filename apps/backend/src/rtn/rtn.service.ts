@@ -24,11 +24,7 @@ import {
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { RtnDrizzleRepository } from './rtn-drizzle.repository';
 import {
@@ -164,11 +160,9 @@ export class RtnService {
   private drizzleRead(): {
     repository: RtnDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('rtn.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "rtn.reads" is enabled but DatabaseService ' +
@@ -196,37 +190,11 @@ export class RtnService {
     const repo = this.drizzleReads;
     // Assembled preview shape compared (repo row is a subset of
     // the Prisma order row; live shaping uses only these fields).
-    const prismaRead = async () => {
-      const row = await this.prisma.order.findFirst({
-        where: { returnOfOrderId: originalOrderId, returnedAt: null },
-        include: { status: true, _count: { select: { items: true } } },
-        orderBy: { createdAt: 'desc' },
-      });
-      return row
-        ? {
-            id: row.id,
-            displayId: row.displayId,
-            createdAt: row.createdAt,
-            returnedAt: row.returnedAt,
-            status: { name: row.status.name },
-            _count: { items: row._count.items },
-          }
-        : null;
-    };
-    const rtn = drizzle
-      ? await drizzle.repository.findForOriginalOrder(
+    
+    const rtn = (await drizzle.repository.findForOriginalOrder(
           drizzle.tenantId,
           originalOrderId,
-        )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'rtn.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId
-            ? () => repo.findForOriginalOrder(tenantId, originalOrderId)
-            : null,
-        )) ?? (await prismaRead()));
+        ));
     if (!rtn) return null;
     return {
       id: rtn.id,
@@ -241,35 +209,11 @@ export class RtnService {
     const drizzle = this.drizzleRead();
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const rows = await this.prisma.order.findMany({
-        where: { returnOfOrderId: originalOrderId },
-        include: { status: true, _count: { select: { items: true } } },
-        orderBy: { createdAt: 'desc' },
-      });
-      return rows.map((row) => ({
-        id: row.id,
-        displayId: row.displayId,
-        createdAt: row.createdAt,
-        returnedAt: row.returnedAt,
-        status: { name: row.status.name },
-        _count: { items: row._count.items },
-      }));
-    };
-    const rows = drizzle
-      ? await drizzle.repository.findAllForOriginalOrder(
+    
+    const rows = (await drizzle.repository.findAllForOriginalOrder(
           drizzle.tenantId,
           originalOrderId,
-        )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'rtn.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId
-            ? () => repo.findAllForOriginalOrder(tenantId, originalOrderId)
-            : null,
-        )) ?? (await prismaRead()));
+        ));
     return rows.map((r) => ({
       id: r.id,
       displayId: r.displayId,
@@ -284,33 +228,8 @@ export class RtnService {
     const drizzle = this.drizzleRead();
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleReads;
-    const prismaRead = () =>
-      this.prisma.order.findFirst({
-          where: { id },
-          include: {
-            status: true,
-            returnOfOrder: { include: { status: true } },
-            items: {
-              include: {
-                product: {
-                  select: { id: true, name: true, sku: true, images: true },
-                },
-                variant: { select: { id: true, sku: true } },
-                combo: { select: { id: true, name: true } },
-              },
-              orderBy: { createdAt: 'asc' },
-            },
-          },
-        });
-    const rtn = drizzle
-      ? await drizzle.repository.findById(drizzle.tenantId, id)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'rtn.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findById(tenantId, id) : null,
-        )) ?? (await prismaRead()));
+    
+    const rtn = (await drizzle.repository.findById(drizzle.tenantId, id));
     if (!rtn || rtn.trashedAt)
       throw new NotFoundException('Return order not found');
     return rtn;

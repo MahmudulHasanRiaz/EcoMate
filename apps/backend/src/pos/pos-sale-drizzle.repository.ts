@@ -1347,9 +1347,9 @@ const POS_SALE_CREATE_KEY = 'pos.sale-create' as ClosureKey;
 export function selectPosSaleCreate(
   flags: ClosureFlagsService | undefined,
   repository: PosSaleDrizzleRepository | undefined,
-): { repository: PosSaleDrizzleRepository; tenantId: string } | null {
+): { repository: PosSaleDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(POS_SALE_CREATE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "pos.sale-create" is enabled but DatabaseService is not wired ' +

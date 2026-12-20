@@ -2184,10 +2184,10 @@ export class OrdersCreateDrizzleRepository {
 export function selectOrdersCreate(
   flags: ClosureFlagsService | undefined,
   repository: OrdersCreateDrizzleRepository | undefined,
-): { repository: OrdersCreateDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: OrdersCreateDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('orders.create', tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "orders.create" is enabled but DatabaseService is not wired ' +

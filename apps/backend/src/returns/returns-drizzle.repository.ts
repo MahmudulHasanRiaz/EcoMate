@@ -102,9 +102,9 @@ const RETURNS_WRITES_KEY = 'returns.writes' as ClosureKey;
 export function selectReturnsWrites(
   flags: ClosureFlagsService | undefined,
   repository: ReturnsDrizzleRepository | undefined,
-): { repository: ReturnsDrizzleRepository; tenantId: string } | null {
+): { repository: ReturnsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(RETURNS_WRITES_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "returns.writes" is enabled but DatabaseService is not ' +
@@ -129,10 +129,9 @@ const RETURNS_COURIER_UPSERT_KEY = 'returns.courier-upsert' as ClosureKey;
 export function selectReturnsCreateAdjust(
   flags: ClosureFlagsService | undefined,
   repository: ReturnsDrizzleRepository | undefined,
-): { repository: ReturnsDrizzleRepository; tenantId: string } | null {
+): { repository: ReturnsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(RETURNS_CREATE_ADJUST_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "returns.create-adjust" is enabled but DatabaseService ' +
@@ -146,10 +145,9 @@ export function selectReturnsCreateAdjust(
 export function selectReturnsCourierUpsert(
   flags: ClosureFlagsService | undefined,
   repository: ReturnsDrizzleRepository | undefined,
-): { repository: ReturnsDrizzleRepository; tenantId: string } | null {
+): { repository: ReturnsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(RETURNS_COURIER_UPSERT_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "returns.courier-upsert" is enabled but DatabaseService ' +

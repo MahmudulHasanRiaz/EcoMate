@@ -135,9 +135,9 @@ const CLOSURE_KEY = 'referrals.reads' as ClosureKey;
 export function selectReferralsReads(
   flags: ClosureFlagsService | undefined,
   repository: ReferralsDrizzleRepository | undefined,
-): { repository: ReferralsDrizzleRepository; tenantId: string } | null {
+): { repository: ReferralsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "referrals.reads" is enabled but DatabaseService is not ' +
@@ -164,10 +164,10 @@ const WRITES_CLOSURE_KEY = 'referrals.writes' as ClosureKey;
 export function selectReferralsWrites(
   flags: ClosureFlagsService | undefined,
   repository: ReferralsDrizzleRepository | undefined,
-): { repository: ReferralsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: ReferralsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(WRITES_CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "referrals.writes" is enabled but DatabaseService is not ' +

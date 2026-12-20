@@ -64,14 +64,7 @@ export class OrderEditLockService {
   /** Resolve a user's display name (one extra query). */
   private async displayNameFor(userId: string): Promise<string | null> {
     const dw = this.drizzleWrite();
-    if (dw) return dw.repository.editLockDisplayName(dw.tenantId, userId);
-    const user = await this.prisma.userProfile.findFirst({
-      where: { id: userId },
-      select: { firstName: true, lastName: true },
-    });
-    return user && (user.firstName || user.lastName)
-      ? `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim()
-      : null;
+    return dw.repository.editLockDisplayName(dw.tenantId, userId);
   }
 
   /** Enrich a raw lock row with the holder's display name (one extra query). */
@@ -112,34 +105,21 @@ export class OrderEditLockService {
     { acquired: true; lock: OrderLockInfo } | { acquired: false; heldBy: OrderLockInfo }
   > {
     const dw = this.drizzleWrite();
-    const orderExists = dw
-      ? await dw.repository.editLockOrderExists(dw.tenantId, orderId)
-      : !!(await this.prisma.order.findFirst({
-          where: { id: orderId },
-          select: { id: true },
-        }));
+    const orderExists = (await dw.repository.editLockOrderExists(dw.tenantId, orderId));
     if (!orderExists) throw new NotFoundException('Order not found');
 
     const now = new Date();
     const expiresAt = new Date(now.getTime() + LOCK_TTL_MS);
     const findLock = async () =>
-      dw
-        ? ((await dw.repository.findEditLock(dw.tenantId, orderId)) as any)
-        : this.prisma.orderEditLock.findFirst({ where: { orderId } });
+      (((await dw.repository.findEditLock(dw.tenantId, orderId)) as any));
     const upsertLock = async (at: Date) =>
-      dw
-        ? ((await dw.repository.upsertEditLock(
+      (((await dw.repository.upsertEditLock(
             dw.tenantId,
             orderId,
             userId,
             at,
             expiresAt,
-          )) as any)
-        : this.prisma.orderEditLock.upsert({
-            where: { orderId },
-            create: { orderId, userId, expiresAt },
-            update: { userId, heartbeatAt: at, expiresAt },
-          });
+          )) as any));
 
     const existing = await findLock();
     if (existing && existing.expiresAt > now && existing.userId !== userId) {
@@ -165,16 +145,12 @@ export class OrderEditLockService {
     }
 
     try {
-      const lock = dw
-        ? ((await dw.repository.createEditLock(
+      const lock = (((await dw.repository.createEditLock(
             dw.tenantId,
             orderId,
             userId,
             expiresAt,
-          )) as any)
-        : await this.prisma.orderEditLock.create({
-            data: { orderId, userId, expiresAt },
-          });
+          )) as any));
       return { acquired: true, lock: await this.toInfo(lock) };
     } catch (err) {
       // Benign race: another holder created the row between our read and our
@@ -227,31 +203,18 @@ export class OrderEditLockService {
   /** Force takeover regardless of the current holder. */
   async override(orderId: string, userId: string): Promise<OrderLockInfo> {
     const dw = this.drizzleWrite();
-    const orderExists = dw
-      ? await dw.repository.editLockOrderExists(dw.tenantId, orderId)
-      : !!(await this.prisma.order.findFirst({
-          where: { id: orderId },
-          select: { id: true, timeline: true },
-        }));
+    const orderExists = (await dw.repository.editLockOrderExists(dw.tenantId, orderId));
     if (!orderExists) throw new NotFoundException('Order not found');
     const now = new Date();
     const expiresAt = new Date(now.getTime() + LOCK_TTL_MS);
-    const existing = dw
-      ? ((await dw.repository.findEditLock(dw.tenantId, orderId)) as any)
-      : await this.prisma.orderEditLock.findFirst({ where: { orderId } });
-    const lock = dw
-      ? ((await dw.repository.upsertEditLock(
+    const existing = (((await dw.repository.findEditLock(dw.tenantId, orderId)) as any));
+    const lock = (((await dw.repository.upsertEditLock(
           dw.tenantId,
           orderId,
           userId,
           now,
           expiresAt,
-        )) as any)
-      : await this.prisma.orderEditLock.upsert({
-          where: { orderId },
-          create: { orderId, userId, expiresAt },
-          update: { userId, heartbeatAt: now, expiresAt },
-        });
+        )) as any));
     const prevName =
       existing && existing.userId !== userId
         ? await this.displayNameFor(existing.userId)
@@ -276,22 +239,10 @@ export class OrderEditLockService {
   ) {
     try {
       const dw = this.drizzleWrite();
-      if (dw) {
+      {
         await dw.repository.appendEditLockAudit(dw.tenantId, orderId, entry);
         return;
       }
-      const order = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        select: { timeline: true },
-      });
-      if (!order) return;
-      const timeline = Array.isArray(order.timeline)
-        ? (order.timeline as unknown[])
-        : [];
-      await this.prisma.order.update({
-        where: { id: orderId },
-        data: { timeline: [...timeline, entry] as any },
-      });
     } catch (err) {
       // Audit failure must never break the lock operation.
       this.logger.error(`Failed to append lock audit entry for ${orderId}`, err);
@@ -307,9 +258,7 @@ export class OrderEditLockService {
     userId: string,
   ): Promise<{ ok: true } | { ok: false; heldBy: OrderLockInfo }> {
     const dw = this.drizzleWrite();
-    const existing = dw
-      ? ((await dw.repository.findEditLock(dw.tenantId, orderId)) as any)
-      : await this.prisma.orderEditLock.findFirst({ where: { orderId } });
+    const existing = (((await dw.repository.findEditLock(dw.tenantId, orderId)) as any));
     if (!existing || existing.expiresAt <= new Date()) {
       // Lock gone/expired — nothing to renew; caller may re-acquire.
       return { ok: false, heldBy: await this.toInfoFallback() };
@@ -318,18 +267,13 @@ export class OrderEditLockService {
       return { ok: false, heldBy: await this.toInfo(existing) };
     }
     const now = new Date();
-    if (dw) {
+    {
       await dw.repository.heartbeatEditLock(
         dw.tenantId,
         orderId,
         now,
         new Date(now.getTime() + LOCK_TTL_MS),
       );
-    } else {
-      await this.prisma.orderEditLock.update({
-        where: { orderId },
-        data: { heartbeatAt: now, expiresAt: new Date(now.getTime() + LOCK_TTL_MS) },
-      });
     }
     return { ok: true };
   }
@@ -337,26 +281,21 @@ export class OrderEditLockService {
   /** Release the lock. Only the current holder can release. */
   async release(orderId: string, userId: string): Promise<{ released: boolean }> {
     const dw = this.drizzleWrite();
-    const existing = dw
-      ? ((await dw.repository.findEditLock(dw.tenantId, orderId)) as any)
-      : await this.prisma.orderEditLock.findFirst({ where: { orderId } });
+    const existing = (((await dw.repository.findEditLock(dw.tenantId, orderId)) as any));
     if (!existing) return { released: false };
     if (existing.userId !== userId) {
       throw new ConflictException(
         'Lock is held by someone else — you cannot release it.',
       );
     }
-    if (dw) await dw.repository.deleteEditLock(dw.tenantId, orderId);
-    else await this.prisma.orderEditLock.delete({ where: { orderId } });
+    await dw.repository.deleteEditLock(dw.tenantId, orderId);
     return { released: true };
   }
 
   /** Read current live lock (null when none/expired) — one query. */
   async getLock(orderId: string): Promise<OrderLockInfo | null> {
     const dw = this.drizzleWrite();
-    const lock = dw
-      ? ((await dw.repository.findEditLock(dw.tenantId, orderId)) as any)
-      : await this.prisma.orderEditLock.findFirst({ where: { orderId } });
+    const lock = (((await dw.repository.findEditLock(dw.tenantId, orderId)) as any));
     if (!lock || lock.expiresAt <= new Date()) return null;
     return this.toInfo(lock);
   }

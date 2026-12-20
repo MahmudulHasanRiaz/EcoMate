@@ -189,14 +189,12 @@ export function provisioningTenantBootstrap(
 ): {
   repository: ProvisioningBootstrapDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less legs stay Prisma (see header).
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('provisioning.tenant-bootstrap', tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "provisioning.tenant-bootstrap" is enabled but ' +

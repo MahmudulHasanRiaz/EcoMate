@@ -1,17 +1,7 @@
-import {
-  Controller,
-  Post,
-  Get,
-  Param,
-  Body,
-  Query,
-  Headers,
-  BadRequestException,
-  NotFoundException,
-} from '@nestjs/common';
+import { Controller, Post, Get, Param, Body, Query, Headers, BadRequestException } from '@nestjs/common';
 import { PosOrdersService } from './pos-orders.service';
 import { CreatePosOrderDto } from './dto/create-pos-order.dto';
-import { HoldCartDto } from './dto/hold-cart.dto';
+
 import { ValidateStockDto } from './dto/validate-stock.dto';
 import { CreatePosTransferRequestDto } from './dto/create-transfer-request.dto';
 import { Roles } from '../common/decorators/roles.decorator';

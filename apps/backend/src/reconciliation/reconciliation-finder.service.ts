@@ -11,11 +11,7 @@ import {
   selectReconciliationReads,
 } from './reconciliation-drizzle.repository';
 import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 /**
  * Stock-reconciliation FINDER (2026-10-30 directive §3/§4).
@@ -643,19 +639,11 @@ export class ReconciliationFinderService {
     const shadowRepo = this.drizzleReads;
     const returns = repo
       ? await repo.receivedReturns(tid, RECEIVED_RETURN_STATUSES)
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'reconciliation.reads',
-          shadowTenantId,
-          prismaReturns,
-          shadowRepo && shadowTenantId
-            ? () =>
-                shadowRepo.receivedReturns(
-                  shadowTenantId,
+      : ((await (() =>
+                shadowRepo!.receivedReturns(
+                  shadowTenantId!,
                   RECEIVED_RETURN_STATUSES,
-                )
-            : null,
-        )) ?? (await prismaReturns()));
+                ))()) ?? (await prismaReturns()));
     const returnIds = returns.map((r) => r.id);
     const orderIds = [...new Set(returns.map((r) => r.orderId))];
     const {

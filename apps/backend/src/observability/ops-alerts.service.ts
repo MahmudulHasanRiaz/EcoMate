@@ -111,13 +111,9 @@ export class OpsAlertsService {
   /** Fallback: the smtp_* SystemSetting rows (same source as the email queue). */
   async settingsSmtpConfig(): Promise<AlertSmtpConfig | null> {
     const drizzle = selectObservabilitySecret(this.flags, this.drizzleRepo);
-    if (!drizzle && !this.prisma) return null;
+    
     try {
-      const rows = drizzle
-        ? await drizzle.repository.smtpSettings(drizzle.tenantId, SMTP_KEYS)
-        : await this.prisma!.systemSetting.findMany({
-            where: { key: { in: [...SMTP_KEYS] } },
-          });
+      const rows = (await drizzle.repository.smtpSettings(drizzle.tenantId, SMTP_KEYS));
       const cfg = new Map(rows.map((row) => [row.key, row.value]));
       const host = cfg.get('smtp_host');
       if (!host) return null;

@@ -11,16 +11,8 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   SOURCE_PLATFORM_SEEDS,
@@ -88,11 +80,9 @@ export class SourcePlatformsService {
   private drizzleRead(): {
     repository: SalesChannelDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('sales-channel.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "sales-channel.reads" is enabled but DatabaseService ' +
@@ -114,17 +104,10 @@ export class SourcePlatformsService {
   private drizzleWrite(): {
     repository: SalesChannelDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'sales-channel.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "sales-channel.writes" is enabled but DatabaseService ' +
@@ -140,7 +123,7 @@ export class SourcePlatformsService {
    */
   async ensureDefaults(): Promise<void> {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.ensureDefaults(
         drizzle.tenantId,
         SOURCE_PLATFORM_SEEDS.map((seed) => ({
@@ -152,51 +135,15 @@ export class SourcePlatformsService {
       );
       return;
     }
-    await this.prisma.sourcePlatform.createMany({
-      data: SOURCE_PLATFORM_SEEDS.map((s) => ({
-        slug: s.slug,
-        displayName: s.displayName,
-        capabilities: s.capabilities as string[],
-        sortOrder: s.sortOrder,
-        enabled: true,
-      })),
-      skipDuplicates: true,
-    });
   }
 
   /** All enabled platforms, in display order. */
   async listAll(): Promise<SourcePlatformView[]> {
     await this.ensureDefaults();
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listAll(drizzle.tenantId);
     }
-    // Packet45-G shadow dual-read (sales-channel.reads), OFF
-    // default; ensureDefaults seed write above runs once on the
-    // live path only, never dual-executed by the shadow thunk.
-    const prismaRead = async (): Promise<SourcePlatformView[]> => {
-      const rows = await this.prisma.sourcePlatform.findMany({
-        where: { enabled: true },
-        orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
-      });
-      return rows.map((r) => ({
-        slug: r.slug,
-        displayName: r.displayName,
-        enabled: r.enabled,
-        capabilities: r.capabilities,
-      }));
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'sales-channel.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.listAll(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   /**
@@ -209,34 +156,9 @@ export class SourcePlatformsService {
   ): Promise<SourcePlatformView[]> {
     await this.ensureDefaults();
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.listByCapability(drizzle.tenantId, capability);
     }
-    const prismaRead = async (): Promise<SourcePlatformView[]> => {
-      const rows = await this.prisma.sourcePlatform.findMany({
-        where: { enabled: true, capabilities: { has: capability } },
-        orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
-      });
-      return rows.map((r) => ({
-        slug: r.slug,
-        displayName: r.displayName,
-        enabled: r.enabled,
-        capabilities: r.capabilities,
-      }));
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'sales-channel.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () => repo.listByCapability(tenantId, capability)
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   /**
@@ -246,38 +168,15 @@ export class SourcePlatformsService {
    */
   async slugSet(): Promise<Set<string>> {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.slugSet(drizzle.tenantId);
     }
-    const rows = await this.prisma.sourcePlatform.findMany({
-      select: { slug: true, enabled: true },
-    });
-    return new Set(rows.filter((r) => r.enabled).map((r) => r.slug));
   }
 
   async capabilitiesFor(slug: string): Promise<string[] | null> {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.capabilitiesFor(drizzle.tenantId, slug);
     }
-    const prismaRead = async (): Promise<string[] | null> => {
-      const row = await this.prisma.sourcePlatform.findFirst({
-        where: { slug },
-        select: { capabilities: true, enabled: true },
-      });
-      if (!row || !row.enabled) return null;
-      return row.capabilities;
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'sales-channel.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.capabilitiesFor(tenantId, slug) : null,
-      ) ?? prismaRead()
-    );
   }
 }

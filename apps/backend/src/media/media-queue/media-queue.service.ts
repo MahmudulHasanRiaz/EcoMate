@@ -21,11 +21,7 @@ import {
   mediaQueueDrizzleScans,
 } from './media-queue-drizzle.repository';
 import { getTenantContext } from '../../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../../database/shadow';
 
 const BACKUP_MAINTENANCE_CACHE_KEY = 'system:backup-maintenance';
 
@@ -218,17 +214,10 @@ export class MediaQueueService implements OnModuleInit {
     const drizzle = mediaQueueDrizzleScans(this.database, this.flags);
     const manifestValue =
       manifestSnapshot === undefined
-        ? drizzle
-          ? await drizzle.repository.derivativeManifest(
+        ? (await drizzle.repository.derivativeManifest(
               drizzle.tenantId,
               mediaId,
-            )
-          : (
-              await this.prisma.media.findFirst({
-                where: { id: mediaId },
-                select: { derivativeManifest: true },
-              })
-            )?.derivativeManifest
+            ))
         : manifestSnapshot;
     if (
       !manifestValue ||
@@ -262,16 +251,10 @@ export class MediaQueueService implements OnModuleInit {
   private async getR2PublicBase(): Promise<string | null> {
     try {
       const drizzle = mediaQueueDrizzleScans(this.database, this.flags);
-      const value = drizzle
-        ? await drizzle.repository.settingValue(
+      const value = (await drizzle.repository.settingValue(
             drizzle.tenantId,
             'storage_r2_public_url',
-          )
-        : (
-            await this.prisma.systemSetting.findFirst({
-              where: { key: 'storage_r2_public_url' },
-            })
-          )?.value;
+          ));
       if (value) return value.replace(/\/$/, '') + '/';
     } catch (err) {
       this.logger.warn(
@@ -286,16 +269,7 @@ export class MediaQueueService implements OnModuleInit {
   async recoverStuck(sinceMinutes = 5): Promise<{ recovered: number }> {
     const cutoff = new Date(Date.now() - sinceMinutes * 60_000);
     const drizzle = mediaQueueDrizzleScans(this.database, this.flags);
-    const stuck = drizzle
-      ? await drizzle.repository.stuckMediaIds(drizzle.tenantId, cutoff, 200)
-      : await this.prisma.media.findMany({
-          where: {
-            processingStatus: { in: ['UPLOADED', 'PROCESSING'] },
-            updatedAt: { lt: cutoff },
-          },
-          take: 200,
-          select: { id: true },
-        });
+    const stuck = (await drizzle.repository.stuckMediaIds(drizzle.tenantId, cutoff, 200));
 
     for (const media of stuck) {
       await this.schedule(media.id, { priority: 100 });
@@ -321,33 +295,14 @@ export class MediaQueueService implements OnModuleInit {
       // compare only (page cursor captured per iteration);
       // enqueue + other scan legs never dual-executed.
       const pageCursor = cursor;
-      const prismaLeg = async () =>
-        this.prisma.media.findMany({
-          where: { processingStatus: 'UPLOADED' },
-          ...(pageCursor
-            ? { cursor: { id: pageCursor }, skip: 1 }
-            : {}),
-          take: batchSize,
-          orderBy: { id: 'asc' },
-          select: { id: true },
-        });
+      
       const tenantId = getTenantContext()?.tenantId;
       const repo = this.queueScansRepo;
-      const batch = drizzle
-        ? await drizzle.repository.uploadedPage(
+      const batch = (await drizzle.repository.uploadedPage(
             drizzle.tenantId,
             pageCursor,
             batchSize,
-          )
-        : ((await shadowReadOrNull(
-            this.shadow,
-            'media.queue-scans',
-            tenantId,
-            prismaLeg,
-            repo && tenantId
-              ? () => repo.uploadedPage(tenantId, pageCursor, batchSize)
-              : null,
-          )) ?? (await prismaLeg()));
+          ));
 
       if (batch.length === 0) break;
 
@@ -386,22 +341,11 @@ export class MediaQueueService implements OnModuleInit {
 
     for (;;) {
       const drizzle = mediaQueueDrizzleScans(this.database, this.flags);
-      const batch = drizzle
-        ? await drizzle.repository.readyImagePage(
+      const batch = (await drizzle.repository.readyImagePage(
             drizzle.tenantId,
             cursor,
             batchSize,
-          )
-        : await this.prisma.media.findMany({
-            where: {
-              processingStatus: 'READY',
-              mimeType: { startsWith: 'image/' },
-            },
-            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-            take: batchSize,
-            orderBy: { id: 'asc' },
-            select: { id: true, derivativeManifest: true },
-          });
+          ));
       if (batch.length === 0) break;
       scanned += batch.length;
       cursor = batch[batch.length - 1].id;
@@ -452,22 +396,11 @@ export class MediaQueueService implements OnModuleInit {
 
     for (;;) {
       const drizzle = mediaQueueDrizzleScans(this.database, this.flags);
-      const batch = drizzle
-        ? await drizzle.repository.readyImagePage(
+      const batch = (await drizzle.repository.readyImagePage(
             drizzle.tenantId,
             cursor,
             batchSize,
-          )
-        : await this.prisma.media.findMany({
-            where: {
-              processingStatus: 'READY',
-              mimeType: { startsWith: 'image/' },
-            },
-            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-            take: batchSize,
-            orderBy: { id: 'asc' },
-            select: { id: true, derivativeManifest: true },
-          });
+          ));
       if (batch.length === 0) break;
       scanned += batch.length;
       cursor = batch[batch.length - 1].id;

@@ -50,7 +50,7 @@ export class OrderStatusController {
   @Put(':id')
   async update(@Param('id') id: string, @Body() dto: UpdateOrderStatusDto) {
     const dw = selectOrdersWrites(this.flags, this.drizzleReads);
-    if (dw) {
+    {
       const out = await dw.repository.updateOrderStatusConfig(
         dw.tenantId,
         id,
@@ -64,22 +64,5 @@ export class OrderStatusController {
         );
       return out.row;
     }
-    const existing = await this.prisma.orderStatus.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException(`Order status ${id} not found`);
-
-    if (dto.nextStatuses) {
-      const valid = await this.prisma.orderStatus.count({
-        where: { id: { in: dto.nextStatuses } },
-      });
-      if (valid !== dto.nextStatuses.length) {
-        throw new BadRequestException(
-          'One or more nextStatuses IDs are invalid',
-        );
-      }
-    }
-
-    return this.prisma.orderStatus.update({ where: { id }, data: dto as any });
   }
 }

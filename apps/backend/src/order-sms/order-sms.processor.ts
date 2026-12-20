@@ -13,11 +13,7 @@ import {
 } from './order-sms.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { OrderSmsExactlyOnceDrizzleRepository } from './order-sms-exactly-once-drizzle.repository';
 
 interface RelayResult {
@@ -98,15 +94,8 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
   /** Packet29-E 'order-sms.exactly-once' (flag OFF default). */
   private exactlyOnce(
     tenantId: string,
-  ): OrderSmsExactlyOnceDrizzleRepository | null {
-    if (
-      !this.flags?.isClosureEnabled(
-        'order-sms.exactly-once' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+  ): OrderSmsExactlyOnceDrizzleRepository {
+    
     if (!this.drizzleExactlyOnce) {
       throw new Error(
         'Closure "order-sms.exactly-once" is enabled but DatabaseService ' +
@@ -120,9 +109,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
   protected async handle(job: Job<OrderSmsJob>): Promise<void> {
     const tenantId = job.data.tenantId;
     const exactlyOnce = this.exactlyOnce(tenantId);
-    const loaded = exactlyOnce
-      ? await exactlyOnce.loadForSend(tenantId, job.data.logId)
-      : null;
+    const loaded = (await exactlyOnce.loadForSend(tenantId, job.data.logId));
     const log = loaded
       ? loaded.log
       : await this.prisma.orderSmsLog.findFirst({
@@ -190,7 +177,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     }
 
     if (result.sent || result.reason === 'duplicate_reference') {
-      if (exactlyOnce) {
+      {
         await exactlyOnce.settleSent(tenantId, log.id, {
           attempts,
           segments: result.segments,
@@ -198,20 +185,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
           providerResponse: result,
           remainingBalanceAfter: result.remaining,
         });
-      } else await this.prisma.orderSmsLog.update({
-        where: { id: log.id },
-        data: {
-          status: 'sent',
-          attempts,
-          segments: result.segments,
-          costUnits: result.segments,
-          providerMessageId: result.messageId ?? null,
-          providerResponse: result as never,
-          remainingBalanceAfter: result.remaining,
-          error: null,
-          sentAt: new Date(),
-        },
-      });
+      }
       this.logger.log(
         `Order SMS sent for order ${log.displayId ?? log.orderId} (${log.eventType}, ${result.segments} segment(s), ${result.remaining} left)`,
       );

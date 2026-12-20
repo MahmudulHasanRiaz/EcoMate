@@ -34,11 +34,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { MediaDrizzleRepository } from './media-drizzle.repository';
 import { MediaIngestSyncDrizzleRepository } from './media-ingest-sync-drizzle.repository';
 import { defaultDns } from '../images/ip-classifier';
@@ -124,10 +120,8 @@ export class MediaService {
    * packet8 integration packet (not touched here); defaults off
    * (fail-to-Prisma) until then.
    */
-  private drizzleRead(tenantId: string): MediaDrizzleRepository | null {
-    if (!this.flags?.isClosureEnabled('media.reads', tenantId)) {
-      return null;
-    }
+  private drizzleRead(tenantId: string): MediaDrizzleRepository {
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "media.reads" is enabled but DatabaseService ' +
@@ -149,10 +143,8 @@ export class MediaService {
    * bulkRemove/renameMedia/ingest/sync/backfill/reprocess) stay
    * pinned to Prisma. Callers already requireTenantId() first.
    */
-  private drizzleWrite(tenantId: string): MediaDrizzleRepository | null {
-    if (!this.flags?.isClosureEnabled('media.writes' as ClosureKey, tenantId)) {
-      return null;
-    }
+  private drizzleWrite(tenantId: string): MediaDrizzleRepository {
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "media.writes" is enabled but DatabaseService ' +
@@ -166,12 +158,8 @@ export class MediaService {
   /** Packet29-E 'media.ingest-sync' selector (flag OFF default). */
   private drizzleIngest(
     tenantId: string,
-  ): MediaIngestSyncDrizzleRepository | null {
-    if (
-      !this.flags?.isClosureEnabled('media.ingest-sync' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+  ): MediaIngestSyncDrizzleRepository {
+    
     if (!this.drizzleIngestSync) {
       throw new Error(
         'Closure "media.ingest-sync" is enabled but DatabaseService ' +
@@ -214,7 +202,7 @@ export class MediaService {
       Math.max(1, Math.floor(query.perPage ?? 24) || 24),
     );
     const drizzle = this.drizzleRead(tenantId);
-    if (drizzle) {
+    {
       const result = await drizzle.findAll(tenantId, page, perPage, query);
       return {
         data: result.data.map((row) => ({
@@ -224,154 +212,14 @@ export class MediaService {
         meta: result.meta,
       };
     }
-    // Packet47-G shadow dual-read (media.reads), OFF default;
-    // media writes/ingest/remove are never shadowed. Category
-    // validation stays ahead of the shadow call (error semantics).
-    if (
-      query.category !== undefined &&
-      query.category !== '' &&
-      query.category !== 'products' &&
-      query.category !== 'branding' &&
-      query.category !== 'inbox' &&
-      query.category !== 'general'
-    ) {
-      throw new BadRequestException(
-        'category must be products, branding, inbox or general',
-      );
-    }
-    const prismaRead = async () => {
-      const where: any = { tenantId };
-      if (query.search)
-        where.filename = { contains: query.search, mode: 'insensitive' };
-      if (query.type === 'image') where.mimeType = { startsWith: 'image/' };
-      if (query.type === 'video') where.mimeType = { startsWith: 'video/' };
-      if (query.type === 'audio') where.mimeType = { startsWith: 'audio/' };
-      if (query.type === 'other') {
-        where.NOT = [
-          { mimeType: { startsWith: 'image/' } },
-          { mimeType: { startsWith: 'video/' } },
-          { mimeType: { startsWith: 'audio/' } },
-        ];
-      }
-      if (query.attached === 'yes') where.attachments = { some: {} };
-      if (query.attached === 'no') where.attachments = { none: {} };
-      if (query.folder !== undefined) {
-        const folder = normalizeFolder(query.folder);
-        if (query.search && folder !== '') {
-          // Search scopes to the folder subtree (the folder itself plus
-          // everything under it); browsing without a search shows the
-          // folder's direct contents only.
-          where.AND = [
-            {
-              OR: [{ folder }, { folder: { startsWith: `${folder}/` } }],
-            },
-          ];
-        } else if (!query.search) {
-          where.folder = folder;
-        }
-        // Root + search needs no folder constraint (root subtree is all).
-      }
-      if (query.category !== undefined && query.category !== '') {
-        const category = query.category as MediaCategoryId;
-        if (
-          category !== 'products' &&
-          category !== 'branding' &&
-          category !== 'inbox' &&
-          category !== 'general'
-        ) {
-          throw new BadRequestException(
-            'category must be products, branding, inbox or general',
-          );
-        }
-        if (category === 'general') {
-          const builtin = [...BUILTIN_CATEGORY_IDS];
-          where.AND = [
-            ...(where.AND ?? []),
-            {
-              NOT: {
-                OR: [
-                  ...builtin.map((c) => ({ folder: c })),
-                  ...builtin.map((c) => ({
-                    folder: { startsWith: `${c}/` },
-                  })),
-                ],
-              },
-            },
-          ];
-        } else {
-          where.OR = [
-            { folder: category },
-            { folder: { startsWith: `${category}/` } },
-          ];
-        }
-      }
-
-      const [rows, total] = await Promise.all([
-        this.prisma.media.findMany({
-          where,
-          skip: (page - 1) * perPage,
-          take: perPage,
-          orderBy: { createdAt: 'desc' },
-          include: {
-            attachments: { select: { entityType: true, entityId: true } },
-            _count: { select: { attachments: true } },
-          },
-        }),
-        this.prisma.media.count({ where }),
-      ]);
-      const data = rows.map((row: any) => ({
-        ...row,
-        category: categoryOfMedia(row.folder, row.attachments),
-      }));
-      return {
-        data,
-        meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-      };
-    };
-    const repo = this.drizzleReads;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'media.reads',
-        tenantId,
-        prismaRead,
-        repo
-          ? async () => {
-              const result = await repo.findAll(tenantId, page, perPage, query);
-              return {
-                data: result.data.map((row) => ({
-                  ...row,
-                  category: categoryOfMedia(row.folder, row.attachments),
-                })),
-                meta: result.meta,
-              };
-            }
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead(tenantId);
-    const prismaRead = () =>
-      this.prisma.media.findFirst({
-        where: { id, tenantId },
-        include: {
-          attachments: true,
-          _count: { select: { attachments: true } },
-        },
-      });
+    
     const repo = this.drizzleReads;
-    const media = drizzle
-      ? await drizzle.findOne(tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'media.reads',
-          tenantId,
-          prismaRead,
-          repo ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const media = (await drizzle.findOne(tenantId, id));
     if (!media) throw new NotFoundException('Media not found');
     return {
       ...media,
@@ -385,91 +233,17 @@ export class MediaService {
   async updateMeta(id: string, dto: { alt?: string }) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) return drizzle.updateMeta(tenantId, id, dto.alt);
-    const media = await this.prisma.media.findFirst({
-      where: { id, tenantId },
-    });
-    if (!media) throw new NotFoundException('Media not found');
-    return this.prisma.media.update({
-      where: { id },
-      data: { alt: dto.alt ?? media.alt },
-    });
+    return drizzle.updateMeta(tenantId, id, dto.alt);
   }
 
   async getAttachments(id: string) {
     const tenantId = requireTenantId();
     const drizzle = this.drizzleRead(tenantId);
-    if (drizzle) {
+    {
       const bundle = await drizzle.getAttachments(tenantId, id);
       if (!bundle) throw new NotFoundException('Media not found');
       return this.attachmentDetails(bundle);
     }
-    const media = await this.prisma.media.findFirst({
-      where: { id, tenantId },
-      include: { attachments: true },
-    });
-    if (!media) throw new NotFoundException('Media not found');
-
-    const productIds = media.attachments
-      .filter((a) => a.entityType === 'product')
-      .map((a) => a.entityId);
-    const comboIds = media.attachments
-      .filter((a) => a.entityType === 'combo')
-      .map((a) => a.entityId);
-    const categoryIds = media.attachments
-      .filter((a) => a.entityType === 'category')
-      .map((a) => a.entityId);
-    const variantIds = media.attachments
-      .filter((a) => a.entityType === 'variant')
-      .map((a) => a.entityId);
-
-    type ProductInfo = { id: string; name: string; slug: string };
-    type ComboInfo = { id: string; name: string };
-    type CategoryInfo = { id: string; name: string };
-    type VariantInfo = {
-      id: string;
-      sku: string;
-      product: { name: string } | null;
-    };
-
-    const [products, combos, categories, variants] = await Promise.all([
-      productIds.length
-        ? this.prisma.product.findMany({
-            where: { id: { in: productIds } },
-            select: { id: true, name: true, slug: true },
-          })
-        : (Promise.resolve([]) as Promise<ProductInfo[]>),
-      comboIds.length
-        ? this.prisma.combo.findMany({
-            where: { id: { in: comboIds } },
-            select: { id: true, name: true },
-          })
-        : (Promise.resolve([]) as Promise<ComboInfo[]>),
-      categoryIds.length
-        ? this.prisma.category.findMany({
-            where: { id: { in: categoryIds } },
-            select: { id: true, name: true },
-          })
-        : (Promise.resolve([]) as Promise<CategoryInfo[]>),
-      variantIds.length
-        ? this.prisma.productVariant.findMany({
-            where: { id: { in: variantIds } },
-            select: {
-              id: true,
-              sku: true,
-              product: { select: { name: true } },
-            },
-          })
-        : (Promise.resolve([]) as Promise<VariantInfo[]>),
-    ]);
-
-    return this.attachmentDetails({
-      attachments: media.attachments,
-      products,
-      combos,
-      categories,
-      variants,
-    });
   }
 
   /** Shared getAttachments shaping for both read paths. */
@@ -653,22 +427,7 @@ export class MediaService {
     // mimeType) instead of loading every Media row to count kinds.
     const [tree, groups] = await Promise.all([
       this.listFolders(),
-      drizzle
-        ? drizzle.operatorMediaStats(tenantId)
-        : this.prisma.media
-            .groupBy({
-              by: ['mimeType'],
-              where: { tenantId },
-              _count: { _all: true },
-              _sum: { size: true },
-            })
-            .then((rows) =>
-              rows.map((r) => ({
-                mimeType: r.mimeType,
-                files: r._count._all,
-                bytes: r._sum.size ?? 0,
-              })),
-            ),
+      (drizzle.operatorMediaStats(tenantId)),
     ]);
     const byKind = { image: 0, video: 0, audio: 0, other: 0 };
     let totalBytes = 0;
@@ -786,17 +545,7 @@ export class MediaService {
     }
     const tenantId = requireTenantId();
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) return drizzle.attach(tenantId, mediaId, entityType, entityId);
-    const media = await this.prisma.media.findFirst({
-      where: { id: mediaId, tenantId },
-      select: { id: true },
-    });
-    if (!media) throw new NotFoundException('Media not found');
-    return this.prisma.mediaAttachment.upsert({
-      where: { mediaId_entityType_entityId: { mediaId, entityType, entityId } },
-      create: { mediaId, entityType, entityId },
-      update: {},
-    });
+    return drizzle.attach(tenantId, mediaId, entityType, entityId);
   }
 
   async detach(mediaId: string, entityType: string, entityId: string) {
@@ -805,19 +554,10 @@ export class MediaService {
     }
     const tenantId = requireTenantId();
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) {
+    {
       await drizzle.detach(tenantId, mediaId, entityType, entityId);
       return { message: 'Detached' };
     }
-    const media = await this.prisma.media.findFirst({
-      where: { id: mediaId, tenantId },
-      select: { id: true },
-    });
-    if (!media) throw new NotFoundException('Media not found');
-    await this.prisma.mediaAttachment.deleteMany({
-      where: { mediaId, entityType, entityId },
-    });
-    return { message: 'Detached' };
   }
 
   async detachAll(entityType: string, entityId: string) {
@@ -883,18 +623,7 @@ export class MediaService {
     const tenantId = requireTenantId();
     const folder = normalizeFolder(opts.folder);
     const ingest = this.drizzleIngest(tenantId);
-    const known = ingest
-      ? await ingest.findBySourceUrl(tenantId, rawUrl)
-      : await this.prisma.media.findFirst({
-          where: { sourceUrl: rawUrl, tenantId },
-          select: {
-            id: true,
-            url: true,
-            filename: true,
-            size: true,
-            mimeType: true,
-          },
-        });
+    const known = (await ingest.findBySourceUrl(tenantId, rawUrl));
     if (known) return known;
 
     let fetched: {
@@ -932,56 +661,12 @@ export class MediaService {
     // JS otherwise — identical verdict, hash and throw either way).
     const { sha256: hash } = await fingerprintIngest(buffer, contentType);
 
-    if (ingest) {
+    {
       const reused = await ingest.reuseOrCloneByHash(tenantId, hash, rawUrl);
       if (reused) return reused;
     }
-    const existing = ingest
-      ? null
-      : await this.prisma.media.findFirst({
-          where: { hash, tenantId },
-        });
-    if (existing) {
-      if (existing.sourceUrl !== rawUrl) {
-        const created = await this.prisma.media.create({
-          data: {
-            filename: existing.filename,
-            url: existing.url,
-            mimeType: existing.mimeType,
-            size: existing.size,
-            hash,
-            sourceUrl: rawUrl,
-            folder: (existing as any).folder ?? '',
-            // The file is byte-identical to `existing` (same hash), so its
-            // derivative set on disk is the same too. The clone must inherit
-            // the processing state + manifest + dimensions, otherwise it is
-            // a READY row with no manifest and the storefront serves the raw
-            // original for it forever.
-            width: existing.width,
-            height: existing.height,
-            processingStatus: existing.processingStatus,
-            derivativeManifest:
-              (existing.derivativeManifest as Prisma.InputJsonValue | null) ??
-              Prisma.DbNull,
-            blurUrl: existing.blurUrl,
-          },
-        });
-        return {
-          id: created.id,
-          url: created.url,
-          filename: created.filename,
-          size: created.size,
-          mimeType: created.mimeType,
-        };
-      }
-      return {
-        id: existing.id,
-        url: existing.url,
-        filename: existing.filename,
-        size: existing.size,
-        mimeType: existing.mimeType,
-      };
-    }
+    const existing = (null as never);
+    
 
     // The filename comes from the final URL (after redirects), not the
     // requested one — a redirect to a different filename must not keep
@@ -1013,8 +698,7 @@ export class MediaService {
       `Creating media from URL: filename="${result.filename}" url="${result.url}" mimeType="${contentType}" size=${result.size} hash=${hash}`,
     );
 
-    const created = ingest
-      ? (
+    const created = ((
           await ingest.createIngested(tenantId, {
             filename: result.filename,
             url: result.url,
@@ -1026,21 +710,7 @@ export class MediaService {
             uploadedBy: opts.uploadedBy,
             folder,
           })
-        ).media
-      : await this.prisma.media.create({
-          data: {
-            filename: result.filename,
-            url: result.url,
-            mimeType: contentType,
-            size: result.size,
-            hash,
-            alt: opts.alt,
-            sourceUrl: rawUrl,
-            uploadedBy: opts.uploadedBy,
-            folder,
-            processingStatus: 'UPLOADED',
-          },
-        });
+        ).media);
     this.mediaQueue
       .schedule(created.id)
       .catch((err) =>
@@ -1097,11 +767,7 @@ export class MediaService {
       file.mimetype,
     );
     const ingest = this.drizzleIngest(tenantId);
-    const existing = ingest
-      ? await ingest.findByHash(tenantId, hash)
-      : await this.prisma.media.findFirst({
-          where: { hash, tenantId },
-        });
+    const existing = (await ingest.findByHash(tenantId, hash));
     if (existing) {
       if (file.path) await unlink(file.path).catch(() => {});
       return {
@@ -1133,8 +799,7 @@ export class MediaService {
       `Creating media: filename="${result.filename}" url="${result.url}" mimeType="${file.mimetype}" size=${file.size} hash=${hash}`,
     );
 
-    const created = ingest
-      ? (
+    const created = ((
           await ingest.createIngested(tenantId, {
             filename: result.filename,
             url: result.url,
@@ -1145,20 +810,7 @@ export class MediaService {
             uploadedBy: opts.uploadedBy,
             folder,
           })
-        ).media
-      : await this.prisma.media.create({
-          data: {
-            filename: result.filename,
-            url: result.url,
-            mimeType: file.mimetype,
-            size: file.size,
-            hash,
-            alt: opts.alt,
-            uploadedBy: opts.uploadedBy,
-            folder,
-            processingStatus: 'UPLOADED',
-          },
-        });
+        ).media);
     this.mediaQueue
       .schedule(created.id)
       .catch((err) =>
@@ -1194,20 +846,7 @@ export class MediaService {
     const tenantId = requireTenantId();
     const fname = trimmed.split('/').pop()?.split('?')[0] || '';
     const ingest = this.drizzleIngest(tenantId);
-    const known = ingest
-      ? await ingest.resolveKnown(tenantId, trimmed, fname)
-      : await this.prisma.media.findFirst({
-          where: {
-            tenantId,
-            OR: [
-              { url: trimmed },
-              { sourceUrl: trimmed },
-              ...(fname ? [{ filename: fname }] : []),
-            ],
-          },
-          orderBy: { createdAt: 'desc' },
-          select: { id: true, url: true },
-        });
+    const known = (await ingest.resolveKnown(tenantId, trimmed, fname));
 
     if (known) {
       return { url: known.url, mediaId: known.id };
@@ -1665,25 +1304,7 @@ export class MediaService {
     // Audit round2-B: one grouped row per distinct folder (served by
     // the [tenantId, folder] index) instead of one row per Media file
     // plus an O(folders x files) filter pass below.
-    const { folderPaths, folderCounts } = drizzle
-      ? await drizzle.listFolderRows(tenantId)
-      : await Promise.all([
-          this.prisma.mediaFolder.findMany({
-            where: { tenantId },
-            select: { path: true },
-          }),
-          this.prisma.media.groupBy({
-            by: ['folder'],
-            where: { tenantId },
-            _count: { _all: true },
-          }),
-        ]).then(([folderRows, grouped]) => ({
-          folderPaths: folderRows.map((r: any) => r.path as string),
-          folderCounts: grouped.map((r) => ({
-            folder: r.folder as string,
-            count: r._count._all,
-          })),
-        }));
+    const { folderPaths, folderCounts } = (await drizzle.listFolderRows(tenantId));
     const mediaFolders = folderCounts.map((r) => r.folder);
     const paths = new Set<string>([
       ...BUILTIN_CATEGORY_IDS,
@@ -1733,34 +1354,10 @@ export class MediaService {
     const path = normalizeFolder(rawPath);
     if (path === '') throw new BadRequestException('Folder name is required');
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) {
+    {
       await drizzle.createFolder(tenantId, path);
       return { path };
     }
-    const existing = await this.prisma.mediaFolder.findFirst({
-      where: { tenantId, path },
-      select: { id: true },
-    });
-    const mediaInFolder = await this.prisma.media.findFirst({
-      where: { tenantId, folder: path },
-      select: { id: true },
-    });
-    if (existing || mediaInFolder || BUILTIN_CATEGORY_IDS.has(path)) {
-      throw new ConflictException(`Folder "${path}" already exists`);
-    }
-    // Create missing ancestors too, so the tree never shows a folder
-    // whose parent is missing.
-    const parts = path.split('/');
-    for (let i = 1; i <= parts.length; i++) {
-      const ancestor = parts.slice(0, i).join('/');
-      if (BUILTIN_CATEGORY_IDS.has(ancestor)) continue;
-      await this.prisma.mediaFolder.upsert({
-        where: { tenantId_path: { tenantId, path: ancestor } },
-        create: { path: ancestor },
-        update: {},
-      });
-    }
-    return { path };
   }
 
   async renameFolder(
@@ -1781,71 +1378,10 @@ export class MediaService {
       throw new BadRequestException('A folder cannot be moved inside itself');
     }
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) {
+    {
       await drizzle.renameFolder(tenantId, from, to);
       return { path: to };
     }
-    const sourceRow = await this.prisma.mediaFolder.findFirst({
-      where: { tenantId, path: from },
-      select: { id: true },
-    });
-    const sourceMedia = await this.prisma.media.findFirst({
-      where: {
-        tenantId,
-        OR: [{ folder: from }, { folder: { startsWith: `${from}/` } }],
-      },
-      select: { id: true },
-    });
-    if (!sourceRow && !sourceMedia) {
-      throw new NotFoundException('Folder not found');
-    }
-    const targetRow = await this.prisma.mediaFolder.findFirst({
-      where: { tenantId, path: to },
-      select: { id: true },
-    });
-    const targetMedia = await this.prisma.media.findFirst({
-      where: { tenantId, folder: to },
-      select: { id: true },
-    });
-    if (targetRow || targetMedia) {
-      throw new ConflictException(`Folder "${to}" already exists`);
-    }
-    // Re-point every distinct folder value under `from`, then the folder
-    // rows themselves. Sequential (not one transaction): a failure
-    // mid-way leaves the old path partly renamed, which the next rename
-    // can repair — and no file URL ever changes, so nothing breaks.
-    const affected = await this.prisma.media.findMany({
-      where: {
-        tenantId,
-        OR: [{ folder: from }, { folder: { startsWith: `${from}/` } }],
-      },
-      select: { folder: true },
-      distinct: ['folder'],
-    });
-    for (const row of affected) {
-      const next = `${to}${(row.folder as string).slice(from.length)}`;
-      await this.prisma.media.updateMany({
-        where: { tenantId, folder: row.folder },
-        data: { folder: next },
-      });
-    }
-    const folderRows = await this.prisma.mediaFolder.findMany({
-      where: {
-        tenantId,
-        OR: [{ path: from }, { path: { startsWith: `${from}/` } }],
-      },
-      select: { id: true, path: true },
-    });
-    for (const row of folderRows) {
-      const next = `${to}${(row.path as string).slice(from.length)}`;
-      await this.prisma.mediaFolder.upsert({
-        where: { tenantId_path: { tenantId, path: next } },
-        create: { path: next },
-        update: {},
-      });
-      await this.prisma.mediaFolder.delete({ where: { id: row.id } });
-    }
-    return { path: to };
   }
 
   async deleteFolder(rawPath: string): Promise<{ message: string }> {
@@ -1857,52 +1393,17 @@ export class MediaService {
       throw new BadRequestException(`Cannot delete the "${path}" category`);
     }
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) {
+    {
       await drizzle.deleteFolder(tenantId, path);
       return { message: 'Folder deleted' };
     }
-    const mediaInSubtree = await this.prisma.media.findFirst({
-      where: {
-        tenantId,
-        OR: [{ folder: path }, { folder: { startsWith: `${path}/` } }],
-      },
-      select: { id: true },
-    });
-    const subfolders = await this.prisma.mediaFolder.findFirst({
-      where: {
-        tenantId,
-        path: { startsWith: `${path}/` },
-      },
-      select: { id: true },
-    });
-    if (mediaInSubtree || subfolders) {
-      throw new ConflictException(
-        'Folder is not empty — move or delete its contents first',
-      );
-    }
-    const row = await this.prisma.mediaFolder.findFirst({
-      where: { tenantId, path },
-      select: { id: true },
-    });
-    if (!row) throw new NotFoundException('Folder not found');
-    await this.prisma.mediaFolder.delete({ where: { id: row.id } });
-    return { message: 'Folder deleted' };
   }
 
   async moveMedia(id: string, rawFolder: string) {
     const tenantId = requireTenantId();
     const folder = normalizeFolder(rawFolder);
     const drizzle = this.drizzleWrite(tenantId);
-    if (drizzle) return drizzle.moveMedia(tenantId, id, folder);
-    const media = await this.prisma.media.findFirst({
-      where: { id, tenantId },
-      select: { id: true },
-    });
-    if (!media) throw new NotFoundException('Media not found');
-    return this.prisma.media.update({
-      where: { id },
-      data: { folder },
-    });
+    return drizzle.moveMedia(tenantId, id, folder);
   }
 
   /**

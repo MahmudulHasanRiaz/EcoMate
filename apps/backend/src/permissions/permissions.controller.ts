@@ -1,6 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { PermissionsAny } from '../common/decorators/permissions.decorator';
-import { RequiresFeature } from '@ecomate/feature-flags';
+
 import { PermissionsService } from './permissions.service';
 
 @Controller('permissions')

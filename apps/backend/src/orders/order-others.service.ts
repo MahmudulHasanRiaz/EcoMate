@@ -23,17 +23,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
-import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import {
-  OrderOthersDrizzleRepository,
-  ordersDrizzleOthersRead,
-  type OrderOthersBundle,
-} from './order-others-drizzle.repository';
+
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+import { ordersDrizzleOthersRead, type OrderOthersBundle } from './order-others-drizzle.repository';
 import { parseUserAgent } from './user-agent';
 import {
   acceptanceFor,
@@ -116,7 +108,7 @@ export class OrderOthersService {
     // Packet36-A 'orders.others-read' (flag OFF = Prisma below):
     // whole-op bundle in one read tx; shaping/sanitization shared.
     const drizzle = ordersDrizzleOthersRead(this.database, this.flags);
-    if (drizzle) {
+    {
       const bundle = await drizzle.repository.loadOthers(
         drizzle.tenantId,
         orderId,
@@ -126,35 +118,6 @@ export class OrderOthersService {
       );
       return this.shapeForOrder(orderId, bundle);
     }
-    // Packet40-B shadow dual-read (orders.others-read): final shaped
-    // result compared (hashed diffs only — PII never logged); Prisma
-    // live truth, Drizzle bundle+shaping detached. Shaping with a
-    // bundle issues no Prisma queries (all legs preloaded). OFF =
-    // direct Prisma shaping.
-    const tenantId = getTenantContext()?.tenantId;
-    const database = this.database;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'orders.others-read',
-        tenantId,
-        () => this.shapeForOrder(orderId, null),
-        database && tenantId
-          ? async () => {
-              const bundle = await new OrderOthersDrizzleRepository(
-                database,
-              ).loadOthers(
-                tenantId,
-                orderId,
-                (createdAt) =>
-                  Date.now() - new Date(createdAt).getTime() <=
-                  RETENTION_OUTBOX_DAYS * 86_400_000,
-              );
-              return this.shapeForOrder(orderId, bundle);
-            }
-          : null,
-      ) ?? this.shapeForOrder(orderId, null)
-    );
   }
 
   private async shapeForOrder(

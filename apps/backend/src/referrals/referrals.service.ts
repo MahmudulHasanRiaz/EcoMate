@@ -1,11 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  ConflictException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -19,12 +12,8 @@ import type { Prisma } from '@prisma/client';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
-import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { ClaimReferralDto } from './dto/claim-referral.dto';
 import { ReferralSettingsDto } from './dto/referral-settings.dto';
 
@@ -111,11 +100,7 @@ export class ReferralsService {
 
   async getSettings(): Promise<ReferralSettings> {
     const d = this.drizzleRead();
-    const row = d
-      ? await d.repository.settingsValue(d.tenantId, SETTINGS_KEY)
-      : await this.prisma.systemSetting.findFirst({
-          where: { key: SETTINGS_KEY },
-        });
+    const row = (await d.repository.settingsValue(d.tenantId, SETTINGS_KEY));
     return parseSettingsValue(row?.value ?? null);
   }
 
@@ -150,7 +135,7 @@ export class ReferralsService {
       );
     }
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       let next: ReferralSettings | undefined;
       await drizzle.repository.upsertSettings(
         drizzle.tenantId,
@@ -162,13 +147,6 @@ export class ReferralsService {
       );
       return next!;
     }
-    const next = { ...(await this.getSettings()), ...definedOnly(dto) };
-    await this.prisma.systemSetting.upsert({
-      where: { tenantId_key: tenantCompound({ key: SETTINGS_KEY }) },
-      create: { key: SETTINGS_KEY, value: JSON.stringify(next) },
-      update: { value: JSON.stringify(next) },
-    });
-    return next;
   }
 
   async getOrCreateReferral(userId: string) {
@@ -177,18 +155,11 @@ export class ReferralsService {
     const w = this.drizzleWrite();
     // Writes path folds existence + code loop + create into one
     // tx (candidate codes generated here, 5 attempts as Prisma).
-    let referral: any = w
-      ? await w.repository.getOrCreateReferral(
+    let referral: any = (await w.repository.getOrCreateReferral(
           w.tenantId,
           userId,
           Array.from({ length: 5 }, () => randomReferralCode()),
-        )
-      : d
-        ? await d.repository.referralWithRewards(d.tenantId, userId)
-        : await this.prisma.referral.findFirst({
-            where: { referrerId: userId },
-            include: { rewards: { orderBy: { givenAt: 'desc' }, take: 20 } },
-          });
+        ));
     if (!referral) {
       const code = await this.generateUniqueCode();
       referral = await this.prisma.referral.create({
@@ -196,19 +167,7 @@ export class ReferralsService {
         include: { rewards: true },
       });
     }
-    const { pending, converted } = d
-      ? await d.repository.leadCounts(d.tenantId, referral.id)
-      : await (async () => {
-          const [p, c] = await Promise.all([
-            this.prisma.referralLead.count({
-              where: { referralId: referral.id, status: 'pending' },
-            }),
-            this.prisma.referralLead.count({
-              where: { referralId: referral.id, status: 'converted' },
-            }),
-          ]);
-          return { pending: p, converted: c };
-        })();
+    const { pending, converted } = (await d.repository.leadCounts(d.tenantId, referral.id));
     return {
       ...referral,
       totalReward: String(referral.totalReward),
@@ -234,15 +193,10 @@ export class ReferralsService {
     const settings = await this.getSettings();
     if (!settings.enabled) return { valid: false as const };
     const d = this.drizzleRead();
-    const referral = d
-      ? await d.repository.referralActiveByCode(
+    const referral = (await d.repository.referralActiveByCode(
           d.tenantId,
           code.trim().toUpperCase(),
-        )
-      : await this.prisma.referral.findFirst({
-          where: { code: code.trim().toUpperCase() },
-          select: { isActive: true },
-        });
+        ));
     if (!referral?.isActive) return { valid: false as const };
     return {
       valid: true as const,
@@ -260,7 +214,7 @@ export class ReferralsService {
     const phone = normalizePhone(dto.phone);
     if (!phone) throw new BadRequestException('Enter a valid mobile number');
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.claimReferral(drizzle.tenantId, {
         code: dto.code.trim().toUpperCase(),
         phone,
@@ -272,47 +226,6 @@ export class ReferralsService {
           phoneVariants(referrerPhoneNumber).includes(phone),
       });
     }
-    const referral = await this.prisma.referral.findFirst({
-      where: { code: dto.code.trim().toUpperCase() },
-      include: { referrer: { select: { phoneNumber: true } } },
-    });
-    if (!referral) throw new NotFoundException('Invalid referral code');
-    if (!referral.isActive) {
-      throw new BadRequestException('Referral code is inactive');
-    }
-    // Anti-self-referral: the referrer's own number can never claim.
-    if (phoneVariants(referral.referrer.phoneNumber).includes(phone)) {
-      throw new BadRequestException('You cannot use your own referral code');
-    }
-    // One attribution per phone per tenant, across all referrers.
-    const existing = await this.prisma.referralLead.findFirst({
-      where: { phone: { in: phoneVariants(phone) } },
-    });
-    if (existing) {
-      throw new ConflictException(
-        'This number has already used a referral code',
-      );
-    }
-    // Referred friends must be new customers: a phone that already ordered
-    // cannot be attributed (prevents retroactive/fraudulent attribution).
-    const priorCustomer = await this.prisma.customerProfile.findFirst({
-      where: { phone: { in: phoneVariants(phone) } },
-      select: { id: true, _count: { select: { orders: true } } },
-    });
-    if (priorCustomer && priorCustomer._count.orders > 0) {
-      throw new ConflictException('This number is already a customer');
-    }
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const recent = await this.prisma.referralLead.count({
-      where: { referralId: referral.id, createdAt: { gte: since } },
-    });
-    if (recent >= MAX_LEADS_PER_DAY) {
-      throw new BadRequestException('Referral limit reached for today');
-    }
-    const lead = await this.prisma.referralLead.create({
-      data: { referralId: referral.id, phone, name: dto.name?.trim() || null },
-    });
-    return { id: lead.id, status: lead.status };
   }
 
   /**
@@ -477,19 +390,16 @@ export class ReferralsService {
 
   async setActive(id: string, isActive: boolean) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.setActive(drizzle.tenantId, id, isActive);
     }
-    const referral = await this.prisma.referral.findFirst({ where: { id } });
-    if (!referral) throw new NotFoundException('Referral not found');
-    return this.prisma.referral.update({ where: { id }, data: { isActive } });
   }
 
   async findAll(page = 1, perPage = 20) {
     const take = Math.min(Math.max(perPage, 1), 100);
     const skip = (Math.max(page, 1) - 1) * take;
     const d = this.drizzleRead();
-    if (d) {
+    {
       const r = await d.repository.listReferrals(d.tenantId, skip, take);
       return {
         data: r.data.map((x: any) => ({
@@ -504,99 +414,15 @@ export class ReferralsService {
         },
       };
     }
-    // Packet49-G shadow dual-read (referrals.reads), OFF default;
-    // claim/convert/settings writes never shadowed. Assembled
-    // shape compared (totalReward stringified both sides).
-    const assemble = ([data, total]: [any[], number]) => ({
-      data: data.map((r) => ({ ...r, totalReward: String(r.totalReward) })),
-      meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
-    });
-    const prismaRead = async () =>
-      assemble(
-        (await Promise.all([
-          this.prisma.referral.findMany({
-            skip,
-            take,
-            orderBy: { createdAt: 'desc' },
-            include: {
-              referrer: {
-                select: {
-                  id: true,
-                  firstName: true,
-                  lastName: true,
-                  email: true,
-                  phoneNumber: true,
-                },
-              },
-              _count: { select: { leads: true } },
-            },
-          }),
-          this.prisma.referral.count(),
-        ])) as [any[], number],
-      );
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'referrals.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () =>
-              assemble(
-                await repo
-                  .listReferrals(tenantId, skip, take)
-                  .then((r) => [r.data, r.total] as [any[], number]),
-              )
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const d = this.drizzleRead();
-    if (d) {
+    {
       const referral: any = await d.repository.referralDetail(d.tenantId, id);
       if (!referral) throw new NotFoundException('Referral not found');
       return { ...referral, totalReward: String(referral.totalReward) };
     }
-    // Packet49-G: compare assembled row/null; NotFound after.
-    const assemble = (referral: any) =>
-      referral
-        ? { ...referral, totalReward: String(referral.totalReward) }
-        : null;
-    const prismaRead = async () =>
-      assemble(
-        await this.prisma.referral.findFirst({
-          where: { id },
-          include: {
-            referrer: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-                email: true,
-                phoneNumber: true,
-              },
-            },
-            leads: { orderBy: { createdAt: 'desc' }, take: 50 },
-          },
-        }),
-      );
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    const referral = await (shadowReadOrNull(
-      this.shadow,
-      'referrals.reads',
-      tenantId,
-      prismaRead,
-      repo && tenantId
-        ? async () => assemble(await repo.referralDetail(tenantId, id))
-        : null,
-    ) ?? prismaRead());
-    if (!referral) throw new NotFoundException('Referral not found');
-    return referral;
   }
 
   async findLeads(referralId: string, page = 1, perPage = 20) {
@@ -610,7 +436,7 @@ export class ReferralsService {
       })),
       meta: { total, page, perPage: take, totalPages: Math.ceil(total / take) },
     });
-    if (d) {
+    {
       const r = await d.repository.listLeads(
         d.tenantId,
         referralId,
@@ -619,47 +445,6 @@ export class ReferralsService {
       );
       return assemble([r.data, r.total] as [any[], number]);
     }
-    const prismaRead = async () =>
-      assemble(
-        (await Promise.all([
-          this.prisma.referralLead.findMany({
-            where: { referralId },
-            skip,
-            take,
-            orderBy: { createdAt: 'desc' },
-            include: {
-              order: {
-                select: {
-                  id: true,
-                  displayId: true,
-                  total: true,
-                  statusId: true,
-                  createdAt: true,
-                },
-              },
-            },
-          }),
-          this.prisma.referralLead.count({ where: { referralId } }),
-        ])) as [any[], number],
-      );
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'referrals.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () =>
-              assemble(
-                await repo
-                  .listLeads(tenantId, referralId, skip, take)
-                  .then((r) => [r.data, r.total] as [any[], number]),
-              )
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   private async generateUniqueCode(): Promise<string> {

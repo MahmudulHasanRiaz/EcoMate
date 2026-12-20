@@ -1,10 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { SetOpeningBalanceDto } from './dto/set-opening-balance.dto';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -14,11 +8,7 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { OpeningBalancesDrizzleRepository } from './opening-balances-drizzle.repository';
 
@@ -57,11 +47,9 @@ export class OpeningBalancesService {
   private drizzleRead(): {
     repository: OpeningBalancesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('opening-balances.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "opening-balances.reads" is enabled but ' +
@@ -82,10 +70,10 @@ export class OpeningBalancesService {
   private drizzleSetBalance(): {
     repository: OpeningBalancesDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
     const key = 'opening-balances.set-balance' as ClosureKey;
-    if (!this.flags?.isClosureEnabled(key, tenantId)) return null;
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "opening-balances.set-balance" is enabled but ' +
@@ -110,72 +98,15 @@ export class OpeningBalancesService {
     }
 
     const drizzle = this.drizzleSetBalance();
-    if (drizzle) {
+    {
       return drizzle.repository.setBalance(drizzle.tenantId, dto);
     }
-
-    const [account, period] = await Promise.all([
-      this.prisma.account.findFirst({ where: { id: dto.accountId } }),
-      this.prisma.financialPeriod.findFirst({ where: { id: dto.periodId } }),
-    ]);
-
-    if (!account) {
-      throw new NotFoundException(`Account with ID ${dto.accountId} not found`);
-    }
-
-    if (!period) {
-      throw new NotFoundException(
-        `Financial period with ID ${dto.periodId} not found`,
-      );
-    }
-
-    if (period.isClosed) {
-      throw new BadRequestException(
-        'Cannot modify opening balances for a closed period',
-      );
-    }
-
-    return this.prisma.openingBalance.upsert({
-      where: {
-        accountId_periodId: {
-          accountId: dto.accountId,
-          periodId: dto.periodId,
-        },
-      },
-      update: {
-        debit: dto.debit,
-        credit: dto.credit,
-      },
-      create: {
-        accountId: dto.accountId,
-        periodId: dto.periodId,
-        debit: dto.debit,
-        credit: dto.credit,
-      },
-    });
   }
 
   async getBalances(periodId: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.getBalances(drizzle.tenantId, periodId);
     }
-    // Packet48-G shadow dual-read; set-balance money leg excluded.
-    const prismaRead = () =>
-      this.prisma.openingBalance.findMany({
-        where: { periodId },
-        include: { account: { select: { id: true, name: true, code: true } } },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'opening-balances.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.getBalances(tenantId, periodId) : null,
-      ) ?? prismaRead()
-    );
   }
 }

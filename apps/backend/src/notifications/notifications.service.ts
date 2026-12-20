@@ -1,22 +1,10 @@
-import {
-  tenantCompound,
-  getTenantContext,
-  requireTenantId,
-} from '../tenancy/tenant-context';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { NotificationsDrizzleRepository } from './notifications-drizzle.repository';
 import {
   NotificationsSendLogDrizzleRepository,
@@ -90,11 +78,9 @@ export class NotificationsService {
   private drizzleRead(): {
     repository: NotificationsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('notifications.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "notifications.reads" is enabled but DatabaseService ' +
@@ -118,17 +104,10 @@ export class NotificationsService {
   private drizzleWrite(): {
     repository: NotificationsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'notifications.writes' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "notifications.writes" is enabled but DatabaseService ' +
@@ -141,42 +120,21 @@ export class NotificationsService {
 
   async createSetting(dto: CreateNotificationSettingDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.upsertSetting(drizzle.tenantId, dto);
     }
-    return this.prisma.notificationSetting.upsert({
-      where: { tenantId_channel_type: tenantCompound({
-         channel: dto.channel, type: dto.type ,
-       }) },
-      create: dto,
-      update: dto,
-    });
   }
 
   async findAllSettings() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAllSettings(drizzle.tenantId);
     }
-    // Packet44-G shadow dual-read (notifications.reads), OFF
-    // default; sendNotification is never shadowed/dual-executed.
-    const prismaRead = () => this.prisma.notificationSetting.findMany();
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'notifications.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAllSettings(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async updateSetting(id: string, dto: UpdateNotificationSettingDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.updateSetting(
           drizzle.tenantId,
@@ -190,16 +148,11 @@ export class NotificationsService {
         throw err;
       }
     }
-    const setting = await this.prisma.notificationSetting.findFirst({
-      where: { id },
-    });
-    if (!setting) throw new NotFoundException('Notification setting not found');
-    return this.prisma.notificationSetting.update({ where: { id }, data: dto });
   }
 
   async removeSetting(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         return await drizzle.repository.removeSetting(drizzle.tenantId, id);
       } catch (err) {
@@ -209,11 +162,6 @@ export class NotificationsService {
         throw err;
       }
     }
-    const setting = await this.prisma.notificationSetting.findFirst({
-      where: { id },
-    });
-    if (!setting) throw new NotFoundException('Notification setting not found');
-    return this.prisma.notificationSetting.delete({ where: { id } });
   }
 
   async sendNotification(dto: SendNotificationDto, performedBy?: string) {
@@ -228,40 +176,19 @@ export class NotificationsService {
       this.flags,
     );
     const createLog = (data: NotificationLogCreateInput) =>
-      drizzle
-        ? drizzle.repository.createLog(drizzle.tenantId, data)
-        : this.prisma.notificationLog.create({ data });
+      (drizzle.repository.createLog(drizzle.tenantId, data));
     // Packet59-G shadow (OFF): setting-enabled read leg
     // only, dual-read compare on the projected { enabled }
     // shape (config never compared); log create + email
     // dispatch never dual-executed.
-    const prismaLeg = async () => {
-      const row = await this.prisma.notificationSetting.findFirst({
-        where: {
-          channel: dto.channel,
-          type: dto.eventType,
-        },
-      });
-      return row ? { enabled: row.enabled } : null;
-    };
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleSendLog;
-    const setting = drizzle
-      ? await drizzle.repository.findSettingEnabled(
+    const setting = (await drizzle.repository.findSettingEnabled(
           drizzle.tenantId,
           dto.channel,
           dto.eventType,
-        )
-      : ((await shadowReadOrNull(
-          this.shadow,
-          'notifications.send-log',
-          tenantId,
-          prismaLeg,
-          repo && tenantId
-            ? () =>
-                repo.findSettingEnabled(tenantId, dto.channel, dto.eventType)
-            : null,
-        )) ?? (await prismaLeg()));
+        ));
 
     if (!setting) {
       return createLog({
@@ -352,7 +279,7 @@ export class NotificationsService {
     const safePerPage = Math.min(100, Math.max(1, perPage));
 
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAllLogs(
         drizzle.tenantId,
         safePage,
@@ -361,41 +288,5 @@ export class NotificationsService {
         status,
       );
     }
-
-    const prismaRead = async () => {
-    const [data, total] = await Promise.all([
-      this.prisma.notificationLog.findMany({
-        where,
-        skip: (safePage - 1) * safePerPage,
-        take: safePerPage,
-        orderBy: { sentAt: 'desc' },
-      }),
-      this.prisma.notificationLog.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        total,
-        page: safePage,
-        perPage: safePerPage,
-        totalPages: Math.ceil(total / safePerPage),
-      },
-    };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'notifications.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.findAllLogs(tenantId, safePage, safePerPage, channel, status)
-          : null,
-      ) ?? prismaRead()
-    );
   }
 }

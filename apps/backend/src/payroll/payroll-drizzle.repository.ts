@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import {
   BadRequestException,
   ConflictException,
@@ -276,11 +276,9 @@ export interface PayslipSummaryRaw {
 export function selectPayrollReads(
   flags: ClosureFlagsService | undefined,
   repository: PayrollDrizzleRepository | undefined,
-): { repository: PayrollDrizzleRepository; tenantId: string } | null {
+): { repository: PayrollDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('payroll.reads', tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "payroll.reads" is enabled but DatabaseService is not wired ' +
@@ -293,12 +291,10 @@ export function selectPayrollReads(
 export function selectPayrollWrites(
   flags: ClosureFlagsService | undefined,
   repository: PayrollDrizzleRepository | undefined,
-): { repository: PayrollDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: PayrollDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('payroll.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "payroll.writes" is enabled but DatabaseService is not ' +
@@ -322,10 +318,10 @@ export function selectPayrollMoney(
   flags: ClosureFlagsService | undefined,
   repository: PayrollDrizzleRepository | undefined,
   key: PayrollMoneyKey,
-): { repository: PayrollDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: PayrollDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

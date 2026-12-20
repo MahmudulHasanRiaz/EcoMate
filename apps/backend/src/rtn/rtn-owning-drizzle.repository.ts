@@ -94,10 +94,10 @@ function select(
   flags: ClosureFlagsService | undefined,
   repository: RtnOwningDrizzleRepository | undefined,
   key: ClosureKey,
-): { repository: RtnOwningDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: RtnOwningDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(key, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not ` +

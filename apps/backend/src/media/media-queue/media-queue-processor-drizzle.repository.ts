@@ -154,15 +154,11 @@ export class MediaQueueProcessorDrizzleRepository {
 export function mediaDrizzleQueueProcessor(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: MediaQueueProcessorDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: MediaQueueProcessorDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled('media.queue-processor' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "media.queue-processor" is enabled but ' +

@@ -116,12 +116,10 @@ export function selectRtnFinalizePartialDamage(
 ): {
   repository: RtnFinalizePartialDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(RTN_FINALIZE_PARTIAL_DAMAGE_KEY, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       `Closure "${RTN_FINALIZE_PARTIAL_DAMAGE_KEY}" is enabled but ` +

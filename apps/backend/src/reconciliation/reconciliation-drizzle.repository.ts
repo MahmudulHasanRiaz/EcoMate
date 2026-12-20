@@ -92,10 +92,9 @@ const RECONCILIATION_WRITES_KEY = 'reconciliation.writes' as ClosureKey;
 export function selectReconciliationWrites(
   flags: ClosureFlagsService | undefined,
   repository: ReconciliationDrizzleRepository | undefined,
-): { repository: ReconciliationDrizzleRepository; tenantId: string } | null {
+): { repository: ReconciliationDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(RECONCILIATION_WRITES_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "reconciliation.writes" is enabled but DatabaseService ' +
@@ -115,10 +114,9 @@ const RECONCILIATION_RUN_CLAIM_KEY =
 export function selectReconciliationRunClaim(
   flags: ClosureFlagsService | undefined,
   repository: ReconciliationDrizzleRepository | undefined,
-): { repository: ReconciliationDrizzleRepository; tenantId: string } | null {
+): { repository: ReconciliationDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(RECONCILIATION_RUN_CLAIM_KEY, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "reconciliation.run-claim" is enabled but ' +
@@ -162,9 +160,9 @@ export interface FinishRunInput {
 export function selectReconciliationReads(
   flags: ClosureFlagsService | undefined,
   repository: ReconciliationDrizzleRepository | undefined,
-): { repository: ReconciliationDrizzleRepository; tenantId: string } | null {
+): { repository: ReconciliationDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "reconciliation.reads" is enabled but DatabaseService ' +

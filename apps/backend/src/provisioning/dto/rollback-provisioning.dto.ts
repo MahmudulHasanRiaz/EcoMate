@@ -1,4 +1,4 @@
-import { IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsString, IsUUID, Matches } from 'class-validator';
 
 export class RollbackProvisioningDto {
   @IsUUID()
