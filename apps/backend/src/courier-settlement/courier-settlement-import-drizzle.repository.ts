@@ -856,9 +856,9 @@ export function courierSettlementImportCommitDrizzle(
 ): {
   repository: CourierSettlementImportDrizzleRepository;
   tenantId: string;
-} | null {
+} {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(IMPORT_COMMIT_KEY, tenantId)) return null;
+  
   if (!database) {
     throw new Error(
       'Closure "courier-settlement.import-commit" is enabled but ' +

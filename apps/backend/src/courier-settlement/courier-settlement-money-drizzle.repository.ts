@@ -1681,9 +1681,9 @@ function selectMoney(
 ): {
   repository: CourierSettlementMoneyDrizzleRepository;
   tenantId: string;
-} | null {
+} {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(key, tenantId)) return null;
+  
   if (!database) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

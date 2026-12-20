@@ -113,15 +113,12 @@ export function selectCustomersOrderMoneySummary(
 ): {
   repository: CustomersOrderMoneySummaryDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less legs stay Prisma (no tenant to scope withTenant to).
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled(CUSTOMERS_ORDER_MONEY_SUMMARY_CLOSURE, tenantId)
-  )
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "customers.order-money-summary" is ' +

@@ -30,11 +30,7 @@ import { CancelCarrybeeOrderDto } from './dto/cancel-carrybee-order.dto';
 import { UpdateCourierEnabledDto } from './dto/update-courier-enabled.dto';
 import { SteadfastCredentialSetsService } from './steadfast-credential-sets.service';
 import { CourierAccountsService } from './courier-accounts.service';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 @Roles('superadmin', 'admin', 'employee')
 @Controller('couriers')
@@ -170,32 +166,12 @@ export class CourierManagerController {
     'pathaoIntegrationSecret',
   ];
 
-  private maskCredentials(row: any) {
-    const SECRET_FIELDS = CourierManagerController.SECRET_FIELDS;
-    const credsJson =
-      row.credentials && typeof row.credentials === 'object'
-        ? row.credentials
-        : {};
-    const fieldsPresent = SECRET_FIELDS.filter(
-      (f) =>
-        (typeof row[f] === 'string' && row[f].trim() !== '') ||
-        (typeof credsJson[f] === 'string' && credsJson[f].trim() !== ''),
-    );
-    return {
-      id: row.id,
-      courier: row.courier,
-      enabled: row.enabled,
-      mode: row.mode,
-      fieldsPresent,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    };
-  }
+  
 
   @Get('credentials')
   async listCredentials() {
     const drizzle = this.drizzleLegacyCredentialSecret();
-    if (drizzle) {
+    {
       const defaults = ['steadfast', 'pathao', 'redx', 'carrybee'].filter(
         (c) => this.courierEntitled(c),
       );
@@ -205,56 +181,6 @@ export class CourierManagerController {
       );
       return rows.filter((r) => this.courierEntitled(r.courier));
     }
-    // Packet61-G shadow (OFF): masked-list read leg only,
-    // pre-seed (drizzle leg seeds nothing: empty seed list,
-    // read-only tx; Prisma leg masked before compare,
-    // secret values never compared). Seed-create/upsert/
-    // toggle/reveal writes never dual-executed; the live
-    // seed logic below is unchanged.
-    const prismaLeg = async () => {
-      const rows = await this.prisma.courierCredentials.findMany({
-        orderBy: { courier: 'asc' },
-      });
-      return rows.map((r) => this.maskCredentials(r));
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleLegacyCredentialRepo;
-    const existing =
-      (await shadowReadOrNull(
-        this.shadow,
-        'courier-manager.legacy-credential-secret',
-        tenantId,
-        prismaLeg,
-        repo && tenantId ? () => repo.listMasked(tenantId, []) : null,
-      )) ?? (await prismaLeg());
-
-    const defaults = ['steadfast', 'pathao', 'redx', 'carrybee'].filter(
-      (c) => this.courierEntitled(c),
-    );
-    const missing = defaults.filter(
-      (d) => !existing.some((e) => e.courier === d),
-    );
-
-    if (missing.length > 0) {
-      for (const courier of missing) {
-        await this.prisma.courierCredentials.create({
-          data: {
-            courier,
-            enabled: false,
-            mode: 'sandbox',
-            credentials: {},
-          },
-        });
-      }
-      const rows = await this.prisma.courierCredentials.findMany({
-        orderBy: { courier: 'asc' },
-      });
-      return rows
-        .filter((r) => this.courierEntitled(r.courier))
-        .map((r) => this.maskCredentials(r));
-    }
-
-    return existing.filter((r) => this.courierEntitled(r.courier));
   }
 
   /**
@@ -294,56 +220,23 @@ export class CourierManagerController {
   @Get('default-note')
   async getDefaultNote() {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const value = await drizzle.repository.systemSettingValue(
         drizzle.tenantId, 'default_office_note',
       );
       return { note: value || '' };
     }
-    // Packet54-G shadow (OFF): assembled {note} dual-read compare;
-    // credential/booking/webhook legs never shadowed.
-    const tenantId = getTenantContext()?.tenantId;
-    const prismaLeg = async () => {
-      const setting = await this.prisma.systemSetting.findFirst({
-        where: { key: 'default_office_note' },
-      });
-      return { note: setting?.value || '' };
-    };
-    const repo = this.drizzleRepo;
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'courier-manager.reads',
-        tenantId,
-        prismaLeg,
-        repo && tenantId
-          ? async () => ({
-              note:
-                (await repo.systemSettingValue(
-                  tenantId,
-                  'default_office_note',
-                )) || '',
-            })
-          : null,
-      )) ?? (await prismaLeg())
-    );
   }
 
   @Put('default-note')
   async setDefaultNote(@Body() dto: { note: string }) {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertSystemSetting(
         drizzle.tenantId, 'default_office_note', dto.note || '',
       );
       return { note: dto.note || '' };
     }
-    await this.prisma.systemSetting.upsert({
-      where: { tenantId_key: tenantCompound({  key: 'default_office_note'  }) },
-      create: { key: 'default_office_note', value: dto.note || '' },
-      update: { value: dto.note || '' },
-    });
-    return { note: dto.note || '' };
   }
 
   @Get('cities')
@@ -368,7 +261,7 @@ export class CourierManagerController {
     // is deliberately no way to clear a single secret through this route;
     // use a direct DB edit for that rare case.)
     const drizzle = this.drizzleLegacyCredentialSecret();
-    if (drizzle) {
+    {
       // Packet46-C: only supplied non-blank values cross;
       // blank/absent = keep-stored merge in SQL.
       const secrets: Partial<
@@ -392,46 +285,6 @@ export class CourierManagerController {
             : undefined,
       });
     }
-    const existing = await this.prisma.courierCredentials.findFirst({
-      where: { courier },
-    });
-    const secret = (field: string): string | undefined => {
-      const v = dto[field];
-      if (typeof v === 'string' && v.trim() !== '') return v;
-      return (existing as any)?.[field] ?? undefined;
-    };
-    const credsDto = dto['credentials'];
-    const credsValue =
-      credsDto &&
-      typeof credsDto === 'object' &&
-      Object.keys(credsDto as object).length > 0
-        ? credsDto
-        : ((existing as any)?.credentials ?? {});
-    const data = {
-      enabled:
-        typeof dto['enabled'] === 'boolean'
-          ? dto['enabled']
-          : (existing?.enabled ?? false),
-      mode: (dto['mode'] as string) || existing?.mode || 'sandbox',
-      apiKey: secret('apiKey'),
-      secretKey: secret('secretKey'),
-      username: secret('username'),
-      password: secret('password'),
-      clientId: secret('clientId'),
-      clientSecret: secret('clientSecret'),
-      clientContext: secret('clientContext'),
-      storeId: secret('storeId'),
-      shopId: secret('shopId'),
-      webhookSecret: secret('webhookSecret'),
-      pathaoIntegrationSecret: secret('pathaoIntegrationSecret'),
-      credentials: credsValue,
-    };
-    const saved = await this.prisma.courierCredentials.upsert({
-      where: { tenantId_courier: tenantCompound({  courier  }) },
-      create: { courier, ...data },
-      update: data,
-    });
-    return this.maskCredentials(saved);
   }
 
   /**
@@ -450,19 +303,13 @@ export class CourierManagerController {
   ): Promise<{ courier: string; enabled: boolean }> {
     this.assertCourierEntitled(courier);
     const drizzle = this.drizzleLegacyCredentialSecret();
-    if (drizzle) {
+    {
       return drizzle.repository.setEnabled(
         drizzle.tenantId,
         courier,
         dto.enabled,
       );
     }
-    // Missing row (P2025) is mapped to 404 by GlobalExceptionFilter.
-    return this.prisma.courierCredentials.update({
-      where: { tenantId_courier: tenantCompound({  courier  }) },
-      data: { enabled: dto.enabled },
-      select: { courier: true, enabled: true },
-    });
   }
 
   @Post('credentials/:courier/generate-webhook-secret')
@@ -623,23 +470,15 @@ export class CourierManagerController {
       // Packet11-C reads dual-path (only id consumed; no trashed
       // filter, exactly as the Prisma calls). Update stays Prisma.
       const drizzle = this.drizzle();
-      let order: { id: string } | null = drizzle
-        ? await drizzle.repository.orderByDisplayId(drizzle.tenantId, orderId, {
+      let order: { id: string } | null = (await drizzle.repository.orderByDisplayId(drizzle.tenantId, orderId, {
             trashedNull: false,
-          })
-        : await this.prisma.order.findFirst({
-            where: { displayId: orderId },
-          });
+          }));
       if (!order)
-        order = drizzle
-          ? await drizzle.repository.orderByConsignmentId(
+        order = (await drizzle.repository.orderByConsignmentId(
               drizzle.tenantId,
               orderId,
               false,
-            )
-          : await this.prisma.order.findFirst({
-              where: { courierConsignmentId: orderId },
-            });
+            ));
 
       if (order) {
         const statusMap: Record<string, string> = {
@@ -932,38 +771,16 @@ export class CourierManagerController {
     // compare (Prisma leg projected to courier/hasSecret;
     // stored secret never compared); credential writes/
     // reveal/generate-secret are never dual-executed.
-    const prismaLeg = async () =>
-      (
-        await this.prisma.courierCredentials.findMany({
-          select: { courier: true, webhookSecret: true },
-        })
-      ).map((c) => ({
-        courier: c.courier,
-        hasSecret: !!c.webhookSecret?.trim(),
-      }));
+    
     const tenantId = getTenantContext()?.tenantId;
     const repo = this.drizzleWebhookStatusPresenceRepo;
-    const hasSecret = presence
-      ? new Map(
+    const hasSecret = (new Map(
           (
             await presence.repository.webhookSecretPresence(
               presence.tenantId,
             )
           ).map((r) => [r.courier, r.hasSecret] as const),
-        )
-      : new Map(
-          (
-            (await shadowReadOrNull(
-              this.shadow,
-              'courier-manager.webhook-status-presence',
-              tenantId,
-              prismaLeg,
-              repo && tenantId
-                ? () => repo.webhookSecretPresence(tenantId)
-                : null,
-            )) ?? (await prismaLeg())
-          ).map((r) => [r.courier, r.hasSecret] as const),
-        );
+        ));
     const redxEnv = !!process.env['REDX_WEBHOOK_SECRET']?.trim();
     // Task 8: steadfast counts as configured when the legacy secret OR any
     // credential set carries a webhook token.

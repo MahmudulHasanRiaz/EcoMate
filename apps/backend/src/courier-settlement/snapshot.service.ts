@@ -122,12 +122,7 @@ export class CourierSettlementSnapshotService {
 
   async getHistorical(invoiceId: string) {
     const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
-    const snapshots = drizzle
-      ? await drizzle.repository.listSnapshots(drizzle.tenantId, invoiceId)
-      : await this.prisma.courierSettlementFinalizationSnapshot.findMany({
-          where: { invoiceId },
-          orderBy: { version: 'desc' },
-        });
+    const snapshots = (await drizzle.repository.listSnapshots(drizzle.tenantId, invoiceId));
     if (snapshots.length === 0) {
       throw new NotFoundException('No finalization snapshot exists for this invoice');
     }
@@ -151,7 +146,7 @@ export class CourierSettlementSnapshotService {
   /** Current effective state: superseded excluded, adjustments applied. */
   async getEffective(invoiceId: string) {
     const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
-    if (drizzle) {
+    {
       const raw = await drizzle.repository.effectiveRaw(drizzle.tenantId, invoiceId);
       if (!raw) throw new NotFoundException('Invoice not found');
       const collected = round2(num(raw.sums.effectiveCollected));
@@ -172,24 +167,6 @@ export class CourierSettlementSnapshotService {
         supersededRows: raw.supersededRows,
       };
     }
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
-      where: { id: invoiceId },
-      select: { state: true, accountingStatus: true },
-    });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    // Constant queries instead of loading every row — an imported invoice can
-    // carry 100k rows and this endpoint is hit on every detail read (§16).
-    const { totals, currentRows, supersededRows } = await aggregateInvoiceTotals(
-      this.prisma,
-      invoiceId,
-    );
-    return {
-      state: invoice.state,
-      accountingStatus: invoice.accountingStatus,
-      effectiveTotals: totals,
-      currentRows,
-      supersededRows,
-    };
   }
 }
 

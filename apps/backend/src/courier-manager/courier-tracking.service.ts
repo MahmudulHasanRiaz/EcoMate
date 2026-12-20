@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -83,17 +83,7 @@ export class CourierTrackingService {
 
   async getOrderTracking(orderId: string) {
     const drizzle = this.drizzle();
-    const order = drizzle
-      ? await drizzle.repository.trackingOrder(drizzle.tenantId, orderId)
-      : await this.prisma.order.findFirst({
-          where: { id: orderId },
-          select: {
-            customerId: true,
-            customerPhone: true,
-            guestPhone: true,
-            dispatches: { orderBy: { createdAt: 'desc' } },
-          },
-        });
+    const order = (await drizzle.repository.trackingOrder(drizzle.tenantId, orderId));
     if (!order) return { orderId, trackers: [] };
 
     // D-A: snapshot phone is the source of truth; the profile is never read.
@@ -159,15 +149,11 @@ export class CourierTrackingService {
 
       // 2. DB cache hit
       const drizzleCache = this.drizzle();
-      const dbRow = drizzleCache
-        ? await drizzleCache.repository.trackingCache(
+      const dbRow = (await drizzleCache.repository.trackingCache(
             drizzleCache.tenantId,
             courier,
             phone,
-          )
-        : await this.prisma.courierReportCache.findFirst({
-            where: { courier, phone },
-          });
+          ));
 
       if (dbRow) {
         const dbResult = dbRow.report as unknown as CourierTrackingResult;
@@ -262,15 +248,11 @@ export class CourierTrackingService {
 
       // Fallback: check if we have stale DB data (race guard)
       const drizzleCache = this.drizzle();
-      const dbRow = drizzleCache
-        ? await drizzleCache.repository.trackingCache(
+      const dbRow = (await drizzleCache.repository.trackingCache(
             drizzleCache.tenantId,
             courier,
             phone,
-          )
-        : await this.prisma.courierReportCache.findFirst({
-            where: { courier, phone },
-          });
+          ));
       if (dbRow) {
         const staleResult = dbRow.report as unknown as CourierTrackingResult;
         return { ...staleResult, phone, stale: true, staleAt: staleResult.fetchedAt };
@@ -315,8 +297,7 @@ export class CourierTrackingService {
     // upsert only; restore-block probe above stays Prisma.
     const drizzleWrite = selectCourierManagerWrites(this.drizzleRepo, this.flags);
     await Promise.all([
-      drizzleWrite
-        ? drizzleWrite.repository.upsertReportCache(
+      (drizzleWrite.repository.upsertReportCache(
             drizzleWrite.tenantId,
             result.courier,
             result.phone,
@@ -324,24 +305,7 @@ export class CourierTrackingService {
             result.currentStatus || null,
             now,
             expiresAt,
-          )
-        : this.prisma.courierReportCache.upsert({
-        where: { tenantId_courier_phone: tenantCompound({   courier: result.courier, phone: result.phone   }) },
-        create: {
-          courier: result.courier,
-          phone: result.phone,
-          report: result as any,
-          courierStatus: result.currentStatus || null,
-          fetchedAt: now,
-          expiresAt,
-        },
-        update: {
-          report: result as any,
-          courierStatus: result.currentStatus || null,
-          fetchedAt: now,
-          expiresAt,
-        },
-          }),
+          )),
       // Redis: shorter TTL to avoid stale reads when DB expiresAt differs.
       writeVolatileCache(),
     ]);

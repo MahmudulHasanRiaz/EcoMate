@@ -3,7 +3,7 @@
 // __fixtures__/ (anonymised copies of the source files). Providers without a
 // proven netRule (RedX) are structure-only and fail-closed (§11).
 
-import { Provider, RowClass, RowKind } from './types';
+import { Provider, RowKind } from './types';
 import { redxFooterDetect } from './redx-footer';
 
 export type NetRule =

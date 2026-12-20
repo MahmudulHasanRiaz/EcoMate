@@ -7,13 +7,8 @@
 // the parser applies nothing (fail-closed) — an ambiguous mapping can never
 // propagate silently, and a mapping never changes format detection.
 
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { CourierSettlementAliasOrigin } from '@prisma/client';
+import { BadRequestException, Injectable } from '@nestjs/common';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierSettlementActivityService } from './activity.service';
 import { getDescriptor } from './parsing/descriptors';
@@ -74,12 +69,7 @@ export class CourierSettlementMappingService {
 
   async list(courier?: string) {
     const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
-    const aliases = drizzle
-      ? await drizzle.repository.listAliases(drizzle.tenantId, courier)
-      : await this.prisma.courierSettlementColumnAlias.findMany({
-          where: courier ? { courier } : {},
-          orderBy: [{ courier: 'asc' }, { sourceHeader: 'asc' }],
-        });
+    const aliases = (await drizzle.repository.listAliases(drizzle.tenantId, courier));
     const conflicts = this.findConflicts(aliases);
     return {
       data: aliases.map((a) => ({
@@ -98,7 +88,7 @@ export class CourierSettlementMappingService {
     this.validate(dto);
     // Packet19-D 'courier-settlement.writes' (flag OFF).
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const saved = await drizzle.repository.proposeAlias(drizzle.tenantId, {
         courier: dto.courier,
         sourceHeader: dto.sourceHeader,
@@ -111,60 +101,12 @@ export class CourierSettlementMappingService {
       await this.audit(dto, actor, saved.created ? 'created' : 'updated', saved.row.active);
       return { ...saved.row, confidence: Number(saved.row.confidence) };
     }
-    const existing = await this.prisma.courierSettlementColumnAlias.findFirst({
-      where: {  courier: dto.courier, sourceHeader: dto.sourceHeader  },
-    });
-
-    // Competing active columns for the same field ⇒ ambiguity, fail closed.
-    const rivals = await this.prisma.courierSettlementColumnAlias.findMany({
-      where: { courier: dto.courier, field: dto.field, active: true },
-    });
-    const rival = rivals.find((r) => r.sourceHeader !== dto.sourceHeader);
-    if (rival && dto.alwaysUse) {
-      throw new ConflictException(
-        `"${rival.sourceHeader}" is already mapped to ${FIELD_LABELS[dto.field]} for this courier. ` +
-          'Disable it first, then confirm this mapping — two columns can never claim the same field.',
-      );
-    }
-
-    if (existing) {
-      const updated = await this.prisma.courierSettlementColumnAlias.update({
-        where: { id: existing.id },
-        data: {
-          field: dto.field,
-          normalizedHeader: normalizeHeader(dto.sourceHeader),
-          active: rival ? false : dto.alwaysUse === true,
-          confidence: rival ? 0.4 : dto.alwaysUse ? 1.0 : 0.6,
-          origin: CourierSettlementAliasOrigin.MANUAL,
-          createdBy: actor ?? existing.createdBy,
-          ambiguityCount: rival ? { increment: 1 } : existing.ambiguityCount,
-        },
-      });
-      await this.audit(dto, actor, 'updated', updated.active);
-      return { ...updated, confidence: Number(updated.confidence) };
-    }
-
-    const created = await this.prisma.courierSettlementColumnAlias.create({
-      data: {
-        courier: dto.courier,
-        sourceHeader: dto.sourceHeader,
-        normalizedHeader: normalizeHeader(dto.sourceHeader),
-        field: dto.field,
-        confidence: rival ? 0.4 : dto.alwaysUse ? 1.0 : 0.6,
-        origin: CourierSettlementAliasOrigin.MANUAL,
-        active: !rival && dto.alwaysUse === true,
-        ambiguityCount: rival ? 1 : 0,
-        createdBy: actor ?? null,
-      },
-    });
-    await this.audit(dto, actor, 'created', created.active);
-    return { ...created, confidence: Number(created.confidence) };
   }
 
   /** Explicit confirmation: this column IS this field for this courier. */
   async activate(id: string, dto: { reason?: string; invoiceId?: string }, actor?: string | null) {
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const { alias, updated } = await drizzle.repository.activateAlias(
         drizzle.tenantId, id,
       );
@@ -186,49 +128,11 @@ export class CourierSettlementMappingService {
       }
       return { ...updated, confidence: Number(updated.confidence) };
     }
-    const alias = await this.prisma.courierSettlementColumnAlias.findFirst({ where: { id } });
-    if (!alias) throw new NotFoundException('Mapping not found');
-
-    const rival = await this.prisma.courierSettlementColumnAlias.findFirst({
-      where: {
-        courier: alias.courier,
-        field: alias.field,
-        active: true,
-        sourceHeader: { not: alias.sourceHeader },
-      },
-    });
-    if (rival) {
-      throw new ConflictException(
-        `"${rival.sourceHeader}" already claims this field for ${alias.courier}. Deactivate it first.`,
-      );
-    }
-
-    const updated = await this.prisma.courierSettlementColumnAlias.update({
-      where: { id },
-      data: { active: true, confidence: 1.0, lastUsedAt: new Date() },
-    });
-    if (dto.invoiceId) {
-      await this.activity.record({
-        invoiceId: dto.invoiceId,
-        action: 'MAPPED',
-        actor: actor ?? null,
-        detail: {
-          courier: alias.courier,
-          sourceHeader: alias.sourceHeader,
-          field: alias.field,
-          reason: dto.reason ?? null,
-          before: { active: alias.active },
-          after: { active: true },
-        },
-        dedupeKey: `map:${alias.sourceHeader}:${alias.field}`,
-      });
-    }
-    return { ...updated, confidence: Number(updated.confidence) };
   }
 
   async deactivate(id: string, dto: { reason?: string; invoiceId?: string }, actor?: string | null) {
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const { alias, updated } = await drizzle.repository.deactivateAlias(
         drizzle.tenantId, id,
       );
@@ -250,42 +154,14 @@ export class CourierSettlementMappingService {
       }
       return { ...updated, confidence: Number(updated.confidence) };
     }
-    const alias = await this.prisma.courierSettlementColumnAlias.findFirst({ where: { id } });
-    if (!alias) throw new NotFoundException('Mapping not found');
-    const updated = await this.prisma.courierSettlementColumnAlias.update({
-      where: { id },
-      data: { active: false },
-    });
-    if (dto.invoiceId) {
-      await this.activity.record({
-        invoiceId: dto.invoiceId,
-        action: 'MAPPED',
-        actor: actor ?? null,
-        detail: {
-          courier: alias.courier,
-          sourceHeader: alias.sourceHeader,
-          field: alias.field,
-          reason: dto.reason ?? null,
-          before: { active: alias.active },
-          after: { active: false },
-        },
-        dedupeKey: `unmap:${alias.sourceHeader}:${alias.field}:${Date.now()}`,
-      });
-    }
-    return { ...updated, confidence: Number(updated.confidence) };
   }
 
   /** Active aliases replayed into the parser for a given provider. */
   async activeFor(courier: string): Promise<ParseAlias[]> {
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       return drizzle.repository.activeAliases(drizzle.tenantId, courier);
     }
-    return this.prisma.courierSettlementColumnAlias.findMany({
-      where: { courier, active: true },
-      select: { courier: true, sourceHeader: true, field: true, active: true },
-      take: 100,
-    });
   }
 
   private validate(dto: MappingDto) {

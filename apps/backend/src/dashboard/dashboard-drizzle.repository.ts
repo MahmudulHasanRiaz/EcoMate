@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 
 /**
@@ -160,13 +160,11 @@ const dec = (v: unknown) =>
 export function selectDashboardReads(
   flags: ClosureFlagsService | undefined,
   repository: DashboardDrizzleRepository | undefined,
-): { repository: DashboardDrizzleRepository; tenantId: string } | null {
+): { repository: DashboardDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
   // Cast until coordinator registers 'dashboard.reads' + env
   // companions (packet12 integration; defaults off until then).
-  if (!flags?.isClosureEnabled('dashboard.reads' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "dashboard.reads" is enabled but DatabaseService is not ' +

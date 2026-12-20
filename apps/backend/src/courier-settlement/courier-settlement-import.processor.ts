@@ -63,16 +63,11 @@ export class CourierSettlementImportProcessor extends TenantWorkerHost<CourierSe
         this.database,
         this.flags,
       );
-      await (drizzle
-        ? drizzle.repository.releaseImportClaim(
+      await ((drizzle.repository.releaseImportClaim(
             drizzle.tenantId,
             invoiceId,
             previousState,
-          )
-        : this.prisma.courierSettlementInvoice.updateMany({
-            where: { id: invoiceId, state: 'IMPORTING' },
-            data: { state: previousState, importProgress: 0, importStage: 'failed' },
-          })
+          ))
       ).catch(() => undefined);
       this.logger.error(`Background import failed for ${invoiceId}: ${(e as Error).message}`);
       throw e;
@@ -84,7 +79,7 @@ export class CourierSettlementImportProcessor extends TenantWorkerHost<CourierSe
       this.database,
       this.flags,
     );
-    if (drizzle) {
+    {
       await drizzle.repository.stageImport(
         drizzle.tenantId,
         invoiceId,
@@ -93,9 +88,5 @@ export class CourierSettlementImportProcessor extends TenantWorkerHost<CourierSe
       );
       return;
     }
-    await this.prisma.courierSettlementInvoice.updateMany({
-      where: { id: invoiceId },
-      data: { importProgress: progress, importStage: stage },
-    });
   }
 }

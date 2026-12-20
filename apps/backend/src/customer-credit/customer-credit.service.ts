@@ -1,15 +1,9 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { PaymentStatus } from '@prisma/client';
+
 import { CacheService } from '../cache/cache.service';
 import { CodMismatchService } from '../cod-mismatch/cod-mismatch.service';
-import { deriveOrderDue } from '../common/finance/order-due';
+
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -18,11 +12,7 @@ import {
   type ClosureKey,
 } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { CustomerCreditDrizzleRepository } from './customer-credit-drizzle.repository';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -98,11 +88,9 @@ export class CustomerCreditService {
   private drizzleRead(): {
     repository: CustomerCreditDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('customer-credit.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "customer-credit.reads" is enabled but ' +
@@ -127,10 +115,10 @@ export class CustomerCreditService {
   private drizzleGrantSpend(): {
     repository: CustomerCreditDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
     const key = 'customer-credit.grant-spend' as ClosureKey;
-    if (!this.flags?.isClosureEnabled(key, tenantId)) return null;
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "customer-credit.grant-spend" is enabled but ' +
@@ -190,36 +178,13 @@ export class CustomerCreditService {
 
   async balance(customerId: string): Promise<number> {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const sumText = await drizzle.repository.balanceSumText(
         drizzle.tenantId,
         customerId,
       );
       return round2(Number(sumText));
     }
-    // Packet51-G shadow (OFF): balance/profile reads only;
-    // grant/apply money legs never dual-execute.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const agg = await this.prisma.customerCreditEntry.aggregate({
-        where: { customerId },
-        _sum: { amount: true },
-      });
-      return round2(Number(agg._sum.amount ?? 0));
-    };
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'customer-credit.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () =>
-              round2(Number(await repo.balanceSumText(tenantId, customerId)))
-          : null,
-      ) ?? prismaRead()
-    );
   }
 
   /**
@@ -271,7 +236,7 @@ export class CustomerCreditService {
       );
     }
     const drizzle = this.drizzleGrantSpend();
-    if (drizzle) {
+    {
       const result = await drizzle.repository.applyCredit(
         drizzle.tenantId,
         orderId,
@@ -282,139 +247,17 @@ export class CustomerCreditService {
       await this.refreshCodAlert(orderId);
       return result;
     }
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Lock the order row first (same lock payments.create/verify take,
-      // same order-then-customer order everywhere = no deadlock cycle):
-      // without it a payment landing concurrently could cover the due
-      // while this apply also spends credit against it.
-      await tx.$queryRawUnsafe(
-        'SELECT id FROM "Order" WHERE id = $1 FOR UPDATE',
-        orderId,
-      );
-      const order = await tx.order.findFirst({
-        where: { id: orderId },
-        include: {
-          payments: {
-            select: {
-              amount: true,
-              status: true,
-              gatewayCode: true,
-              appliedCreditAmount: true,
-            },
-          },
-        },
-      });
-      if (!order) throw new NotFoundException('Order not found');
-      const customerId = (order as any).customerId;
-      if (!customerId) {
-        throw new BadRequestException(
-          'Order has no customer — credit cannot be applied',
-        );
-      }
-      // Lock the customer row — serializes concurrent applies so two
-      // simultaneous requests cannot both spend the same balance.
-      await tx.$queryRawUnsafe(
-        'SELECT id FROM "CustomerProfile" WHERE id = $1 FOR UPDATE',
-        customerId,
-      );
-      const agg = await tx.customerCreditEntry.aggregate({
-        where: { customerId },
-        _sum: { amount: true },
-      });
-      const bal = Number(agg._sum.amount ?? 0);
-      // Cap at what the order still owes (audit 2026-12-09): previously
-      // only the balance clamped the apply, so staff could burn credit
-      // far beyond the order total (or double-apply on a retry) and the
-      // excess vanished — no overpay grant runs on this path. Due uses
-      // the ONE shared formula (row-less PAID orders owe 0).
-      const { due } = deriveOrderDue({
-        total: (order as any).total,
-        payments: (order as any).payments,
-        paymentStatus: (order as any).paymentStatus,
-      });
-      if (due <= 0) {
-        throw new BadRequestException(
-          'Order has no outstanding due — credit cannot be applied',
-        );
-      }
-      const use = round2(Math.min(requested, bal, due));
-      if (use <= 0) throw new BadRequestException('No credit available');
-      const now = new Date();
-      const payment = await tx.payment.create({
-        data: {
-          orderId,
-          gatewayCode: 'customer_credit',
-          account: 'customer_credit',
-          amount: use,
-          // NULL by design: coverage = Σ(PAID amount) + Σ(appliedCreditAmount)
-          // — setting both would double-count this taka in systemDue.
-          appliedCreditAmount: null,
-          status: PaymentStatus.PAID,
-          recordedBy: `staff:${userId}`,
-          submittedBy: `staff:${userId}`,
-          verifiedBy: userId,
-          verifiedAt: now,
-          recordedAt: now,
-        },
-      });
-      const entry = await tx.customerCreditEntry.create({
-        data: {
-          customerId,
-          orderId,
-          paymentId: payment.id,
-          amount: -use,
-          reason: `applied:${orderId}`,
-          createdBy: userId,
-        },
-      });
-      return { payment, entry, applied: use, balance: round2(bal - use) };
-    });
-    await this.invalidateAnalytics();
-    await this.refreshCodAlert(orderId);
-    return result;
   }
 
   /** Profile ledger: live balance + entries newest-first (Task 11 UI). */
   async getProfile(customerId: string) {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       const read = await drizzle.repository.profile(
         drizzle.tenantId,
         customerId,
       );
       return { balance: round2(Number(read.sumText)), entries: read.entries };
     }
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = async () => {
-      const [agg, entries] = await Promise.all([
-        this.prisma.customerCreditEntry.aggregate({
-          where: { customerId },
-          _sum: { amount: true },
-        }),
-        this.prisma.customerCreditEntry.findMany({
-          where: { customerId },
-          orderBy: { createdAt: 'desc' },
-        }),
-      ]);
-      return { balance: round2(Number(agg._sum.amount ?? 0)), entries };
-    };
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'customer-credit.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? async () => {
-              const read = await repo.profile(tenantId, customerId);
-              return {
-                balance: round2(Number(read.sumText)),
-                entries: read.entries,
-              };
-            }
-          : null,
-      ) ?? prismaRead()
-    );
   }
 }

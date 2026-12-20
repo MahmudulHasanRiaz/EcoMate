@@ -1,11 +1,4 @@
-import {
-  Inject,
-  Injectable,
-  NotFoundException,
-  BadRequestException,
-  ConflictException,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { notifyBridgeConfigChanged } from '../stores/bridge-notify';
 import { PrismaService } from '../prisma/prisma.service';
@@ -16,16 +9,8 @@ import {
   type ClosureFlagsService,
   type ClosureKey,
 } from '../database/flags';
-import {
-  getTenantContext,
-  requireTenantId,
-  tenantCompound,
-} from '../tenancy/tenant-context';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { CouponsDrizzleRepository } from './coupons-drizzle.repository';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { UpdateCouponDto } from './dto/update-coupon.dto';
@@ -92,11 +77,9 @@ export class CouponsService {
   private drizzleRead(): {
     repository: CouponsDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('coupons.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "coupons.reads" is enabled but DatabaseService ' +
@@ -121,14 +104,10 @@ export class CouponsService {
   private drizzleWrite(): {
     repository: CouponsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('coupons.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "coupons.writes" is enabled but DatabaseService ' +
@@ -150,17 +129,10 @@ export class CouponsService {
   private drizzleValidateApply(): {
     repository: CouponsDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled(
-        'coupons.validate-apply' as ClosureKey,
-        tenantId,
-      )
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "coupons.validate-apply" is enabled but ' +
@@ -191,47 +163,17 @@ export class CouponsService {
 
   async findAll() {
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.findAll(drizzle.tenantId);
     }
-    // Packet44-G shadow dual-read (coupons.reads), OFF default.
-    // validate()/apply() (money) are never shadowed/dual-executed.
-    const prismaRead = () =>
-      this.prisma.coupon.findMany({
-        orderBy: { createdAt: 'desc' },
-        include: { _count: { select: { usages: true } } },
-      });
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'coupons.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId ? () => repo.findAll(tenantId) : null,
-      ) ?? prismaRead()
-    );
   }
 
   async findOne(id: string) {
     const drizzle = this.drizzleRead();
-    const prismaRead = () =>
-      this.prisma.coupon.findFirst({
-        where: { id },
-        include: { _count: { select: { usages: true } } },
-      });
+    
     const repo = this.drizzleReads;
     const tenantId = getTenantContext()?.tenantId;
-    const coupon = drizzle
-      ? await drizzle.repository.findOne(drizzle.tenantId, id)
-      : await (shadowReadOrNull(
-          this.shadow,
-          'coupons.reads',
-          tenantId,
-          prismaRead,
-          repo && tenantId ? () => repo.findOne(tenantId, id) : null,
-        ) ?? prismaRead());
+    const coupon = (await drizzle.repository.findOne(drizzle.tenantId, id));
     if (!coupon) throw new NotFoundException('Coupon not found');
     return coupon;
   }
@@ -243,46 +185,13 @@ export class CouponsService {
    */
   async validate(code: string, userId?: string, phone?: string) {
     const drizzle = this.drizzleValidateApply();
-    if (drizzle) {
+    {
       return drizzle.repository.validateCoupon(
         drizzle.tenantId,
         code,
         this.couponCustomerKey(userId, phone),
       );
     }
-    const coupon = await this.prisma.coupon.findFirst({ where: { code } });
-    if (!coupon) return { valid: false, message: 'Coupon not found' };
-    if (!coupon.isActive)
-      return { valid: false, message: 'Coupon is no longer active' };
-    if (coupon.maxUses && coupon.usedCount >= coupon.maxUses)
-      return { valid: false, message: 'Coupon usage limit reached' };
-    if (coupon.expiresAt && new Date() > coupon.expiresAt)
-      return { valid: false, message: 'Coupon has expired' };
-    if (coupon.startsAt && new Date() < coupon.startsAt)
-      return { valid: false, message: 'Coupon is not yet active' };
-
-    const customerKey = this.couponCustomerKey(userId, phone);
-    if (customerKey && coupon.maxUsesPerCustomer) {
-      const userUsageCount = await this.prisma.couponUsage.count({
-        where: { couponId: coupon.id, userId: customerKey },
-      });
-      if (userUsageCount >= coupon.maxUsesPerCustomer)
-        return {
-          valid: false,
-          message: 'You have reached the usage limit for this coupon',
-        };
-    }
-
-    return {
-      valid: true,
-      coupon: {
-        code: coupon.code,
-        type: coupon.type,
-        value: coupon.value,
-        minOrderValue: coupon.minOrderValue,
-        percentageCap: coupon.percentageCap,
-      },
-    };
   }
 
   /**
@@ -298,7 +207,7 @@ export class CouponsService {
     phone?: string,
   ) {
     const drizzle = this.drizzleValidateApply();
-    if (drizzle) {
+    {
       return drizzle.repository.applyCoupon(
         drizzle.tenantId,
         code,
@@ -307,55 +216,6 @@ export class CouponsService {
         discountAmount,
       );
     }
-    return this.prisma.$transaction(async (tx) => {
-      // Tenant predicate explicit (2026-12-17, Boss staging-first):
-      // code is only unique per tenant ((tenantId, code)), so the lock
-      // must not rely on RLS alone to pick this tenant's row.
-      const [coupon]: any[] = await tx.$queryRawUnsafe(
-        'SELECT id, "isActive", "maxUses", "usedCount", "maxUsesPerCustomer", "expiresAt", "startsAt", "minOrderValue", type, value, "percentageCap" FROM "Coupon" WHERE tenant_id = $1 AND code = $2 FOR UPDATE',
-        tenantCompound({}).tenantId,
-        code,
-      );
-      if (!coupon) throw new BadRequestException('Coupon not found');
-      if (!coupon.isActive)
-        throw new BadRequestException('Coupon is no longer active');
-      if (coupon.maxUses && coupon.usedCount >= coupon.maxUses)
-        throw new BadRequestException('Coupon usage limit reached');
-      if (coupon.expiresAt && new Date() > coupon.expiresAt)
-        throw new BadRequestException('Coupon has expired');
-      if (coupon.startsAt && new Date() < coupon.startsAt)
-        throw new BadRequestException('Coupon is not yet active');
-
-      const customerKey = this.couponCustomerKey(userId, phone);
-      if (customerKey && coupon.maxUsesPerCustomer) {
-        const userUsageCount = await tx.couponUsage.count({
-          where: { couponId: coupon.id, userId: customerKey },
-        });
-        if (userUsageCount >= coupon.maxUsesPerCustomer)
-          throw new BadRequestException('Per-customer usage limit reached');
-      }
-
-      const actualDiscount = discountAmount ?? 0;
-
-      await tx.coupon.update({
-        where: { id: coupon.id },
-        data: { usedCount: { increment: 1 } },
-      });
-
-      await tx.couponUsage.create({
-        data: {
-          couponId: coupon.id,
-          orderId,
-          // Count and write use the SAME key, or the cap can never fire
-          // for guests (F27). CouponUsage.userId is a plain string, not
-          // a FK, so 'guest:+880…' stores cleanly.
-          userId: customerKey,
-          discount: actualDiscount,
-        },
-      });
-
-      return { success: true, discount: actualDiscount };
-    });
   }
 
   /** Percentage coupons are bounded 0-100 (mirrors discounts.service);
@@ -374,7 +234,7 @@ export class CouponsService {
   async create(dto: CreateCouponDto) {
     this.assertValidValue(dto.type || 'flat', dto.value);
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       const created = await drizzle.repository.create(drizzle.tenantId, {
         code: dto.code,
         type: dto.type || 'flat',
@@ -389,31 +249,11 @@ export class CouponsService {
       notifyBridgeConfigChanged(this.moduleRef);
       return created;
     }
-    const existing = await this.prisma.coupon.findFirst({
-      where: { code: dto.code },
-    });
-    if (existing) throw new ConflictException('Coupon code already exists');
-
-    const created = await this.prisma.coupon.create({
-      data: {
-        code: dto.code,
-        type: dto.type || 'flat',
-        value: dto.value,
-        minOrderValue: dto.minOrderValue,
-        maxUses: dto.maxUses,
-        maxUsesPerCustomer: dto.maxUsesPerCustomer,
-        percentageCap: dto.percentageCap,
-        startsAt: dto.startsAt ? new Date(dto.startsAt) : null,
-        expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
-      },
-    });
-    notifyBridgeConfigChanged(this.moduleRef);
-    return created;
   }
 
   async update(id: string, dto: UpdateCouponDto) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         const updated = await drizzle.repository.update(
           drizzle.tenantId,
@@ -430,32 +270,11 @@ export class CouponsService {
         throw err;
       }
     }
-    const current = await this.findOne(id);
-    // Validate the EFFECTIVE type+value pair: switching a flat 500 coupon
-    // to percentage (or raising a percentage past 100) must not slip past
-    // by only sending one of the two fields.
-    this.assertValidValue(
-      dto.type ?? current.type,
-      dto.value ?? Number(current.value),
-    );
-    if (dto.code) {
-      const existing = await this.prisma.coupon.findFirst({
-        where: { code: dto.code },
-      });
-      if (existing && existing.id !== id)
-        throw new ConflictException('Coupon code already exists');
-    }
-    const updated = await this.prisma.coupon.update({
-      where: { id },
-      data: dto,
-    });
-    notifyBridgeConfigChanged(this.moduleRef);
-    return updated;
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       try {
         await drizzle.repository.remove(drizzle.tenantId, id);
       } catch (err) {
@@ -467,49 +286,13 @@ export class CouponsService {
       notifyBridgeConfigChanged(this.moduleRef);
       return { message: 'Deleted' };
     }
-    await this.findOne(id);
-    await this.prisma.coupon.delete({ where: { id } });
-    notifyBridgeConfigChanged(this.moduleRef);
-    return { message: 'Deleted' };
   }
 
   async getUsage(id: string, page = 1, perPage = 20) {
     perPage = Math.min(100, Math.max(1, Math.floor(perPage) || 20));
     const drizzle = this.drizzleRead();
-    if (drizzle) {
+    {
       return drizzle.repository.getUsage(drizzle.tenantId, id, page, perPage);
     }
-    const where = { couponId: id };
-    const prismaRead = async () => {
-    const [data, total] = await Promise.all([
-      this.prisma.couponUsage.findMany({
-        where,
-        skip: (page - 1) * perPage,
-        take: perPage,
-        orderBy: { usedAt: 'desc' },
-        include: {
-          order: { select: { id: true, displayId: true, total: true } },
-        },
-      }),
-      this.prisma.couponUsage.count({ where }),
-    ]);
-    return {
-      data,
-      meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) },
-    };
-    };
-    const repo = this.drizzleReads;
-    const tenantId = getTenantContext()?.tenantId;
-    return (
-      shadowReadOrNull(
-        this.shadow,
-        'coupons.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () => repo.getUsage(tenantId, id, page, perPage)
-          : null,
-      ) ?? prismaRead()
-    );
   }
 }

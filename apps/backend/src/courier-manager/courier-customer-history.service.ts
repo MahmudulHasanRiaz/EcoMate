@@ -1,4 +1,4 @@
-import { tenantCompound } from '../tenancy/tenant-context';
+
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -239,11 +239,7 @@ export class CourierCustomerHistoryService {
   ): Promise<{ report: CourierReport | null; cached: boolean; fresh: boolean; fetchedAt: Date | null }> {
     const phone = this.normalizePhone(rawPhone);
     const drizzle = this.drizzle();
-    const cachedRow = drizzle
-      ? await drizzle.repository.reportCache(drizzle.tenantId, courier, phone)
-      : await this.prisma.courierReportCache.findFirst({
-          where: {  courier, phone  },
-        });
+    const cachedRow = (await drizzle.repository.reportCache(drizzle.tenantId, courier, phone));
 
     const now = Date.now();
     const cached = cachedRow ? this.coerceCached(courier, cachedRow.report) : null;
@@ -307,17 +303,12 @@ export class CourierCustomerHistoryService {
       schemaVersion: REPORT_SCHEMA_VERSION,
     };
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       await drizzle.repository.upsertReportCache(
         drizzle.tenantId, courier, phone, payload, status, now, expiresAt,
       );
       return;
     }
-    await this.prisma.courierReportCache.upsert({
-      where: { tenantId_courier_phone: tenantCompound({   courier, phone   }) },
-      create: { courier, phone, report: payload as any, courierStatus: status, fetchedAt: now, expiresAt },
-      update: { report: payload as any, courierStatus: status, fetchedAt: now, expiresAt },
-    });
   }
 
   private coerceCached(courier: string, raw: unknown): CourierReport | null {
@@ -546,13 +537,9 @@ export class CourierCustomerHistoryService {
   private async getCalibration(): Promise<Record<Exclude<PathaoRatingLevel, 'new'>, number>> {
     try {
       const drizzle = this.drizzle();
-      const value = drizzle
-        ? await drizzle.repository.systemSettingValue(
+      const value = (await drizzle.repository.systemSettingValue(
             drizzle.tenantId, CALIBRATION_KEY,
-          )
-        : (await this.prisma.systemSetting.findFirst({
-            where: { key: CALIBRATION_KEY },
-          }))?.value;
+          ));
       if (!value) return { ...DEFAULT_CALIBRATION };
       const parsed = JSON.parse(value) as Record<string, unknown>;
       const out = { ...DEFAULT_CALIBRATION };
@@ -576,11 +563,7 @@ export class CourierCustomerHistoryService {
   private async smartScaleFor(phone: string): Promise<number> {
     try {
       const drizzle = this.drizzle();
-      const rows = drizzle
-        ? await drizzle.repository.otherCourierReports(drizzle.tenantId, phone)
-        : await this.prisma.courierReportCache.findMany({
-            where: { phone, courier: { not: 'pathao' } },
-          });
+      const rows = (await drizzle.repository.otherCourierReports(drizzle.tenantId, phone));
       let max = 0;
       for (const row of rows) {
         const t = Number((row.report as any)?.total);

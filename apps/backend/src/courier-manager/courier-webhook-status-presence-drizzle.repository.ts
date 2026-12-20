@@ -76,15 +76,12 @@ export function selectCourierWebhookStatusPresence(
 ): {
   repository: CourierWebhookStatusPresenceDrizzleRepository;
   tenantId: string;
-} | null {
-  if (!flags) return null;
+} {
+  
   const tenantId = getTenantContext()?.tenantId;
   // Context-less legs stay Prisma (no tenant to scope withTenant to).
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled(COURIER_WEBHOOK_STATUS_PRESENCE_CLOSURE, tenantId)
-  )
-    return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "courier-manager.webhook-status-presence" is ' +

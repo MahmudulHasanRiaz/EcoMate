@@ -121,15 +121,11 @@ export class CourierWebhookConsumerDrizzleRepository {
 export function courierDrizzleWebhookConsumer(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CourierWebhookConsumerDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CourierWebhookConsumerDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (
-    !flags.isClosureEnabled('courier-manager.webhook-consumer' as ClosureKey, tenantId)
-  ) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       'Closure "courier-manager.webhook-consumer" is enabled but ' +

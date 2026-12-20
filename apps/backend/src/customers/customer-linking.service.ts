@@ -8,11 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CustomersDrizzleRepository } from './customers-drizzle.repository';
 
@@ -45,14 +41,10 @@ export class CustomerLinkingService {
   private drizzleWrite(): {
     repository: CustomersDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('customers.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "customers.writes" is enabled but DatabaseService ' +
@@ -79,7 +71,7 @@ export class CustomerLinkingService {
     if (!baUserId) return;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.linkProfileByEmail(
         drizzle.tenantId,
         customerProfileId,
@@ -87,22 +79,13 @@ export class CustomerLinkingService {
       );
       return;
     }
-    const profile = await this.prisma.customerProfile.findFirst({
-      where: { id: customerProfileId },
-    });
-    if (profile?.betterAuthUserId) return;
-
-    await this.prisma.customerProfile.update({
-      where: { id: customerProfileId },
-      data: { betterAuthUserId: baUserId },
-    });
   }
 
   async linkByPhone(betterAuthUserId: string, phone: string) {
     if (!phone) return;
 
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       await drizzle.repository.linkProfileByPhone(
         drizzle.tenantId,
         betterAuthUserId,
@@ -110,14 +93,5 @@ export class CustomerLinkingService {
       );
       return;
     }
-    const profile = await this.prisma.customerProfile.findFirst({
-      where: { phone, betterAuthUserId: null },
-    });
-    if (!profile) return;
-
-    await this.prisma.customerProfile.update({
-      where: { id: profile.id },
-      data: { betterAuthUserId },
-    });
   }
 }

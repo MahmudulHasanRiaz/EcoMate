@@ -20,20 +20,14 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { createHash } from 'crypto';
-import {
-  CourierSettlementInvoice,
-  CourierSettlementInvoiceState,
-  CourierSettlementRowClass,
-  CourierSettlementRowKind,
-  PaymentStatus,
-} from '@prisma/client';
+import { CourierSettlementInvoice, CourierSettlementInvoiceState } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { CustomerCreditService } from '../customer-credit/customer-credit.service';
 import { parseInvoiceFile, type ParseAlias } from './parsing/invoice-parser.service';
 import { getDescriptor } from './parsing/descriptors';
-import type { ParsedInvoice, ParsedRow, Provider, RawRow } from './parsing/types';
+import type { ParsedInvoice, ParsedRow, Provider } from './parsing/types';
 import { matchRow, emptyIndexes, norm, deriveInvoiceCredentialSetId, type MatchIndexes } from './reconciliation/matcher';
 import { evaluateRules, type RuleContext } from './reconciliation/rules';
 import { expectedCod } from './economics';
@@ -47,15 +41,7 @@ import {
   courierSettlementImportCommitDrizzle,
   type CourierSettlementImportDrizzleRepository,
 } from './courier-settlement-import-drizzle.repository';
-import {
-  ASYNC_COMMIT_MIN_ROWS,
-  INVOICE_DISPLAY_PREFIX,
-  INSERT_BATCH_SIZE,
-  MAX_COLUMNS,
-  MAX_DATA_ROWS,
-  MAX_UPLOAD_BYTES,
-  PARSE_BUDGET_MS,
-} from './courier-settlement.constants';
+import { ASYNC_COMMIT_MIN_ROWS, INVOICE_DISPLAY_PREFIX, MAX_COLUMNS, MAX_DATA_ROWS, MAX_UPLOAD_BYTES, PARSE_BUDGET_MS } from './courier-settlement.constants';
 
 /** States in which an invoice is a resumable draft (no rows/exceptions yet). */
 export const DRAFT_STATES: CourierSettlementInvoiceState[] = [
@@ -375,12 +361,7 @@ export class CourierSettlementImportService {
       this.database,
       this.flags,
     );
-    const invoice = drizzle
-      ? await drizzle.repository.getInvoice(drizzle.tenantId, invoiceId)
-      : await this.prisma.courierSettlementInvoice.findFirst({
-          where: { id: invoiceId },
-          select: { id: true, displayId: true, provider: true, state: true, rowCount: true },
-        });
+    const invoice = (await drizzle.repository.getInvoice(drizzle.tenantId, invoiceId));
     if (!invoice) throw new BadRequestException('Invoice not found');
     if (!DRAFT_STATES.includes(invoice.state)) {
       throw new ConflictException('This invoice has already been imported.');
@@ -389,18 +370,11 @@ export class CourierSettlementImportService {
       return this.commit(invoiceId, actor);
     }
 
-    const claimCount = drizzle
-      ? await drizzle.repository.claimImporting(
+    const claimCount = (await drizzle.repository.claimImporting(
           drizzle.tenantId,
           invoiceId,
           DRAFT_STATES,
-        )
-      : (
-          await this.prisma.courierSettlementInvoice.updateMany({
-            where: { id: invoiceId, state: { in: DRAFT_STATES } },
-            data: { state: 'IMPORTING', importProgress: 5, importStage: 'queued' },
-          })
-        ).count;
+        ));
     if (claimCount !== 1) {
       throw new ConflictException('This invoice has already been imported.');
     }
@@ -420,17 +394,12 @@ export class CourierSettlementImportService {
       );
     } catch (e) {
       this.logger.warn(`Async enqueue failed, importing synchronously: ${(e as Error).message}`);
-      if (drizzle) {
+      {
         await drizzle.repository.restoreAfterEnqueueFailure(
           drizzle.tenantId,
           invoiceId,
           invoice.state,
         );
-      } else {
-        await this.prisma.courierSettlementInvoice.update({
-          where: { id: invoiceId },
-          data: { state: invoice.state, importProgress: 0, importStage: null },
-        });
       }
       return this.commit(invoiceId, actor);
     }
@@ -454,9 +423,7 @@ export class CourierSettlementImportService {
       this.database,
       this.flags,
     );
-    const invoice = drizzle
-      ? await drizzle.repository.getInvoice(drizzle.tenantId, invoiceId)
-      : await this.prisma.courierSettlementInvoice.findFirst({ where: { id: invoiceId } });
+    const invoice = (await drizzle.repository.getInvoice(drizzle.tenantId, invoiceId));
     if (!invoice) throw new BadRequestException('Invoice not found');
     // IMPORTING is accepted: the background job re-enters commit() there; every
     // other non-draft state is a replay and must 409.
@@ -475,12 +442,11 @@ export class CourierSettlementImportService {
         actor,
       },
       invoice.id,
-      drizzle ?? undefined,
+      (drizzle),
     );
 
     const state = prepared.state;
-    const created = drizzle
-      ? await drizzle.repository.commitImport(drizzle.tenantId, {
+    const created = (await drizzle.repository.commitImport(drizzle.tenantId, {
           invoiceId,
           acceptedStates: [...DRAFT_STATES, 'IMPORTING'],
           state,
@@ -557,32 +523,7 @@ export class CourierSettlementImportService {
                   args,
                 )
             : undefined,
-        })
-      : await this.prisma.$transaction(async (tx) => {
-      const existingRows = await tx.courierSettlementRow.count({ where: { invoiceId } });
-      if (existingRows > 0) {
-        throw new ConflictException('This invoice has already been imported.');
-      }
-      await this.persistRows(tx, invoiceId, prepared);
-      await this.bookSettlementPayments(tx, invoiceId, prepared.courier, prepared, actor);
-      return tx.courierSettlementInvoice.update({
-        where: { id: invoiceId },
-        data: {
-          state,
-          rowCount: prepared.parsed.rows.length,
-          provider: prepared.provider,
-          courier: prepared.courier,
-          credentialSetId: deriveInvoiceCredentialSetId(
-            prepared.rowRecords.map((r) => r.match),
-          ),
-          invoiceNo: prepared.parsed.meta.invoiceNo ?? invoice.invoiceNo ?? null,
-          invoiceDate: prepared.parsed.meta.invoiceDate ?? invoice.invoiceDate,
-          // §3/§18: freeze the source column order — jsonb key order in
-          // rawJson does not match the file (it re-sorts keys by length).
-          sourceHeaders: prepared.parsed.meta.rawHeaders,
-        },
-      });
-    });
+        }));
 
     await this.recordImportActivity(created, prepared, invoice.fileSha256 ?? prepared.sha256, actor);
 
@@ -776,95 +717,7 @@ export class CourierSettlementImportService {
     };
   }
 
-  private async persistRows(
-    tx: Prisma.TransactionClient,
-    invoiceId: string,
-    prepared: Prepared,
-  ): Promise<void> {
-    // §14/§17: batched inserts. One INSERT per row (and one per finding) is an
-    // N+1 write storm — a 5 000-row invoice took 3.3 s of pure round-trips.
-    // Rows go in INSERT_BATCH_SIZE chunks; rowNumber → id is resolved with ONE
-    // query (unique [invoiceId, rowNumber]); findings follow in one more pass.
-    const rowInputs: Prisma.CourierSettlementRowCreateManyInput[] = prepared.rowRecords.map(
-      ({ row, match, findings }) => {
-        const severity = worstOf(findings);
-        return {
-          invoiceId,
-          rowNumber: row.rowNumber,
-          rowClass: row.rowClass as CourierSettlementRowClass,
-          rowKind: row.rowKind as CourierSettlementRowKind,
-          consignmentId: row.consignmentId ?? null,
-          orderId: match.orderId ?? null,
-          dispatchId: match.dispatchId ?? null,
-          credentialSetId: match.credentialSetId ?? null,
-          identifier: row.consignmentId ?? row.displayId ?? row.trackingCode ?? null,
-          declaredCollected: row.collected,
-          declaredCharges: row.charges,
-          declaredNet: row.net,
-          declaredResidual: row.anomaly.residual,
-          effectiveCollected: row.effectiveCollected,
-          effectiveCharges: row.effectiveCharges,
-          effectiveNet: row.effectiveNet,
-          effectiveResidual: row.anomaly.residual,
-          matchMethod: match.matchMethod,
-          matchedAt: match.matchMethod !== 'NONE' ? new Date() : null,
-          matchContext: match.matchContext as never,
-          rawJson: row.raw as never,
-          normalized: row.declared as never,
-          reviewState: severity,
-        };
-      },
-    );
-    for (let i = 0; i < rowInputs.length; i += INSERT_BATCH_SIZE) {
-      await tx.courierSettlementRow.createMany({
-        data: rowInputs.slice(i, i + INSERT_BATCH_SIZE),
-      });
-    }
-
-    const rowIdByNumber = new Map<number, string>();
-    if (rowInputs.length > 0) {
-      const ids = await tx.courierSettlementRow.findMany({
-        where: { invoiceId },
-        select: { id: true, rowNumber: true },
-      });
-      for (const r of ids) rowIdByNumber.set(r.rowNumber, r.id);
-    }
-
-    const exceptionInputs: Prisma.CourierSettlementExceptionCreateManyInput[] = [];
-    for (const f of prepared.invoiceFindings) {
-      exceptionInputs.push({
-        invoiceId,
-        ruleId: f.id,
-        severity: f.severity,
-        blocked: f.blocking || f.severity === 'red',
-        status: 'open',
-        message: f.message,
-      });
-    }
-    for (const rec of prepared.rowRecords) {
-      const { row, match, findings } = rec;
-      const rowId = rowIdByNumber.get(row.rowNumber) ?? null;
-      for (const f of findings) {
-        exceptionInputs.push({
-          invoiceId,
-          rowId,
-          orderId: match.orderId ?? null,
-          dispatchId: match.dispatchId ?? null,
-          ruleId: f.id,
-          severity: f.severity,
-          blocked: f.blocking || f.severity === 'red',
-          status: 'open',
-          message: f.message,
-          context: { rowNumber: row.rowNumber } as never,
-        });
-      }
-    }
-    for (let i = 0; i < exceptionInputs.length; i += INSERT_BATCH_SIZE) {
-      await tx.courierSettlementException.createMany({
-        data: exceptionInputs.slice(i, i + INSERT_BATCH_SIZE),
-      });
-    }
-  }
+  
 
   /**
    * D-C actuals-only ledger: every matched order with collected > 0 books ONE
@@ -880,95 +733,7 @@ export class CourierSettlementImportService {
    * the existing @@unique([transactionId, gatewayCode]); the pre-check skips
    * orders already booked by an earlier attempt of the same batch.
    */
-  private async bookSettlementPayments(
-    tx: Prisma.TransactionClient,
-    invoiceId: string,
-    courier: string,
-    prepared: Prepared,
-    actor?: string | null,
-  ): Promise<void> {
-    const settledByOrder = new Map<string, number>();
-    for (const rec of prepared.rowRecords) {
-      if (rec.row.rowClass !== 'DATA' || !rec.match.orderId) continue;
-      // Task 10 (owner-locked): approval_pending NEVER settles — only
-      // DELIVERY rows book settlement money. Unsettled rows (anything ending
-      // `_approval_pending` + `exceptional`) classify to non-DELIVERY kinds
-      // (settle-exclusion.spec locks this); the kind gate here is the money
-      // enforcement so a collected>0 unsettled row can never book a
-      // `courier_settlement` PAID payment.
-      if (rec.row.rowKind !== 'DELIVERY') continue;
-      const collected = num(rec.row.effectiveCollected);
-      if (!(collected > 0)) continue;
-      settledByOrder.set(
-        rec.match.orderId,
-        round((settledByOrder.get(rec.match.orderId) ?? 0) + collected),
-      );
-    }
-    if (settledByOrder.size === 0) return;
-
-    const txnIds = [...settledByOrder.keys()].map(
-      (orderId) => `${invoiceId}:${orderId}`,
-    );
-    const already = await tx.payment.findMany({
-      where: { transactionId: { in: txnIds }, gatewayCode: 'courier_settlement' },
-      select: { transactionId: true },
-    });
-    const booked = new Set((already ?? []).map((p) => p.transactionId));
-
-    // Due facts for the marginal overpay grant (same $tx, one query).
-    const dueOrders = await tx.order.findMany({
-      where: { id: { in: [...settledByOrder.keys()] } },
-      select: {
-        id: true,
-        total: true,
-        customerId: true,
-        payments: { select: { amount: true, status: true } },
-      },
-    });
-    const dueById = new Map(dueOrders.map((o) => [o.id, o]));
-
-    for (const [orderId, settled] of settledByOrder) {
-      const transactionId = `${invoiceId}:${orderId}`;
-      if (booked.has(transactionId)) continue;
-      // Phase 2 boundary: these rows are the COD cash the courier collected, and
-      // the COD settlement's own journal is the leg that records it. Phase 2's
-      // payment auto-journal therefore posts NOTHING for them — see the COD
-      // guard in accounting/payment-journal.entry.ts (`isCodOrder`). Posting here
-      // as well would count the same cash twice.
-      const created = await tx.payment.create({
-        data: {
-          orderId,
-          gatewayCode: 'courier_settlement',
-          account: courier,
-          amount: settled,
-          status: PaymentStatus.PAID,
-          transactionId,
-          recordedBy: actor ? `staff:${actor}` : null,
-          recordedAt: new Date(),
-          notes: `Courier settlement ${invoiceId}: ${courier} collected ${settled}`,
-        },
-      });
-      // Over-settlement grants the marginal excess as customer credit (same
-      // $tx, atomic with the payment row). Guest orders never grant.
-      const due = dueById.get(orderId) as
-        | { total: unknown; customerId: string | null; payments: { amount: unknown; status: unknown }[] }
-        | undefined;
-      if (due?.customerId && this.credit) {
-        const paidBefore = (due.payments ?? [])
-          .filter((p) => String(p.status) === 'PAID')
-          .reduce((s, p) => s + Number(p.amount ?? 0), 0);
-        await this.credit.grantFromOverpayment(tx, {
-          customerId: due.customerId,
-          orderId,
-          paymentId: created.id,
-          orderTotal: Number(due.total ?? 0),
-          paidBefore,
-          newAmount: settled,
-          isPaid: true,
-        });
-      }
-    }
-  }
+  
 
   private async recordImportActivity(
     invoice: CourierSettlementInvoice,

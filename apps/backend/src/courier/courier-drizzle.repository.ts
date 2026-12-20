@@ -1,5 +1,5 @@
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
 
 /**
@@ -27,13 +27,11 @@ const READ_OPTIONS = {
 export function selectCourierSecret(
   flags: ClosureFlagsService | undefined,
   repository: CourierDrizzleRepository | undefined,
-): { repository: CourierDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CourierDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled('courier.secret' as ClosureKey, tenantId)) {
-    return null;
-  }
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!repository) {
     throw new Error(
       'Closure "courier.secret" is enabled but DatabaseService is not ' +

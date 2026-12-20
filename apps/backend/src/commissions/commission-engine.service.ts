@@ -93,7 +93,7 @@ export class CommissionEngineService {
     // caller (orders updateStatus) passes no tx, post-commit.
     if (!tx) {
       const drizzle = commissionsEngineDrizzle(this.database, this.flags);
-      if (drizzle) {
+      {
         const { warnings, ...outcome } =
           await drizzle.repository.recordTransition(drizzle.tenantId, input);
         for (const warning of warnings) this.logger.warn(warning);
@@ -490,7 +490,7 @@ export class CommissionEngineService {
    */
   async reconcileThresholdCounters(employeeId: string, purpose: string, period: ThresholdPeriod, upTo: Date): Promise<number> {
     const drizzle = commissionsEngineDrizzle(this.database, this.flags);
-    if (drizzle) {
+    {
       return drizzle.repository.reconcileThresholdCounters(
         drizzle.tenantId,
         employeeId,
@@ -499,25 +499,6 @@ export class CommissionEngineService {
         upTo,
       );
     }
-    const rows = await this.prisma.commissionLedgerV2.findMany({
-      where: { employeeId, purpose, qualifiedAt: { lte: upTo } },
-      select: { qualifiedAt: true },
-    });
-
-    const buckets = new Map<string, number>();
-    for (const row of rows) {
-      const key = periodKeyFor(period, row.qualifiedAt);
-      buckets.set(key, (buckets.get(key) ?? 0) + 1);
-    }
-
-    for (const [periodKey, count] of buckets) {
-      await this.prisma.commissionThresholdCounter.upsert({
-        where: { employeeId_purpose_periodKey: { employeeId, purpose, periodKey } },
-        create: { employeeId, purpose, periodKey, count },
-        update: { count },
-      });
-    }
-    return buckets.size;
   }
 
   private async resolveEmployeeId(

@@ -4,23 +4,14 @@
 // row rules so NO_MATCH clears honestly. Finance rules are declarative only (no
 // expression evaluation) and gate finalization for generic/unproven providers.
 
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierSettlementActivityService } from './activity.service';
 import { CourierSettlementExceptionsService } from './exceptions.service';
 import { CourierSettlementImportService } from './courier-settlement-import.service';
 import { SUPPORTED_COURIERS } from '../courier-manager/courier-status-mapper';
 import { evaluateRules } from './reconciliation/rules';
-import {
-  matchRow,
-  emptyIndexes,
-  norm,
-  type MatchIndexes,
-} from './reconciliation/matcher';
+import { matchRow } from './reconciliation/matcher';
 import { getDescriptor } from './parsing/descriptors';
 import { round2 } from './economics';
 import type { Provider } from './parsing/types';
@@ -47,7 +38,7 @@ export class CourierSettlementReconciliationService {
 
   async manualMatch(rowId: string, orderId: string, reason: string | undefined, actor?: string | null) {
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const result = await drizzle.repository.manualMatchRow(
         drizzle.tenantId, rowId, orderId, reason, actor,
       );
@@ -60,55 +51,6 @@ export class CourierSettlementReconciliationService {
       await this.exceptions.refreshInvoiceState(result.invoiceId, actor);
       return result.row;
     }
-    const row = await this.prisma.courierSettlementRow.findFirst({ where: { id: rowId } });
-    if (!row) throw new NotFoundException('Row not found');
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      select: { id: true, displayId: true },
-    });
-    if (!order) throw new NotFoundException('Order not found');
-
-    // Account tag: only when the order's dispatches agree on one
-    // booking account (or the row's consignment pins one dispatch).
-    // Ambiguous/legacy stays null — never guessed.
-    const orderDispatches = await this.prisma.dispatch.findMany({
-      where: { orderId },
-      select: { id: true, consignmentId: true, credentialSetId: true },
-    });
-    const pinned = row.consignmentId
-      ? orderDispatches.filter((d) => d.consignmentId === row.consignmentId)
-      : orderDispatches;
-    const accountIds = new Set(
-      pinned.map((d) => d.credentialSetId).filter((v): v is string => !!v),
-    );
-    const credentialSetId =
-      accountIds.size === 1 ? [...accountIds][0] : null;
-    const dispatchId = pinned.length === 1 ? pinned[0].id : row.dispatchId;
-
-    await this.prisma.courierSettlementRow.update({
-      where: { id: rowId },
-      data: {
-        orderId,
-        dispatchId,
-        credentialSetId,
-        matchMethod: 'MANUAL',
-        matchedAt: new Date(),
-        matchContext: { manualBy: actor ?? null, reason: reason ?? null, orderDisplayId: order.displayId } as never,
-      },
-    });
-
-    // Clear the NO_MATCH exception for this row (it no longer applies).
-    await this.prisma.courierSettlementException.deleteMany({
-      where: { rowId, ruleId: 'NO_MATCH', status: { not: 'acknowledged' } },
-    });
-    await this.activity.record({
-      invoiceId: row.invoiceId,
-      action: 'MATCHED',
-      actor: actor ?? null,
-      detail: { rowNumber: row.rowNumber, orderId, manual: true, reason: reason ?? null },
-    });
-    await this.exceptions.refreshInvoiceState(row.invoiceId, actor);
-    return this.prisma.courierSettlementRow.findFirst({ where: { id: rowId } });
   }
 
   /**
@@ -120,7 +62,7 @@ export class CourierSettlementReconciliationService {
    */
   async rematchRow(rowId: string) {
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const prepared = await drizzle.repository.rematchPrepare(
         drizzle.tenantId, rowId,
       );
@@ -157,109 +99,15 @@ export class CourierSettlementReconciliationService {
       }
       return this.revalidateRow(rowId);
     }
-    const row = await this.prisma.courierSettlementRow.findFirst({
-      where: { id: rowId },
-      include: { invoice: { select: { provider: true } } },
-    });
-    if (!row) throw new NotFoundException('Row not found');
-
-    const normalized = (row.normalized ?? {}) as Record<string, unknown>;
-    const identifier = {
-      rowNumber: row.rowNumber,
-      consignmentId: row.consignmentId,
-      displayId: str(normalized.displayId),
-      trackingCode: str(normalized.trackingCode),
-    };
-    const indexes = await this.buildIndexesFor(identifier);
-    const match = matchRow(
-      identifier,
-      getDescriptor((row.invoice.provider ?? 'generic') as Provider).identifierOrder,
-      indexes,
-    );
-
-    await this.prisma.courierSettlementRow.update({
-      where: { id: rowId },
-      data: {
-        matchMethod: match.matchMethod,
-        matchContext: match.matchContext as never,
-        orderId: match.orderId ?? null,
-        dispatchId: match.dispatchId ?? null,
-        credentialSetId: match.credentialSetId ?? null,
-        matchedAt: match.matchMethod !== 'NONE' ? new Date() : null,
-      },
-    });
-    if (match.matchMethod !== 'NONE') {
-      await this.activity.record({
-        invoiceId: row.invoiceId,
-        action: 'MATCHED',
-        actor: null,
-        detail: { rowNumber: row.rowNumber, orderId: match.orderId ?? null, auto: true, method: match.matchMethod },
-      });
-    }
-    return this.revalidateRow(rowId);
   }
 
   /** Targeted index build for one row's identifiers (no per-row N+1 elsewhere). */
-  private async buildIndexesFor(identifier: {
-    consignmentId?: string | null;
-    displayId?: string | null;
-    trackingCode?: string | null;
-  }): Promise<MatchIndexes> {
-    const indexes = emptyIndexes();
-    const consignments = [identifier.consignmentId].filter(Boolean) as string[];
-    const displayIds = [identifier.displayId].filter(Boolean) as string[];
-    const trackings = [identifier.trackingCode].filter(Boolean) as string[];
-    if (
-      consignments.length === 0 &&
-      displayIds.length === 0 &&
-      trackings.length === 0
-    ) {
-      return indexes;
-    }
-
-    const dispatches = await this.prisma.dispatch.findMany({
-      where: {
-        OR: [
-          consignments.length ? { consignmentId: { in: consignments } } : undefined,
-          trackings.length ? { trackingCode: { in: trackings } } : undefined,
-        ].filter(Boolean) as never,
-      },
-      select: { id: true, orderId: true, consignmentId: true, trackingCode: true, credentialSetId: true },
-    });
-    for (const d of dispatches) {
-      if (!d.orderId) continue;
-      const ref = { id: d.id, orderId: d.orderId, credentialSetId: d.credentialSetId ?? null };
-      if (d.consignmentId) indexes.dispatchByConsignment.set(norm(d.consignmentId), ref);
-      if (d.trackingCode) indexes.dispatchByTracking.set(norm(d.trackingCode), ref);
-    }
-
-    const orders = await this.prisma.order.findMany({
-      where: {
-        OR: [
-          displayIds.length ? { displayId: { in: displayIds } } : undefined,
-          consignments.length ? { courierConsignmentId: { in: consignments } } : undefined,
-          trackings.length ? { courierTrackingCode: { in: trackings } } : undefined,
-        ].filter(Boolean) as never,
-      },
-      select: {
-        id: true,
-        displayId: true,
-        courierConsignmentId: true,
-        courierTrackingCode: true,
-      },
-    });
-    for (const o of orders) {
-      if (o.displayId) indexes.orderByDisplayId.set(norm(o.displayId), { id: o.id });
-      if (o.courierConsignmentId) indexes.orderByConsignment.set(norm(o.courierConsignmentId), { id: o.id });
-      if (o.courierTrackingCode) indexes.orderByTracking.set(norm(o.courierTrackingCode), { id: o.id });
-    }
-    return indexes;
-  }
+  
 
   /** Re-run the rule evaluation for a row against its current persisted state. */
   async revalidateRow(rowId: string) {
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const row = await drizzle.repository.revalidateRowData(
         drizzle.tenantId, rowId,
       );
@@ -286,33 +134,6 @@ export class CourierSettlementReconciliationService {
       await this.exceptions.refreshInvoiceState(row!.invoiceId);
       return findings;
     }
-    const row = await this.prisma.courierSettlementRow.findFirst({
-      where: { id: rowId },
-      include: { invoice: { select: { provider: true } } },
-    });
-    if (!row) throw new NotFoundException('Row not found');
-    const findings = evaluateRules({
-      scope: 'row',
-      provider: row.invoice.provider as Provider,
-      rowClass: row.rowClass,
-      rowKind: row.rowKind,
-      hasIdentifier: !!row.identifier,
-      matched: row.matchMethod !== 'NONE',
-      residual: num(row.declaredResidual),
-      arithmeticDelta: 0,
-      declaredCharges: num(row.declaredCharges),
-      effectiveCollected: num(row.effectiveCollected),
-      effectiveNet: num(row.effectiveNet),
-    });
-    await this.exceptions.materialize({
-      invoiceId: row.invoiceId,
-      rowId: row.id,
-      orderId: row.orderId,
-      dispatchId: row.dispatchId,
-      findings,
-    });
-    await this.exceptions.refreshInvoiceState(row.invoiceId);
-    return findings;
   }
 
   /** Approve a declarative finance rule (§11). Every approval is a new version. */
@@ -364,52 +185,20 @@ export class CourierSettlementReconciliationService {
     // Packet19-D writes: validation + credentials probe above stay
     // Prisma-pinned; archive+bump/create dual-paths below.
     const drizzle = courierSettlementDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       return drizzle.repository.approveFinanceRuleWrite(
         drizzle.tenantId,
         { courier: input.courier, format: input.format },
         data,
       );
     }
-    const existing = await this.prisma.courierSettlementFinanceRule.findFirst({
-      where: { courier: input.courier, format: input.format ?? null },
-    });
-    if (existing) {
-      // §12: archive the superseded configuration under its current version so
-      // a finalized invoice's rule version stays reconstructible, then bump.
-      await this.prisma.courierSettlementFinanceRuleVersion.create({
-        data: {
-          ruleId: existing.id,
-          version: existing.version,
-          snapshot: ruleSnapshotOf(existing),
-          approvedById: existing.approvedById,
-          approvedAt: existing.approvedAt,
-        },
-      });
-      return this.prisma.courierSettlementFinanceRule.update({
-        where: { id: existing.id },
-        data: { ...data, version: { increment: 1 } },
-      });
-    }
-    return this.prisma.courierSettlementFinanceRule.create({
-      data: { courier: input.courier, format: input.format ?? null, version: 1, ...data },
-    });
   }
 
   async listFinanceRules() {
     const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
-    if (drizzle) {
+    {
       return drizzle.repository.listFinanceRules(drizzle.tenantId);
     }
-    return this.prisma.courierSettlementFinanceRule.findMany({
-      orderBy: [{ courier: 'asc' }, { format: 'asc' }],
-      include: {
-        versions: {
-          orderBy: { version: 'asc' },
-          select: { version: true, snapshot: true, approvedById: true, approvedAt: true, createdAt: true },
-        },
-      },
-    });
   }
 
   /**

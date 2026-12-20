@@ -13,7 +13,7 @@ import {
   roundMoney,
 } from '../common/finance/money';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import {
   calculateCommissionMoney,
@@ -926,12 +926,10 @@ export class CommissionEngineDrizzleRepository {
 export function commissionsEngineDrizzle(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CommissionEngineDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CommissionEngineDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('commissions.engine' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!database) {
     throw new Error(
       'Closure "commissions.engine" is enabled but ' +

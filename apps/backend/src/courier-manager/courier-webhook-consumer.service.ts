@@ -8,11 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import {
-  Prisma,
-  WebhookAttemptOutcome,
-  WebhookAttemptStage,
-} from '@prisma/client';
+import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { processorsEnabled } from '../common/worker-mode';
 import { runPerTenant } from '../tenancy/tenant-job';
@@ -291,7 +287,7 @@ export class CourierWebhookConsumerService
   ): Promise<ClaimedCourierWebhookEvent[]> {
     const dual = courierDrizzleWebhookConsumer(this.database, this.flags);
     try {
-      if (dual) {
+      {
         return await dual.repository.claim(
           dual.tenantId,
           batchSize,
@@ -299,46 +295,6 @@ export class CourierWebhookConsumerService
           STALE_LOCK_MS,
         );
       }
-      const rows = await this.prisma.$queryRaw<ClaimedCourierWebhookEvent[]>(
-        Prisma.sql`
-          UPDATE "CourierWebhookEvent" AS e
-          SET status = 'PROCESSING',
-              "lockedAt" = now(),
-              "lockedBy" = ${this.instanceId},
-              attempts = e.attempts + 1
-          WHERE e.id IN (
-            SELECT c.id FROM "CourierWebhookEvent" AS c
-            WHERE c.tenant_id = (NULLIF(current_setting('app.tenant_id', true), ''))::uuid
-              AND (
-                (c.status = 'PENDING' AND c."nextAttemptAt" <= now())
-                OR (
-                  c.status = 'PROCESSING'
-                  AND c."lockedAt" < now() - (${STALE_LOCK_MS}::int * interval '1 millisecond')
-                )
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM "CourierWebhookEvent" AS earlier
-                WHERE earlier.tenant_id = c.tenant_id
-                  AND earlier.courier = c.courier
-                  AND c."consignmentId" IS NOT NULL
-                  AND earlier."consignmentId" = c."consignmentId"
-                  AND earlier.status IN ('PENDING', 'PROCESSING')
-                  AND (earlier."receivedAt", earlier.id) < (c."receivedAt", c.id)
-              )
-            ORDER BY c."receivedAt" ASC, c.id ASC
-            LIMIT ${batchSize}
-            FOR UPDATE SKIP LOCKED
-          )
-          RETURNING e.id, e.courier, e.payload, e."authResult", e."attemptId",
-                    e."correlationId", e."consignmentId", e.invoice,
-                    e."notificationType", e.attempts, e."receivedAt"
-        `,
-      );
-      return (rows ?? []).sort(
-        (a, b) =>
-          new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime() ||
-          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-      );
     } catch (err) {
       // A claim failure (e.g. table not migrated yet on a dark deploy)
       // must never crash the poll loop; next tick retries.
@@ -520,14 +476,10 @@ export class CourierWebhookConsumerService
   ): Promise<void> {
     const dual = courierDrizzleWebhookConsumer(this.database, this.flags);
     try {
-      if (dual) {
+      {
         await dual.repository.updateEvent(dual.tenantId, id, data);
         return;
       }
-      await (this.prisma as any).courierWebhookEvent.update({
-        where: { id },
-        data,
-      });
     } catch (err) {
       // Row stays PROCESSING and is reclaimed after the stale-lock
       // timeout; handlers are replay-safe. Never crash the batch.
@@ -555,11 +507,7 @@ export class CourierWebhookConsumerService
     const dual = courierDrizzleWebhookConsumer(this.database, this.flags);
     try {
       const cutoff = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60_000);
-      const result = dual
-        ? { count: await dual.repository.sweepProcessed(dual.tenantId, cutoff) }
-        : await (this.prisma as any).courierWebhookEvent.deleteMany({
-            where: { status: 'PROCESSED', processedAt: { lt: cutoff } },
-          });
+      const result = ({ count: await dual.repository.sweepProcessed(dual.tenantId, cutoff) });
       if (result?.count > 0) {
         this.logger.log(
           `Courier webhook ledger sweep: removed ${result.count} PROCESSED events older than ${RETENTION_DAYS} days`,

@@ -20,11 +20,7 @@ import {
 } from './customer-address.util';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
-import {
-  CLOSURE_FLAGS,
-  type ClosureFlagsService,
-  type ClosureKey,
-} from '../database/flags';
+import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { CustomersDrizzleRepository } from './customers-drizzle.repository';
 
@@ -63,14 +59,10 @@ export class CustomerAddressService {
   private drizzleWrite(): {
     repository: CustomersDrizzleRepository;
     tenantId: string;
-  } | null {
-    if (!this.flags) return null;
+  } {
+    
     const tenantId = getTenantContext()?.tenantId;
-    if (
-      !this.flags.isClosureEnabled('customers.writes' as ClosureKey, tenantId)
-    ) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "customers.writes" is enabled but DatabaseService ' +
@@ -143,7 +135,7 @@ export class CustomerAddressService {
     // every write below (sync/setDefault/update/remove) and its
     // internal checks stay Prisma — never split a write closure.
     const tenantId = getTenantContext()?.tenantId;
-    if (this.flags?.isClosureEnabled('customers.reads', tenantId)) {
+    {
       if (!this.drizzleReads) {
         throw new Error(
           'Closure "customers.reads" is enabled but DatabaseService ' +
@@ -156,33 +148,14 @@ export class CustomerAddressService {
         customerProfileId,
       );
     }
-    return this.prisma.customerAddress.findMany({
-      where: { customerProfileId },
-      orderBy: [{ type: 'asc' }, { isDefault: 'desc' }, { createdAt: 'asc' }],
-    });
   }
 
   /** Single default per (customer, role), enforced transactionally. */
   async setDefault(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.setDefaultAddress(drizzle.tenantId, id);
     }
-    return this.prisma.$transaction(async (tx) => {
-      const row = await tx.customerAddress.findFirst({
-        where: { id },
-        select: { customerProfileId: true, type: true },
-      });
-      if (!row) return null;
-      await tx.customerAddress.updateMany({
-        where: { customerProfileId: row.customerProfileId, type: row.type },
-        data: { isDefault: false },
-      });
-      return tx.customerAddress.update({
-        where: { id },
-        data: { isDefault: true },
-      });
-    });
   }
 
   /**
@@ -192,47 +165,15 @@ export class CustomerAddressService {
    */
   async update(id: string, patch: Partial<AddressInput> & { label?: string | null }) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.updateAddress(drizzle.tenantId, id, patch);
     }
-    const current = await this.prisma.customerAddress.findFirst({ where: { id } });
-    if (!current) return null;
-
-    const merged: AddressInput = {
-      fullName: patch.fullName ?? current.fullName,
-      phone: patch.phone ?? current.phone,
-      addressLine: patch.addressLine ?? current.addressLine,
-      area: patch.area ?? current.area,
-      thana: patch.thana ?? current.thana,
-      district: patch.district ?? current.district,
-      division: patch.division ?? current.division,
-      postalCode: patch.postalCode ?? current.postalCode,
-      country: patch.country ?? current.country,
-    };
-
-    return this.prisma.customerAddress.update({
-      where: { id },
-      data: {
-        ...(patch.label !== undefined ? { label: patch.label } : {}),
-        fullName: merged.fullName ?? '',
-        phone: merged.phone ?? '',
-        addressLine: merged.addressLine ?? '',
-        area: merged.area || null,
-        thana: merged.thana || null,
-        district: merged.district || null,
-        division: merged.division || null,
-        postalCode: merged.postalCode || null,
-        country: merged.country || 'Bangladesh',
-        normalizedHash: addressFingerprint(merged),
-      },
-    });
   }
 
   async remove(id: string) {
     const drizzle = this.drizzleWrite();
-    if (drizzle) {
+    {
       return drizzle.repository.removeAddress(drizzle.tenantId, id);
     }
-    return this.prisma.customerAddress.delete({ where: { id } });
   }
 }

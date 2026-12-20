@@ -152,11 +152,9 @@ export const COURIER_MANAGER_CLOSURE = 'courier-manager.reads' as ClosureKey;
 export function selectCourierManagerDrizzle(
   repository: CourierManagerDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CourierManagerDrizzleRepository; tenantId: string } | null {
+): { repository: CourierManagerDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(COURIER_MANAGER_CLOSURE, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "courier-manager.reads" is enabled but DatabaseService ' +
@@ -181,11 +179,9 @@ export function selectCourierManagerDrizzle(
 export function selectCourierManagerWrites(
   repository: CourierManagerDrizzleRepository | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CourierManagerDrizzleRepository; tenantId: string } | null {
+): { repository: CourierManagerDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('courier-manager.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!repository) {
     throw new Error(
       'Closure "courier-manager.writes" is enabled but DatabaseService ' +

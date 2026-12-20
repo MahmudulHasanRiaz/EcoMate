@@ -270,9 +270,9 @@ const CLOSURE_KEY = 'combos.reads' as ClosureKey;
 export function selectCombosReads(
   flags: ClosureFlagsService | undefined,
   repository: CombosDrizzleRepository | undefined,
-): { repository: CombosDrizzleRepository; tenantId: string } | null {
+): { repository: CombosDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled(CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "combos.reads" is enabled but DatabaseService is not ' +
@@ -288,10 +288,10 @@ const WRITES_CLOSURE_KEY = 'combos.writes' as ClosureKey;
 export function selectCombosWrites(
   flags: ClosureFlagsService | undefined,
   repository: CombosDrizzleRepository | undefined,
-): { repository: CombosDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CombosDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled(WRITES_CLOSURE_KEY, tenantId)) return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "combos.writes" is enabled but DatabaseService is not ' +
@@ -1021,11 +1021,10 @@ export class CombosDrizzleRepository {
 export function selectCombosStockGuard(
   flags: ClosureFlagsService | undefined,
   repository: CombosDrizzleRepository | undefined,
-): { repository: CombosDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CombosDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('combos.stock-guard' as ClosureKey, tenantId))
-    return null;
+  
   if (!repository) {
     throw new Error(
       'Closure "combos.stock-guard" is enabled but DatabaseService ' +

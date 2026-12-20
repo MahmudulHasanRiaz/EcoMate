@@ -492,7 +492,7 @@ export class CourierManagerService {
     if (!note) return;
     try {
       const drizzleWrite = this.drizzleWrites();
-      if (drizzleWrite) {
+      {
         await drizzleWrite.repository.appendOrderTimeline(
           drizzleWrite.tenantId,
           orderId,
@@ -506,29 +506,6 @@ export class CourierManagerService {
         );
         return;
       }
-      const drizzleTimeline = this.drizzle();
-      const current = drizzleTimeline
-        ? await drizzleTimeline.repository.orderTimeline(
-            drizzleTimeline.tenantId,
-            orderId,
-            false,
-          )
-        : await this.prisma.order.findFirst({
-            where: { id: orderId },
-            select: { timeline: true },
-          });
-      const timeline = ((current?.timeline as unknown[]) || []) as any[];
-      timeline.push({
-        type: 'courier',
-        courier,
-        status: 'DISPATCHED',
-        timestamp: new Date().toISOString(),
-        note,
-      });
-      await this.prisma.order.update({
-        where: { id: orderId },
-        data: { timeline: timeline as any },
-      });
     } catch (err) {
       this.logger.warn(
         `Courier name timeline note skipped: ${(err as Error).message}`,
@@ -544,7 +521,7 @@ export class CourierManagerService {
   ): Promise<void> {
     try {
       const drizzleWrite = this.drizzleWrites();
-      if (drizzleWrite) {
+      {
         await drizzleWrite.repository.appendOrderTimeline(
           drizzleWrite.tenantId,
           orderId,
@@ -558,29 +535,6 @@ export class CourierManagerService {
         );
         return;
       }
-      const drizzleTimeline = this.drizzle();
-      const current = drizzleTimeline
-        ? await drizzleTimeline.repository.orderTimeline(
-            drizzleTimeline.tenantId,
-            orderId,
-            false,
-          )
-        : await this.prisma.order.findFirst({
-            where: { id: orderId },
-            select: { timeline: true },
-          });
-      const timeline = ((current?.timeline as unknown[]) || []) as any[];
-      timeline.push({
-        type: 'courier',
-        courier,
-        status: 'DISPATCH_FAILED',
-        timestamp: new Date().toISOString(),
-        note: message,
-      });
-      await this.prisma.order.update({
-        where: { id: orderId },
-        data: { timeline: timeline as any },
-      });
     } catch (err) {
       this.logger.warn(
         `Courier failure timeline note skipped: ${(err as Error).message}`,
@@ -619,20 +573,11 @@ export class CourierManagerService {
     });
 
     const drizzleExisting = this.drizzle();
-    const existing = drizzleExisting
-      ? await drizzleExisting.repository.liveDispatchesForOrders(
+    const existing = (await drizzleExisting.repository.liveDispatchesForOrders(
           drizzleExisting.tenantId,
           courier,
           orderIds,
-        )
-      : await this.prisma.dispatch.findMany({
-          where: {
-            orderId: { in: orderIds },
-            courier: courier as any,
-            status: { not: 'CANCELLED' },
-          },
-          select: { orderId: true, status: true },
-        });
+        ));
     const alreadyDispatched = new Set(existing.map((e) => e.orderId));
 
     const results: {
@@ -1614,20 +1559,11 @@ export class CourierManagerService {
         // findPathaoOrder cannot resolve. Retries skip orders that already
         // own a live row, so a re-sent bulk never duplicates.
         const drizzleLive = this.drizzle();
-        const live = drizzleLive
-          ? await drizzleLive.repository.liveDispatchesForOrders(
+        const live = (await drizzleLive.repository.liveDispatchesForOrders(
               drizzleLive.tenantId,
               'pathao',
               orders.map((o: any) => o.id),
-            )
-          : await this.prisma.dispatch.findMany({
-              where: {
-                orderId: { in: orders.map((o: any) => o.id) },
-                courier: 'pathao' as any,
-                status: { not: 'CANCELLED' },
-              },
-              select: { orderId: true },
-            });
+            ));
         const liveIds = new Set((live || []).map((r: any) => r.orderId));
         for (let i = 0; i < orders.length; i++) {
           const o = orders[i];
@@ -1994,16 +1930,11 @@ export class CourierManagerService {
             },
           });
           const drizzleTimeline = this.drizzle();
-          const currentOrder = drizzleTimeline
-            ? await drizzleTimeline.repository.orderTimeline(
+          const currentOrder = (await drizzleTimeline.repository.orderTimeline(
                 drizzleTimeline.tenantId,
                 order.id,
                 false,
-              )
-            : await this.prisma.order.findFirst({
-                where: { id: order.id },
-                select: { timeline: true },
-              });
+              ));
           const timeline = ((currentOrder?.timeline as unknown[]) || []);
           timeline.push({
             type: 'courier',
@@ -3061,16 +2992,11 @@ export class CourierManagerService {
       if (status === 'success' && consignmentId) {
         try {
           const drizzleOrder = this.drizzle();
-          const order = drizzleOrder
-            ? await drizzleOrder.repository.orderByDisplayId(
+          const order = (await drizzleOrder.repository.orderByDisplayId(
                 drizzleOrder.tenantId,
                 invoice,
                 { trashedNull: true },
-              )
-            : await this.prisma.order.findFirst({
-                where: { displayId: invoice, trashedAt: null },
-                select: { id: true },
-              });
+              ));
           // Match the invoice back to the input order (carries payments) so
           // the persisted courierAmount equals the cod_amount actually sent.
           const bulkOrder = orders.find((o: any) => o.displayId === invoice);

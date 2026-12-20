@@ -46,7 +46,7 @@ export class CourierSettlementCostService {
       this.database,
       this.flags,
     );
-    if (drizzle) {
+    {
       const rows = await drizzle.repository.costProjectionRows(
         drizzle.tenantId,
         orderId,
@@ -63,28 +63,6 @@ export class CourierSettlementCostService {
         })),
       );
     }
-    const rows = await this.prisma.courierSettlementRow.findMany({
-      where: { orderId },
-      select: {
-        invoice: { select: { state: true } },
-        rowClass: true,
-        orderId: true,
-        supersededByRowId: true,
-        effectiveCharges: true,
-        declaredCharges: true,
-      },
-    });
-    return projectOrderCost(
-      orderId,
-      rows.map((r) => ({
-        invoiceState: r.invoice.state,
-        rowClass: r.rowClass,
-        orderId: r.orderId,
-        supersededByRowId: r.supersededByRowId,
-        effectiveCharges: num(r.effectiveCharges),
-        declaredCharges: num(r.declaredCharges),
-      })),
-    );
   }
 
   /**

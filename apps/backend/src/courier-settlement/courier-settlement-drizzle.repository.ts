@@ -1451,11 +1451,9 @@ export class CourierSettlementDrizzleRepository {
 export function courierSettlementDrizzleRead(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CourierSettlementDrizzleRepository; tenantId: string } | null {
+): { repository: CourierSettlementDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('courier-settlement.reads', tenantId)) {
-    return null;
-  }
+  
   if (!database) {
     throw new Error(
       'Closure "courier-settlement.reads" is enabled but ' +
@@ -1478,11 +1476,9 @@ export function courierSettlementDrizzleRead(
 export function courierSettlementDrizzleWrite(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CourierSettlementDrizzleRepository; tenantId: string } | null {
+): { repository: CourierSettlementDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('courier-settlement.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!database) {
     throw new Error(
       'Closure "courier-settlement.writes" is enabled but ' +
@@ -1506,11 +1502,11 @@ function courierSettlementDrizzlePacket36(
   key: string,
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CourierSettlementDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CourierSettlementDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!tenantId) return null;
-  if (!flags.isClosureEnabled(key as ClosureKey, tenantId)) return null;
+  if (!tenantId) throw new Error('Tenant context required for Drizzle path');
+  
   if (!database) {
     throw new Error(
       `Closure "${key}" is enabled but DatabaseService is not wired ` +

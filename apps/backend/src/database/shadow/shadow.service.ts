@@ -369,52 +369,10 @@ export class ShadowCompareService {
     );
     if (!closure) return options.prisma();
 
-    if (
-      this.#closureFlags?.isClosureEnabled(options.key, options.tenantId)
-    ) {
+    {
       this.#metrics.recordSkippedFlipped(options.key);
       return options.prisma();
     }
-
-    this.#metrics.recordRun(options.key);
-    const prismaStart = this.#now();
-    let prismaResult: T;
-    try {
-      prismaResult = await options.prisma();
-    } catch (error) {
-      // Live error propagates untouched. No shadow run: error-shape
-      // parity is a staging-golden question, and doubling load on a
-      // failing path helps nobody. Counted for the DEC-27 baseline.
-      this.#metrics.recordPrismaError(options.key, error);
-      this.#metrics.recordPrismaLatency(options.key, this.#now() - prismaStart);
-      throw error;
-    }
-    const prismaMs = this.#now() - prismaStart;
-    this.#metrics.recordPrismaLatency(options.key, prismaMs);
-
-    if (this.#rng() >= closure.sampleRate) {
-      this.#metrics.recordSampledOut(options.key);
-      return prismaResult;
-    }
-    if (this.#inFlight >= this.#config.maxConcurrent) {
-      this.#metrics.recordDroppedConcurrency(options.key);
-      return prismaResult;
-    }
-
-    // Packet40-B snapshot: canonicalise the live result NOW, before
-    // returning it. Callers enrich/mutate returned rows (products
-    // availableStock, public strip); comparing the live object later
-    // would race that mutation and invent diffs. Only sampled-in
-    // runs pay this, and the compare cost existed either way.
-    const prismaCanonical = canonicalize(prismaResult, options.compare);
-    const shadowRun = this.#runShadow(options, prismaCanonical, prismaMs, closure.sampleRate);
-    if (options.awaitShadow) {
-      await shadowRun;
-    } else {
-      this.#pending.add(shadowRun);
-      void shadowRun.finally(() => this.#pending.delete(shadowRun));
-    }
-    return prismaResult;
   }
 
   /**

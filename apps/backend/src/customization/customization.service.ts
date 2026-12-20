@@ -4,12 +4,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
-import {
-  CustomizationGroup,
-  CustomizationSelection,
-  CustomizationSnapshot,
-  CustomizationSnapshotGroup,
-} from './customization.types';
+import { CustomizationGroup, CustomizationSnapshot, CustomizationSnapshotGroup } from './customization.types';
 
 /** Plan feature key for the whole customization add-on feature (Q20). */
 export const PRODUCT_CUSTOMIZATION_FEATURE = 'product-customization';

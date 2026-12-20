@@ -13,7 +13,7 @@ import {
 } from './commission-dates';
 import { COMMISSIONABLE_PURPOSES } from './commission-math';
 import type { DatabaseService } from '../database/database.service';
-import type { ClosureFlagsService, ClosureKey } from '../database/flags';
+import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { ProfileDisplay } from '../common/identity/profile-display';
 
@@ -1365,11 +1365,9 @@ export class CommissionsDrizzleRepository {
 export function commissionsDrizzleRead(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CommissionsDrizzleRepository; tenantId: string } | null {
+): { repository: CommissionsDrizzleRepository; tenantId: string } {
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags?.isClosureEnabled('commissions.reads', tenantId)) {
-    return null;
-  }
+  
   if (!database) {
     throw new Error(
       'Closure "commissions.reads" is enabled but ' +
@@ -1393,12 +1391,10 @@ export function commissionsDrizzleRead(
 export function commissionsDrizzleWrite(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CommissionsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CommissionsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (!flags.isClosureEnabled('commissions.writes' as ClosureKey, tenantId)) {
-    return null;
-  }
+  
   if (!database) {
     throw new Error(
       'Closure "commissions.writes" is enabled but ' +
@@ -1416,13 +1412,10 @@ export function commissionsDrizzleWrite(
 export function commissionsDrizzleDeleteRule(
   database: DatabaseService | undefined,
   flags: ClosureFlagsService | undefined,
-): { repository: CommissionsDrizzleRepository; tenantId: string } | null {
-  if (!flags) return null;
+): { repository: CommissionsDrizzleRepository; tenantId: string } {
+  
   const tenantId = getTenantContext()?.tenantId;
-  if (
-    !flags.isClosureEnabled('commissions.delete-rule' as ClosureKey, tenantId)
-  )
-    return null;
+  
   if (!database) {
     throw new Error(
       'Closure "commissions.delete-rule" is enabled but ' +

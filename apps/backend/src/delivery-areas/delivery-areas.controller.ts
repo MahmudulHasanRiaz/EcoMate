@@ -16,11 +16,7 @@ import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DeliveryAreasDrizzleRepository } from './delivery-areas-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 const CHARGES_CACHE_KEY = 'delivery_areas:district_charges';
 const CHARGES_CACHE_TTL = 600_000;
@@ -56,11 +52,9 @@ export class DeliveryAreasController {
   private drizzleRead(): {
     repository: DeliveryAreasDrizzleRepository;
     tenantId: string;
-  } | null {
+  } {
     const tenantId = getTenantContext()?.tenantId;
-    if (!this.flags?.isClosureEnabled('delivery-areas.reads', tenantId)) {
-      return null;
-    }
+    
     if (!this.drizzleReads) {
       throw new Error(
         'Closure "delivery-areas.reads" is enabled but DatabaseService ' +
@@ -94,26 +88,13 @@ export class DeliveryAreasController {
       // Packet49-G shadow dual-read (delivery-areas.reads), OFF
       // default; public route w/o tenant never shadows, cache
       // hit above bypasses both reads (existing behaviour).
-      const prismaRead = () =>
-        this.prisma.systemSetting.findFirst({
-          where: { key: 'district_charges' },
-        });
+      
       const repo = this.drizzleReads;
       const tenantId = getTenantContext()?.tenantId;
-      const chargesRaw = drizzle
-        ? await drizzle.repository.settingByKey(
+      const chargesRaw = (await drizzle.repository.settingByKey(
             drizzle.tenantId,
             'district_charges',
-          )
-        : await (shadowReadOrNull(
-            this.shadow,
-            'delivery-areas.reads',
-            tenantId,
-            prismaRead,
-            repo && tenantId
-              ? () => repo.settingByKey(tenantId, 'district_charges')
-              : null,
-          ) ?? prismaRead());
+          ));
       const charges: Record<string, number> = {};
       if (chargesRaw) {
         Object.assign(charges, JSON.parse(chargesRaw.value));

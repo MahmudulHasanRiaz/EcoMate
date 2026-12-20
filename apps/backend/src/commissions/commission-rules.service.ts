@@ -28,16 +28,9 @@ import {
   commissionsDrizzleRead,
   commissionsDrizzleWrite,
 } from './commissions-drizzle.repository';
-import {
-  SHADOW_COMPARE,
-  shadowReadOrNull,
-  type ShadowCompareService,
-} from '../database/shadow';
-import { getTenantContext } from '../tenancy/tenant-context';
-import {
-  loadProfileDisplay,
-  loadProfileDisplays,
-} from '../common/identity/profile-display';
+import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+
+import { loadProfileDisplay } from '../common/identity/profile-display';
 
 const VALID_PERIODS: ThresholdPeriod[] = [
   'daily',
@@ -107,42 +100,18 @@ export class CommissionRulesService {
   /** Statuses an admin may build a rule against, read from OrderStatus. */
   async listCommissionablePurposes() {
     const drizzle = commissionsDrizzleRead(this.database, this.flags);
-    if (drizzle) {
+    {
       return drizzle.repository.listCommissionablePurposes(drizzle.tenantId, [
         ...COMMISSIONABLE_PURPOSES,
       ]);
     }
-    // Packet53-G shadow (OFF): pure reads only; the commission
-    // engine and rule writes are never dual-executed.
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleReads;
-    const prismaRead = (): Promise<any[]> =>
-      this.prisma.orderStatus.findMany({
-        where: { name: { in: [...COMMISSIONABLE_PURPOSES] } },
-        select: { id: true, name: true, color: true },
-        orderBy: { sortOrder: 'asc' },
-      });
-    return (
-      (await shadowReadOrNull(
-        this.shadow,
-        'commissions.reads',
-        tenantId,
-        prismaRead,
-        repo && tenantId
-          ? () =>
-              repo.listCommissionablePurposes(tenantId, [
-                ...COMMISSIONABLE_PURPOSES,
-              ])
-          : null,
-      )) ?? prismaRead()
-    );
   }
 
   async create(dto: RuleInput) {
     // packet20f 'commissions.writes' (flag OFF): V2 rule config
     // only; validate+write+decorate fold into one write tx.
     const drizzle = commissionsDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const bundle = await drizzle.repository.createRuleV2(
         drizzle.tenantId,
         dto,
@@ -153,79 +122,17 @@ export class CommissionRulesService {
         bundle.display,
       );
     }
-    await this.validate(dto);
-
-    try {
-      const rule = await this.prisma.commissionRuleV2.create({
-        data: this.toCreateData(dto),
-      });
-      return this.decorate(rule.id);
-    } catch (err: any) {
-      if (err?.code === 'P2002') {
-        throw new ConflictException(
-          'An active rule for this employee and action already exists. Deactivate it or give the new rule a different validity window.',
-        );
-      }
-      throw err;
-    }
   }
 
   async list(filter: { employeeId?: string; isActive?: boolean } = {}) {
     const drizzle = commissionsDrizzleRead(this.database, this.flags);
     let rules: any[];
     let displays: Map<string, { name: string }>;
-    if (drizzle) {
+    {
       ({ rules, displays } = await drizzle.repository.listRulesV2(
         drizzle.tenantId,
         filter,
       ));
-    } else {
-      const where: Prisma.CommissionRuleV2WhereInput = {};
-      if (filter.employeeId) where.employeeId = filter.employeeId;
-      if (filter.isActive !== undefined) where.isActive = filter.isActive;
-
-      // Packet53-G shadow (OFF): rule rows pre-display compare;
-      // identity display assembly stays live-only below.
-      const tenantId = getTenantContext()?.tenantId;
-      const repo = this.drizzleReads;
-      const prismaRules = (): Promise<any[]> =>
-        this.prisma.commissionRuleV2.findMany({
-          where,
-          include: {
-            employee: {
-              select: {
-                id: true,
-                employeeId: true,
-                betterAuthUserId: true,
-                profilePictureUrl: true,
-                department: { select: { name: true } },
-              },
-            },
-          },
-          orderBy: [
-            { employeeId: 'asc' },
-            { purpose: 'asc' },
-            { createdAt: 'asc' },
-          ],
-        });
-      rules =
-        (await shadowReadOrNull(
-          this.shadow,
-          'commissions.reads',
-          tenantId,
-          prismaRules,
-          repo && tenantId
-            ? async () => (await repo.listRulesV2(tenantId, filter)).rules
-            : null,
-        )) ?? (await prismaRules());
-
-      // Names live on UserProfile now (tenant BA row deleted).
-      displays = await loadProfileDisplays(
-        this.prisma,
-        rules
-          .map((r) => r.employee?.betterAuthUserId)
-          .filter(Boolean) as string[],
-      );
     }
     return rules.map((r) =>
       this.toResponse(
@@ -260,7 +167,7 @@ export class CommissionRulesService {
 
   async update(id: string, dto: Partial<RuleInput>) {
     const drizzle = commissionsDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const bundle = await drizzle.repository.updateRuleV2(
         drizzle.tenantId,
         id,
@@ -271,63 +178,6 @@ export class CommissionRulesService {
         bundle.employee as never,
         bundle.display,
       );
-    }
-    const existing = await this.prisma.commissionRuleV2.findFirst({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Commission rule not found');
-
-    // Validate the merged shape so a partial update cannot produce an invalid
-    // rule (e.g. clearing amount while leaving a threshold).
-    const merged: RuleInput = {
-      employeeId: dto.employeeId ?? existing.employeeId,
-      purpose: dto.purpose ?? existing.purpose,
-      amountType: (dto.amountType ?? existing.amountType) as
-        'fixed' | 'percent',
-      amount: dto.amount ?? Number(existing.amount),
-      valueBasis: dto.valueBasis ?? existing.valueBasis,
-      minOrderAmount:
-        dto.minOrderAmount !== undefined
-          ? dto.minOrderAmount
-          : existing.minOrderAmount !== null
-            ? Number(existing.minOrderAmount)
-            : null,
-      capPerOrder:
-        dto.capPerOrder !== undefined
-          ? dto.capPerOrder
-          : existing.capPerOrder !== null
-            ? Number(existing.capPerOrder)
-            : null,
-      minimumCount:
-        dto.minimumCount !== undefined
-          ? dto.minimumCount
-          : existing.minimumCount,
-      thresholdPeriod:
-        dto.thresholdPeriod !== undefined
-          ? dto.thresholdPeriod
-          : existing.thresholdPeriod,
-      effectiveFrom:
-        dto.effectiveFrom !== undefined
-          ? dto.effectiveFrom
-          : existing.effectiveFrom,
-      effectiveTo:
-        dto.effectiveTo !== undefined ? dto.effectiveTo : existing.effectiveTo,
-    };
-    await this.validate(merged);
-
-    try {
-      await this.prisma.commissionRuleV2.update({
-        where: { id },
-        data: this.toUpdateData(dto),
-      });
-      return this.decorate(id);
-    } catch (err: any) {
-      if (err?.code === 'P2002') {
-        throw new ConflictException(
-          'Another active rule for this employee and action already covers part of that period.',
-        );
-      }
-      throw err;
     }
   }
 
@@ -340,7 +190,7 @@ export class CommissionRulesService {
    */
   async setActive(id: string, isActive: boolean) {
     const drizzle = commissionsDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const bundle = await drizzle.repository.setRuleV2Active(
         drizzle.tenantId,
         id,
@@ -352,32 +202,6 @@ export class CommissionRulesService {
         bundle.display,
       );
     }
-    const rule = await this.prisma.commissionRuleV2.findFirst({
-      where: { id },
-    });
-    if (!rule) throw new NotFoundException('Commission rule not found');
-
-    if (!isActive) {
-      await this.prisma.commissionRuleV2.update({
-        where: { id },
-        data: { isActive: false },
-      });
-      return this.decorate(id);
-    }
-
-    // Re-activating must still respect the no-overlap invariant.
-    await this.assertNoOverlap(
-      rule.employeeId,
-      rule.purpose,
-      id,
-      rule.effectiveFrom,
-      rule.effectiveTo,
-    );
-    await this.prisma.commissionRuleV2.update({
-      where: { id },
-      data: { isActive: true },
-    });
-    return this.decorate(id);
   }
 
   /** Preview the human-readable effect of a rule without saving it. */
@@ -549,61 +373,9 @@ export class CommissionRulesService {
     }
   }
 
-  private toCreateData(dto: RuleInput): Prisma.CommissionRuleV2CreateInput {
-    return {
-      employee: { connect: { id: dto.employeeId } },
-      name: dto.name ?? null,
-      purpose: dto.purpose,
-      amountType: dto.amountType,
-      amount: new Prisma.Decimal(dto.amount),
-      valueBasis: dto.valueBasis ?? 'order_total',
-      minOrderAmount:
-        dto.minOrderAmount !== null && dto.minOrderAmount !== undefined
-          ? new Prisma.Decimal(dto.minOrderAmount)
-          : null,
-      capPerOrder:
-        dto.capPerOrder !== null && dto.capPerOrder !== undefined
-          ? new Prisma.Decimal(dto.capPerOrder)
-          : null,
-      minimumCount: dto.minimumCount ?? null,
-      thresholdPeriod: dto.thresholdPeriod ?? null,
-      effectiveFrom: normalizeEffectiveFrom(dto.effectiveFrom ?? null),
-      effectiveTo: normalizeEffectiveTo(dto.effectiveTo ?? null),
-      isActive: dto.isActive !== false,
-    };
-  }
+  
 
-  private toUpdateData(
-    dto: Partial<RuleInput>,
-  ): Prisma.CommissionRuleV2UpdateInput {
-    const data: Prisma.CommissionRuleV2UpdateInput = {};
-    if (dto.name !== undefined) data.name = dto.name;
-    if (dto.purpose !== undefined) data.purpose = dto.purpose;
-    if (dto.amountType !== undefined) data.amountType = dto.amountType;
-    if (dto.amount !== undefined) data.amount = new Prisma.Decimal(dto.amount);
-    if (dto.valueBasis !== undefined) data.valueBasis = dto.valueBasis;
-    if (dto.minOrderAmount !== undefined) {
-      data.minOrderAmount =
-        dto.minOrderAmount === null
-          ? null
-          : new Prisma.Decimal(dto.minOrderAmount);
-    }
-    if (dto.capPerOrder !== undefined) {
-      data.capPerOrder =
-        dto.capPerOrder === null ? null : new Prisma.Decimal(dto.capPerOrder);
-    }
-    if (dto.minimumCount !== undefined) data.minimumCount = dto.minimumCount;
-    if (dto.thresholdPeriod !== undefined)
-      data.thresholdPeriod = dto.thresholdPeriod;
-    if (dto.effectiveFrom !== undefined) {
-      data.effectiveFrom = normalizeEffectiveFrom(dto.effectiveFrom);
-    }
-    if (dto.effectiveTo !== undefined) {
-      data.effectiveTo = normalizeEffectiveTo(dto.effectiveTo);
-    }
-    if (dto.isActive !== undefined) data.isActive = dto.isActive;
-    return data;
-  }
+  
 
   /**
    * End a rule today, in the business timezone.
@@ -625,7 +397,7 @@ export class CommissionRulesService {
    */
   async endNow(id: string) {
     const drizzle = commissionsDrizzleWrite(this.database, this.flags);
-    if (drizzle) {
+    {
       const bundle = await drizzle.repository.endRuleV2Now(
         drizzle.tenantId,
         id,
@@ -636,22 +408,6 @@ export class CommissionRulesService {
         bundle.display,
       );
     }
-    const rule = await this.prisma.commissionRuleV2.findFirst({
-      where: { id },
-      select: { id: true, effectiveTo: true, effectiveFrom: true },
-    });
-    if (!rule) throw new NotFoundException('Commission rule not found');
-
-    // Idempotent: re-ending an already-ended rule is a no-op, not an error, and
-    // must never shorten a window the operator set deliberately in the future.
-    if (rule.effectiveTo !== null) return this.decorate(id);
-
-    const today = toDhakaDateString(new Date());
-    await this.prisma.commissionRuleV2.update({
-      where: { id },
-      data: { effectiveTo: normalizeEffectiveTo(today) },
-    });
-    return this.decorate(id);
   }
 
   /** Load a rule with its employee for display. */

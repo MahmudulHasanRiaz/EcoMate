@@ -45,13 +45,7 @@ export class CourierService {
     if (cached) return cached;
 
     const drizzle = selectCourierSecret(this.flags, this.drizzleRepo);
-    const value = drizzle
-      ? await drizzle.repository.hoorinApiKey(drizzle.tenantId)
-      : (
-          await this.prisma.systemSetting.findFirst({
-            where: { key: 'courier_hoorin_api_key' },
-          })
-        )?.value;
+    const value = (await drizzle.repository.hoorinApiKey(drizzle.tenantId));
     if (!value) {
       throw new HttpException(
         'Hoorin API key not configured',

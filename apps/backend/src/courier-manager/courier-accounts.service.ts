@@ -1,13 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  Optional,
-  Inject,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/utils/encryption';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
@@ -320,12 +311,7 @@ export class CourierAccountsService {
     return (this.prisma as any).courierChannelAssignment;
   }
 
-  private inTx<T>(fn: (tx: any) => Promise<T>): Promise<T> {
-    const p = this.prisma as any;
-    if (typeof p.$transaction === 'function')
-      return p.$transaction((tx: any) => fn(tx));
-    return fn(p);
-  }
+  
 
   private assertCourier(courier: string): string {
     const c = cleanString(courier).toLowerCase();
@@ -517,24 +503,13 @@ export class CourierAccountsService {
     // Selector before try: enabled-but-unwired must throw, not degrade.
     const drizzle = this.drizzleSecret();
     try {
-      if (drizzle) {
+      {
         const rows = await drizzle.repository.listAccounts(
           drizzle.tenantId,
           courier ? this.assertCourier(courier) : undefined,
         );
         return rows.map((r) => this.toMeta(r));
       }
-      if (typeof this.accounts?.findMany !== 'function') return [];
-      const rows =
-        (await this.accounts.findMany({
-          where: courier ? { courier: this.assertCourier(courier) } : {},
-          orderBy: [
-            { courier: 'asc' },
-            { isDefault: 'desc' },
-            { createdAt: 'asc' },
-          ],
-        })) ?? [];
-      return rows.map((r: any) => this.toMeta(r));
     } catch (err) {
       if (err instanceof BadRequestException) throw err;
       this.logger.warn(
@@ -561,7 +536,7 @@ export class CourierAccountsService {
     if (!label) throw new BadRequestException('Account name is required');
     const bag = this.cleanCredentials(input.credentials);
     const drizzle = this.drizzleSecret();
-    if (drizzle) {
+    {
       const enc = this.encryptBag(courier, bag);
       const row = await drizzle.repository.createAccount(
         drizzle.tenantId,
@@ -582,25 +557,6 @@ export class CourierAccountsService {
       );
       return this.toMeta(row);
     }
-    return this.inTx(async (tx) => {
-      const accounts = tx.courierCredentialSet ?? this.accounts;
-      const existing =
-        (await accounts.findMany({ where: { courier } })) ?? [];
-      this.assertCanAddAccount(courier, existing.length, opts);
-      const makeDefault = input.isDefault === true || existing.length === 0;
-      const row = await accounts.create({
-        data: {
-          courier,
-          label,
-          enabled: input.enabled !== false,
-          mode: cleanString(input.mode) || 'production',
-          isDefault: makeDefault,
-          ...this.encryptBag(courier, bag),
-        },
-      });
-      if (makeDefault) await this.clearOtherDefaults(accounts, courier, row.id);
-      return this.toMeta(row);
-    });
   }
 
   async updateAccount(
@@ -614,7 +570,7 @@ export class CourierAccountsService {
     },
   ): Promise<CourierAccountMeta> {
     const drizzle = this.drizzleSecret();
-    if (drizzle) {
+    {
       const updated = await drizzle.repository.updateAccount(
         drizzle.tenantId,
         id,
@@ -665,43 +621,11 @@ export class CourierAccountsService {
       );
       return this.toMeta(updated);
     }
-    return this.inTx(async (tx) => {
-      const accounts = tx.courierCredentialSet ?? this.accounts;
-      const row = await accounts.findFirst({ where: { id } });
-      if (!row) throw new NotFoundException('Courier account not found');
-      if (input.enabled === false && row.enabled !== false)
-        await this.assertCanDisableOrDelete(accounts, row, 'disable');
-      const data: Record<string, unknown> = {};
-      const label = input.label ?? input.name;
-      if (label !== undefined) {
-        if (!cleanString(label))
-          throw new BadRequestException('Account name is required');
-        data['label'] = cleanString(label);
-      }
-      if (input.mode !== undefined)
-        data['mode'] = cleanString(input.mode) || row.mode || 'production';
-      if (input.enabled !== undefined) data['enabled'] = input.enabled;
-      if (input.credentials !== undefined) {
-        // Partial merge: blank = keep stored value, explicit null clears.
-        const bag = this.decryptCredentials(row);
-        for (const f of COURIER_CREDENTIAL_FIELDS) {
-          if (!(f in input.credentials)) continue;
-          const v = input.credentials[f];
-          if (v === null) delete bag[f];
-          else if (typeof v === 'string' && v.trim() !== '') bag[f] = v;
-          else if (typeof v === 'number' && Number.isFinite(v))
-            bag[f] = String(v);
-        }
-        Object.assign(data, this.encryptBag(row.courier, bag));
-      }
-      const updated = await accounts.update({ where: { id }, data });
-      return this.toMeta(updated);
-    });
   }
 
   async setDefault(id: string): Promise<CourierAccountMeta> {
     const drizzle = this.drizzleSecret();
-    if (drizzle) {
+    {
       const updated = await drizzle.repository.setDefault(
         drizzle.tenantId,
         id,
@@ -715,26 +639,11 @@ export class CourierAccountsService {
       );
       return this.toMeta(updated);
     }
-    return this.inTx(async (tx) => {
-      const accounts = tx.courierCredentialSet ?? this.accounts;
-      const row = await accounts.findFirst({ where: { id } });
-      if (!row) throw new NotFoundException('Courier account not found');
-      if (row.enabled === false)
-        throw new BadRequestException(
-          `Enable '${row.label}' before making it the default ${row.courier} account.`,
-        );
-      await this.clearOtherDefaults(accounts, row.courier, id);
-      const updated = await accounts.update({
-        where: { id },
-        data: { isDefault: true },
-      });
-      return this.toMeta(updated);
-    });
   }
 
   async deleteAccount(id: string): Promise<{ deleted: boolean }> {
     const drizzle = this.drizzleSecret();
-    if (drizzle) {
+    {
       return drizzle.repository.deleteAccount(
         drizzle.tenantId,
         id,
@@ -755,35 +664,6 @@ export class CourierAccountsService {
         },
       );
     }
-    return this.inTx(async (tx) => {
-      const accounts = tx.courierCredentialSet ?? this.accounts;
-      const row = await accounts.findFirst({ where: { id } });
-      if (!row) throw new NotFoundException('Courier account not found');
-      await this.assertCanDisableOrDelete(accounts, row, 'delete');
-      // Never orphan booking history (settlement attributes by account).
-      const dispatch = tx.dispatch ?? (this.prisma as any).dispatch;
-      const refCount =
-        typeof dispatch?.count === 'function'
-          ? ((await dispatch.count({ where: { credentialSetId: id } })) ?? 0)
-          : 0;
-      if (refCount > 0)
-        throw new BadRequestException(
-          `Cannot delete this account: ${refCount} dispatch(es) were booked with it. Disable it instead.`,
-        );
-      const assignmentCount =
-        typeof (tx.courierChannelAssignment ?? this.assignments)?.count ===
-        'function'
-          ? ((await (tx.courierChannelAssignment ?? this.assignments).count({
-              where: { accountId: id },
-            })) ?? 0)
-          : 0;
-      if (assignmentCount > 0)
-        throw new BadRequestException(
-          `Cannot delete this account: ${assignmentCount} channel assignment(s) point to it. Reassign those channels first.`,
-        );
-      await accounts.delete({ where: { id } });
-      return { deleted: true };
-    });
   }
 
   /**
@@ -791,40 +671,9 @@ export class CourierAccountsService {
    * neither deleted nor disabled — another account must become default
    * first. A sole account may be deleted/disabled (courier un-configures).
    */
-  private async assertCanDisableOrDelete(
-    accounts: any,
-    row: any,
-    verb: 'delete' | 'disable',
-  ): Promise<void> {
-    if (!row.isDefault) return;
-    const all =
-      (await accounts.findMany({ where: { courier: row.courier } })) ?? [];
-    if (all.length > 1)
-      throw new BadRequestException(
-        `Cannot ${verb} the default ${row.courier} account '${row.label}' — make another account default first.`,
-      );
-  }
+  
 
-  private async clearOtherDefaults(
-    accounts: any,
-    courier: string,
-    keepId: string,
-  ): Promise<void> {
-    if (typeof accounts.updateMany === 'function') {
-      await accounts.updateMany({
-        where: { courier, isDefault: true, id: { not: keepId } },
-        data: { isDefault: false },
-      });
-      return;
-    }
-    const all = (await accounts.findMany({ where: { courier } })) ?? [];
-    for (const row of all)
-      if (row.id !== keepId && row.isDefault)
-        await accounts.update({
-          where: { id: row.id },
-          data: { isDefault: false },
-        });
-  }
+  
 
   // ── channel assignments ─────────────────────────────────────────────────
 
@@ -846,20 +695,13 @@ export class CourierAccountsService {
     courier?: string,
   ): Promise<CourierChannelAssignmentView[]> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const rows = await drizzle.repository.listAssignments(
         drizzle.tenantId,
         courier ? this.assertCourier(courier) : undefined,
       );
       return rows.map((r) => this.toAssignment(r));
     }
-    if (typeof this.assignments?.findMany !== 'function') return [];
-    const rows =
-      (await this.assignments.findMany({
-        where: courier ? { courier: this.assertCourier(courier) } : {},
-        orderBy: [{ courier: 'asc' }, { channelKind: 'asc' }, { createdAt: 'asc' }],
-      })) ?? [];
-    return rows.map((r: any) => this.toAssignment(r));
   }
 
   private cleanSeparateId(
@@ -875,22 +717,7 @@ export class CourierAccountsService {
     return v;
   }
 
-  private async assertAssignableAccount(
-    courier: string,
-    accountId: string,
-  ): Promise<any> {
-    const row = await this.accounts.findFirst({ where: { id: accountId } });
-    if (!row) throw new NotFoundException('Courier account not found');
-    if (row.courier !== courier)
-      throw new BadRequestException(
-        `Account '${row.label}' belongs to ${row.courier}, not ${courier}.`,
-      );
-    if (row.enabled === false)
-      throw new BadRequestException(
-        `Account '${row.label}' is disabled — enable it before assigning channels to it.`,
-      );
-    return row;
-  }
+  
 
   /**
    * Assign one channel to one account for a courier. A channel already
@@ -914,7 +741,7 @@ export class CourierAccountsService {
     if (!channelRefId)
       throw new BadRequestException('channelRefId is required');
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       // Validation/error order identical to Prisma below: the
       // separate-ID clean is lazy, run by the repo after its
       // in-tx account assert.
@@ -933,35 +760,6 @@ export class CourierAccountsService {
       );
       return this.toAssignment(row);
     }
-    await this.assertAssignableAccount(courier, input.accountId);
-    const separateStoreShopId = this.cleanSeparateId(
-      courier,
-      input.separateStoreShopId,
-    );
-    const existing = await this.assignments.findFirst({
-      where: { courier, channelKind, channelRefId },
-    });
-    const data = {
-      courier,
-      accountId: input.accountId,
-      channelKind,
-      channelRefId,
-      channelName: cleanString(input.channelName) || null,
-      separateStoreShopId,
-    };
-    if (existing) {
-      if (!opts?.replace)
-        throw new ConflictException(
-          `This ${channelKind} channel is already assigned for ${courier} (assignment ${existing.id}). Reassign it explicitly instead.`,
-        );
-      const updated = await this.assignments.update({
-        where: { id: existing.id },
-        data,
-      });
-      return this.toAssignment(updated);
-    }
-    const row = await this.assignments.create({ data });
-    return this.toAssignment(row);
   }
 
   async updateAssignment(
@@ -973,7 +771,7 @@ export class CourierAccountsService {
     },
   ): Promise<CourierChannelAssignmentView> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       const row = await drizzle.repository.updateAssignment(
         drizzle.tenantId,
         id,
@@ -997,33 +795,13 @@ export class CourierAccountsService {
       );
       return this.toAssignment(row);
     }
-    const row = await this.assignments.findFirst({ where: { id } });
-    if (!row) throw new NotFoundException('Channel assignment not found');
-    const data: Record<string, unknown> = {};
-    if (input.accountId !== undefined) {
-      await this.assertAssignableAccount(row.courier, input.accountId);
-      data['accountId'] = input.accountId;
-    }
-    if (input.channelName !== undefined)
-      data['channelName'] = cleanString(input.channelName) || null;
-    if (input.separateStoreShopId !== undefined)
-      data['separateStoreShopId'] = this.cleanSeparateId(
-        row.courier,
-        input.separateStoreShopId,
-      );
-    const updated = await this.assignments.update({ where: { id }, data });
-    return this.toAssignment(updated);
   }
 
   async deleteAssignment(id: string): Promise<{ deleted: boolean }> {
     const drizzle = this.drizzle();
-    if (drizzle) {
+    {
       return drizzle.repository.deleteAssignment(drizzle.tenantId, id);
     }
-    const row = await this.assignments.findFirst({ where: { id } });
-    if (!row) throw new NotFoundException('Channel assignment not found');
-    await this.assignments.delete({ where: { id } });
-    return { deleted: true };
   }
 
   /**
@@ -1046,7 +824,7 @@ export class CourierAccountsService {
     courierInput?: string,
   ): Promise<CourierChannelOptionView[]> {
     const courier = courierInput ? this.assertCourier(courierInput) : null;
-    const p = this.prisma as any;
+    
     const safeFindMany = async (
       delegate: any,
       args: Record<string, unknown>,
@@ -1078,8 +856,7 @@ export class CourierAccountsService {
       }
     };
     const [stores, warehouses, entities, assignmentRows, accountRows] =
-      drizzle
-        ? await Promise.all([
+      (await Promise.all([
             safeDrizzle(() =>
               drizzle.repository.channelStores(drizzle.tenantId),
             ),
@@ -1102,35 +879,7 @@ export class CourierAccountsService {
                   drizzle.repository.accountLabels(drizzle.tenantId, courier),
                 )
               : Promise.resolve([] as any[]),
-          ])
-        : await Promise.all([
-            safeFindMany(p.store, {
-              orderBy: { createdAt: 'asc' },
-              select: { id: true, kind: true, name: true, domainNormalised: true },
-            }),
-            safeFindMany(p.warehouse, {
-              where: { type: 'showroom' },
-              orderBy: { name: 'asc' },
-              select: { id: true, name: true, isActive: true },
-            }),
-            safeFindMany(p.salesChannelEntity, {
-              where: { channel: { in: ['MESSAGING', 'PHONE_CALL'] } },
-              orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-              select: {
-                id: true,
-                channel: true,
-                name: true,
-                isActive: true,
-                sortOrder: true,
-              },
-            }),
-            courier
-              ? safeFindMany(this.assignments, { where: { courier } })
-              : Promise.resolve([] as any[]),
-            courier
-              ? safeFindMany(this.accounts, { where: { courier } })
-              : Promise.resolve([] as any[]),
-          ]);
+          ]));
 
     const labelByAccountId = new Map<string, string>(
       accountRows.map((a: any) => [a.id, a.label]),

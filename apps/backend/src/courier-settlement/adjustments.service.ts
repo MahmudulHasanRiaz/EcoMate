@@ -85,7 +85,7 @@ export class CourierSettlementAdjustmentsService {
         this.database,
         this.flags,
       );
-      if (money) {
+      {
         const record = await money.repository.createAdjustment(
           money.tenantId,
           { ...input, adjustmentClass: input.adjustmentClass },
@@ -327,7 +327,7 @@ export class CourierSettlementAdjustmentsService {
       this.database,
       this.flags,
     );
-    if (money) {
+    {
       const reversal = await money.repository.reverseAdjustment(
         money.tenantId,
         adjustmentId,
@@ -337,88 +337,13 @@ export class CourierSettlementAdjustmentsService {
       await this.invalidateFinancialCaches();
       return reversal;
     }
-    const original = await this.prisma.courierSettlementAdjustment.findFirst({
-      where: { id: adjustmentId },
-    });
-    if (!original) throw new NotFoundException('Adjustment not found');
-    if (original.reversedById) throw new BadRequestException('Adjustment already reversed');
-
-    const invoice = await this.prisma.courierSettlementInvoice.findFirst({
-      where: { id: original.invoiceId },
-    });
-    const difference = num(original.difference);
-    const isNet = original.field === 'effectiveNet' || original.field === 'net';
-    const isCollected = original.field === 'effectiveCollected' || original.field === 'collected';
-    const isCost = original.adjustmentClass === 'cost';
-
-    let journalEntryId: string | null = null;
-    // Only reverse a journal that was actually posted. Class A posts none at
-    // create time, so its reversal must not invent a compensating entry.
-    if (original.journalEntryId) {
-      const posted = await this.accounting.postCorrection({
-        invoiceId: original.invoiceId,
-        deltaG: isCollected ? -difference : 0,
-        deltaC: isCost ? -difference : 0,
-        deltaN: isNet ? (original.counterpart === 'net' ? difference : 0) : 0,
-        counterpart: original.counterpart as Counterpart | null,
-        entryDate: this.accounting.dhakaEntryDate(),
-        referenceNo: `${INVOICE_DISPLAY_PREFIX}-${invoice?.displayId ?? original.invoiceId}-rev`,
-        description: `Reversal of adjustment ${original.id} (${original.field})`,
-        actor: actor ?? null,
-      });
-      journalEntryId = posted.journalEntryId;
-    }
-
-    const reversal = await this.prisma.courierSettlementAdjustment.create({
-      data: {
-        invoiceId: original.invoiceId,
-        rowId: original.rowId,
-        adjustmentClass: original.adjustmentClass,
-        field: original.field,
-        originalValue: original.adjustedValue,
-        adjustedValue: original.originalValue,
-        difference: round2(-difference),
-        reason,
-        counterpart: original.counterpart,
-        userId: actor ?? null,
-        journalEntryId,
-        reversalOfId: original.id,
-      },
-    });
-    await this.prisma.courierSettlementAdjustment.update({
-      where: { id: original.id },
-      data: { reversedById: reversal.id },
-    });
-
-    if (original.rowId) {
-      const row = await this.prisma.courierSettlementRow.findFirst({ where: { id: original.rowId } });
-      if (row) {
-        const restored = isCost
-          ? { effectiveCharges: num(row.effectiveCharges) - difference }
-          : isNet
-            ? { effectiveNet: num(row.effectiveNet) - difference }
-            : { effectiveCollected: num(row.effectiveCollected) - difference };
-        await this.prisma.courierSettlementRow.update({
-          where: { id: row.id },
-          data: { ...restored },
-        });
-        if (isCost && row.orderId) await this.cost.writeBack(row.orderId, undefined, actor);
-      }
-    }
-
-    await this.afterCascade(original.invoiceId, actor, true);
-    return reversal;
   }
 
   async list(invoiceId: string) {
     const drizzle = courierSettlementDrizzleRead(this.database, this.flags);
-    if (drizzle) {
+    {
       return drizzle.repository.listAdjustments(drizzle.tenantId, invoiceId);
     }
-    return this.prisma.courierSettlementAdjustment.findMany({
-      where: { invoiceId },
-      orderBy: { createdAt: 'asc' },
-    });
   }
 
   /** Post-commit cache invalidation for the Drizzle money path
