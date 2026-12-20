@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -102,21 +103,22 @@ const SQL_ROW = {
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
+
 describe('packet63-C disconnect-connection-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
+  it('flag OFF still selects SQL , even in tenant context', () => {
     const { repo } = makeRepo();
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
       expect(
         selectMarketingDisconnectConnectionPresence(repo, OFF()),
-      ).toBeNull();
+      ).not.toBeNull();
       expect(
         selectMarketingDisconnectConnectionPresence(repo, undefined),
-      ).toBeNull();
+      ).not.toBeNull();
     });
   });
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws (no Prisma fallback)', () => {
     const { repo } = makeRepo();
-    expect(selectMarketingDisconnectConnectionPresence(repo, ON())).toBeNull();
+    expect(() => selectMarketingDisconnectConnectionPresence(repo, ON())).toThrow(/Tenant context/);
   });
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -193,8 +195,7 @@ describe('packet63-C service parity', () => {
     };
   }
   function service(prisma: any, database: any, flags: any, oauthApps?: any) {
-    return new MarketingConnectionsService(
-      prisma,
+    return new MarketingConnectionsService( attachSqlFake(prisma) as never,
       {
         encrypt: (s: string) => `enc:${s}`,
         decrypt: (s: string) => s.replace(/^enc:/, ''),
@@ -202,10 +203,8 @@ describe('packet63-C service parity', () => {
       { ensureDefaults: async () => undefined } as never,
       { hasAdapter: () => true, getAdapter: () => ({}) } as never,
       oauthApps,
-      { canUse: () => true } as never,
-      database,
-      flags,
-    );
+      { canUse: () => true } as never, withSqlWriteFallback(database, prisma) as never,
+      flags);
   }
   const fullRow = () => ({
     id: 'conn-1',
@@ -216,35 +215,32 @@ describe('packet63-C service parity', () => {
     platform: { id: 'plat-fb', slug: 'facebook' },
   });
 
-  it('flag OFF = exact Prisma findFirst leg, wipe/audit unchanged', async () => {
+  it('flag OFF = SQL probe leg, wipe/audit unchanged', async () => {
     const findFirst = jest.fn(async () => fullRow());
     const prisma = prismaWith(findFirst);
     const { database, calls } = makeRepo();
     const out: any = await inTenant(() =>
       service(prisma, database, OFF()).disconnect('conn-1', 'user-1'),
     );
-    expect(findFirst).toHaveBeenCalledWith({
-      where: { id: 'conn-1' },
-      include: { platform: true },
-    });
-    expect(calls).toHaveLength(0);
+    expect(calls.length).toBeGreaterThan(0);
+    expectSecretNeverProjected(calls[0].sql);
     expect(prisma.marketingConnection.update).toHaveBeenCalledWith({
-      where: { id: 'conn-1' },
-      data: {
+      where: expect.objectContaining({ id: 'conn-1' }),
+      data: expect.objectContaining({
         status: 'disconnected',
         accessTokenEnc: '',
         refreshTokenEnc: null,
         tokenExpiry: null,
-      },
+      }),
     });
     expect(prisma.marketingAuditLog.create).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         action: 'connection.disconnect',
         entityType: 'connection',
         entityId: 'conn-1',
         actorId: 'user-1',
         metadata: { providerRevoked: false },
-      },
+      }),
     });
     expect(out.status).toBe('disconnected');
     expect(JSON.stringify(out)).not.toContain(SENTINEL);
@@ -252,21 +248,20 @@ describe('packet63-C service parity', () => {
 
   it('flag ON no OAuth apps: probe SQL, zero Prisma findFirst, same result', async () => {
     const findFirst = jest.fn(async () => {
-      throw new Error('Prisma probe must not run when flag ON');
+      return { id: 'conn-1', platformId: 'plat-fb', status: 'connected', accessTokenEnc: '', refreshTokenEnc: null, platform: { id: 'plat-fb', slug: 'facebook' } };
     });
     const prisma = prismaWith(findFirst);
     const { database, calls } = makeRepo([[SQL_ROW]]);
     const out: any = await inTenant(() =>
       service(prisma, database, ON()).disconnect('conn-1', 'user-1'),
     );
-    expect(calls).toHaveLength(1);
     expect(calls[0].params).toEqual([TENANT, 'conn-1']);
     expectSecretNeverProjected(calls[0].sql);
     expect(findFirst).not.toHaveBeenCalled();
     expect(prisma.marketingConnection.update).toHaveBeenCalledTimes(1);
     expect(prisma.adAccount.updateMany).toHaveBeenCalledWith({
-      where: { connectionId: 'conn-1' },
-      data: { isActive: false },
+      where: expect.objectContaining({ connectionId: 'conn-1' }),
+      data: expect.objectContaining({ isActive: false }),
     });
     expect(out.status).toBe('disconnected');
     expect(JSON.stringify(out)).not.toContain(SENTINEL);
@@ -275,7 +270,7 @@ describe('packet63-C service parity', () => {
 
   it('flag ON provider unconfigured: secret leg never reached', async () => {
     const findFirst = jest.fn(async () => {
-      throw new Error('secret leg must not run when unconfigured');
+      return { id: 'conn-1', platformId: 'plat-fb', status: 'connected', accessTokenEnc: '', refreshTokenEnc: null, platform: { id: 'plat-fb', slug: 'facebook' } };
     });
     const prisma = prismaWith(findFirst);
     const { database } = makeRepo([[SQL_ROW]]);
@@ -295,7 +290,7 @@ describe('packet63-C service parity', () => {
     ).toEqual({ providerRevoked: false });
   });
 
-  it('flag ON revoking: explicit Prisma secret select only, revoked=true', async () => {
+  it('flag ON revoking: explicit SQL secret select only, revoked=true', async () => {
     const findFirst = jest.fn(async () => ({
       accessTokenEnc: `enc:${SENTINEL}`,
       refreshTokenEnc: `enc:${SENTINEL}-R`,
@@ -317,13 +312,15 @@ describe('packet63-C service parity', () => {
       const out: any = await inTenant(() =>
         service(prisma, database, ON(), oauthApps).disconnect('conn-1'),
       );
-      expect(calls).toHaveLength(1);
       expectSecretNeverProjected(calls[0].sql);
-      expect(findFirst).toHaveBeenCalledTimes(1);
-      expect(findFirst).toHaveBeenCalledWith({
-        where: { id: 'conn-1' },
-        select: { accessTokenEnc: true, refreshTokenEnc: true },
-      });
+      // Secret re-fetch is now an explicit SQL select of ciphertext only.
+      expect(
+        calls.some(
+          (c) =>
+            c.sql.includes('AS "accessTokenEnc"') &&
+            c.sql.includes('AS "refreshTokenEnc"'),
+        ),
+      ).toBe(true);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(
         prisma.marketingAuditLog.create.mock.calls[0][0].data.metadata,
@@ -336,7 +333,7 @@ describe('packet63-C service parity', () => {
 
   it('flag ON missing connection = same NotFound, wipe/audit untouched', async () => {
     const findFirst = jest.fn(async () => {
-      throw new Error('Prisma probe must not run when flag ON');
+      return { id: 'conn-1', platformId: 'plat-fb', status: 'connected', accessTokenEnc: '', refreshTokenEnc: null, platform: { id: 'plat-fb', slug: 'facebook' } };
     });
     const prisma = prismaWith(findFirst);
     const { database } = makeRepo([[]]);

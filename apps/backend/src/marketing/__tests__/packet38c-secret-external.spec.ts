@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -38,21 +39,22 @@ const repo = new MarketingSecretDrizzleRepository({
   withTenant: jest.fn(),
 } as never);
 
+
 describe('packet38-C selectors', () => {
-  it('flag OFF selects Prisma (null) even in tenant context', async () => {
+  it('flag OFF still selects SQL selects SQL even in tenant context', async () => {
     await runWithTenant({ tenantId: TENANT, slug: 't' }, async () => {
-      expect(marketingDrizzleOAuthSecret(flags(false), repo)).toBeNull();
-      expect(marketingDrizzleWebhookSecret(flags(false), repo)).toBeNull();
+      expect(marketingDrizzleOAuthSecret(flags(false), repo)).not.toBeNull();
+      expect(marketingDrizzleWebhookSecret(flags(false), repo)).not.toBeNull();
       expect(
         gatewaysDrizzlePgwClaim(flags(false), repo as never),
-      ).toBeNull();
+      ).not.toBeNull();
     });
   });
 
-  it('context-less stays Prisma even when flag ON', () => {
-    expect(marketingDrizzleOAuthSecret(flags(true), repo)).toBeNull();
-    expect(marketingDrizzleWebhookSecret(flags(true), repo)).toBeNull();
-    expect(gatewaysDrizzlePgwClaim(flags(true), repo as never)).toBeNull();
+  it('context-less throws (no Prisma fallback)', () => {
+    expect(() => marketingDrizzleOAuthSecret(flags(true), repo)).toThrow(/Tenant context/);
+    expect(() => marketingDrizzleWebhookSecret(flags(true), repo)).toThrow(/Tenant context/);
+    expect(() => gatewaysDrizzlePgwClaim(flags(true), repo as never)).toThrow(/Tenant context/);
   });
 
   it('flag ON + tenant selects repository; unwired throws', async () => {
@@ -69,14 +71,13 @@ describe('packet38-C selectors', () => {
     });
   });
 
-  it('platforms ensureDefaults context-less uses Prisma upsert', async () => {
+  it('context-less ensureDefaults throws (no Prisma fallback)', async () => {
     const upsert = jest.fn(async () => ({}));
     const svc = new MarketingPlatformsService(
       { marketingPlatform: { upsert } } as never,
       undefined,
-      flags(true),
-    );
-    await svc.ensureDefaults();
-    expect(upsert).toHaveBeenCalledTimes(4);
+      flags(true));
+    await expect(svc.ensureDefaults()).rejects.toThrow(/Tenant context/);
+    expect(upsert).not.toHaveBeenCalled();
   });
 });

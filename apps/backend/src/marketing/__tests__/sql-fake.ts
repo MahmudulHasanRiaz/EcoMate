@@ -254,6 +254,13 @@ export function makeSqlDatabase(prisma: any): any {
         if (v !== undefined) { row[alias] = v; break; }
       }
     }
+    for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      const alias = m[1];
+      if (row[alias] !== undefined || !/Count$/.test(alias)) continue;
+      const prefix = alias.slice(0, -5);
+      const v = row[`${prefix}s`] ?? row[`_count__${prefix}s`] ?? row[prefix];
+      if (v !== undefined) row[alias] = v;
+    }
     return row;
   };
 
@@ -350,15 +357,30 @@ export function makeSqlDatabase(prisma: any): any {
   }
 
   async function select(sql: string, params: unknown[]): Promise<Row[]> {
-    const from = sql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
-    const table = from?.[1] ?? '';
+    let table = '';
+    {
+      let depth = 0;
+      const re = /\(|\)|\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+      let mm: RegExpExecArray | null;
+      while ((mm = re.exec(sql))) {
+        if (mm[0] === '(') depth++;
+        else if (mm[0] === ')') depth--;
+        else if (depth === 0 && mm[1]) { table = mm[1]; break; }
+      }
+      if (!table) table = sql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
+    }
     const d = delegate(table);
     const aliases = [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(
       (x) => x[1],
     );
 
     // Aggregate / count / groupBy shapes.
-    if (/\b(count|sum|avg|min|max)\s*\(/i.test(sql) && !/\bGROUP BY\b/i.test(sql)) {
+    const topAggregate =
+      /^\s*(?:WITH[\s\S]*?\)\s*)?SELECT\s+(?:DISTINCT\s+)?(?:COALESCE\s*\(\s*)?(?:count|sum|avg|min|max)\s*\(/i.test(sql) ||
+      (/\b(count|sum|avg|min|max)\s*\(/i.test(sql) &&
+        !/\bSELECT\s+\w+\.id\b/i.test(sql) &&
+        !/\(\s*SELECT\b/i.test(sql));
+    if (topAggregate && !/\bGROUP BY\b/i.test(sql)) {
       const row: Row = {};
       let handled = false;
       if (d && isMock(d.aggregate)) {
@@ -897,8 +919,10 @@ export function withSqlWriteFallback(database: any, prisma: any): any {
                 // (claim flip 0 rows, audit insert) must stay []: only
                 // fall through when the spec configured that delegate
                 // write (a former Prisma leg) or a read fixture.
-                const table =
-                  sql.match(/\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
+                const tables = [
+                  ...sql.matchAll(/\b(?:INTO|UPDATE|FROM)\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi),
+                ].map((x) => x[1]);
+                const table = tables[0] ?? '';
                 const d = (prisma as any)?.[delegateName(table)];
                 const head = sql.trimStart().slice(0, 6).toUpperCase();
                 const writeMethods =
@@ -906,9 +930,15 @@ export function withSqlWriteFallback(database: any, prisma: any): any {
                   : head.startsWith('UPDATE') ? ['update', 'updateMany', 'upsert']
                   : head.startsWith('DELETE') ? ['delete', 'deleteMany']
                   : ['findFirst', 'findUnique', 'findMany', 'aggregate', 'groupBy', 'count'];
-                const configured = writeMethods.some(
-                  (m) => isMock(d?.[m]) && d[m].getMockImplementation?.(),
-                );
+                const configured = (head.startsWith('SELECT') || head.startsWith('WITH')
+                  ? tables
+                  : [table]
+                ).some((tb) => {
+                  const dd = (prisma as any)?.[delegateName(tb)];
+                  return writeMethods.some(
+                    (m) => isMock(dd?.[m]) && dd[m].getMockImplementation?.(),
+                  );
+                });
                 if (!configured) return rows;
                 return fake.withTenant(tenantId, (ftx: any) =>
                   ftx.query(sql, params),

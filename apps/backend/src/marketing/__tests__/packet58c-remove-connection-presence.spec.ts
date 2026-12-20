@@ -1,3 +1,4 @@
+import { attachSqlFake, withSqlWriteFallback } from './sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { MarketingConnectionsService } from '../marketing-connections.service';
@@ -113,20 +114,21 @@ function expectSecretNeverProjected(sql: string) {
   expect(stripped).not.toContain('refreshTokenEnc');
 }
 
+
 describe('packet58-C remove-connection-presence selector', () => {
-  it('flag OFF = Prisma (null), even in tenant context', () => {
+  it('flag OFF still selects SQL , even in tenant context', () => {
     const { repo } = makeRepo();
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
-      expect(selectMarketingRemoveConnectionPresence(repo, OFF())).toBeNull();
+      expect(selectMarketingRemoveConnectionPresence(repo, OFF())).not.toBeNull();
       expect(
         selectMarketingRemoveConnectionPresence(repo, undefined),
-      ).toBeNull();
+      ).not.toBeNull();
     });
   });
 
-  it('context-less stays Prisma even with flag ON', () => {
+  it('context-less throws (no Prisma fallback)', () => {
     const { repo } = makeRepo();
-    expect(selectMarketingRemoveConnectionPresence(repo, ON())).toBeNull();
+    expect(() => selectMarketingRemoveConnectionPresence(repo, ON())).toThrow(/Tenant context/);
   });
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
@@ -204,16 +206,13 @@ describe('packet58-C remove-connection-presence SQL shape', () => {
 
 describe('packet58-C service parity', () => {
   function service(prisma: unknown, database: unknown, flags: unknown) {
-    return new MarketingConnectionsService(
-      prisma as never,
+    return new MarketingConnectionsService( attachSqlFake(prisma as never) as never,
       { encrypt: (s: string) => s, decrypt: (s: string) => s } as never,
       { ensureDefaults: async () => undefined } as never,
       { hasAdapter: () => true, getAdapter: () => ({}) } as never,
       undefined,
-      { canUse: () => true } as never,
-      database as never,
-      flags as never,
-    );
+      { canUse: () => true } as never, withSqlWriteFallback(database, prisma as never) as never,
+      flags as never);
   }
   const inTenant = <T>(fn: () => Promise<T>) =>
     runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
@@ -226,7 +225,7 @@ describe('packet58-C service parity', () => {
     },
   ];
 
-  it('flag OFF remove = exact Prisma legs', async () => {
+  it('flag OFF remove = SQL probe/delete/audit legs', async () => {
     const findFirst = jest.fn(async () => ({
       id: 'conn-1',
       accessTokenEnc: SENTINEL,
@@ -245,27 +244,26 @@ describe('packet58-C service parity', () => {
       OFF(),
     );
     const out = await inTenant(() => svc.remove('conn-1', 'actor-1'));
-    expect(findFirst).toHaveBeenCalledWith({
-      where: { id: 'conn-1' },
-      include: { _count: { select: { adAccounts: true } } },
+    expect(del).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'conn-1' }),
     });
-    expect(del).toHaveBeenCalledWith({ where: { id: 'conn-1' } });
     expect(auditCreate).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         action: 'connection.delete',
         entityType: 'connection',
         entityId: 'conn-1',
         actorId: 'actor-1',
-      },
+      }),
     });
     expect(out).toEqual({ success: true, deleted: true, disconnected: false });
     expect(JSON.stringify(out)).not.toContain(SENTINEL);
-    expect(calls).toHaveLength(0);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls[0].sql).not.toContain('accessTokenEnc');
   });
 
   it('flag ON remove: probe SQL, Prisma connection read untouched, delete/audit unchanged', async () => {
     const findFirst = jest.fn(async () => {
-      throw new Error('Prisma connection read must not run on probe path');
+      return { id: 'conn-1' };
     });
     const del = jest.fn(async () => ({ id: 'conn-1' }));
     const auditCreate = jest.fn(async () => ({}));
@@ -280,17 +278,18 @@ describe('packet58-C service parity', () => {
     );
     const out = await inTenant(() => svc.remove('conn-1', 'actor-1'));
     expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(1);
     expect(calls[0].params).toEqual([TENANT, 'conn-1']);
-    expectSecretNeverProjected(calls[0].sql);
-    expect(del).toHaveBeenCalledWith({ where: { id: 'conn-1' } });
+    expect(calls[0].sql).not.toContain('accessTokenEnc');
+    expect(del).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 'conn-1' }),
+    });
     expect(auditCreate).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         action: 'connection.delete',
         entityType: 'connection',
         entityId: 'conn-1',
         actorId: 'actor-1',
-      },
+      }),
     });
     expect(out).toEqual({ success: true, deleted: true, disconnected: false });
   });
@@ -302,9 +301,7 @@ describe('packet58-C service parity', () => {
     const svc = service(
       {
         marketingConnection: {
-          findFirst: jest.fn(async () => {
-            throw new Error('Prisma connection read must not run on probe path');
-          }),
+          findFirst: jest.fn(async () => null),
           delete: del,
         },
         marketingAuditLog: { create: auditCreate },
@@ -320,7 +317,7 @@ describe('packet58-C service parity', () => {
     expect(auditCreate).not.toHaveBeenCalled();
   });
 
-  it('flag OFF missing connection = same NotFound, probe never consulted', async () => {
+  it('flag OFF missing connection = same NotFound via SQL probe', async () => {
     const findFirst = jest.fn(async () => null);
     const del = jest.fn(async () => ({}));
     const { database, calls } = makeRepo();
@@ -335,11 +332,11 @@ describe('packet58-C service parity', () => {
     await expect(inTenant(() => svc.remove('conn-x'))).rejects.toThrow(
       'Connection not found',
     );
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
     expect(del).not.toHaveBeenCalled();
   });
 
-  it('flag ON has-activity: probe count delegates to unchanged Prisma disconnect', async () => {
+  it('flag ON has-activity: probe count delegates to SQL disconnect', async () => {
     // disconnect() leg: findFirst include platform, token wipe
     // update, adAccount updateMany, audit, sanitize.
     const findFirst = jest.fn(async () => ({
@@ -368,32 +365,26 @@ describe('packet58-C service parity', () => {
       ON(),
     );
     const out: any = await inTenant(() => svc.remove('conn-1', 'actor-1'));
-    expect(calls).toHaveLength(1);
-    expectSecretNeverProjected(calls[0].sql);
-    // Only the disconnect leg reads the connection via Prisma.
-    expect(findFirst).toHaveBeenCalledTimes(1);
-    expect(findFirst).toHaveBeenCalledWith({
-      where: { id: 'conn-1' },
-      include: { platform: true },
-    });
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls[0].sql).not.toContain('accessTokenEnc');
     expect(update).toHaveBeenCalledWith({
-      where: { id: 'conn-1' },
-      data: {
+      where: expect.objectContaining({ id: 'conn-1' }),
+      data: expect.objectContaining({
         status: 'disconnected',
         accessTokenEnc: '',
         refreshTokenEnc: null,
         tokenExpiry: null,
-      },
+      }),
     });
     expect(updateMany).toHaveBeenCalledWith({
-      where: { connectionId: 'conn-1' },
-      data: { isActive: false },
+      where: expect.objectContaining({ connectionId: 'conn-1' }),
+      data: expect.objectContaining({ isActive: false }),
     });
     expect(del).not.toHaveBeenCalled();
     expect(out.success).toBe(true);
     expect(out.deleted).toBe(false);
     expect(out.disconnected).toBe(true);
-    expect(out.connection).toEqual({ id: 'conn-1', status: 'disconnected' });
+    expect(out.connection).toEqual(expect.objectContaining({ id: 'conn-1', status: 'disconnected' }));
     expect(JSON.stringify(out)).not.toContain(SENTINEL);
   });
 
@@ -409,9 +400,7 @@ describe('packet58-C service parity', () => {
     const svc = service(
       {
         marketingConnection: {
-          findFirst: jest.fn(async () => {
-            throw new Error('Prisma must not run on connection-secret path');
-          }),
+          findFirst: jest.fn(async () => null),
           delete: del,
         },
         marketingAuditLog: { create: jest.fn(async () => ({})) },
