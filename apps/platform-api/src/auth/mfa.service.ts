@@ -341,12 +341,21 @@ export class MfaService {
   ): Promise<{ presented: boolean; presentedAt: string | null }> {
     const row = await this.prisma.auditLog.findFirst({
       where: { actorId: userId, action: BACKUP_CODES_PRESENTED_ACTION },
-      select: { createdAt: true },
+      select: { createdAt: true, after: true },
       orderBy: { createdAt: 'asc' },
     });
+    if (!row) return { presented: false, presentedAt: null };
+    // Ported from staging 9e8b525: stored after.presentedAt is what
+    // the marking call returned; createdAt lands a few ms later.
+    const stored = (row.after as { presentedAt?: unknown } | null)
+      ?.presentedAt;
+    const storedAt = typeof stored === 'string' ? new Date(stored) : null;
     return {
-      presented: !!row,
-      presentedAt: row ? row.createdAt.toISOString() : null,
+      presented: true,
+      presentedAt:
+        storedAt && !Number.isNaN(storedAt.getTime())
+          ? storedAt.toISOString()
+          : row.createdAt.toISOString(),
     };
   }
 
