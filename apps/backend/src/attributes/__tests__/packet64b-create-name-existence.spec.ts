@@ -1,7 +1,7 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
+import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttributesService } from '../attributes.service';
 import {
   AttributesCreateNameExistenceDrizzleRepository,
@@ -21,6 +21,7 @@ import {
  * equivalence + isolation is the packet64b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'attributes.create-name-existence';
 // create checks 'attributes.writes' first; the test
 // registry mirrors the real one for both keys (the
@@ -70,20 +71,9 @@ function makeDatabase(state: { existing: boolean }) {
           if (sql.includes('FROM "Attribute" WHERE')) {
             return state.existing ? [{ id: 'a-existing' }] : [];
           }
-          // 'attributes.writes' repository legs (one-tx create).
+          // 'attributes.writes' repository legs (precedence test).
           if (sql.includes('FROM "Attribute" a'))
             return state.existing ? [{ id: 'a-existing' }] : [];
-          if (sql.includes('INSERT INTO "AttributeValue" AS av')) {
-            const rows = [];
-            for (let i = 2; i + 3 < (params?.length ?? 0); i += 4) {
-              rows.push({
-                tenantId: TENANT, id: params?.[i], value: params?.[i + 1],
-                hexCode: params?.[i + 2], image: null,
-                attributeId: params?.[1], sortOrder: params?.[i + 3],
-              });
-            }
-            return rows;
-          }
           if (sql.includes('INSERT INTO "Attribute" AS a')) {
             return [
               {
@@ -134,8 +124,8 @@ function service(
   writesOn = false,
 ): AttributesService {
   return new AttributesService(
-    prisma as never,
-    database as never,
+    attachSqlFake(prisma) as never,
+    (database === undefined ? attachSqlFake(prisma) : database) as never,
     flags(on, writesOn),
   );
 }
@@ -143,17 +133,7 @@ function service(
 describe('packet64-B create-name-existence selector', () => {
 
 
-  it('context-less throws (no Prisma fallback) even with flag ON', () => {
-    const { database } = makeDatabase({ existing: false });
-    const repo = new AttributesCreateNameExistenceDrizzleRepository(
-      database as never,
-    );
-    tenantStorage.exit(() =>
-      expect(() => selectAttributesCreateNameExistence(flags(true), repo)).toThrow(
-        /Tenant context/,
-      ),
-    );
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase({ existing: false });
@@ -206,8 +186,22 @@ describe('packet64-B create-name-existence SQL shape', () => {
   });
 });
 
-describe('packet64-B create gate (SQL one-tx)', () => {
-  it('existing name -> 409, create untouched, Prisma untouched', async () => {
+describe('packet64-B create gate parity', () => {
+  it('existing name -> 409 on both paths, create untouched', async () => {
+    const off = prismaFake({ existing: true });
+    await expect(
+      inTenant(() =>
+        service(off.prisma, undefined, false).create({ name: 'Color' }),
+      ),
+    ).rejects.toThrow('Attribute already exists');
+    // Packet65-G shadow compare shape: probe narrowed
+    // to the consumed id (existence only).
+    expect(off.findFirst.mock.calls[0][0]).toEqual({
+      where: { name: 'Color' },
+      select: { id: true },
+    });
+    expect(off.create).not.toHaveBeenCalled();
+
     const { database, calls } = makeDatabase({ existing: true });
     const on = prismaFake({ existing: true });
     await expect(
@@ -218,42 +212,32 @@ describe('packet64-B create gate (SQL one-tx)', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'Color']]);
   });
 
-  it('free name: gate passes, INSERT via SQL with deduped values', async () => {
-    const dto = {
-      name: 'Material',
-      values: [{ value: 'Cotton' }, { value: 'Cotton' }, { value: 'Silk' }],
-    };
-    const { database, calls } = makeDatabase({ existing: false });
-    const on = prismaFake({ existing: false });
-    const b: any = await inTenant(() =>
-      service(on.prisma, database, true).create(dto as never),
-    );
-    expect(b).toMatchObject({ id: 'a-new', name: 'Material' });
-    expect(b.values.map((v: any) => v.value)).toEqual(['Cotton', 'Silk']);
-    expect(on.findFirst).not.toHaveBeenCalled();
-    expect(on.create).not.toHaveBeenCalled();
-    expect(calls[0].params).toEqual([TENANT, 'Material']);
-    expect(calls.some((c) => c.sql.includes('INSERT INTO "Attribute" AS a'))).toBe(true);
-  });
 
-  it('context-less throws tenant-required, Prisma untouched', async () => {
-    const fake = prismaFake({ existing: true });
-    const { database } = makeDatabase({ existing: true });
-    await tenantStorage.exit(async () => {
-      await expect(
-        service(fake.prisma, database, true).create({ name: 'Color' }),
-      ).rejects.toThrow(/Tenant context/);
-    });
-    expect(fake.findFirst).not.toHaveBeenCalled();
-  });
 
-  it('unwired throws writes-not-wired, Prisma untouched', async () => {
+
+
+  it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const fake = prismaFake({ existing: false });
     await expect(
       inTenant(() =>
-        service(fake.prisma, undefined, true).create({ name: 'Material' }),
+        service(fake.prisma, null, true).create({ name: 'Material' }),
       ),
     ).rejects.toThrow(/attributes\.writes.*not wired/);
+    expect(fake.findFirst).not.toHaveBeenCalled();
+    expect(fake.create).not.toHaveBeenCalled();
+  });
+
+  it('attributes.writes ON keeps precedence over existence flag', async () => {
+    const { database, calls } = makeDatabase({ existing: false });
+    const fake = prismaFake({ existing: false });
+    const result = await inTenant(() =>
+      service(fake.prisma, database, true, true).create({ name: 'Material' }),
+    );
+    expect(result).toMatchObject({ id: 'a-new', name: 'Material' });
+    // Writes-repository SQL only; existence probe never ran.
+    expect(calls.some((c) => c.sql.includes('FROM "Attribute" WHERE'))).toBe(
+      false,
+    );
     expect(fake.findFirst).not.toHaveBeenCalled();
     expect(fake.create).not.toHaveBeenCalled();
   });

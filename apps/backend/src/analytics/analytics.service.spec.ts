@@ -1,4 +1,4 @@
-import { installTenantContext } from '../testing/sql-fake';
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
 installTenantContext();
 import { AnalyticsService } from './analytics.service';
 
@@ -15,12 +15,19 @@ import { AnalyticsService } from './analytics.service';
 describe('AnalyticsService.getRevenueTrend timezone handling', () => {
   function makeService() {
     const queryRawUnsafe = jest.fn().mockResolvedValue([]);
-    const database = { withTenant: async (_t: string, fn: any) => fn({ query: (sql: string, params?: unknown[]) => queryRawUnsafe(sql, params) }) } as never;
+    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
     const cache = {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService({} as never, cache, database), queryRawUnsafe };
+    const database = {
+      withTenant: async (_t: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          query: async (sql: string, params: unknown[] = []) =>
+            queryRawUnsafe(sql, ...params),
+        }),
+    } as never;
+    return { service: new AnalyticsService(prisma, cache, database), queryRawUnsafe };
   }
 
   it('buckets by Dhaka day via UTC-then-Dhaka conversion', async () => {
@@ -52,12 +59,19 @@ describe('AnalyticsService.getRevenueTrend timezone handling', () => {
 describe('AnalyticsService.getMarketingKpi single query', () => {
   function makeService(row: Record<string, string>) {
     const queryRawUnsafe = jest.fn().mockResolvedValue([row]);
-    const database = { withTenant: async (_t: string, fn: any) => fn({ query: (sql: string, params?: unknown[]) => queryRawUnsafe(sql, params) }) } as never;
+    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
     const cache = {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService({} as never, cache, database), queryRawUnsafe };
+    const database = {
+      withTenant: async (_t: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          query: async (sql: string, params: unknown[] = []) =>
+            queryRawUnsafe(sql, ...params),
+        }),
+    } as never;
+    return { service: new AnalyticsService(prisma, cache, database), queryRawUnsafe };
   }
 
   it('runs exactly one query with bounce counted in SQL', async () => {
@@ -113,20 +127,28 @@ describe('AnalyticsService.getMarketingKpi single query', () => {
 describe('AnalyticsService date-range bounds', () => {
   function makeService(rows: unknown[] = []) {
     const queryRawUnsafe = jest.fn().mockResolvedValue(rows);
-    const database = { withTenant: async (_t: string, fn: any) => fn({ query: (sql: string, params?: unknown[]) => queryRawUnsafe(sql, params) }) } as never;
+    const prisma = { $queryRawUnsafe: queryRawUnsafe } as never;
     const cache = {
       get: jest.fn().mockResolvedValue(null),
       set: jest.fn().mockResolvedValue(undefined),
     } as never;
-    return { service: new AnalyticsService({} as never, cache, database), queryRawUnsafe };
+    const database = {
+      withTenant: async (_t: string, fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          query: async (sql: string, params: unknown[] = []) =>
+            queryRawUnsafe(sql, ...params),
+        }),
+    } as never;
+    return { service: new AnalyticsService(prisma, cache, database), queryRawUnsafe };
   }
 
   function bounds(queryRawUnsafe: jest.Mock) {
-    const [, params] = queryRawUnsafe.mock.calls[0] as [
+    const [, , start, end] = queryRawUnsafe.mock.calls[0] as [
       string,
-      [string, Date | null, Date | null],
+      string,
+      Date | null,
+      Date | null,
     ];
-    const [, start, end] = params;
     return {
       start: start ? start.toISOString() : null,
       end: end ? end.toISOString() : null,

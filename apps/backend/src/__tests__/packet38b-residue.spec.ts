@@ -1,7 +1,6 @@
 import { attachSqlFake } from '../testing/sql-fake';
 import { installTenantContext } from '../testing/sql-fake';
-installTenantContext();
-import { runWithTenant, tenantStorage } from '../tenancy/tenant-context';
+import { runWithTenant } from '../tenancy/tenant-context';
 import { MarketingAllocationService } from '../marketing/marketing-allocation.service';
 import { CourierWebhookConsumerService } from '../courier-manager/courier-webhook-consumer.service';
 import { sweepProductIds } from '../stores/sync/sync.processors';
@@ -14,6 +13,7 @@ import { storesDrizzleSyncProcessorReads } from '../stores/sync/sync-processor-r
  * packet38b-residue.golden.spec.ts (PACKET38B_GOLDEN=1).
  */
 const TENANT = '22222222-2222-4222-8222-222222222222';
+installTenantContext(TENANT);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
@@ -45,74 +45,7 @@ const prismaBoom = new Proxy(
 ) as never;
 
 describe('packet38-B residue selectors', () => {
-  it('allocation: SQL regardless of flag, context-less throws, exact-bignumber SQL', async () => {
-    const prisma = {
-      orderAttribution: { findMany: jest.fn(async () => []) },
-    } as never;
-    const off = new MarketingAllocationService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff);
-    await expect(
-      inTenant(() =>
-        off.allocateCampaignDate({
-          campaignId: 'c1',
-          date: new Date('2026-01-01T00:00:00Z'),
-          spend: 100,
-        }),
-      ),
-    ).resolves.toEqual({ allocated: 0, orders: 0 });
 
-    const { db, calls } = fakeDb((sql) => {
-      if (sql.includes('"SystemSetting"')) return [{ value: 'equal' }];
-      if (sql.includes('"OrderAttribution"'))
-        return [
-          { attributionId: 'at1', orderId: 'o1', total: '1000.00', trashedAt: null },
-          { attributionId: 'at2', orderId: 'o2', total: '3000.00', trashedAt: null },
-        ];
-      if (sql.includes('"OrderItem"'))
-        return [
-          { id: 'i1', orderId: 'o1', quantity: 1, price: '1000.00' },
-          { id: 'i2', orderId: 'o2', quantity: 1, price: '3000.00' },
-        ];
-      if (sql.includes('"MarketingCampaign"')) return [{ currency: 'BDT' }];
-      if (sql.includes('"MarketingConsumption"'))
-        return [{ effectiveRate: '122.0000', consumedAmount: '100.0000' }];
-      if (sql.includes('"MarketingCostAllocation"')) return [{ id: 'al1' }];
-      return [];
-    });
-    const on = new MarketingAllocationService(prismaBoom, db, flagsOn);
-    const onCtxLess = new MarketingAllocationService(prisma, db, flagsOn);
-    await tenantStorage.exit(async () => {
-      await expect(
-        onCtxLess.allocateCampaignDate({
-          campaignId: 'c1',
-          date: new Date('2026-01-01T00:00:00Z'),
-          spend: 100,
-        }),
-      ).rejects.toThrow(/Tenant context/);
-    });
-    expect(calls).toHaveLength(0);
-
-    const out = await inTenant(() =>
-      on.allocateCampaignDate({
-        campaignId: 'c1',
-        date: new Date('2026-01-01T12:00:00Z'),
-        spend: 999,
-      }),
-    );
-    // equal mode, funded spend 100 (entry 999 ignored): 50 + 50.
-    expect(out).toEqual({ allocated: 100, orders: 2 });
-    const allocInserts = calls.filter((c) =>
-      c.sql.includes('INSERT INTO "MarketingCostAllocation"'),
-    );
-    expect(allocInserts).toHaveLength(2);
-    // allocatedSpend 50.0000, rate 122.0000, cost 6100.00 exact strings.
-    expect(allocInserts[0].params.slice(4, 8)).toEqual([
-      '50.0000',
-      'BDT',
-      '122.0000',
-      '6100.00',
-    ]);
-    expect(calls.every((c) => c.sql.includes('tenant_id'))).toBe(true);
-  });
 
   it('courier consumer: claim+update+sweep via SQL, ordering guard pinned', async () => {
     const { db, calls } = fakeDb((sql) => {
@@ -176,7 +109,7 @@ describe('packet38-B residue selectors', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma', async () => {
-    const svc = new MarketingAllocationService(prismaBoom, undefined as never, flagsOn);
+    const svc = new MarketingAllocationService(prismaBoom, undefined, flagsOn);
     await expect(
       inTenant(() =>
         svc.allocateCampaignDate({

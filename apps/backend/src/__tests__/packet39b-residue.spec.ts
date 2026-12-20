@@ -1,5 +1,4 @@
 import { installTenantContext } from '../testing/sql-fake';
-installTenantContext();
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -16,6 +15,7 @@ import { runWithTenant } from '../tenancy/tenant-context';
  * throws; every query carries explicit tenant_id = $1.
  */
 const TENANT = '22222222-2222-4222-8222-222222222222';
+installTenantContext(TENANT);
 const flags = (on: boolean) =>
   ({ isClosureEnabled: () => on }) as never;
 

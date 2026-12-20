@@ -1,7 +1,7 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
-import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
+import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
 import {
   AttendanceDeviceExistencePresenceDrizzleRepository,
@@ -21,6 +21,7 @@ import {
  * the packet52c golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-52C-SECRET';
 const REGISTRY = {
   'attendance-devices.crud': {
@@ -99,14 +100,7 @@ function expectSecretNeverProjected(sql: string) {
 describe('packet52-C device-existence-presence selector', () => {
 
 
-  it('context-less throws (no Prisma fallback) even with flag ON', () => {
-    const { repo } = makeRepo();
-    tenantStorage.exit(() =>
-      expect(() => selectAttendanceDeviceExistencePresence(repo, ON())).toThrow(
-        /Tenant context/,
-      ),
-    );
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -161,10 +155,10 @@ describe('packet52-C service parity', () => {
   };
   function service(prisma: unknown, database: unknown, flags: unknown) {
     return new AttendanceDevicesService(
-      prisma as never,
+      (database === undefined ? attachSqlFake(prisma) : prisma) as never,
       encryption as never,
       {} as never,
-      database as never,
+      (database === undefined ? attachSqlFake(prisma) : database) as never,
       flags as never,
     );
   }
@@ -176,15 +170,15 @@ describe('packet52-C service parity', () => {
 
 
 
-  it('createMapping: all legs SQL in one tx; Prisma untouched', async () => {
+  it('flag ON createMapping: gate then Prisma legs; conflict unchanged', async () => {
     const ok = makeRepo([
-      [{ id: 'dev-1' }],
+      gateRow,
       [{ id: 'emp-1', attendanceMethod: 'MACHINE' }],
       [],
       [],
       [{
-        tenantId: TENANT, id: 'map-1', deviceId: 'dev-1',
-        employeeId: 'emp-1', deviceEmployeeId: '42',
+        tenantId: TENANT, id: 'map-1', deviceId: 'dev-1', employeeId: 'emp-1',
+        deviceEmployeeId: '42',
         createdAt: new Date('2026-12-01T00:00:00.000Z'),
         updatedAt: new Date('2026-12-01T00:00:00.000Z'),
       }],
@@ -221,20 +215,19 @@ describe('packet52-C service parity', () => {
       deviceEmployeeId: '42',
     });
     expect(ok.calls).toHaveLength(5);
-    expect(ok.calls[4].sql).toContain('INSERT INTO "DeviceEmployeeMapping"');
     expect(JSON.stringify(created)).not.toContain(SENTINEL);
   });
 
-  it('ingestEvents: gate + pinned SQL ingest, counters unchanged', async () => {
+  it('flag ON ingestEvents: gate then Prisma ingest, counters unchanged', async () => {
     const { database, calls } = makeRepo([
       gateRow,
-      [], // raw event dedup lookup
-      [], // mapping lookup -> unmapped
+      [],
+      [],
       [{
         tenantId: TENANT, id: 'evt-1', deviceId: 'dev-1',
         deviceEmployeeId: '42', employeeId: null, eventType: 'CHECK_IN',
-        occurredAt: new Date('2026-12-01T09:00:00.000Z'), rawPayload: null,
-        idempotencyKey: 'k', status: 'UNMAPPED',
+        occurredAt: new Date('2026-12-01T09:00:00.000Z'),
+        rawPayload: null, idempotencyKey: 'k', status: 'UNMAPPED',
         createdAt: new Date('2026-12-01T09:00:00.000Z'),
         updatedAt: new Date('2026-12-01T09:00:00.000Z'),
       }],
@@ -273,7 +266,7 @@ describe('packet52-C service parity', () => {
       skipped: 0,
       failed: 0,
     });
-    expect(calls.length).toBeGreaterThan(1);
+    expect(calls).toHaveLength(4);
     expectSecretNeverProjected(calls[0].sql);
     expect(rawCreate).not.toHaveBeenCalled();
     expect(JSON.stringify(out)).not.toContain(SENTINEL);

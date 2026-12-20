@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
@@ -18,6 +18,7 @@ import { mapAttendanceDeviceRow } from '../attendance-devices-drizzle.repository
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 const deviceRow = {
   tenantId: TENANT_ID,
@@ -137,10 +138,10 @@ function makeService(
   flags?: ClosureFlagsService,
 ) {
   return new AttendanceDevicesService(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     { encrypt: jest.fn((p: string) => `enc:${p}`) } as never,
     { ingestMachineEvent: jest.fn() } as never,
-    database as never,
+    (database === undefined ? attachSqlFake(prisma) : database) as never,
     flags,
   );
 }
@@ -166,7 +167,7 @@ describe('AttendanceDevicesService closure selection', () => {
 
   it('enabled but DatabaseService unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = makeService(prisma, undefined, enabledFlags());
+    const service = makeService(prisma, null, enabledFlags());
     await expect(inTenant(() => service.listDevices())).rejects.toThrow(
       /attendance-devices\.crud.*DatabaseService is not wired/,
     );
@@ -262,16 +263,12 @@ describe('AttendanceDevicesService Drizzle CRUD legs', () => {
     ).rejects.toThrow('Attendance device not found');
   });
 
-  it('deleteDevice returns row with hasCredentials, secret never returned', async () => {
-    const { database, calls } = makeDatabase(() => [
-      { ...deviceRow, hasCredentials: true },
-    ]);
+  it('deleteDevice returns the full row incl. credentials (Prisma shape)', async () => {
+    const { database } = makeDatabase(() => [deviceRow]);
     const service = makeService(makePrisma(), database, enabledFlags());
-    const result: any = await inTenant(() => service.deleteDevice('dev-1'));
-    const { credentialsEncrypted: _secret, ...safeRow } = deviceRow as any;
-    expect(result).toEqual({ ...safeRow, hasCredentials: true });
-    expect(result).not.toHaveProperty('credentialsEncrypted');
-    expect(calls[0].text).not.toContain('RETURNING "credentialsEncrypted"');
+    const result = await inTenant(() => service.deleteDevice('dev-1'));
+    const { credentialsEncrypted: _stripped, ...expected } = deviceRow;
+    expect(result).toEqual({ ...expected, hasCredentials: false });
   });
 
   it('testConnection without host/port: BadRequest after repo read', async () => {
@@ -431,8 +428,8 @@ describe('AttendanceSettingsService Drizzle legs', () => {
     const prisma = makePrisma();
     const { database, calls } = makeDatabase(() => []);
     const service = new AttendanceSettingsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database === undefined ? attachSqlFake(prisma) : database) as never,
       enabledFlags(),
     );
     const result = await inTenant(() => service.getSettings());

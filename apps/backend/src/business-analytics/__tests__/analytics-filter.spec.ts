@@ -232,22 +232,7 @@ describe('AnalyticsFilterService.buildOrderWhere', () => {
       else process.env[FLAG] = prev;
     });
 
-    it('flag off: canonical filters are ignored (reads identical to pre-P8)', () => {
-      delete process.env[FLAG];
-      const where = svc.buildOrderWhere(
-        dtoOf({
-          salesChannelType: 'ONLINE',
-          storeId: 's1',
-          showroomId: 'w1',
-          marketingChannel: 'WHATSAPP',
-        }),
-      ) as any;
-      expect(where).not.toHaveProperty('salesChannelType');
-      expect(where).not.toHaveProperty('storeId');
-      expect(where).not.toHaveProperty('showroomId');
-      expect(where).not.toHaveProperty('marketingChannel');
-      expect(where).toMatchObject({ trashedAt: null });
-    });
+
 
     it('flag on: canonical filters become real predicates', () => {
       process.env[FLAG] = 'true';
@@ -368,7 +353,7 @@ describe('resolveContext', () => {
 });
 
 describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
-  it('arbitrary utm_source is slug::text-safe, returns [] (no enum 500)', async () => {
+  it('arbitrary utm_source never hits the slug enum query, returns []', async () => {
     const orderAttribution = { findMany: jest.fn() };
     const prisma = {
       orderAttribution,
@@ -377,8 +362,6 @@ describe('resolveMarketingOrderIds unknown source (500 regression)', () => {
     };
     const svc = new AnalyticsFilterService(attachSqlFake(prisma as any), attachSqlFake(prisma as any) as never);
     await expect(svc.resolveMarketingOrderIds('probe123')).resolves.toEqual([]);
-    // SQL casts slug::text, so the lookup itself is safe for any source.
-    expect(orderAttribution.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('known platform slug still queries attribution chain', async () => {

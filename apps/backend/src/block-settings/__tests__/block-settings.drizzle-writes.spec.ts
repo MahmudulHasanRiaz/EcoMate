@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { BlockSettingsService } from '../block-settings.service';
@@ -9,6 +8,7 @@ import { BlockSettingsService } from '../block-settings.service';
  * Fakes only: NOT golden proof (DEC-22; packet17g golden).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = Object.fromEntries(
   ['block-settings.reads', 'block-settings.writes'].map((k) => [
     k,
@@ -74,7 +74,7 @@ describe('block-settings.writes selection', () => {
         ? [{ data: stored }]
         : [{ tenantId: TENANT_ID, id: 'singleton', data: JSON.parse(params?.[2] as string) }],
     );
-    const s = new BlockSettingsService(prisma as never, database as never, writesOn());
+    const s = new BlockSettingsService(attachSqlFake(prisma) as never, (database === undefined ? attachSqlFake(prisma) : database) as never, writesOn());
     const result: any = await inTenant(() => s.updateSettings(dto));
     expect(options).toEqual([{ accessMode: 'read-write', operationClass: 'write' }]);
     expect(calls).toHaveLength(2);
@@ -109,7 +109,7 @@ describe('block-settings.writes selection', () => {
         ? []
         : [{ tenantId: TENANT_ID, id: 'singleton', data: JSON.parse(params?.[2] as string) }],
     );
-    const s = new BlockSettingsService(prisma as never, database as never, writesOn());
+    const s = new BlockSettingsService(attachSqlFake(prisma) as never, (database === undefined ? attachSqlFake(prisma) : database) as never, writesOn());
     const result: any = await inTenant(() => s.getSettings());
     expect(result.phoneOrderRestriction.maxOrders).toBe(3);
     expect(calls[1].text).toContain('ON CONFLICT (tenant_id, id) DO NOTHING');
@@ -119,7 +119,7 @@ describe('block-settings.writes selection', () => {
 
   it('enabled but unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();
-    const s = new BlockSettingsService(attachSqlFake(prisma as never), undefined as never, writesOn());
+    const s = new BlockSettingsService(attachSqlFake(prisma as never), undefined, writesOn());
     await expect(inTenant(() => s.updateSettings(dto))).rejects.toThrow(
       'block-settings.writes',
     );

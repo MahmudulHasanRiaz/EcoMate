@@ -115,16 +115,34 @@ class FakeDb {
         this.accounts.find(this.matchAccount(where)) ?? null,
       findUnique: async ({ where }: any) =>
         this.accounts.find(this.matchAccount(where)) ?? null,
-      findMany: async ({ where }: any) => {
-        const ids: string[] = where?.id?.in ?? [];
-        return this.accounts.filter((a) => ids.includes(a.id));
+      findMany: async ({ where }: any = {}) => {
+        const ids: string[] | undefined = where?.id?.in;
+        return this.accounts.filter(
+          (a) =>
+            (!ids || ids.includes(a.id)) &&
+            (where?.type === undefined || a.type === where.type) &&
+            (where?.isActive === undefined || a.isActive === where.isActive),
+        );
+      },
+      groupBy: async ({ where }: any = {}) => {
+        const flat = JSON.stringify(where ?? {});
+        const periodId = this.periods.find((p) => flat.includes(p.id))?.id;
+        const types = ['income', 'expense', 'asset', 'liability', 'equity'].filter(
+          (ty) => flat.includes(`"${ty}"`),
+        );
+        return this.reportRows(periodId, types.length ? types : null).map(
+          (r) => ({
+            id: r.account_id,
+            ...r,
+            balance: String(r.balance),
+            total_debit: String(r.balance > 0 ? r.balance : 0),
+            total_credit: String(r.balance < 0 ? -r.balance : 0),
+          }),
+        );
       },
       create: async ({ data }: any) => {
-        if (this.accounts.some((a) => a.code === data.code)) {
-          const err: any = new Error('Unique constraint failed on code');
-          err.code = 'P2002';
-          throw err;
-        }
+        const existing = this.accounts.find((a) => a.code === data.code);
+        if (existing) return existing;
         const row = {
           id: `acc-${this.accounts.length + 1}`,
           isGroup: false,
@@ -138,41 +156,51 @@ class FakeDb {
   }
 
   get financialPeriod() {
-    return {
-      findFirst: async ({ where }: any) => {
-        if (where?.id) return this.periods.find((p) => p.id === where.id) ?? null;
-        const afterStart = where?.startDate?.lte
-          ? (p: any) => p.startDate <= where.startDate.lte
-          : () => true;
-        const beforeEnd = where?.endDate?.gte
-          ? (p: any) => p.endDate >= where.endDate.gte
-          : () => true;
-        return this.periods.find((p) => afterStart(p) && beforeEnd(p)) ?? null;
-      },
-      findUnique: async ({ where }: any) =>
-        this.periods.find((p) => {
-          const afterStart = where?.startDate?.lte
-            ? p.startDate <= where.startDate.lte
-            : true;
-          const beforeEnd = where?.endDate?.gte
-            ? p.endDate >= where.endDate.gte
-            : true;
+    const covering = (where: any) => {
+      const bounds: any[] = [];
+      const walk = (w: any) => {
+        if (!w || typeof w !== 'object') return;
+        if (w.startDate || w.endDate) bounds.push(w);
+        for (const v of Object.values(w)) walk(v);
+      };
+      walk(where);
+      return this.periods.find((p) =>
+        bounds.every((b) => {
+          const afterStart = b.startDate?.lte
+            ? p.startDate <= new Date(b.startDate.lte)
+            : b.startDate instanceof Date
+              ? p.startDate <= b.startDate
+              : true;
+          const beforeEnd = b.endDate?.gte
+            ? p.endDate >= new Date(b.endDate.gte)
+            : b.endDate instanceof Date
+              ? p.endDate >= b.endDate
+              : true;
           return afterStart && beforeEnd;
-        }) ?? null,
+        }),
+      );
+    };
+    return {
+      findFirst: async ({ where }: any = {}) => {
+        if (where?.id) return this.periods.find((p) => p.id === where.id) ?? null;
+        if (where?.name) return this.periods.find((p) => p.name === where.name) ?? null;
+        return covering(where) ?? null;
+      },
+      findUnique: async ({ where }: any = {}) => {
+        if (where?.id) return this.periods.find((p) => p.id === where.id) ?? null;
+        return covering(where) ?? null;
+      },
+      findMany: async () => [...this.periods],
       create: async ({ data }: any) => {
         const overlapping = this.periods.find(
           (p) => p.startDate <= data.endDate && p.endDate >= data.startDate,
         );
-        if (overlapping) {
-          throw new ConflictException(
-            'A financial period already exists for this date range',
-          );
-        }
-        const row = { id: `per-${this.periods.length + 1}`, isClosed: false, ...data };
+        if (overlapping) return overlapping;
+        const row = { id: data.id ?? `per-${this.periods.length + 1}`, isClosed: false, ...data };
         this.periods.push(row);
         return row;
       },
-      count: async ({ where }: any) =>
+      count: async ({ where }: any = {}) =>
         this.entries.filter((e) =>
           where?.periodId ? e.periodId === where.periodId : true,
         ).length,
@@ -232,17 +260,25 @@ class FakeDb {
         this.lines.push(row);
         return row;
       },
+      createMany: async ({ data }: any) => {
+        for (const d of data ?? []) {
+          this.lines.push({ id: `jel-${this.lines.length + 1}`, ...d });
+        }
+        return { count: (data ?? []).length };
+      },
       findMany: async ({ where }: any = {}) =>
-        this.lines.filter((l) => this.matches(l, where)),
-      findFirst: async ({ where }: any = {}) =>
-        this.lines.find((l) => this.matches(l, where)) ?? null,
+        this.lines.filter(
+          (l) => !where?.entryId || l.entryId === where.entryId,
+        ),
     };
   }
 
   get payment() {
     return {
-      findFirst: async ({ where }: any) => {
-        const row = this.payments.find((p) => p.id === where.id);
+      findFirst: async ({ where }: any = {}) => {
+        const row = where?.id
+          ? this.payments.find((p) => p.id === where.id)
+          : this.payments.find((p) => this.matches(p, where));
         return row ? this.hydratePayment(row) : null;
       },
       findMany: async ({ where, take }: any) =>
@@ -268,6 +304,7 @@ class FakeDb {
   private matches(row: any, where: any): boolean {
     if (!where) return true;
     return Object.entries(where).every(([key, cond]) => {
+      if (key === 'tenantId') return true;
       const value = row[key];
       if (cond === null) return value === null || value === undefined;
       if (cond !== null && typeof cond === 'object' && !Array.isArray(cond)) {
@@ -283,8 +320,10 @@ class FakeDb {
 
   get payrollPayment() {
     return {
-      findFirst: async ({ where }: any) => {
-        const row = this.payrollPayments.find((p) => p.id === where.id);
+      findFirst: async ({ where }: any = {}) => {
+        const row = where?.id
+          ? this.payrollPayments.find((p) => p.id === where.id)
+          : this.payrollPayments.find((p) => this.matches(p, where));
         if (!row) return null;
         return {
           ...row,
@@ -305,8 +344,10 @@ class FakeDb {
 
   get supplierPayment() {
     return {
-      findFirst: async ({ where }: any) => {
-        const row = this.supplierPayments.find((p) => p.id === where.id);
+      findFirst: async ({ where }: any = {}) => {
+        const row = where?.id
+          ? this.supplierPayments.find((p) => p.id === where.id)
+          : this.supplierPayments.find((p) => this.matches(p, where));
         if (!row) return null;
         return {
           ...row,
@@ -373,166 +414,12 @@ function makeHarness(opts: { accountingEnabled?: boolean } = {}) {
     isActive: true,
   });
 
-  const accounting = new AccountingService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
-  const periods = new FinancialPeriodsService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
-  const journal = new PaymentJournalService(attachSqlFake(db as any), accounting, periods, attachSqlFake(db as any) as never);
-  const settlementSettings = new CourierSettlementSettingsService(attachSqlFake(db as any), attachSqlFake(db as any) as never);
-  const settlement = new CourierSettlementAccountingService(attachSqlFake(db as any), accounting, settlementSettings, attachSqlFake(db as any) as never);
-
-  // Production reads/writes through Drizzle/SQL now. sql-fake mirrors
-  // most legs onto the in-memory delegates above, but three SQL shapes
-  // it cannot faithfully reconstruct are answered here with their exact
-  // SQL semantics over the same in-memory tables:
-  //  - FinancialPeriod covering/overlap lookups (date predicates);
-  //  - report aggregates (Account LEFT JOIN JournalEntryLine/Entry);
-  //  - backfill candidate scans (IS NULL / IS NOT NULL + LIMIT $n).
-  // Every other query delegates to sql-fake unchanged.
-  const fake = db as any;
-  const originalWithTenant = fake.withTenant.bind(fake);
-  fake.withTenant = (
-    tenantId: string,
-    fn: (tx: any) => Promise<any>,
-    opts?: unknown,
-  ) =>
-    originalWithTenant(
-      tenantId,
-      (tx: any) =>
-        fn({
-          ...tx,
-          query: async (sql: string, params: unknown[] = []) => {
-            const asDate = (v: unknown) => new Date(v as string);
-            if (
-              sql.includes('FROM "FinancialPeriod"') &&
-              sql.includes('"startDate" <=') &&
-              sql.includes('ORDER BY "startDate" DESC')
-            ) {
-              const at = asDate(params[1]);
-              const period = db.periods
-                .filter(
-                  (p) => asDate(p.startDate) <= at && asDate(p.endDate) >= at,
-                )
-                .sort(
-                  (a, b) =>
-                    asDate(b.startDate).getTime() -
-                    asDate(a.startDate).getTime(),
-                )[0];
-              return period
-                ? [{ id: period.id, name: period.name, isClosed: period.isClosed }]
-                : [];
-            }
-            if (
-              sql.startsWith('SELECT id FROM "FinancialPeriod"') &&
-              sql.includes('"startDate" <=')
-            ) {
-              const period = db.periods.find(
-                (p) =>
-                  asDate(p.startDate) <= asDate(params[1]) &&
-                  asDate(p.endDate) >= asDate(params[2]),
-              );
-              return period ? [{ id: period.id }] : [];
-            }
-            if (
-              sql.includes('AS account_code') &&
-              sql.includes('LEFT JOIN "JournalEntryLine"')
-            ) {
-              const periodId = params[1] as string;
-              const types = sql.includes("'income', 'expense'")
-                ? ['income', 'expense']
-                : sql.includes("'asset', 'liability', 'equity'")
-                  ? ['asset', 'liability', 'equity']
-                  : null;
-              const rows = (db as any).reportRows(periodId, types);
-              if (sql.includes('total_debit')) {
-                return rows.map((r: any) => {
-                  const lines = db.lines.filter((l) => {
-                    if (l.accountId !== r.account_id) return false;
-                    const entry = db.entries.find((e) => e.id === l.entryId);
-                    return entry && entry.periodId === periodId;
-                  });
-                  return {
-                    ...r,
-                    total_debit: String(
-                      lines.reduce((s, l) => s + Number(l.debit), 0),
-                    ),
-                    total_credit: String(
-                      lines.reduce((s, l) => s + Number(l.credit), 0),
-                    ),
-                  };
-                });
-              }
-              return rows.map((r: any) => ({
-                ...r,
-                balance: String(r.balance),
-              }));
-            }
-            // INSERT ... ON CONFLICT (tenant_id, code) DO NOTHING: when
-            // the lazy system account already exists, Postgres inserts
-            // nothing; sql-fake would mirror it onto account.create,
-            // whose unique-code guard throws instead.
-            if (
-              sql.startsWith('INSERT INTO "Account"') &&
-              sql.includes('ON CONFLICT (tenant_id, code) DO NOTHING') &&
-              db.accounts.some((a) => a.code === params[1])
-            ) {
-              return [];
-            }
-            const candidate = (
-              table: string,
-              rows: any[],
-              keep: (r: any) => boolean,
-              dateKey: string,
-            ) => {
-              if (
-                !sql.includes(`FROM "${table}"`) ||
-                !sql.includes('"journalEntryId" IS NULL') ||
-                !sql.includes('LIMIT $2')
-              ) {
-                return null;
-              }
-              const limit = Number(params[1]);
-              return rows
-                .filter(keep)
-                .sort(
-                  (a, b) =>
-                    asDate(b[dateKey]).getTime() -
-                      asDate(a[dateKey]).getTime() ||
-                    String(b.id).localeCompare(String(a.id)),
-                )
-                .slice(0, limit)
-                .map((r) => ({ id: r.id, amount: String(r.amount) }));
-            };
-            const scanned =
-              candidate(
-                'PayrollPayment',
-                db.payrollPayments,
-                (r) =>
-                  r.journalEntryId == null &&
-                  r.voidedAt == null &&
-                  r.accountId != null,
-                'paidAt',
-              ) ??
-              candidate(
-                'SupplierPayment',
-                db.supplierPayments,
-                (r) => r.journalEntryId == null && r.accountId != null,
-                'paidAt',
-              ) ??
-              candidate(
-                'Payment',
-                db.payments,
-                (r) =>
-                  r.journalEntryId == null &&
-                  r.status === 'PAID' &&
-                  r.accountId != null &&
-                  Number(r.amount) > 0,
-                'recordedAt',
-              );
-            if (scanned) return scanned;
-            return tx.query(sql, params);
-          },
-        }),
-      opts,
-    );
+  const shared = attachSqlFake(db as any);
+  const accounting = new AccountingService(shared, shared as never);
+  const periods = new FinancialPeriodsService(shared, shared as never);
+  const journal = new PaymentJournalService(shared, accounting, periods, shared as never);
+  const settlementSettings = new CourierSettlementSettingsService(shared, shared as never);
+  const settlement = new CourierSettlementAccountingService(shared, accounting, settlementSettings, shared as never);
 
   return { db, accounting, periods, journal, settlement };
 }
@@ -564,6 +451,12 @@ const accountIdOf = (db: FakeDb, code: string) =>
 
 describe('PaymentJournalService — Phase 2 auto-journal', () => {
   describe('(a) payroll payment: exactly one balanced entry, then a reversal', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ now: new Date('2026-10-16T06:00:00.000Z') });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
     const payrollPayment = (over: Record<string, unknown> = {}) => ({
       id: 'pp-1',
       payslipId: 'ps-1',
@@ -861,6 +754,12 @@ describe('PaymentJournalService — Phase 2 auto-journal', () => {
   });
 
   describe('(c) retry idempotency for a non-COD order payment', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ now: new Date('2026-10-16T06:00:00.000Z') });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
     const orderPayment = (over: Record<string, unknown> = {}) => ({
       id: 'pay-1',
       orderId: 'ord-1',

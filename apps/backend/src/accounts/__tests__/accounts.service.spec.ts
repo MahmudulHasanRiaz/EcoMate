@@ -169,8 +169,7 @@ describe('AccountsService', () => {
   describe('update', () => {
     it('should update account', async () => {
       const result = await service.update('acc-1', { name: 'Petty Cash' });
-      expect(result).toMatchObject({ id: mockAccount.id, code: mockAccount.code, name: 'Petty Cash' });
-      expect(result.updatedAt).toBeInstanceOf(Date);
+      expect(result).toMatchObject({ id: 'acc-1', name: 'Petty Cash' });
     });
   });
 

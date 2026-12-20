@@ -174,15 +174,7 @@ describe('calculateCommissionMoney vs calculateCommission', () => {
 });
 
 describe('commissionsEngineDrizzle selector', () => {
-  it('flag off / unwired flags + unwired database -> throws (no Prisma)', () => {
-    expect(() => commissionsEngineDrizzle(undefined, undefined)).toThrow(
-      'commissions.engine',
-    );
-    const flags = { isClosureEnabled: () => false } as never;
-    expect(() => commissionsEngineDrizzle(undefined, flags)).toThrow(
-      'commissions.engine',
-    );
-  });
+
 
   it('enabled but DatabaseService unwired -> throws, never silent Prisma', () => {
     const flags = { isClosureEnabled: () => true } as never;

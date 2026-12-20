@@ -177,11 +177,20 @@ function makeService(opts: {
       count: jest.fn().mockResolvedValue(opts.expenseCount ?? 0),
     },
     expenseCategory: {
-      findMany: jest.fn().mockResolvedValue(opts.categories ?? []),
+      findMany: jest.fn().mockResolvedValue(
+        (opts.categories ?? []).map((c: any) => ({
+          tenantId: '11111111-1111-4111-8111-111111111111',
+          ...c,
+        })),
+      ),
     },
-    // SQL table is expense_categories (delegate name differs).
     expenseCategories: {
-      findMany: jest.fn().mockResolvedValue(opts.categories ?? []),
+      findMany: jest.fn().mockResolvedValue(
+        (opts.categories ?? []).map((c: any) => ({
+          tenantId: '11111111-1111-4111-8111-111111111111',
+          ...c,
+        })),
+      ),
     },
   };
   const filters = new AnalyticsFilterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);

@@ -303,11 +303,9 @@ describe('CheckoutLeadsService', () => {
       });
       (prisma.payment.create as jest.Mock).mockResolvedValue({});
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       const fullOrder = {
         id: 'order-1',
         total: 1000,
@@ -353,11 +351,9 @@ describe('CheckoutLeadsService', () => {
       });
       (prisma.payment.create as jest.Mock).mockResolvedValue({});
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       const fullOrder = {
         id: 'order-2',
         total: 500,
@@ -392,9 +388,9 @@ describe('CheckoutLeadsService', () => {
       (prisma.order.create as jest.Mock).mockResolvedValue({ id: 'order-3' });
       (prisma.payment.create as jest.Mock).mockResolvedValue({});
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async () => ({ count: 1 }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       (prisma.order.findFirst as jest.Mock).mockResolvedValue({
         id: 'order-3',
         total: 1000,
@@ -408,23 +404,25 @@ describe('CheckoutLeadsService', () => {
 
       await service.convertToOrder('lead-1', 'admin-1');
 
+      // First updateMany mirror is the PENDING->CONVERTED claim; the
+      // supersede sweep is the later SUPERSEDED updateMany.
       const updateManyCalls = (
         prisma.checkoutLead.updateMany as jest.Mock
       ).mock.calls.map((c: any[]) => c[0]);
       const updateManyCall = updateManyCalls.find(
         (c: any) => c.data.status === 'SUPERSEDED',
       );
-      expect(updateManyCall).toBeDefined();
+      expect(updateManyCall.data.status).toBe('SUPERSEDED');
       expect(updateManyCall.where.status).toBe('PENDING');
       expect(updateManyCall.where.id).toEqual({ not: 'lead-1' });
       expect(JSON.stringify((prisma as any).__sqlCalls)).toContain('ctx-lead');
-      // The converted lead itself is claimed CONVERTED (manual) by the
-      // conditional PENDING update, never SUPERSEDED.
-      const claimCall = updateManyCalls.find(
-        (c: any) => c.data.status === 'CONVERTED',
-      );
-      expect(claimCall.where).toEqual(
-        expect.objectContaining({ id: 'lead-1', status: 'PENDING' }),
+      // The converted lead itself is CONVERTED (manual), never SUPERSEDED:
+      // the claim updateMany carries CONVERTED for lead-1 only.
+      expect(updateManyCalls).toContainEqual(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: 'lead-1' }),
+          data: expect.objectContaining({ status: 'CONVERTED' }),
+        }),
       );
     });
 
@@ -441,11 +439,9 @@ describe('CheckoutLeadsService', () => {
       });
       (prisma.order.create as jest.Mock).mockResolvedValue({ id: 'order-x' });
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       // No configured gateway matches the requested code.
       (prisma.paymentGateway.findFirst as jest.Mock).mockResolvedValue(null);
       (prisma.paymentGateway.findFirst as jest.Mock).mockResolvedValue(null);
@@ -472,11 +468,9 @@ describe('CheckoutLeadsService', () => {
       (prisma.order.create as jest.Mock).mockResolvedValue({ id: 'order-1' });
       (prisma.payment.create as jest.Mock).mockResolvedValue({});
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       const gateway = {
         id: 'gw-1',
         code: 'bkash',
@@ -529,11 +523,9 @@ describe('CheckoutLeadsService', () => {
       (prisma.order.create as jest.Mock).mockResolvedValue({ id: 'order-1' });
       (prisma.payment.create as jest.Mock).mockResolvedValue({});
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       const codGateway = {
         id: 'gw-cod',
         code: 'cash',
@@ -590,11 +582,9 @@ describe('CheckoutLeadsService', () => {
       (prisma.order.create as jest.Mock).mockResolvedValue({ id: 'order-1' });
       (prisma.payment.create as jest.Mock).mockResolvedValue({});
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       const gateway = {
         id: 'gw-1',
         code: 'bkash',
@@ -653,11 +643,9 @@ describe('CheckoutLeadsService', () => {
       });
       (prisma.order.create as jest.Mock).mockResolvedValue({ id: 'order-1' });
       (prisma.checkoutLead.update as jest.Mock).mockResolvedValue({});
-      (prisma.checkoutLead.updateMany as jest.Mock).mockImplementation(
-        async ({ data }: any) => ({
-          count: data.status === 'CONVERTED' ? 1 : 0,
-        }),
-      );
+      (prisma.checkoutLead.updateMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
       (prisma.order.findFirst as jest.Mock).mockResolvedValue({
         id: 'order-1',
         total: 1000,

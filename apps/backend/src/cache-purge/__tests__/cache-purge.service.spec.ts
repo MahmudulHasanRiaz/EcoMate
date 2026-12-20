@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext('00000000-0000-4000-8000-000000000001');
 import { CachePurgeService } from '../cache-purge.service';
 import { CacheService } from '../../cache/cache.service';
 import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
@@ -20,6 +19,7 @@ import { runWithTenant, tenantStorage } from '../../tenancy/tenant-context';
 
 const ORIGINAL_ENV = { ...process.env };
 const TENANT_ID = '00000000-0000-4000-8000-000000000001';
+installTenantContext(TENANT_ID);
 
 function mockFetchOnce(responses: Array<{ ok: boolean; status: number; body: any }>) {
   const calls: Array<{ url: string; init: any }> = [];
@@ -130,7 +130,11 @@ describe('CachePurgeService', () => {
     process.env['STOREFRONT_URL'] = 'https://shop.example.com';
     const { fetchMock } = mockFetchOnce([]);
 
-    const result = await tenantStorage.exit(() => service.purgeAll());
+    // installTenantContext wraps every test in a tenant; this case is
+    // precisely the context-less production call, so clear it explicitly.
+    const result = await tenantStorage.run(undefined as never, () =>
+      service.purgeAll(),
+    );
 
     expect(result.layers.storefront.status).toBe('failed');
     expect(result.layers.storefront.detail).toContain('No tenant context');
@@ -231,7 +235,11 @@ describe('CachePurgeService', () => {
       throw new Error('connect ECONNREFUSED');
     });
 
-    const result = await service.purgeAll();
+    // installTenantContext wraps every test in a tenant; this case is
+    // precisely the context-less production call, so clear it explicitly.
+    const result = await tenantStorage.run(undefined as never, () =>
+      service.purgeAll(),
+    );
 
     expect(result.layers.storefront.status).toBe('failed');
     expect(result.layers.versionBump.status).toBe('purged');

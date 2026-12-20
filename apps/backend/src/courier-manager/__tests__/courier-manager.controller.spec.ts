@@ -5,21 +5,13 @@ import { CourierManagerController } from '../courier-manager.controller';
 
 const createController = () => {
   const prisma = {
-    order: {
-      findMany: jest.fn().mockResolvedValue([
-        {
-          id: 'ord-1',
-          customer: { id: 'cust-1', name: 'A', phone: '01' },
-          items: [{ id: 'item-1', product: { name: 'P' } }],
-          payments: [{ id: 'pay-1', amount: '100', status: 'PAID' }],
-        },
-      ]),
-    },
+    order: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const svc = {
     bulkCreateSteadfastOrders: jest.fn().mockResolvedValue({ results: [] }),
   };
-  const controller = new CourierManagerController(svc as any, {} as any, attachSqlFake(prisma as any), {} as any, { reconcileSteadfastReturn: jest.fn() } as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
+  const db = attachSqlFake(prisma as any);
+  const controller = new CourierManagerController(svc as any, {} as any, db, {} as any, { reconcileSteadfastReturn: jest.fn() } as any, undefined, undefined, undefined, db as never);
   return { controller, prisma, svc };
 };
 
@@ -42,7 +34,33 @@ describe('CourierManagerController', () => {
           create: jest.fn().mockResolvedValue({}),
         },
       };
-      const controller = new CourierManagerController({} as any, {} as any, attachSqlFake(prisma as any), {} as any, {} as any, undefined, undefined, undefined, attachSqlFake(prisma as any) as never);
+      const database = {
+        withTenant: jest.fn(async (_t: string, fn: any) =>
+          fn({
+            query: jest.fn(async (sql: string) => {
+              if (sql.startsWith('INSERT')) return [];
+              if (!row) return [];
+              if (sql.includes('fieldsPresent')) {
+                return [
+                  {
+                    id: row.id,
+                    courier: row.courier,
+                    enabled: row.enabled,
+                    mode: row.mode,
+                    // Presence computed in SQL from columns + legacy JSON:
+                    // apiKey/clientSecret columns, secretKey via JSON.
+                    fieldsPresent: ['apiKey', 'secretKey', 'clientSecret'],
+                    createdAt: row.createdAt,
+                    updatedAt: row.updatedAt,
+                  },
+                ];
+              }
+              return [row];
+            }),
+          }),
+        ),
+      };
+      const controller = new CourierManagerController({} as any, {} as any, attachSqlFake(prisma as any), {} as any, {} as any, undefined, undefined, undefined, database as never);
       return { controller, prisma };
     };
 
@@ -64,7 +82,6 @@ describe('CourierManagerController', () => {
         webhookSecret: null,
         pathaoIntegrationSecret: null,
         credentials: { secretKey: 'legacy-secret' },
-        fieldsPresent: ['apiKey', 'secretKey', 'clientSecret'],
         createdAt: new Date(),
         updatedAt: new Date(),
       };
@@ -96,19 +113,34 @@ describe('CourierManagerController', () => {
     // amount silently falls back to partialAmount / the full total.
     it('loads payments alongside items so the COD amount reflects advances', async () => {
       const { controller, prisma, svc } = createController();
+      const orderRow = {
+        id: 'ord-1',
+        total: 1000,
+        customer: { id: 'c1', name: 'Buyer', phone: '01' },
+        items: [{ id: 'i1', product: { name: 'Panjabi' } }],
+        payments: [{ gatewayCode: 'bkash', amount: 200, status: 'PAID' }],
+      };
+      prisma.order.findMany.mockResolvedValue([orderRow]);
 
       await controller.bulkCreateSteadfastOrders({ orderIds: ['ord-1'] });
 
       expect(prisma.order.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: { in: ['ord-1'] } } }),
       );
-      // Payments (and items/customer) must reach the service, or the
-      // COD amount falls back to partialAmount / the full total.
-      const orders = (svc.bulkCreateSteadfastOrders as jest.Mock).mock.calls[0][0];
-      expect(orders[0].payments).toEqual([
-        expect.objectContaining({ id: 'pay-1', status: 'PAID' }),
-      ]);
-      expect(orders[0].items).toHaveLength(1);
+      // The pinned SQL load joins/loads Payment rows for the orders and
+      // hands them to dispatch, so collectable = total - advances.
+      const sql = JSON.stringify((prisma as any).__sqlCalls);
+      expect(sql).toContain('Payment');
+      const handed = svc.bulkCreateSteadfastOrders.mock.calls[0][0];
+      expect(handed).toHaveLength(1);
+      expect(handed[0].id).toBe('ord-1');
+      expect(handed[0].payments).toHaveLength(1);
+      expect(handed[0].payments[0]).toMatchObject({
+        gatewayCode: 'bkash',
+        status: 'PAID',
+      });
+      // Decimal wire value: exact text, never float.
+      expect(String(handed[0].payments[0].amount)).toBe('200');
     });
   });
 });

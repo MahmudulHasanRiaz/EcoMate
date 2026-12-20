@@ -437,12 +437,19 @@ describe('fetchLots category/search scoping', () => {
           if (where?.id?.in) {
             return Promise.resolve(PRODUCTS.filter((p) => where.id.in.includes(p.id)));
           }
-          const and: any[] = where?.AND ?? [where ?? {}];
+          const and: any[] = [
+            ...(where?.AND ?? []),
+            ...(where?.categoryId ? [{ categoryId: where.categoryId }] : []),
+            ...(where?.isActive !== undefined ? [{ isActive: where.isActive }] : []),
+            ...(where?.OR ? [{ OR: where.OR }] : []),
+            ...(where?.name ? [{ OR: [{ name: where.name }] }] : []),
+            ...(where?.sku ? [{ OR: [{ sku: where.sku }] }] : []),
+          ];
           return Promise.resolve(
             PRODUCTS.filter((p) =>
               and.every((c: any) => {
-                if (c.isActive !== undefined && p.isActive !== c.isActive) return false;
-                if (c.categoryId && p.categoryId !== c.categoryId) return false;
+                if (c.isActive !== undefined) return p.isActive === c.isActive;
+                if (c.categoryId) return p.categoryId === c.categoryId;
                 if (c.OR) {
                   return c.OR.some((o: any) => {
                     if (o.name) return p.name.toLowerCase().includes(String(o.name.contains).toLowerCase());

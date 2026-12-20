@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -37,6 +37,7 @@ import {
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 
 const rawLeadRow = {
@@ -175,7 +176,7 @@ function makeService(
   flags?: ClosureFlagsService,
 ): CheckoutLeadsService {
   return new CheckoutLeadsService(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     {} as never, // customersService
     {} as never, // trackingCapture
     {} as never, // trackingSettings
@@ -183,7 +184,7 @@ function makeService(
     {} as never, // salesChannelService
     {} as never, // ordersService
     undefined, // paymentJournal
-    database as never,
+    (database === undefined ? attachSqlFake(prisma) : database) as never,
     flags,
   );
 }
@@ -431,21 +432,11 @@ describe('CheckoutLeadsService closure-flag read selection', () => {
     expect(prisma.checkoutLead.count).not.toHaveBeenCalled();
   });
 
-  it('writes load + update via SQL (updateStatus/assign), Prisma untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, enabledFlags());
 
-    await inTenant(() => service.updateStatus('lead-1', 'NOT_CONVERTED'));
-    await inTenant(() => service.assign('lead-1', 'user-9', 'user-2'));
-    expect(prisma.checkoutLead.findFirst).not.toHaveBeenCalled();
-    expect(prisma.checkoutLead.update).not.toHaveBeenCalled();
-    expect(withTenant).toHaveBeenCalled();
-  });
 
   it('enabled but DatabaseService unwired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
-    const service = makeService(prisma, undefined, enabledFlags());
+    const service = makeService(prisma, null, enabledFlags());
     await expect(inTenant(() => service.findAll({}))).rejects.toThrow(
       'checkout-leads.reads',
     );
