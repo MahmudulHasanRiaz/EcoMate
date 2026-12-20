@@ -131,7 +131,13 @@ export class HealthController {
 
   private async runChecksOnce(): Promise<DependencyChecks> {
     const [dbOk, redis, queueResult] = await Promise.all([
-      withTimeout(this.prisma.$queryRawUnsafe('SELECT 1'), CHECK_TIMEOUT_MS)
+      // Health is @SkipTenant (no tenant context): a model/$-delegate
+      // access on the Prisma proxy resolves effectiveTenantId() and
+      // throws fail-closed in production (placeholder DEFAULT_TENANT_ID),
+      // 500ing every probe so the task never turns healthy (2026-12-20
+      // staging tenant-api stuck starting). rawSystemQuery is the
+      // context-free connection probe built for exactly this.
+      withTimeout(this.prisma.rawSystemQuery('SELECT 1'), CHECK_TIMEOUT_MS)
         .then(() => true)
         .catch((err) => {
           this.logger.error(`Health check DB ping failed: ${err.message}`);
