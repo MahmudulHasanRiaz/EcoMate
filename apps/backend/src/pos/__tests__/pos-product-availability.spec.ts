@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * POS "See where" — product-level availability across the warehouse network.
  *
@@ -75,7 +78,7 @@ describe('PosOrdersService.getProductAvailability — network lookup', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         PosOrdersService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: StockService,
           useValue: {
