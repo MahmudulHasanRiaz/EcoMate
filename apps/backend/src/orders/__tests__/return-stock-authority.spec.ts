@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from '../orders.service';
 import { OrdersEventService } from '../orders-event.service';
@@ -122,7 +125,7 @@ describe('OrdersService — return stock authority (hardening 2)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: { capture: jest.fn() } },
         {
           provide: TrackingSettingsService,
@@ -134,7 +137,7 @@ describe('OrdersService — return stock authority (hardening 2)', () => {
         { provide: SalesChannelService, useValue: {} },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
         { provide: StockService, useValue: {} },
-        { provide: StockRouterService, useValue: {} },
+        { provide: StockRouterService, useValue: new StockRouterService(prisma as any) },
         { provide: BlockedEntriesService, useValue: {} },
         { provide: SecurityService, useValue: {} },
         { provide: CouponsService, useValue: {} },
@@ -264,7 +267,17 @@ describe('OrdersService — return stock authority (hardening 2)', () => {
       status: { id: 'status-shipping', name: 'Shipping' },
       statusId: 'status-shipping',
     });
-    (prisma.orderStatus.findFirst as jest.Mock).mockResolvedValue(partialStatus);
+    (prisma.orderStatus.findFirst as jest.Mock).mockImplementation(
+      async ({ where }: any) => {
+        if (where?.id === 'status-partial' || where?.name === 'Partial')
+          return partialStatus;
+        if (where?.id === 'status-shipping' || where?.name === 'Shipping')
+          return { id: 'status-shipping', name: 'Shipping' };
+        if (where?.id === 'status-returned' || where?.name === 'Returned')
+          return returnedStatus;
+        return null;
+      },
+    );
 
     await service.updateStatus('order-1', { statusId: 'status-partial' }, 'staff-123');
 

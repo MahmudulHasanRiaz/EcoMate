@@ -201,40 +201,93 @@ export function makeSqlDatabase(prisma: any): any {
   // child-table SELECTs whose rows only exist nested in a fixture
   // (e.g. OrderItem rows inside orderAttribution.order.items).
   const pool: Row[] = [];
-  const addToPool = (value: unknown, parent?: Row): void => {
+  const poolSeen = new WeakMap<object, Set<string>>();
+  // Rows are tagged with the relation key / table they came from so a
+  // child-table SELECT only resurrects rows of its own table (order
+  // items must never answer a Payment query).
+  const addToPool = (
+    value: unknown,
+    parent?: Row,
+    key?: string,
+    parentKey?: string,
+  ): void => {
     if (!value || typeof value !== 'object' || value instanceof Date) return;
     if (Array.isArray(value)) {
-      for (const item of value) addToPool(item, parent);
+      for (const item of value) addToPool(item, parent, key, parentKey);
       return;
     }
+    // Same fixture object re-read by several queries must enter
+    // the pool once, or child rows duplicate (ordered qty x2).
+    const seenKey = `${key ?? ''}|${parentKey ?? ''}`;
+    let seen = poolSeen.get(value as object);
+    if (!seen) {
+      seen = new Set();
+      poolSeen.set(value as object, seen);
+    }
+    if (seen.has(seenKey)) return;
+    seen.add(seenKey);
     const row = flattenRow(value as Row);
+    row.__poolKey = key;
+    row.__poolParentKey = parentKey;
     if (parent?.id !== undefined) {
+      if (parentKey && /^[A-Z]/.test(parentKey)) {
+        const fk =
+          parentKey.charAt(0).toLowerCase() + parentKey.slice(1) + 'Id';
+        if (row[fk] === undefined) row[fk] = parent.id;
+      }
       if (row.orderId === undefined && parent.orderId !== undefined)
         row.orderId = parent.orderId;
+      else if (row.orderId === undefined && /order/i.test(parentKey ?? ''))
+        row.orderId = parent.id;
+      if (
+        row.conversationId === undefined &&
+        parent.conversationId !== undefined
+      )
+        row.conversationId = parent.conversationId;
     }
     pool.push(row);
-    for (const v of Object.values(value as Row)) {
-      if (v && typeof v === 'object' && !(v instanceof Date)) {
-        if (Array.isArray(v)) {
-          for (const item of v) {
-            if (item && typeof item === 'object') {
-              const child = flattenRow(item as Row);
-              if (child.orderId === undefined && row.id !== undefined)
-                child.orderId = row.id;
-              if (child.conversationId === undefined && row.conversationId !== undefined)
-                child.conversationId = row.conversationId;
-              pool.push(child);
-              addToPool(item, child);
-            }
-          }
-        } else addToPool(v, row);
-      }
+    for (const [k, v] of Object.entries(value as Row)) {
+      if (v && typeof v === 'object' && !(v instanceof Date))
+        addToPool(v, row, k, key);
     }
+  };
+
+  const POOL_ALIASES: Record<string, string[]> = {
+    payment: ['payments', 'payment'],
+    orderitem: ['items', 'orderitems', 'orderitem'],
+    returnitem: ['returnitems', 'returnitem'],
+    dispatch: ['dispatches', 'dispatch', 'dispatchlogs'],
+    return: ['returns', 'return', 'returnorders', 'returnof'],
+    orderstatus: ['status', 'orderstatus', 'statuses'],
+    product: ['product', 'products', 'prod'],
+    productvariant: ['variant', 'variants', 'productvariant'],
+    customerprofile: ['customer', 'customerprofile', 'profile'],
+    employee: ['employee', 'employees', 'assignee', 'assignedto'],
+    user: ['user', 'userprofile', 'profile', 'performedbyuser'],
+    warehouse: ['warehouse', 'sourcewarehouse'],
+    order: ['order', 'orders', 'returnof'],
+  };
+  const poolKeyMatches = (row: Row, table: string): boolean => {
+    const key = String(row.__poolKey ?? '').toLowerCase();
+    if (!key) return false;
+    const tbl = table.toLowerCase();
+    if (key === tbl || key === `${tbl}s`) return true;
+    const aliases = POOL_ALIASES[tbl] ?? [];
+    if (!aliases.includes(key)) return false;
+    // `items` under a Return are ReturnItems, under an Order OrderItems.
+    if (key === 'items') {
+      const parent = String(row.__poolParentKey ?? '').toLowerCase();
+      if (tbl === 'returnitem') return /return/.test(parent);
+      if (tbl === 'orderitem') return !/return/.test(parent);
+    }
+    return true;
   };
 
   /** Fill SQL projection aliases / ::text casts from fixture fields. */
   const projectRow = (sql: string, input: Row): Row => {
     const row = { ...input };
+    delete row.__poolKey;
+    delete row.__poolParentKey;
     const aliasRe =
       /(?:\b\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(::text)?\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     let m: RegExpExecArray | null;
@@ -299,7 +352,7 @@ export function makeSqlDatabase(prisma: any): any {
     }
     // SUM("col") ... AS alias / COALESCE(SUM("col"),0)::text AS alias
     const sumRe =
-      /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)[^,]*?AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+      /SUM\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\)\s*(?:,\s*[^)]*\))?\s*(?:::[\w]+)?\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = sumRe.exec(sql))) {
       if (row[m[2]] == null && row[m[1]] != null)
         row[m[2]] = String(row[m[1]]);
@@ -405,7 +458,7 @@ export function makeSqlDatabase(prisma: any): any {
       if (process.env.SQL_FAKE_DEBUG)
         console.log('[sql-fake:incollect]', table, col, collected.length);
       if (collected.length) {
-        for (const r of collected) addToPool(r);
+        for (const r of collected) addToPool(r, undefined, table);
         return collected.map((r) => flattenRow(r));
       }
     }
@@ -421,7 +474,7 @@ export function makeSqlDatabase(prisma: any): any {
       if (single && method === 'findMany' && Array.isArray(value) && !value.length)
         continue;
       const rows = Array.isArray(value) ? value : [value];
-      for (const r of rows) addToPool(r);
+      for (const r of rows) addToPool(r, undefined, table);
       return rows.map((r) => flattenRow(r as Row));
     }
     return undefined;
@@ -577,10 +630,14 @@ export function makeSqlDatabase(prisma: any): any {
           row.total = String(total);
         }
       }
+      const countAlias = sql.match(
+        /count\(\*\)(?:::\w+)?\s+AS\s+"?(\w+)"?/i,
+      )?.[1];
       for (const alias of aliases) {
         if (row[alias] === undefined) {
           row[alias] =
-            row.count !== undefined && /count|total/i.test(alias)
+            row.count !== undefined &&
+            (alias === countAlias || /count|total/i.test(alias))
               ? row.count
               : null;
         }
@@ -592,7 +649,7 @@ export function makeSqlDatabase(prisma: any): any {
       const { value } = await readDelegate(table, 'groupBy', {
         where: whereObject(sql, params),
       });
-      if (Array.isArray(value)) { for (const r of value) addToPool(r); recordRead(table, sql, params); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
+      if (Array.isArray(value)) { for (const r of value) addToPool(r, undefined, table); recordRead(table, sql, params); return value.map((r) => projectRow(sql, flattenRow(r as Row))); }
       // count(*) GROUP BY col with only a Prisma count fixture (or
       // findMany rows): synthesize the grouped counts the SQL would
       // return. Group keys come from fixture rows when present,
@@ -654,12 +711,14 @@ export function makeSqlDatabase(prisma: any): any {
         if (Array.isArray(vals) && mm[1] !== 'tenant_id') conds.push([mm[1], vals]);
       }
       if (conds.length)
-        rows = pool.filter((r) =>
-          conds.every(
+        rows = pool.filter(
+          (r) =>
+            poolKeyMatches(r, table) &&
+            conds.every(
             ([col, vals]) =>
               r[col] !== undefined &&
               vals.map(String).includes(String(r[col])),
-          ),
+            ),
         );
     }
     rows = rows.map((r) => projectRow(sql, r));

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { OrdersService } from '../orders.service';
@@ -146,7 +149,7 @@ describe('OrdersService — staff-partial flow (Task 5 Fix 9)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: { capture: jest.fn() } },
         {
           provide: TrackingSettingsService,
@@ -158,7 +161,7 @@ describe('OrdersService — staff-partial flow (Task 5 Fix 9)', () => {
         { provide: SalesChannelService, useValue: {} },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
         { provide: StockService, useValue: {} },
-        { provide: StockRouterService, useValue: {} },
+        { provide: StockRouterService, useValue: new StockRouterService(prisma as any) },
         { provide: BlockedEntriesService, useValue: {} },
         { provide: SecurityService, useValue: {} },
         { provide: CouponsService, useValue: {} },
@@ -400,13 +403,16 @@ describe('OrdersService — staff-partial flow (Task 5 Fix 9)', () => {
         'system',
       );
 
-      expect(prisma.return.findFirst).toHaveBeenCalledWith({
-        where: expect.objectContaining({
-          orderId: 'order-1',
-          source: 'STAFF',
-          type: 'PARTIAL',
+      expect(prisma.return.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            orderId: 'order-1',
+            source: 'STAFF',
+            type: 'PARTIAL',
+            status: { not: 'CLOSED' },
+          }),
         }),
-      });
+      );
       expect(result.status.name).toBe('Delivered');
     });
 

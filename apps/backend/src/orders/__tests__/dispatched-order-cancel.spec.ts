@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { OrdersService } from '../orders.service';
@@ -124,7 +127,7 @@ describe('OrdersService — cancel a dispatched order', () => {
       providers: [
         OrdersService,
         DispatchCancelService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: { capture: jest.fn() } },
         {
           provide: TrackingSettingsService,
@@ -136,7 +139,7 @@ describe('OrdersService — cancel a dispatched order', () => {
         { provide: SalesChannelService, useValue: {} },
         { provide: OrdersEventService, useValue: { emit: jest.fn() } },
         { provide: StockService, useValue: {} },
-        { provide: StockRouterService, useValue: {} },
+        { provide: StockRouterService, useValue: new StockRouterService(prisma as any) },
         { provide: BlockedEntriesService, useValue: {} },
         { provide: SecurityService, useValue: {} },
         { provide: CouponsService, useValue: {} },
