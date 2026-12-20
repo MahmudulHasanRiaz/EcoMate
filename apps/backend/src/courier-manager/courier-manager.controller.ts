@@ -2,6 +2,10 @@ import { getTenantContext, tenantCompound } from '../tenancy/tenant-context';
 import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Optional, Inject, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
@@ -36,6 +40,13 @@ import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 @Controller('couriers')
 @RequiresFeature('admin_courier')
 export class CourierManagerController {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   constructor(
     private readonly svc: CourierManagerService,
     private readonly tracking: CourierTrackingService,
@@ -60,6 +71,9 @@ export class CourierManagerController {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
@@ -193,7 +207,7 @@ export class CourierManagerController {
   @Get('credentials/:courier/reveal')
   async revealCredentials(@Param('courier') courier: string) {
     this.assertCourierEntitled(courier);
-    const row = await this.prisma.courierCredentials.findFirst({
+    const row = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier },
     });
     if (!row) {
@@ -316,7 +330,7 @@ export class CourierManagerController {
   async generateWebhookSecret(@Param('courier') courier: string) {
     this.assertCourierEntitled(courier);
     const secret = randomBytes(32).toString('hex');
-    await this.prisma.courierCredentials.update({
+    await this.pinnedDb().courierCredentials.update({
       where: { tenantId_courier: tenantCompound({  courier  }) },
       data: { webhookSecret: secret },
     });
@@ -448,7 +462,7 @@ export class CourierManagerController {
     const where: Record<string, unknown> = {};
     if (orderId) where.orderId = orderId;
     if (courier) where.courier = courier;
-    return this.prisma.courierDispatchLog.findMany({
+    return this.pinnedDb().courierDispatchLog.findMany({
       where: where as any,
       orderBy: { createdAt: 'desc' },
       take: 50,
@@ -494,7 +508,7 @@ export class CourierManagerController {
         };
         const mapped = statusMap[status?.toLowerCase()] || status;
 
-        await this.prisma.order.update({
+        await this.pinnedDb().order.update({
           where: { id: order.id },
           data: { courierStatus: mapped },
         });
@@ -645,7 +659,7 @@ export class CourierManagerController {
   async bulkCreateSteadfastOrders(
     @Body() dto: { orderIds: string[]; credentialSetId?: string },
   ) {
-    const orders = await this.prisma.order.findMany({
+    const orders = await this.pinnedDb().order.findMany({
       where: { id: { in: dto.orderIds } },
       include: {
         customer: {
@@ -723,7 +737,7 @@ export class CourierManagerController {
   @RequiresFeature('courier_pathao', 'admin_courier')
   @Post('pathao/bulk')
   async bulkCreatePathaoOrders(@Body() dto: { orderIds: string[] }) {
-    const orders = await this.prisma.order.findMany({
+    const orders = await this.pinnedDb().order.findMany({
       where: { id: { in: dto.orderIds } },
       include: {
         customer: { select: { id: true, name: true, phone: true } },

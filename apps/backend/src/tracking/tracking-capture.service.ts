@@ -5,6 +5,10 @@ import { SCHEMA_VERSION } from './tracking.constants';
 import { LEGACY_DESTINATION_ID } from './destinations';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import { CLOSURE_FLAGS } from '../database/flags';
 import type { ClosureFlagsService } from '../database/flags';
 import {
@@ -34,6 +38,13 @@ const NORMAL_PRIORITY = 0;
 
 @Injectable()
 export class TrackingCaptureService {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly drizzleCapture?: TrackingCaptureDrizzleRepository;
 
   /**
@@ -50,6 +61,9 @@ export class TrackingCaptureService {
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleCapture = database
       ? new TrackingCaptureDrizzleRepository(database)
       : undefined;
@@ -60,7 +74,7 @@ export class TrackingCaptureService {
    *
    * eventId is unique on TrackingSnapshot, so a repeated capture is skipped via
    * `skipDuplicates` and returns `{ status: 'DEDUPED' }` — never throws.
-   * Runs inside `this.prisma.$transaction` unless the caller supplies their own
+   * Runs inside `this.pinnedDb().$transaction` unless the caller supplies their own
    * transaction client (e.g. when capture is one step of a business transaction).
    *
    * Packet25-C dual-path ('tracking.capture', flag OFF): standalone
@@ -168,7 +182,7 @@ export class TrackingCaptureService {
     if (tx) {
       return run(tx);
     }
-    return this.prisma.$transaction(run);
+    return this.pinnedDb().$transaction(run);
   }
 
   /**
@@ -204,12 +218,12 @@ export class TrackingCaptureService {
   ): Promise<{ requeued: boolean; providers: string[]; destinations: string[] }> {
     if (providers.length === 0)
       return { requeued: false, providers: [], destinations: [] };
-    const snapshot = await this.prisma.trackingSnapshot.findFirst({
+    const snapshot = await this.pinnedDb().trackingSnapshot.findFirst({
       where: { eventId },
       select: { id: true },
     });
     if (!snapshot) return { requeued: false, providers: [], destinations: [] };
-    const outbox = await this.prisma.trackingOutbox.findFirst({
+    const outbox = await this.pinnedDb().trackingOutbox.findFirst({
       where: { snapshotId: snapshot.id },
     });
     if (!outbox) return { requeued: false, providers: [], destinations: [] };
@@ -233,7 +247,7 @@ export class TrackingCaptureService {
         : [{ destinationId: LEGACY_DESTINATION_ID, pixelId: undefined }];
 
       for (const target of targets) {
-        const row = await this.prisma.trackingDispatch.findFirst({
+        const row = await this.pinnedDb().trackingDispatch.findFirst({
           where: {
             snapshotId: snapshot.id,
             provider,
@@ -243,11 +257,11 @@ export class TrackingCaptureService {
         // Only deferred (SKIPPED) rows are revived — SENT/RETRY/FAILED rows keep
         // their state so a validated transition never duplicates a delivery.
         if (row && row.status === 'SKIPPED') {
-          await this.prisma.trackingDispatch.update({
+          await this.pinnedDb().trackingDispatch.update({
             where: { id: row.id },
             data: { status: 'PENDING', errorMsg: null },
           });
-          await this.prisma.trackingDispatchEvent.create({
+          await this.pinnedDb().trackingDispatchEvent.create({
             data: {
               snapshotId: snapshot.id,
               eventId,
@@ -263,7 +277,7 @@ export class TrackingCaptureService {
         } else if (!row) {
           // Destination never dispatched (e.g. the outbox went SENT before it was
           // enabled): create a PENDING row so the next dispatch covers it.
-          await this.prisma.trackingDispatch.create({
+          await this.pinnedDb().trackingDispatch.create({
             data: {
               snapshotId: snapshot.id,
               eventId,
@@ -285,7 +299,7 @@ export class TrackingCaptureService {
     if (revived.length === 0)
       return { requeued: false, providers: [], destinations: [] };
     if (outbox.status !== 'PENDING') {
-      await this.prisma.trackingOutbox.update({
+      await this.pinnedDb().trackingOutbox.update({
         where: { id: outbox.id },
         data: {
           status: 'PENDING',

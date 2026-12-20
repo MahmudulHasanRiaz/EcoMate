@@ -16,6 +16,10 @@ import { impliesPickup } from '../dispatch/dispatch-timestamps';
 import { ReturnsService } from '../returns/returns.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
@@ -265,6 +269,13 @@ const REDX_DISPATCH_TO_ORDER: Record<string, string | null> = {
 
 @Injectable()
 export class CourierWebhookService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierWebhookService.name);
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
@@ -285,6 +296,9 @@ export class CourierWebhookService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
@@ -418,7 +432,7 @@ export class CourierWebhookService {
       return { status: 'success', message: 'No status change needed' };
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: order.id },
       data: { courierStatus: rawStatus, courierService: 'steadfast' },
     });
@@ -490,13 +504,13 @@ export class CourierWebhookService {
           consignmentId,
         ));
     if (prev) {
-      await this.prisma.dispatch.update({
+      await this.pinnedDb().dispatch.update({
         where: { id: prev.id },
         data: { courierStatus: 'exceptional', lastSyncedAt: new Date() },
       });
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: orderId },
       data: { courierStatus: 'exceptional', courierService: 'steadfast' },
     });
@@ -533,7 +547,7 @@ export class CourierWebhookService {
     consignmentId: string,
     body: Record<string, unknown>,
   ) {
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: orderId },
       data: { courierStatus: 'unknown', courierService: 'steadfast' },
     });
@@ -545,7 +559,7 @@ export class CourierWebhookService {
           consignmentId,
         ));
     if (existing) {
-      await this.prisma.dispatch.update({
+      await this.pinnedDb().dispatch.update({
         where: { id: (existing as any).id },
         data: { courierStatus: 'unknown', lastSyncedAt: new Date() },
       });
@@ -612,7 +626,7 @@ export class CourierWebhookService {
       const base =
         typeof existingAddr === 'object' && existingAddr !== null ? existingAddr : {};
       const newAddress = String(values[addressKey]);
-      await this.prisma.order.update({
+      await this.pinnedDb().order.update({
         where: { id: (order as any).id },
         data: {
           shippingAddress: { ...base, address: newAddress, addressLine: newAddress } as any,
@@ -631,7 +645,7 @@ export class CourierWebhookService {
               consignmentId,
             ));
         if (dispatch) {
-          await this.prisma.dispatch.update({
+          await this.pinnedDb().dispatch.update({
             where: { id: (dispatch as any).id },
             data: { courierAmount: Number(values[codKey]) },
           });
@@ -928,7 +942,7 @@ export class CourierWebhookService {
       throw new NotFoundException(`Order not found for consignment ${consignmentId}`);
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: order.id },
       data: { courierStatus: rawStatus, courierService: 'steadfast' },
     });
@@ -1206,7 +1220,7 @@ export class CourierWebhookService {
           courier,
         ));
     if (!manual) return;
-    await this.prisma.dispatch.update({
+    await this.pinnedDb().dispatch.update({
       where: { id: manual.id },
       data: {
         consignmentId,
@@ -1250,7 +1264,7 @@ export class CourierWebhookService {
       (existing.status === 'RETURN_PENDING' || existing.status === 'RETURNED') &&
       (status === 'DELIVERED' || status === 'PARTIAL');
     const effectiveStatus = returnSticky ? (existing!.status as string) : status;
-    await this.prisma.dispatch.upsert({
+    await this.pinnedDb().dispatch.upsert({
       where: { tenantId_courier_consignmentId: tenantCompound({
          courier: courier as any, consignmentId ,
        }) },
@@ -1282,13 +1296,13 @@ export class CourierWebhookService {
     // as pickup — webhooks often skip order.picked entirely
     // (order.in-transit / order.delivered with no prior pickup event).
     if (impliesPickup(status)) {
-      await this.prisma.dispatch.updateMany({
+      await this.pinnedDb().dispatch.updateMany({
         where: { courier: courier as any, consignmentId, pickedUpAt: null },
         data: { pickedUpAt: new Date() },
       });
     }
     if (effectiveStatus === 'DELIVERED') {
-      const stamped = await this.prisma.dispatch.updateMany({
+      const stamped = await this.pinnedDb().dispatch.updateMany({
         where: { courier: courier as any, consignmentId, deliveredAt: null },
         data: { deliveredAt: new Date() },
       });
@@ -1302,7 +1316,7 @@ export class CourierWebhookService {
       // standalone statements (pre-existing).
       if (stamped.count > 0 && orderId) {
         const webhookOrderId: string = orderId;
-        await this.prisma.$transaction((tx) =>
+        await this.pinnedDb().$transaction((tx) =>
           refreshOrderRecognition(tx, webhookOrderId),
         );
       }
@@ -1539,7 +1553,7 @@ export class CourierWebhookService {
       ...((order.timeline as unknown[]) || []),
       entry,
     ];
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: orderId },
       data: {
         timeline: timeline as Prisma.InputJsonValue,
@@ -1606,7 +1620,7 @@ export class CourierWebhookService {
       // order.pickup-failed is NOT skip anymore — it maps to PICKUP_FAILED
       // above and rides the normal workflow path below.
       this.logger.log(`Pathao: ${consignmentId} event "${event}" → recorded, workflow unchanged`);
-      await this.prisma.order.update({
+      await this.pinnedDb().order.update({
         where: { id: order.id },
         data: { courierStatus: event, courierService: 'pathao' },
       });
@@ -1626,7 +1640,7 @@ export class CourierWebhookService {
         );
       }
       if (existing) {
-        await this.prisma.dispatch.update({
+        await this.pinnedDb().dispatch.update({
           where: { id: existing.id },
           data: { courierStatus: event, lastSyncedAt: new Date() },
         });
@@ -1646,7 +1660,7 @@ export class CourierWebhookService {
       dispatchStatus = await this.resolveCancelledStatus(order.id);
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: order.id },
       data: { courierStatus: event, courierService: 'pathao' },
     });
@@ -1857,7 +1871,7 @@ export class CourierWebhookService {
       return { status: 'success', message: 'No status change needed' };
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: order.id },
       data: {
         courierStatus: status,
@@ -1924,7 +1938,7 @@ export class CourierWebhookService {
   ) {
     const consignmentId = trackingNumber || invoiceNumber || '';
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: orderId },
       data: {
         courierStatus: 'paid',
@@ -2046,7 +2060,7 @@ export class CourierWebhookService {
       return { status: 'success', message: 'No status change needed' };
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: order.id },
       data: { courierStatus: event, courierService: 'carrybee' },
     });
@@ -2143,7 +2157,7 @@ export class CourierWebhookService {
       throw new NotFoundException(`Order not found for merchant_order_id ${merchantOrderId}`);
     }
 
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: (order as any).id },
       data: { courierStatus: 'order.create-failed', courierService: 'carrybee' },
     });
@@ -2155,7 +2169,7 @@ export class CourierWebhookService {
           'carrybee',
         ));
     if (optimistic) {
-      await this.prisma.dispatch.update({
+      await this.pinnedDb().dispatch.update({
         where: { id: (optimistic as any).id },
         data: {
           status: 'CANCELLED',
@@ -2199,7 +2213,7 @@ export class CourierWebhookService {
     this.logger.log(
       `Carrybee: ${consignmentId} event "${event}" → recorded, workflow unchanged (failed attempts never cancel)`,
     );
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: orderId },
       data: { courierStatus: event, courierService: 'carrybee' },
     });
@@ -2211,7 +2225,7 @@ export class CourierWebhookService {
           consignmentId,
         ));
     if (existing) {
-      await this.prisma.dispatch.update({
+      await this.pinnedDb().dispatch.update({
         where: { id: existing.id },
         data: { courierStatus: event, lastSyncedAt: new Date() },
       });

@@ -11,6 +11,7 @@ import {
   HttpException,
   Logger,
   Optional,
+  Inject,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { CourierWebhookService } from './courier-webhook.service';
@@ -28,6 +29,12 @@ import {
 import { redactSecrets } from './courier-manager.service';
 import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
 import { clientIpFromRequest } from '../common/client-ip';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 
 /**
  * Pathao's published, merchant-independent webhook integration token that every
@@ -57,6 +64,13 @@ interface WebhookSecretCandidate {
 
 @Controller('webhooks/courier')
 export class CourierWebhookController {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierWebhookController.name);
 
   constructor(
@@ -65,7 +79,12 @@ export class CourierWebhookController {
     private readonly attempts: WebhookAttemptService,
     @Optional() private readonly steadfastSets?: SteadfastCredentialSetsService,
     @Optional() private readonly courierAccounts?: CourierAccountsService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
+  }
 
   private extractSourceIp(req: FastifyRequest): string {
     // Fastify-resolved req.ip under trusted proxy ranges; never the
@@ -111,7 +130,7 @@ export class CourierWebhookController {
   }
 
   private async storedSecret(courier: string): Promise<string | undefined> {
-    const creds = await this.prisma.courierCredentials.findFirst({
+    const creds = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier },
     });
     const secret = creds?.webhookSecret?.trim();
@@ -138,7 +157,7 @@ export class CourierWebhookController {
       : [];
     let ordered = accounts;
     if (consignmentId && accounts.length > 1) {
-      const dispatch = await (this.prisma as any).dispatch
+      const dispatch = await this.pinnedDb().dispatch
         ?.findFirst?.({
           where: { courier, consignmentId },
           select: { credentialSetId: true },
@@ -151,7 +170,7 @@ export class CourierWebhookController {
         );
       }
     }
-    const legacy = await this.prisma.courierCredentials.findFirst({
+    const legacy = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier },
     });
     const legacySecret = legacy?.webhookSecret?.trim();

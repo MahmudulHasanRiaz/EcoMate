@@ -129,7 +129,7 @@ describe('TrackingCaptureService', () => {
     const dispatchCreate = jest.fn();
     const dispatchEventCreate2 = jest.fn();
     const svc = new TrackingCaptureService({} as any);
-    // ensureValidatedDispatch reads this.prisma directly (not via $transaction)
+    // ensureValidatedDispatch reads this.pinnedDb() directly (not via $transaction)
     svc.prisma = {
       trackingSnapshot: { findFirst: snapshotFind },
       trackingOutbox: { findFirst: outboxFind, update: outboxUpdate },

@@ -6,6 +6,10 @@ import { TrackingNormalizer } from './tracking.normalizer';
 import { TrackingSnapshotPayload } from './tracking-snapshot.types';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 import { selectTrackingReads } from './tracking-drizzle-selection';
@@ -80,6 +84,13 @@ const IDENTITY_KEYS = ['email', 'phone', 'firstName', 'lastName', 'city', 'state
 
 @Injectable()
 export class ReplayService {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(ReplayService.name);
   private readonly normalizer = new TrackingNormalizer();
 
@@ -98,6 +109,9 @@ export class ReplayService {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new TrackingDrizzleRepository(database)
       : undefined;
@@ -122,7 +136,7 @@ export class ReplayService {
       configSnapshot: input.configSnapshot as unknown as Prisma.InputJsonValue,
       versions: input.versions as unknown as Prisma.InputJsonValue,
     };
-    await this.prisma.trackingReplayArchive.upsert({
+    await this.pinnedDb().trackingReplayArchive.upsert({
       where: { snapshotId: input.snapshotId },
       update: data,
       create: data,
@@ -145,8 +159,8 @@ export class ReplayService {
     const [archive, outbox] = replayReads
       ? [replayReads.archive, replayReads.outbox]
       : await Promise.all([
-          this.prisma.trackingReplayArchive.findFirst({ where: { snapshotId } }),
-          this.prisma.trackingOutbox.findFirst({ where: { snapshotId } }),
+          this.pinnedDb().trackingReplayArchive.findFirst({ where: { snapshotId } }),
+          this.pinnedDb().trackingOutbox.findFirst({ where: { snapshotId } }),
         ]);
 
     if (!outbox) {
@@ -184,7 +198,7 @@ export class ReplayService {
     this.pinAdapters(enabledProviders, versions);
 
     const queueJobId = `${outbox.id}:replay:0`;
-    await this.prisma.trackingOutbox.update({
+    await this.pinnedDb().trackingOutbox.update({
       where: { id: outbox.id },
       data: {
         status: 'PENDING',
@@ -198,7 +212,7 @@ export class ReplayService {
     // reset PENDING row is claimed by the relay on its next poll, so there is
     // exactly one dispatch job per replay (a self-enqueue would race the relay
     // with a duplicate job). queueJobId above is a replay marker for audit only.
-    await this.prisma.trackingDispatchEvent.create({
+    await this.pinnedDb().trackingDispatchEvent.create({
       data: {
         snapshotId,
         eventId: archive?.eventId ?? (snapshot?.eventId as string),
@@ -233,7 +247,7 @@ export class ReplayService {
     const scan = (await drizzle.repository.recoverableScan(drizzle.tenantId, safeLimit));
     const outboxes =
       scan?.outboxes ??
-      (await this.prisma.trackingOutbox.findMany({
+      (await this.pinnedDb().trackingOutbox.findMany({
         where: { status: 'DEAD' },
         orderBy: { createdAt: 'asc' },
         take: safeLimit,
@@ -244,11 +258,11 @@ export class ReplayService {
     const [snapshots, archives] = scan
       ? [scan.snapshots, scan.archives]
       : await Promise.all([
-          this.prisma.trackingSnapshot.findMany({
+          this.pinnedDb().trackingSnapshot.findMany({
             where: { id: { in: snapshotIds } },
             select: { id: true, payload: true },
           }),
-          this.prisma.trackingReplayArchive.findMany({
+          this.pinnedDb().trackingReplayArchive.findMany({
             where: { snapshotId: { in: snapshotIds } },
             select: { snapshotId: true, archivedPayload: true },
           }),
@@ -294,7 +308,7 @@ export class ReplayService {
     const deadReads = (await drizzle.repository.listDeadReads(drizzle.tenantId, limit));
     const outboxes =
       deadReads?.outboxes ??
-      (await this.prisma.trackingOutbox.findMany({
+      (await this.pinnedDb().trackingOutbox.findMany({
         where: { status: 'DEAD' },
         orderBy: { createdAt: 'desc' },
         take: limit,
@@ -312,11 +326,11 @@ export class ReplayService {
     const [snapshots, archives] = deadReads
       ? [deadReads.snapshots, deadReads.archives]
       : await Promise.all([
-          this.prisma.trackingSnapshot.findMany({
+          this.pinnedDb().trackingSnapshot.findMany({
             where: { id: { in: snapshotIds } },
             select: { id: true, eventId: true, eventType: true },
           }),
-          this.prisma.trackingReplayArchive.findMany({
+          this.pinnedDb().trackingReplayArchive.findMany({
             where: { snapshotId: { in: snapshotIds } },
             select: { snapshotId: true, versions: true },
           }),

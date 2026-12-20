@@ -1,10 +1,16 @@
-import { Injectable, Logger, NestMiddleware } from '@nestjs/common';
+import { Injectable, Logger, NestMiddleware, Inject, Optional } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { inboundCorrelationId } from '../common/middleware/correlation-id.middleware';
 import { WebhookAttemptOutcome, WebhookAttemptStage } from '@prisma/client';
 import { resolveClientIp } from '../common/client-ip';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 
 // Middie may present the full original URL or the mount-stripped path.
 const COURIER_WEBHOOK_PATTERN = /^\/(?:api\/)?(?:webhooks\/)?courier\/(\w+)/;
@@ -20,9 +26,23 @@ const COURIER_WEBHOOK_PATTERN = /^\/(?:api\/)?(?:webhooks\/)?courier\/(\w+)/;
  */
 @Injectable()
 export class WebhookRateLimitCaptureMiddleware implements NestMiddleware {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(WebhookRateLimitCaptureMiddleware.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
+  }
 
   use(req: IncomingMessage, res: ServerResponse, next: () => void): void {
     // Nest middleware on Fastify runs via @fastify/middie, which passes the
@@ -70,7 +90,7 @@ export class WebhookRateLimitCaptureMiddleware implements NestMiddleware {
       // boundary so a future caller passing a raw URL can never persist
       // the RedX callback token.
       const cleanPath = String(path || '').split('?')[0];
-      await this.prisma.webhookAttempt.create({
+      await this.pinnedDb().webhookAttempt.create({
         data: {
           courier,
           method: (req.method || 'POST') as string,

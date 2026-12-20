@@ -13,6 +13,10 @@ import { runPerTenant } from '../tenancy/tenant-job';
 import { TenantRegistryService } from '../tenancy/tenant-registry.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 import { selectTrackingReads } from './tracking-drizzle-selection';
@@ -57,6 +61,13 @@ export interface ReconcileSummary {
  */
 @Injectable()
 export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(ReconcilerService.name);
   private timer: NodeJS.Timeout | null = null;
 
@@ -74,6 +85,9 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new TrackingDrizzleRepository(database)
       : undefined;
@@ -108,7 +122,7 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
     // is only released when no dispatch for its snapshot is actively progressing
     // (SENDING/RETRY updated within the hang window); otherwise the send is simply
     // slow, and releasing would let a second relay double-send it.
-    const stuck = await this.prisma.trackingOutbox.findMany({
+    const stuck = await this.pinnedDb().trackingOutbox.findMany({
       where: { status: 'CLAIMED', lockedAt: { lt: claimedCutoff } },
       select: { id: true, snapshotId: true, attemptCount: true },
     });
@@ -117,7 +131,7 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
       const snapshotIds = [...new Set(stuck.map((r) => r.snapshotId))];
 
       // Cross-check dispatch progress for every candidate snapshot in one read.
-      const liveDispatches = await this.prisma.trackingDispatch.findMany({
+      const liveDispatches = await this.pinnedDb().trackingDispatch.findMany({
         where: {
           snapshotId: { in: snapshotIds },
           status: { in: ['SENDING', 'RETRY'] },
@@ -131,14 +145,14 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
       const releaseable = stuck.filter((r) => !liveSnapshotIds.has(r.snapshotId));
 
       if (releaseable.length) {
-        const snapshots = await this.prisma.trackingSnapshot.findMany({
+        const snapshots = await this.pinnedDb().trackingSnapshot.findMany({
           where: { id: { in: [...new Set(releaseable.map((r) => r.snapshotId))] } },
         });
         const snapshotById = new Map(snapshots.map((s) => [s.id, s]));
 
         // Bulk release: only cross-checked rows still inside the stale window are
         // touched (a row that recovered between read and write is never released).
-        await this.prisma.trackingOutbox.updateMany({
+        await this.pinnedDb().trackingOutbox.updateMany({
           where: {
             id: { in: releaseable.map((r) => r.id) },
             status: 'CLAIMED',
@@ -158,7 +172,7 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
           // from the pre-read attemptCount. The guard skips a row already
           // re-claimed between the bulk release and this write; a release that
           // did not stick earns no audit event.
-          const backoff = await this.prisma.trackingOutbox.updateMany({
+          const backoff = await this.pinnedDb().trackingOutbox.updateMany({
             where: { id: row.id, status: 'PENDING', lockedAt: null },
             data: {
               nextAttemptAt: new Date(now.getTime() + getRetryBackoffMs(nextAttempt)),
@@ -167,7 +181,7 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
           if (backoff.count === 0) continue;
           released++;
           const snap = snapshotById.get(row.snapshotId);
-          await this.prisma.trackingDispatchEvent.create({
+          await this.pinnedDb().trackingDispatchEvent.create({
             data: {
               snapshotId: row.snapshotId,
               eventId: snap?.eventId ?? row.snapshotId,
@@ -186,7 +200,7 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
     }
 
     // 3. Hung SENDING dispatch rows — mark RETRY so the dispatcher re-processes them.
-    const hung = await this.prisma.trackingDispatch.findMany({
+    const hung = await this.pinnedDb().trackingDispatch.findMany({
       where: { status: 'SENDING', updatedAt: { lt: sendingCutoff } },
       select: {
         id: true,
@@ -201,12 +215,12 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
     });
     let retried = 0;
     if (hung.length) {
-      await this.prisma.trackingDispatch.updateMany({
+      await this.pinnedDb().trackingDispatch.updateMany({
         where: { status: 'SENDING', updatedAt: { lt: sendingCutoff } },
         data: { status: 'RETRY' },
       });
       for (const row of hung) {
-        await this.prisma.trackingDispatchEvent.create({
+        await this.pinnedDb().trackingDispatchEvent.create({
           data: {
             snapshotId: row.snapshotId,
             eventId: row.eventId,

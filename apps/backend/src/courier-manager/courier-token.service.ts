@@ -1,7 +1,13 @@
 import { tenantCompound } from '../tenancy/tenant-context';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 
 const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 
@@ -33,13 +39,25 @@ export interface CourierTokenIssuer {
  */
 @Injectable()
 export class CourierTokenService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierTokenService.name);
   private readonly inflight = new Map<string, Promise<string>>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly cache: CacheService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
+  }
 
   getVolatileCacheKey(courier: string, accountId = ''): string {
     return accountId
@@ -67,7 +85,7 @@ export class CourierTokenService {
     if (cached) return cached;
 
     // 2. Durable store: restart-safe, avoids re-auth after a deploy.
-    const row = await (this.prisma as any).courierAuthToken.findFirst({
+    const row = await this.pinnedDb().courierAuthToken.findFirst({
       where: { courier: opts.courier, accountId: opts.accountId ?? '' },
     });
     if (row?.accessToken && new Date(row.expiresAt).getTime() > Date.now() + FIFTEEN_MINUTES_MS) {
@@ -143,7 +161,7 @@ export class CourierTokenService {
   ): Promise<void> {
     const expiresAt = new Date(Date.now() + Math.max(0, issued.expires_in - 60) * 1000);
 
-    await (this.prisma as any).courierAuthToken.upsert({
+    await this.pinnedDb().courierAuthToken.upsert({
       where: {
         tenantId_courier_accountId: tenantCompound({ courier, accountId }),
       },

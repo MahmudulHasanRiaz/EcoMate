@@ -56,7 +56,7 @@ describe('TrackingContextService', () => {
   });
 
   it('getByCtxId returns the row or null', async () => {
-    // This test is calling the real service method, which uses this.prisma.trackingContext.findFirst
+    // This test is calling the real service method, which uses this.pinnedDb().trackingContext.findFirst
     // We need to mock the service's prisma.trackingContext
     const findUniqueForGetByCtxId = jest.fn().mockResolvedValue(null);
     service.prisma = { trackingContext: { findFirst: findUniqueForGetByCtxId } } as any;

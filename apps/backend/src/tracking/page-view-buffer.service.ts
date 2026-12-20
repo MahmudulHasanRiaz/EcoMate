@@ -3,6 +3,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { getTenantContext } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 import { selectTrackingWrites } from './tracking-drizzle-selection';
@@ -20,6 +24,13 @@ interface PageViewEntry {
 
 @Injectable()
 export class PageViewBufferService implements OnModuleDestroy {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(PageViewBufferService.name);
   private buffer: PageViewEntry[] = [];
   private readonly FLUSH_INTERVAL = 5_000;
@@ -45,6 +56,9 @@ export class PageViewBufferService implements OnModuleDestroy {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleWrites = database ? new TrackingDrizzleRepository(database) : undefined;
     this.flushTimer = setInterval(() => {
       this.flush().catch((err) => {
@@ -101,7 +115,7 @@ export class PageViewBufferService implements OnModuleDestroy {
     // Keep the batch in memory while `public` is being replaced.  Splicing
     // only after the durable restore guard passes also makes the skipped
     // flush lossless; the next timer tick will retry it.
-    if (await this.prisma.isRestoreWriteBlocked()) return;
+    if (await this.pinnedDb().isRestoreWriteBlocked()) return;
     if (this.buffer.length === 0) return;
 
     const batch = this.buffer.splice(0);

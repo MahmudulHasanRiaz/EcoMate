@@ -2,6 +2,10 @@ import { tenantCompound } from '../tenancy/tenant-context';
 import { Injectable, BadRequestException, Logger, Optional, Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
@@ -246,6 +250,13 @@ const STEADFAST_BULK_ERROR_RULES: Record<string, string> = {
 
 @Injectable()
 export class CourierManagerService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierManagerService.name);
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
@@ -263,6 +274,9 @@ export class CourierManagerService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
@@ -321,7 +335,7 @@ export class CourierManagerService {
   }
 
   private async getCreds(courier: string) {
-    const c = await this.prisma.courierCredentials.findFirst({
+    const c = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier },
     });
     if (!c || !c.enabled)
@@ -443,7 +457,7 @@ export class CourierManagerService {
     consignmentId?: string;
     trackingCode?: string;
   }) {
-    await this.prisma.courierDispatchLog.create({ data: params as any });
+    await this.pinnedDb().courierDispatchLog.create({ data: params as any });
   }
 
   /**
@@ -551,7 +565,7 @@ export class CourierManagerService {
     // The option is accepted for call-site compatibility and ignored.
     _opts?: { credentialSetId?: string | null },
   ) {
-    const orders = await this.prisma.order.findMany({
+    const orders = await this.pinnedDb().order.findMany({
       where: { id: { in: orderIds }, trashedAt: null },
       include: {
         customer: {
@@ -857,7 +871,7 @@ export class CourierManagerService {
           );
 
           try {
-            await this.prisma.order.update({
+            await this.pinnedDb().order.update({
               where: { id: order.id },
               data: {
                 courierService: 'steadfast',
@@ -865,7 +879,7 @@ export class CourierManagerService {
                 courierTrackingCode: trackingCode,
               },
             });
-            await this.prisma.dispatch.upsert({
+            await this.pinnedDb().dispatch.upsert({
               where: { tenantId_courier_consignmentId: tenantCompound({ courier: 'steadfast', consignmentId } as const) },
               update: { trackingCode, trackingUrl, status: 'DISPATCHED' },
               create: {
@@ -1227,11 +1241,11 @@ export class CourierManagerService {
           );
           const trackingUrl = `https://merchant.pathao.com/tracking?consignment_id=${encodeURIComponent(cId)}`;
           try {
-            await this.prisma.order.update({
+            await this.pinnedDb().order.update({
               where: { id: order.id },
               data: { courierService: 'pathao', courierConsignmentId: cId },
             });
-            await this.prisma.dispatch.upsert({
+            await this.pinnedDb().dispatch.upsert({
               where: { tenantId_courier_consignmentId: tenantCompound({ courier: 'pathao', consignmentId: cId } as const) },
               update: {
                 trackingCode: cId,
@@ -1583,7 +1597,7 @@ export class CourierManagerService {
           const bulkSent = courierSafeRecipientName(o, 'pathao');
           const bulkRaw = orderRecipientRawName(o);
           const bulkNameNote = this.courierNameNote(bulkSent, bulkRaw);
-          await this.prisma.dispatch.create({
+          await this.pinnedDb().dispatch.create({
             data: {
               orderId: o.id,
               courier: 'pathao' as any,
@@ -1609,7 +1623,7 @@ export class CourierManagerService {
         // Identifier-less stamp (manual-row parity): lets the
         // merchant_order_id → displayId webhook fallback resolve. The guard
         // never steals an order already claimed by a consignment/courier.
-        await (this.prisma.order as any).updateMany({
+        await this.pinnedDb().order.updateMany({
           where: {
             id: { in: orders.map((o: any) => o.id) },
             courierConsignmentId: null,
@@ -1899,7 +1913,7 @@ export class CourierManagerService {
         const rawTrackingId = data['tracking_id'] ?? nested;
         if (typeof rawTrackingId === 'string' && rawTrackingId.trim() !== '') {
           const trackingCode = rawTrackingId;
-          await this.prisma.order.update({
+          await this.pinnedDb().order.update({
             where: { id: order.id },
             data: { courierService: 'redx', courierTrackingCode: trackingCode },
           });
@@ -1911,7 +1925,7 @@ export class CourierManagerService {
             requestPayload: payload,
             responsePayload: data,
           });
-          await this.prisma.dispatch.create({
+          await this.pinnedDb().dispatch.create({
             data: {
               orderId: order.id,
               courier: 'redx',
@@ -1954,7 +1968,7 @@ export class CourierManagerService {
               note: nameNote,
             });
           }
-          await this.prisma.order.update({
+          await this.pinnedDb().order.update({
             where: { id: order.id },
             data: { timeline: timeline as any },
           });
@@ -2213,7 +2227,7 @@ export class CourierManagerService {
           : undefined;
       if (data?.['error'] === false && orderNode?.['consignment_id']) {
         const cId = String(orderNode['consignment_id']);
-        await this.prisma.order.update({
+        await this.pinnedDb().order.update({
           where: { id: order.id },
           data: { courierService: 'carrybee', courierConsignmentId: cId },
         });
@@ -2222,7 +2236,7 @@ export class CourierManagerService {
         // account + store id like every other courier (upsert: webhook may
         // have created the row first).
         try {
-          await this.prisma.dispatch.upsert({
+          await this.pinnedDb().dispatch.upsert({
             where: { tenantId_courier_consignmentId: tenantCompound({ courier: 'carrybee', consignmentId: cId } as const) },
             update: { trackingCode: cId, status: 'DISPATCHED', ...this.dispatchTag(creds) },
             create: {
@@ -3012,7 +3026,7 @@ export class CourierManagerService {
             : '';
           const bulkRaw = bulkOrder ? orderRecipientRawName(bulkOrder) : '';
           if (order) {
-            await this.prisma.order.update({
+            await this.pinnedDb().order.update({
               where: { id: order.id },
               data: {
                 courierService: 'steadfast',
@@ -3021,7 +3035,7 @@ export class CourierManagerService {
               },
             });
 
-            await this.prisma.dispatch.upsert({
+            await this.pinnedDb().dispatch.upsert({
               where: { tenantId_courier_consignmentId: tenantCompound({ courier: 'steadfast', consignmentId } as const) },
               update: { trackingCode, trackingUrl, status: 'DISPATCHED' },
               create: {
@@ -3325,11 +3339,11 @@ export class CourierManagerService {
   private async enabledGeoCourier(): Promise<
     { courier: 'pathao' | 'carrybee'; creds: any } | { courier: null; creds: null }
   > {
-    const pathao = await this.prisma.courierCredentials.findFirst({
+    const pathao = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier: 'pathao' },
     });
     if (pathao?.enabled) return { courier: 'pathao', creds: pathao };
-    const carrybee = await this.prisma.courierCredentials.findFirst({
+    const carrybee = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier: 'carrybee' },
     });
     if (carrybee?.enabled) return { courier: 'carrybee', creds: carrybee };

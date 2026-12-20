@@ -6,6 +6,10 @@ import { TrackingNormalizer } from './tracking.normalizer';
 import { CentralAuthClient } from '../auth/central-auth.client';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 import { selectTrackingReads } from './tracking-drizzle-selection';
@@ -37,6 +41,13 @@ const ADVANCED_MATCHING_ENV = 'TRACKING_ADVANCED_MATCHING';
  */
 @Injectable()
 export class IdentityResolutionService {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(IdentityResolutionService.name);
 
   constructor(
@@ -52,6 +63,9 @@ export class IdentityResolutionService {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new TrackingDrizzleRepository(database)
       : undefined;
@@ -80,7 +94,7 @@ export class IdentityResolutionService {
     customerId: string,
     tx?: Prisma.TransactionClient,
   ): Promise<string | null> {
-    const client = tx ?? this.prisma;
+    const client = tx ?? this.pinnedDb();
     const row = await client.customerProfile.findFirst({
       where: { id: customerId },
       select: { externalId: true },

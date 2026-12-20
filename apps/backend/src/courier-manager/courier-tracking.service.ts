@@ -2,6 +2,10 @@
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
@@ -55,6 +59,13 @@ function cacheTtlFor(status: string | undefined): number {
 
 @Injectable()
 export class CourierTrackingService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierTrackingService.name);
   private inflight = new Map<string, Promise<void>>();
 
@@ -72,6 +83,9 @@ export class CourierTrackingService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
@@ -213,7 +227,7 @@ export class CourierTrackingService {
     trackingCode?: string | null,
   ): Promise<CourierTrackingResult | null> {
     try {
-      const creds = await this.prisma.courierCredentials.findFirst({
+      const creds = await this.pinnedDb().courierCredentials.findFirst({
         where: { courier },
       });
 
@@ -288,7 +302,7 @@ export class CourierTrackingService {
     // Tracking is often refreshed asynchronously from a GET.  Redis remains
     // safe and useful during maintenance, but the durable cache row must not
     // race the replacement of the restored database.
-    if (await this.prisma.isRestoreWriteBlocked()) {
+    if (await this.pinnedDb().isRestoreWriteBlocked()) {
       await writeVolatileCache();
       return;
     }

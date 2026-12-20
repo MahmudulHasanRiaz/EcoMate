@@ -2,6 +2,10 @@
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
@@ -175,6 +179,13 @@ const DEFAULT_CALIBRATION: Record<Exclude<PathaoRatingLevel, 'new'>, number> = {
 
 @Injectable()
 export class CourierCustomerHistoryService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierCustomerHistoryService.name);
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
@@ -194,6 +205,9 @@ export class CourierCustomerHistoryService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
@@ -223,7 +237,7 @@ export class CourierCustomerHistoryService {
   }
 
   private async getCreds(courier: string) {
-    return this.prisma.courierCredentials.findFirst({ where: { courier } });
+    return this.pinnedDb().courierCredentials.findFirst({ where: { courier } });
   }
 
   private async getBaseUrl(courier: string): Promise<string> {

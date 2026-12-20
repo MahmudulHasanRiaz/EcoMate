@@ -41,6 +41,10 @@ import {
 import { DispatchCancelService } from '../dispatch-cancel/dispatch-cancel.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  DispatchPinnedDrizzleRepository,
+  dispatchPinned,
+} from './dispatch-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
@@ -185,6 +189,13 @@ export interface DispatchSyncSummary {
 
 @Injectable()
 export class DispatchService {
+  private readonly pinnedRepo?: DispatchPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return dispatchPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(DispatchService.name);
   private readonly drizzleReads?: DispatchDrizzleRepository;
   private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
@@ -238,6 +249,9 @@ export class DispatchService {
     // without RealtimeModule keep working; publish is fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
+    this.pinnedRepo = database
+      ? new DispatchPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new DispatchDrizzleRepository(database)
       : undefined;
@@ -438,7 +452,7 @@ export class DispatchService {
       if (result.sync) {
         const { orderId, fromStatus, targetName } = result.sync;
         try {
-          const withItems = await this.prisma.order.findFirst({
+          const withItems = await this.pinnedDb().order.findFirst({
             where: { id: orderId },
             include: {
               items: {
@@ -516,7 +530,7 @@ export class DispatchService {
     const targetName = map[dispatchStatus];
     if (!targetName) return;
 
-    const order = await this.prisma.order.findFirst({
+    const order = await this.pinnedDb().order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -556,7 +570,7 @@ export class DispatchService {
     // staff decision. Deterministic (keyed on the Return record); mirrors
     // the OrdersService.updateStatus guard for automated actors.
     if (targetName === 'Delivered' && isAutomatedActorId(performedBy)) {
-      const db = this.prisma as any;
+      const db = this.pinnedDb() as any;
       const openReturn =
         typeof db?.return?.findFirst === 'function'
           ? await db.return.findFirst({
@@ -567,7 +581,7 @@ export class DispatchService {
       if (openReturn) return;
     }
 
-    const targetStatus = await this.prisma.orderStatus.findFirst({
+    const targetStatus = await this.pinnedDb().orderStatus.findFirst({
       where: { name: targetName },
     });
     if (!targetStatus) return;
@@ -608,7 +622,7 @@ export class DispatchService {
     } else if (targetName === 'Cancelled') {
       // A dispatch-driven cancel is an order-cancel entry point: the status
       // write and the shared managed+physical release commit atomically.
-      await this.prisma.$transaction(async (tx) => {
+      await this.pinnedDb().$transaction(async (tx) => {
         await setTransitionActorContext(tx, {
           actorUserId: performedBy ?? null,
           actorType: transitionActorTypeFor(performedBy),
@@ -634,7 +648,7 @@ export class DispatchService {
     } else {
       // Wrapped in a transaction so the actor-context GUCs and the status
       // write (and its trigger-written transition row) share one tx.
-      await this.prisma.$transaction(async (tx) => {
+      await this.pinnedDb().$transaction(async (tx) => {
         await setTransitionActorContext(tx, {
           actorUserId: performedBy ?? null,
           actorType: transitionActorTypeFor(performedBy),
@@ -661,7 +675,7 @@ export class DispatchService {
     // the sync. This path bypasses OrdersService.updateStatus by design, so it
     // calls the public fire method directly with a server-resolved re-read.
     try {
-      const withItems = await this.prisma.order.findFirst({
+      const withItems = await this.pinnedDb().order.findFirst({
         where: { id: orderId },
         include: {
           items: {
@@ -742,7 +756,7 @@ export class DispatchService {
       throw new BadRequestException('No dispatch ids provided');
     }
 
-    const dispatches = await this.prisma.dispatch.findMany({
+    const dispatches = await this.pinnedDb().dispatch.findMany({
       where: { id: { in: uniqueIds } },
       include: {
         order: {
@@ -922,7 +936,7 @@ export class DispatchService {
             courier,
             rawStatus,
           );
-          await this.prisma.dispatch.update({
+          await this.pinnedDb().dispatch.update({
             where: { id: dispatch.id },
             data: {
               lastSyncedAt: new Date(),
@@ -972,7 +986,7 @@ export class DispatchService {
 
         const statusAt = this.parseStatusAt(result);
         const effectiveStatus = nextDispatchStatus ?? mappedStatus;
-        await this.prisma.dispatch.update({
+        await this.pinnedDb().dispatch.update({
           where: { id: dispatch.id },
           data: {
             courierStatus: rawStatus,
@@ -1000,7 +1014,7 @@ export class DispatchService {
         // Unmatched dispatches have no order to stamp yet — the dispatch
         // row above already carries the fresh state.
         if (dispatch.orderId) {
-          await this.prisma.order.update({
+          await this.pinnedDb().order.update({
             where: { id: dispatch.orderId },
             data: {
               courierStatus: rawStatus,
@@ -1036,7 +1050,7 @@ export class DispatchService {
           dispatch.orderId
         ) {
           const syncOrderId: string = dispatch.orderId;
-          await this.prisma.$transaction((tx) =>
+          await this.pinnedDb().$transaction((tx) =>
             refreshOrderRecognition(tx, syncOrderId),
           );
         }
@@ -1112,13 +1126,13 @@ export class DispatchService {
    * This endpoint never cancels anything — it only refreshes and reports.
    */
   async getCancelPreview(orderId: string) {
-    const order = await this.prisma.order.findFirst({
+    const order = await this.pinnedDb().order.findFirst({
       where: { id: orderId },
       select: { id: true },
     });
     if (!order) throw new NotFoundException('Order not found');
 
-    const liveBefore = await this.prisma.dispatch.findMany({
+    const liveBefore = await this.pinnedDb().dispatch.findMany({
       where: { orderId, status: { not: 'CANCELLED' } },
       select: { id: true, consignmentId: true, trackingCode: true },
     });
@@ -1147,7 +1161,7 @@ export class DispatchService {
     if (this.dispatchCancel) {
       const plan = await this.dispatchCancel.evaluateOrder(orderId);
       blockedReason = plan.blockedReason;
-      const rows = await this.prisma.dispatch.findMany({
+      const rows = await this.pinnedDb().dispatch.findMany({
         where: { orderId },
         orderBy: { createdAt: 'asc' },
       });
@@ -1181,11 +1195,11 @@ export class DispatchService {
     // orders.service / refunds.service): Σ signed PAID rows − legacy
     // NULL-method refunds.
     const [paidAgg, legacyAgg, paidRows] = await Promise.all([
-      this.prisma.payment.aggregate({
+      this.pinnedDb().payment.aggregate({
         where: { orderId, status: 'PAID' },
         _sum: { amount: true },
       }),
-      this.prisma.refund.aggregate({
+      this.pinnedDb().refund.aggregate({
         where: {
           orderId,
           status: { in: ['approved', 'completed'] },
@@ -1193,7 +1207,7 @@ export class DispatchService {
         },
         _sum: { amount: true },
       }),
-      this.prisma.payment.findMany({
+      this.pinnedDb().payment.findMany({
         where: { orderId, status: 'PAID', amount: { gt: 0 } },
         orderBy: { createdAt: 'asc' },
         select: {
@@ -1212,7 +1226,7 @@ export class DispatchService {
 
     const payments: any[] = [];
     for (const row of paidRows) {
-      const agg = await this.prisma.refund.aggregate({
+      const agg = await this.pinnedDb().refund.aggregate({
         where: {
           sourcePaymentId: row.id,
           status: { in: ['pending', 'approved', 'completed'] },
@@ -1299,7 +1313,7 @@ export class DispatchService {
   }
 
   private async resolveCancelledWithProgress(orderId: string): Promise<string> {
-    const hasProgress = await this.prisma.dispatch.findFirst({
+    const hasProgress = await this.pinnedDb().dispatch.findFirst({
       where: {
         orderId,
         // Task 3 (owner-locked F7): ASSIGNED_TO_HUB counts as progress (hub
@@ -1326,7 +1340,7 @@ export class DispatchService {
     status: string,
     rawStatus: string,
   ) {
-    const order = await this.prisma.order.findFirst({
+    const order = await this.pinnedDb().order.findFirst({
       where: { id: orderId, trashedAt: null },
     });
     if (!order) return;
@@ -1348,7 +1362,7 @@ export class DispatchService {
           : {}),
       },
     ];
-    await this.prisma.order.update({
+    await this.pinnedDb().order.update({
       where: { id: orderId },
       data: { timeline: timeline as unknown as Prisma.InputJsonValue },
     });
@@ -1414,7 +1428,7 @@ export class DispatchService {
     targetName: string,
     courier: string,
   ) {
-    const order = await this.prisma.order.findFirst({
+    const order = await this.pinnedDb().order.findFirst({
       where: { id: orderId },
       include: { status: true },
     });
@@ -1424,7 +1438,7 @@ export class DispatchService {
     const targetIdx = ORDER_STATUS_FLOW.indexOf(targetName);
     if (currentIdx < 0 || targetIdx < 0 || currentIdx >= targetIdx) return;
 
-    const targetStatus = await this.prisma.orderStatus.findFirst({
+    const targetStatus = await this.pinnedDb().orderStatus.findFirst({
       where: { name: targetName },
     });
     if (!targetStatus) return;
@@ -1457,7 +1471,7 @@ export class DispatchService {
         `Courier sync: Shipping → Return Pending direct transition failed for order ${orderId} — ` +
           `NOT stepping via Delivered; needs staff review`,
       );
-      const full = await this.prisma.order.findFirst({
+      const full = await this.pinnedDb().order.findFirst({
         where: { id: orderId, trashedAt: null },
       });
       if (full) {
@@ -1471,7 +1485,7 @@ export class DispatchService {
             note: 'Courier sync: Shipping → Return Pending direct transition failed — not stepped via Delivered; needs staff review',
           },
         ];
-        await this.prisma.order.update({
+        await this.pinnedDb().order.update({
           where: { id: orderId },
           data: { timeline: timeline as unknown as Prisma.InputJsonValue },
         });
@@ -1481,12 +1495,12 @@ export class DispatchService {
 
     const path = this.findOrderTransitionPath(order.status.name, targetName);
     for (const step of path) {
-      const current = await this.prisma.order.findFirst({
+      const current = await this.pinnedDb().order.findFirst({
         where: { id: orderId },
         include: { status: true },
       });
       if (!current || current.status.name === targetName) break;
-      const stepStatus = await this.prisma.orderStatus.findFirst({
+      const stepStatus = await this.pinnedDb().orderStatus.findFirst({
         where: { name: step },
       });
       if (!stepStatus) continue;
@@ -1546,7 +1560,7 @@ export class DispatchService {
     // order to log against yet; its row state is the record.
     if (!dispatch.orderId) return;
     try {
-      await this.prisma.courierDispatchLog.create({
+      await this.pinnedDb().courierDispatchLog.create({
         data: {
           orderId: dispatch.orderId,
           courier: dispatch.courier,
@@ -1603,7 +1617,7 @@ export class DispatchService {
    * a timeline entry on the order.
    */
   async assignToOrder(id: string, orderId: string, performedBy?: string) {
-    const dispatch = await this.prisma.dispatch.findFirst({
+    const dispatch = await this.pinnedDb().dispatch.findFirst({
       where: { id },
     });
     if (!dispatch) throw new NotFoundException('Dispatch not found');
@@ -1612,7 +1626,7 @@ export class DispatchService {
         'Dispatch is already assigned to an order.',
       );
     }
-    const order = await this.prisma.order.findFirst({
+    const order = await this.pinnedDb().order.findFirst({
       where: { id: orderId },
       select: {
         id: true,
@@ -1626,7 +1640,7 @@ export class DispatchService {
       throw new NotFoundException('Order not found');
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const updated = await this.pinnedDb().$transaction(async (tx) => {
       const row = await tx.dispatch.update({
         where: { id },
         data: { orderId },
@@ -1663,7 +1677,7 @@ export class DispatchService {
   }
 
   async remove(id: string) {
-    const deleted = await this.prisma.dispatch.delete({ where: { id } });
+    const deleted = await this.pinnedDb().dispatch.delete({ where: { id } });
     // Dispatch rows feed the Delivered-date fallback — dropping one changes
     // recognition inputs, so drop cached analytics too.
     await this.invalidateAnalytics();
@@ -1673,7 +1687,7 @@ export class DispatchService {
       // deliveredAt (or clear it entirely) — re-derive the order's
       // recognition columns.
       const removedOrderId: string = deleted.orderId;
-      await this.prisma.$transaction((tx) =>
+      await this.pinnedDb().$transaction((tx) =>
         refreshOrderRecognition(tx, removedOrderId),
       );
     }

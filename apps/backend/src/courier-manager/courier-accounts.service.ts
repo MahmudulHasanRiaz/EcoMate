@@ -4,6 +4,10 @@ import { EncryptionService } from '../common/utils/encryption';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierManagerDrizzleRepository,
@@ -264,6 +268,13 @@ export function defaultStoreShopId(
 
 @Injectable()
 export class CourierAccountsService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(CourierAccountsService.name);
 
   private readonly drizzleRepo?: CourierManagerDrizzleRepository;
@@ -288,6 +299,9 @@ export class CourierAccountsService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleRepo = database
       ? new CourierManagerDrizzleRepository(database)
       : undefined;
@@ -305,10 +319,10 @@ export class CourierAccountsService {
   }
 
   private get accounts(): any {
-    return (this.prisma as any).courierCredentialSet;
+    return this.pinnedDb().courierCredentialSet;
   }
   private get assignments(): any {
-    return (this.prisma as any).courierChannelAssignment;
+    return this.pinnedDb().courierChannelAssignment;
   }
 
   
@@ -998,7 +1012,7 @@ export class CourierAccountsService {
   private async legacyResolved(
     courier: string,
   ): Promise<ResolvedCourierAccount> {
-    const creds = await (this.prisma as any).courierCredentials.findFirst({
+    const creds = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier },
     });
     if (!creds || !creds.enabled)
@@ -1097,11 +1111,11 @@ export class CourierAccountsService {
     if (
       entityIds.length > 0 &&
       candidates.some((c) => c.names.length > 0) &&
-      typeof (this.prisma as any).salesChannelEntity?.findMany === 'function'
+      typeof this.pinnedDb().salesChannelEntity?.findMany === 'function'
     ) {
       try {
         const entities =
-          (await (this.prisma as any).salesChannelEntity.findMany({
+          (await this.pinnedDb().salesChannelEntity.findMany({
             where: { id: { in: entityIds } },
             select: { id: true, name: true },
           })) ?? [];

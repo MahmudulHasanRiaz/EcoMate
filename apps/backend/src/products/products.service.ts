@@ -36,6 +36,10 @@ import { computeEffectivePrice } from './product-pricing';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  ProductsPinnedDrizzleRepository,
+  productsPinned,
+} from './products-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import {
@@ -59,6 +63,13 @@ export { computeEffectivePrice } from './product-pricing';
 
 @Injectable()
 export class ProductsService {
+  private readonly pinnedRepo?: ProductsPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return productsPinned(this.pinnedRepo);
+  }
+
   private readonly drizzleReads?: ProductsDrizzleRepository;
 
   constructor(
@@ -93,6 +104,9 @@ export class ProductsService {
     // constructions without RealtimeModule keep working; fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
+    this.pinnedRepo = database
+      ? new ProductsPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new ProductsDrizzleRepository(database)
       : undefined;
@@ -288,7 +302,7 @@ export class ProductsService {
       seen.add(sku);
     }
     if (skus.length === 0) return;
-    const clash = await this.prisma.productVariant.findFirst({
+    const clash = await this.pinnedDb().productVariant.findFirst({
       where: {
         sku: { in: skus },
         ...(excludeProductId ? { productId: { not: excludeProductId } } : {}),
@@ -364,7 +378,7 @@ export class ProductsService {
    * Returns the computed value, or null when the product is gone.
    */
   async syncEffectivePrice(productId: string): Promise<number | null> {
-    const product = await this.prisma.product.findFirst({
+    const product = await this.pinnedDb().product.findFirst({
       where: { id: productId },
       select: {
         type: true,
@@ -377,14 +391,14 @@ export class ProductsService {
     let variants: Array<{ price: any; salePrice: any }> = [];
     if (product.type === 'variable') {
       variants =
-        (await this.prisma.productVariant.findMany({
+        (await this.pinnedDb().productVariant.findMany({
           where: { productId },
           select: { price: true, salePrice: true },
         })) ?? [];
     }
     const value = computeEffectivePrice(product, variants);
     if (Number(product.effectivePrice) !== value) {
-      await this.prisma.product.update({
+      await this.pinnedDb().product.update({
         where: { id: productId },
         data: { effectivePrice: value },
       });
@@ -431,7 +445,7 @@ export class ProductsService {
     performedBy?: string;
   }): Promise<void> {
     const { productId, fromMode, toMode, performedBy } = params;
-    const product = await this.prisma.product.findFirst({
+    const product = await this.pinnedDb().product.findFirst({
       where: { id: productId },
       select: { type: true, managedStockQuantity: true, reservedStock: true },
     });
@@ -456,7 +470,7 @@ export class ProductsService {
       qty: number;
       variant: boolean;
     }) => {
-      await this.prisma.managedStockLedger.create({
+      await this.pinnedDb().managedStockLedger.create({
         data: {
           productId,
           ...(args.variantId ? { variantId: args.variantId } : {}),
@@ -475,7 +489,7 @@ export class ProductsService {
 
     if (product.type === 'variable') {
       const variants =
-        (await this.prisma.productVariant.findMany({
+        (await this.pinnedDb().productVariant.findMany({
           where: { productId },
           select: { id: true, managedStockQuantity: true, reservedStock: true },
         })) ?? [];
@@ -483,7 +497,7 @@ export class ProductsService {
         const qty = v.managedStockQuantity ?? 0;
         await recordClearing({ variantId: v.id, qty, variant: true });
         if (qty !== 0) {
-          await this.prisma.productVariant.update({
+          await this.pinnedDb().productVariant.update({
             where: { id: v.id },
             data: { managedStockQuantity: 0 },
           });
@@ -496,7 +510,7 @@ export class ProductsService {
         });
       }
       if ((product.managedStockQuantity ?? 0) !== 0) {
-        await this.prisma.product.update({
+        await this.pinnedDb().product.update({
           where: { id: productId },
           data: { managedStockQuantity: 0 },
         });
@@ -508,7 +522,7 @@ export class ProductsService {
       const qty = product.managedStockQuantity ?? 0;
       await recordClearing({ qty, variant: false });
       if (qty !== 0) {
-        await this.prisma.product.update({
+        await this.pinnedDb().product.update({
           where: { id: productId },
           data: { managedStockQuantity: 0 },
         });
@@ -583,7 +597,7 @@ export class ProductsService {
         : counterByKey.get(`product:${productId}`);
 
     const [items, components] = await Promise.all([
-      this.prisma.orderItem.findMany({
+      this.pinnedDb().orderItem.findMany({
         where: { productId, managedStockReserved: true },
         select: {
           id: true,
@@ -593,7 +607,7 @@ export class ProductsService {
           order: { select: { id: true, displayId: true } },
         },
       }),
-      this.prisma.orderItemComboComponent.findMany({
+      this.pinnedDb().orderItemComboComponent.findMany({
         where: { productId, managedStockReserved: true },
         select: {
           id: true,
@@ -645,13 +659,13 @@ export class ProductsService {
         .filter((l) => l.kind === 'component')
         .map((l) => l.id);
       if (itemIds.length > 0) {
-        await this.prisma.orderItem.updateMany({
+        await this.pinnedDb().orderItem.updateMany({
           where: { id: { in: itemIds } },
           data: { managedStockReserved: false },
         });
       }
       if (compIds.length > 0) {
-        await this.prisma.orderItemComboComponent.updateMany({
+        await this.pinnedDb().orderItemComboComponent.updateMany({
           where: { id: { in: compIds } },
           data: { managedStockReserved: false },
         });
@@ -671,12 +685,12 @@ export class ProductsService {
           released = Math.min(line.qty, counter.reserved);
           if (released > 0) {
             if (counter.model === 'product') {
-              await this.prisma.product.update({
+              await this.pinnedDb().product.update({
                 where: { id: counter.id },
                 data: { reservedStock: { decrement: released } },
               });
             } else {
-              await this.prisma.productVariant.update({
+              await this.pinnedDb().productVariant.update({
                 where: { id: counter.id },
                 data: { reservedStock: { decrement: released } },
               });
@@ -684,7 +698,7 @@ export class ProductsService {
             counter.reserved -= released;
           }
         }
-        await this.prisma.managedStockLedger.create({
+        await this.pinnedDb().managedStockLedger.create({
           data: {
             productId,
             ...(counter?.variantId ? { variantId: counter.variantId } : {}),
@@ -710,7 +724,7 @@ export class ProductsService {
         // Already deducted at delivery: the counter was decremented then,
         // so no counter move here — only the stale flag is cleared,
         // recorded by a quantity-0 RELEASE entry.
-        await this.prisma.managedStockLedger.create({
+        await this.pinnedDb().managedStockLedger.create({
           data: {
             productId,
             ...(counter?.variantId ? { variantId: counter.variantId } : {}),
@@ -740,18 +754,18 @@ export class ProductsService {
       if (counter.reserved > 0) {
         const residual = counter.reserved;
         if (counter.model === 'product') {
-          await this.prisma.product.update({
+          await this.pinnedDb().product.update({
             where: { id: counter.id },
             data: { reservedStock: 0 },
           });
         } else {
-          await this.prisma.productVariant.update({
+          await this.pinnedDb().productVariant.update({
             where: { id: counter.id },
             data: { reservedStock: 0 },
           });
         }
         counter.reserved = 0;
-        await this.prisma.managedStockLedger.create({
+        await this.pinnedDb().managedStockLedger.create({
           data: {
             productId,
             ...(counter.variantId ? { variantId: counter.variantId } : {}),
@@ -1229,7 +1243,7 @@ export class ProductsService {
   }
 
   async create(dto: CreateProductDto) {
-    const existing = await this.prisma.product.findFirst({
+    const existing = await this.pinnedDb().product.findFirst({
       where: { slug: dto.slug },
       select: { id: true, status: true },
     });
@@ -1337,7 +1351,7 @@ export class ProductsService {
     // instead of colliding with it — the "create" becomes publishing the
     // session draft.
     const promote = async (id: string) =>
-      this.prisma.product.update({
+      this.pinnedDb().product.update({
         where: { id },
         data: {
           ...scalars,
@@ -1366,7 +1380,7 @@ export class ProductsService {
       if (existing && existing.status === 'draft') {
         product = await promote(existing.id);
       } else {
-        product = await this.prisma.product.create({
+        product = await this.pinnedDb().product.create({
           data: {
             ...scalars,
             isActive: dto.isActive ?? true,
@@ -1392,7 +1406,7 @@ export class ProductsService {
           ? e.meta.target.join(',')
           : String(e.meta?.target || '');
         if (target.includes('slug')) {
-          const slugHolder = await this.prisma.product.findFirst({
+          const slugHolder = await this.pinnedDb().product.findFirst({
             where: { slug: dto.slug, status: 'draft' },
             select: { id: true },
           });
@@ -1402,7 +1416,7 @@ export class ProductsService {
             throw new ConflictException('Slug already exists');
           }
         } else if (!target) {
-          const skuHolder = await this.prisma.product.findFirst({
+          const skuHolder = await this.pinnedDb().product.findFirst({
             where: { sku: dto.sku, status: 'draft' },
             select: { id: true },
           });
@@ -1436,7 +1450,7 @@ export class ProductsService {
       dto.type !== 'variable' &&
       (dto.managedStockQuantity ?? 0) > 0
     ) {
-      await this.prisma.managedStockLedger.create({
+      await this.pinnedDb().managedStockLedger.create({
         data: {
           productId: product.id,
           quantity: dto.managedStockQuantity ?? 0,
@@ -1456,7 +1470,7 @@ export class ProductsService {
         dto.images,
       );
       if (JSON.stringify(synced) !== JSON.stringify(dto.images)) {
-        await this.prisma.product.update({
+        await this.pinnedDb().product.update({
           where: { id: product.id },
           data: { images: synced as any },
         });
@@ -1493,7 +1507,7 @@ export class ProductsService {
   }
 
   async update(id: string, dto: UpdateProductDto, performedBy?: string) {
-    const p = await this.prisma.product.findFirst({ where: { id } });
+    const p = await this.pinnedDb().product.findFirst({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     // Same rule as updateDraft: a usable provided slug wins (with the
     // usual conflict check); an invalid stored slug regenerates on save
@@ -1564,7 +1578,7 @@ export class ProductsService {
       let priceVariants: Array<{ price: any; salePrice: any }> = [];
       if (nextType === 'variable') {
         priceVariants =
-          (await this.prisma.productVariant.findMany({
+          (await this.pinnedDb().productVariant.findMany({
             where: { productId: id },
             select: { price: true, salePrice: true },
           })) ?? [];
@@ -1593,7 +1607,7 @@ export class ProductsService {
       };
     }
 
-    const product = await this.prisma.product.update({
+    const product = await this.pinnedDb().product.update({
       where: { id },
       data,
       include: {
@@ -1626,7 +1640,7 @@ export class ProductsService {
         dto.images || [],
       );
       if (JSON.stringify(synced) !== JSON.stringify(dto.images || [])) {
-        await this.prisma.product.update({
+        await this.pinnedDb().product.update({
           where: { id },
           data: { images: synced as any },
         });
@@ -1648,7 +1662,7 @@ export class ProductsService {
       if (newMode === 'MANAGED_STOCK') {
         if (p.type !== 'variable' && p.type !== 'combo') {
           const qty = dto.managedStockQuantity ?? p.managedStockQuantity;
-          await this.prisma.managedStockLedger.create({
+          await this.pinnedDb().managedStockLedger.create({
             data: {
               productId: id,
               quantity: qty,
@@ -1781,7 +1795,7 @@ export class ProductsService {
     const provided = this.usableSlug(dto.slug);
     if (provided) {
       if (provided !== p.slug) {
-        const exists = await this.prisma.product.findFirst({
+        const exists = await this.pinnedDb().product.findFirst({
           where: { slug: provided },
         });
         if (exists) throw new ConflictException('Slug already exists');
@@ -1816,13 +1830,13 @@ export class ProductsService {
   }
 
   private async ensureUniqueSlug(base: string): Promise<string> {
-    const exists = await this.prisma.product.findFirst({
+    const exists = await this.pinnedDb().product.findFirst({
       where: { slug: base },
     });
     if (!exists) return base;
     let i = 2;
     while (
-      await this.prisma.product.findFirst({
+      await this.pinnedDb().product.findFirst({
         where: { slug: `${base}-${i}` },
       })
     ) {
@@ -1872,7 +1886,7 @@ export class ProductsService {
 
     let product: any;
     try {
-      product = await this.prisma.product.create({
+      product = await this.pinnedDb().product.create({
         data: {
           name: dto.name?.trim() || 'Untitled Draft',
           slug,
@@ -1989,7 +2003,7 @@ export class ProductsService {
 
   /** Autosave: update the SAME draft record. Scalars only; stays a draft. */
   async updateDraft(id: string, dto: UpdateProductDto) {
-    const p = await this.prisma.product.findFirst({ where: { id } });
+    const p = await this.pinnedDb().product.findFirst({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     if (p.status !== 'draft') {
       throw new BadRequestException(
@@ -2089,7 +2103,7 @@ export class ProductsService {
         priceVariants = dto.variants;
       } else if (nextType === 'variable') {
         priceVariants =
-          (await this.prisma.productVariant.findMany({
+          (await this.pinnedDb().productVariant.findMany({
             where: { productId: id },
             select: { price: true, salePrice: true },
           })) ?? [];
@@ -2106,7 +2120,7 @@ export class ProductsService {
 
     let product: any;
     try {
-      product = await this.prisma.product.update({
+      product = await this.pinnedDb().product.update({
         where: { id },
         data,
         include: {
@@ -2145,7 +2159,7 @@ export class ProductsService {
           dto.images || [],
         );
         if (JSON.stringify(synced) !== JSON.stringify(dto.images || [])) {
-          await this.prisma.product.update({
+          await this.pinnedDb().product.update({
             where: { id },
             data: { images: synced as any },
           });
@@ -2199,7 +2213,7 @@ export class ProductsService {
 
   /** Publish: validate completeness, then activate the draft. */
   async publishDraft(id: string, dto: UpdateProductDto) {
-    const p = await this.prisma.product.findFirst({ where: { id } });
+    const p = await this.pinnedDb().product.findFirst({ where: { id } });
     if (!p) throw new NotFoundException('Product not found');
     if (p.status !== 'draft') {
       throw new BadRequestException('Product is not a draft');
@@ -2229,7 +2243,7 @@ export class ProductsService {
       finalTypeForValidation === 'variable'
         ? dto.variants
           ? dto.variants.length
-          : await this.prisma.productVariant.count({ where: { productId: id } })
+          : await this.pinnedDb().productVariant.count({ where: { productId: id } })
         : 0;
     if (
       finalTypeForValidation === 'variable' &&
@@ -2311,7 +2325,7 @@ export class ProductsService {
     }> = [];
     if (finalType === 'variable' && !dto.variants) {
       publishStoredVariants =
-        (await this.prisma.productVariant.findMany({
+        (await this.pinnedDb().productVariant.findMany({
           where: { productId: id },
           select: { managedStockQuantity: true, price: true, salePrice: true },
         })) ?? [];
@@ -2358,7 +2372,7 @@ export class ProductsService {
 
     let product: any;
     try {
-      product = await this.prisma.product.update({
+      product = await this.pinnedDb().product.update({
         where: { id },
         data,
         include: {
@@ -2396,7 +2410,7 @@ export class ProductsService {
           dto.images || [],
         );
         if (JSON.stringify(synced) !== JSON.stringify(dto.images || [])) {
-          await this.prisma.product.update({
+          await this.pinnedDb().product.update({
             where: { id },
             data: { images: synced as any },
           });
@@ -2439,7 +2453,7 @@ export class ProductsService {
         finalType !== 'variable' &&
         initialStock > 0
       ) {
-        await this.prisma.managedStockLedger.create({
+        await this.pinnedDb().managedStockLedger.create({
           data: {
             productId: id,
             quantity: initialStock,
@@ -2494,11 +2508,11 @@ export class ProductsService {
   }
 
   async generateVariants(productId: string, dto: GenerateVariantsDto) {
-    const product = await this.prisma.product.findFirstOrThrow({
+    const product = await this.pinnedDb().product.findFirstOrThrow({
       where: { id: productId },
     });
 
-    const existingOrderItems = await this.prisma.orderItem.findFirst({
+    const existingOrderItems = await this.pinnedDb().orderItem.findFirst({
       where: { variant: { productId } },
       select: { id: true },
     });
@@ -2513,7 +2527,7 @@ export class ProductsService {
     if (dto.attributeValueIds?.length) {
       valueWhere.id = { in: dto.attributeValueIds };
     }
-    const attributeValues = await this.prisma.attributeValue.findMany({
+    const attributeValues = await this.pinnedDb().attributeValue.findMany({
       where: valueWhere,
       include: { attribute: true },
     });
@@ -2549,7 +2563,7 @@ export class ProductsService {
       };
     });
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.pinnedDb().$transaction(async (tx) => {
       await tx.productVariant.deleteMany({ where: { productId } });
       for (const v of variants) {
         await tx.productVariant.create({ data: v });
@@ -2586,7 +2600,7 @@ export class ProductsService {
     variantId: string,
     dto: UpdateVariantDto,
   ) {
-    const variant = await this.prisma.productVariant.findFirst({
+    const variant = await this.pinnedDb().productVariant.findFirst({
       where: { id: variantId },
     });
     if (!variant || variant.productId !== productId) {
@@ -2626,7 +2640,7 @@ export class ProductsService {
           variantId,
           data,
         )
-      : await this.prisma.productVariant.update({
+      : await this.pinnedDb().productVariant.update({
           where: { id: variantId },
           data,
         });
@@ -2686,7 +2700,7 @@ export class ProductsService {
     } else {
       // Intermediate const: assigning straight into the annotated
       // physicalSums breaks groupBy's generic overload resolution.
-      const grouped = await this.prisma.physicalInventory.groupBy({
+      const grouped = await this.pinnedDb().physicalInventory.groupBy({
         by: ['productId', 'variantId'],
         _sum: {
           quantity: true,
@@ -2882,7 +2896,7 @@ export class ProductsService {
   }
 
   async removeAllVariants(productId: string) {
-    const existingOrderItems = await this.prisma.orderItem.findFirst({
+    const existingOrderItems = await this.pinnedDb().orderItem.findFirst({
       where: { variant: { productId } },
       select: { id: true },
     });
@@ -2891,8 +2905,8 @@ export class ProductsService {
         'Cannot remove variants — product has existing orders linked to current variants.',
       );
     }
-    await this.prisma.productVariant.deleteMany({ where: { productId } });
-    await this.prisma.product.update({
+    await this.pinnedDb().productVariant.deleteMany({ where: { productId } });
+    await this.pinnedDb().product.update({
       where: { id: productId },
       data: { type: 'simple', managedStockQuantity: 0, manageStock: true },
     });
@@ -2907,13 +2921,13 @@ export class ProductsService {
   }
 
   async removeVariant(productId: string, variantId: string) {
-    const variant = await this.prisma.productVariant.findFirst({
+    const variant = await this.pinnedDb().productVariant.findFirst({
       where: { id: variantId },
     });
     if (!variant || variant.productId !== productId) {
       throw new NotFoundException('Variant not found');
     }
-    const existingOrderItem = await this.prisma.orderItem.findFirst({
+    const existingOrderItem = await this.pinnedDb().orderItem.findFirst({
       where: { variantId },
       select: { id: true },
     });
@@ -2923,7 +2937,7 @@ export class ProductsService {
       );
     }
     await this.media.detachAll('variant', variantId);
-    await this.prisma.productVariant.delete({ where: { id: variantId } });
+    await this.pinnedDb().productVariant.delete({ where: { id: variantId } });
     // PLP scale round: removing the cheapest variant raises the
     // parent's sort price.
     await this.syncEffectivePrice(productId);

@@ -15,6 +15,10 @@ import { resolveOrderSourceCategory } from './order-source-policy';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
+import {
   CLOSURE_FLAGS,
   type ClosureFlagsService,
 } from '../database/flags';
@@ -323,6 +327,13 @@ const UUID_RE =
  */
 @Injectable()
 export class MonitoringService {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(MonitoringService.name);
 
   private readonly drizzleReads?: TrackingDrizzleRepository;
@@ -347,6 +358,9 @@ export class MonitoringService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new TrackingDrizzleRepository(database)
       : undefined;
@@ -931,7 +945,7 @@ export class MonitoringService {
   ): Promise<ReconciliationOrderRow[]> {
     const tenantId = getTenantContext()?.tenantId;
     if (tenantId && UUID_RE.test(tenantId)) {
-      const rows = await this.prisma.$queryRaw<any[]>(Prisma.sql`
+      const rows = await this.pinnedDb().$queryRaw<any[]>(Prisma.sql`
         SELECT o.id, o."displayId", o.source::text AS source,
           o."salesChannel"::text AS "salesChannel", o."sourcePlatform",
           o."sourceType", o."posSessionId", o."idempotencyKey",
@@ -989,7 +1003,7 @@ export class MonitoringService {
     const PAGE = 500;
     let cursor: string | undefined;
     for (;;) {
-      const page = await this.prisma.order.findMany({
+      const page = await this.pinnedDb().order.findMany({
         where: { trashedAt: null },
         select: {
           id: true,
@@ -1092,7 +1106,7 @@ export class MonitoringService {
         ));
     const newOrders =
       purchaseOrderReads?.newOrders ??
-      (await this.prisma.order.count({
+      (await this.pinnedDb().order.count({
         where: { trashedAt: null, createdAt: dateFilter },
       }));
     const allOrders =
@@ -1185,7 +1199,7 @@ export class MonitoringService {
     const purchaseTrackingReads = (await drizzle.repository.purchaseTracking(drizzle.tenantId, range));
     const purchaseSnapshots =
       purchaseTrackingReads?.snapshots ??
-      (await this.prisma.trackingSnapshot.findMany({
+      (await this.pinnedDb().trackingSnapshot.findMany({
         where: { eventType: 'Purchase', createdAt: dateFilter },
         select: { id: true, eventId: true, orderId: true, payload: true, createdAt: true },
       }));
@@ -1239,7 +1253,7 @@ export class MonitoringService {
     // Deduped = capture-level duplicates in range
     const dedupedCaptures =
       purchaseTrackingReads?.dedupedCaptures ??
-      (await this.prisma.trackingDispatchEvent.count({
+      (await this.pinnedDb().trackingDispatchEvent.count({
         where: { createdAt: dateFilter, message: 'capture dedup' },
       }));
 
@@ -1259,14 +1273,14 @@ export class MonitoringService {
 
     const replayedEvents =
       purchaseTrackingReads?.replayedEvents ??
-      (await this.prisma.trackingDispatchEvent.count({
+      (await this.pinnedDb().trackingDispatchEvent.count({
         where: { createdAt: dateFilter, message: 'replay' },
       }));
 
     // === STEP 5: Provider delivery reconciliation ===
     const dispatchRows =
       purchaseTrackingReads?.dispatchRows ??
-      (await this.prisma.trackingDispatch.findMany({
+      (await this.pinnedDb().trackingDispatch.findMany({
         where: {
           eventId: { startsWith: 'purchase_' },
           createdAt: dateFilter,

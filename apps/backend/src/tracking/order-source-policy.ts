@@ -20,6 +20,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { newSalesChannelModelEnabled } from '../orders/channels/channel-flags';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 import { selectTrackingReads } from './tracking-drizzle-selection';
@@ -159,6 +163,13 @@ export function resolveOrderSourceCategory(order: OrderSourceInput): OrderSource
  */
 @Injectable()
 export class OrderSourcePolicyService {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(OrderSourcePolicyService.name);
 
   private readonly drizzleReads?: TrackingDrizzleRepository;
@@ -169,6 +180,9 @@ export class OrderSourcePolicyService {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.drizzleReads = database
       ? new TrackingDrizzleRepository(database)
       : undefined;
@@ -270,7 +284,7 @@ export class OrderSourcePolicyService {
    */
   async updateSetting(category: OrderSourceCategory, enabled: boolean): Promise<void> {
     const key = SOURCE_CONFIG_KEYS[category];
-    await this.prisma.systemSetting.upsert({
+    await this.pinnedDb().systemSetting.upsert({
       where: { tenantId_key: tenantCompound({  key  }) },
       create: { key, value: String(enabled) },
       update: { value: String(enabled) },

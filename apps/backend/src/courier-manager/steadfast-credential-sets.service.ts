@@ -11,6 +11,10 @@ import { EncryptionService } from '../common/utils/encryption';
 import { verifyRawHmacSha256Hex } from './webhook-verifier';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  CourierManagerPinnedDrizzleRepository,
+  courierManagerPinned,
+} from './courier-manager-pinned-drizzle.repository';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import {
   CourierSecretAccountsDrizzleRepository,
@@ -74,6 +78,13 @@ function toMeta(row: any): SteadfastSetMeta {
 
 @Injectable()
 export class SteadfastCredentialSetsService {
+  private readonly pinnedRepo?: CourierManagerPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return courierManagerPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(SteadfastCredentialSetsService.name);
 
   private readonly secretRepo?: CourierSecretAccountsDrizzleRepository;
@@ -92,6 +103,9 @@ export class SteadfastCredentialSetsService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.pinnedRepo = database
+      ? new CourierManagerPinnedDrizzleRepository(database)
+      : undefined;
     this.secretRepo = database
       ? new CourierSecretAccountsDrizzleRepository(database)
       : undefined;
@@ -102,7 +116,7 @@ export class SteadfastCredentialSetsService {
   }
 
   private get sets(): any {
-    return (this.prisma as any).courierCredentialSet;
+    return this.pinnedDb().courierCredentialSet;
   }
 
   /**
@@ -150,7 +164,7 @@ export class SteadfastCredentialSetsService {
   async revealSet(
     id: string,
   ): Promise<{ apiKey: string; secretKey: string; webhookSecret: string }> {
-    const delegate = (this.prisma as any)?.courierCredentialSet;
+    const delegate = this.pinnedDb().courierCredentialSet;
     const row =
       typeof delegate?.findUnique === 'function'
         ? await delegate.findFirst({ where: { id } })
@@ -310,7 +324,7 @@ export class SteadfastCredentialSetsService {
       };
     }
     // Zero friction for single-business: no sets → legacy single row.
-    const creds = await (this.prisma as any).courierCredentials.findFirst({
+    const creds = await this.pinnedDb().courierCredentials.findFirst({
       where: { courier: STEADFAST },
     });
     if (!creds?.enabled)
@@ -344,7 +358,7 @@ export class SteadfastCredentialSetsService {
   /** Booking record's set id for a consignment (null = legacy/default). */
   async findSetForConsignment(consignmentId: string): Promise<string | null> {
     if (!consignmentId) return null;
-    const dispatch = await (this.prisma as any).dispatch?.findFirst?.({
+    const dispatch = await this.pinnedDb().dispatch?.findFirst?.({
       where: { consignmentId },
       select: { credentialSetId: true },
     });
@@ -391,7 +405,7 @@ export class SteadfastCredentialSetsService {
         continue;
       }
     }
-    const legacy = await (this.prisma as any).courierCredentials
+    const legacy = await this.pinnedDb().courierCredentials
       .findFirst({ where: { courier: STEADFAST } })
       .catch(() => null);
     const legacySecret = (legacy as any)?.webhookSecret?.trim?.();

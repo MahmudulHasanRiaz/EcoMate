@@ -15,6 +15,10 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
+import {
+  TrackingPinnedDrizzleRepository,
+  trackingPinned,
+} from './tracking-pinned-drizzle.repository';
 import type { ClosureFlagsService } from '../database/flags';
 import {
   TrackingDispatcherDrizzleRepository,
@@ -81,6 +85,13 @@ const BROWSER_PRE_ORDER_EVENT_TYPES = new Set([
 
 @Injectable()
 export class TrackingEligibilityGate {
+  private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
+
+  /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
+  private pinnedDb(): any {
+    return trackingPinned(this.pinnedRepo);
+  }
+
   private readonly logger = new Logger(TrackingEligibilityGate.name);
   private readonly eligibilityGateRepo?: TrackingDispatcherDrizzleRepository;
 
@@ -97,6 +108,9 @@ export class TrackingEligibilityGate {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.pinnedRepo = database
+      ? new TrackingPinnedDrizzleRepository(database)
+      : undefined;
     this.eligibilityGateRepo = database
       ? new TrackingDispatcherDrizzleRepository(database)
       : undefined;
@@ -162,7 +176,7 @@ export class TrackingEligibilityGate {
         : null;
     const prismaLeg = async () =>
       project(
-        (await this.prisma.order.findFirst({
+        (await this.pinnedDb().order.findFirst({
           where: { id: orderId },
           select: {
             id: true,
