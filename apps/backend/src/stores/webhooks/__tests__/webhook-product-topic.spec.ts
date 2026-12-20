@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * D8 — `product.updated` / `products/update` webhook → product sync.
  *
@@ -31,6 +33,7 @@ const BASE_STORE = {
   tenantId: TENANT_ID,
   kind: 'WOOCOMMERCE',
   status: 'CONNECTED',
+  autoSyncEnabled: true,
   name: 'Product Store',
 };
 
@@ -39,11 +42,11 @@ function buildIntake(storeRow: any = BASE_STORE, mappingRow: any = null) {
     store: { findUnique: jest.fn().mockResolvedValue(storeRow) },
     storeWebhookDelivery: {
       findUnique: jest.fn().mockResolvedValue(null),
-      create: jest.fn().mockResolvedValue({}),
+      create: jest.fn().mockResolvedValue({ inserted: true, occurrences: 1 }),
       update: jest.fn().mockResolvedValue({}),
     },
     storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(null) },
-    storeProductMapping: { findUnique: jest.fn().mockResolvedValue(mappingRow) },
+    storeProductMapping: { findUnique: jest.fn().mockResolvedValue(mappingRow), findFirst: jest.fn().mockResolvedValue(mappingRow), findMany: jest.fn() },
     storeWebhookFailure: { upsert: jest.fn().mockResolvedValue({}) },
   };
   const stores: any = {
@@ -80,6 +83,11 @@ function buildIntake(storeRow: any = BASE_STORE, mappingRow: any = null) {
     queues,
     undefined,
     entitlements,
+    undefined, // failures
+    undefined, // webhookHeal
+    undefined, // checkoutLeads
+    undefined, // moduleRef
+    attachSqlFake(prisma) as never,
   );
   return { svc, prisma, runs, queues, entitlements };
 }
@@ -95,10 +103,11 @@ describe('D8 product webhook → product sync', () => {
     });
     const res = await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
     expect(res).toEqual({ received: true, duplicate: false });
-    expect(prisma.storeProductMapping.findUnique).toHaveBeenCalledWith({
-      where: { storeId_externalId: { storeId: STORE_ID, externalId: '4242' } },
-      select: { productId: true },
-    });
+    expect(prisma.storeProductMapping.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ storeId: STORE_ID, externalId: '4242' }),
+      }),
+    );
     expect(runs.begin).toHaveBeenCalledWith({
       scope: 'PRODUCT',
       triggerType: 'WEBHOOK',
@@ -154,7 +163,7 @@ describe('D8 product webhook → product sync', () => {
     );
     // No Prisma product write of any kind was attempted.
     expect(prisma.product).toBeUndefined();
-    expect(prisma.storeProductMapping.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.storeProductMapping.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('unlinked remote product → PRODUCT_NOT_LINKED skip, ack 200, no job (drift-check fallback)', async () => {
@@ -266,6 +275,10 @@ describe('D8 product webhook → product sync', () => {
       undefined,
       { canUse: () => true, isReadOnly: () => false } as any,
       failures as any,
+      undefined,
+      undefined,
+      undefined,
+      attachSqlFake(prisma) as never,
     );
     const d = buildWooDelivery(SECRET, { id: 4242 }, {
       headers: { 'X-WC-Webhook-Topic': 'product.updated' },

@@ -13,6 +13,7 @@ describe('DlqService (tracking-dlq mirror + DEAD stats)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     outboxCount.mockResolvedValue(0);
     queueAdd.mockResolvedValue({ id: 'dlq-1' });
     queueCount.mockResolvedValue(0);

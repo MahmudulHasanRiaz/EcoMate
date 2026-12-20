@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * P6 webhook-safety suite (§13) + raw-body scoped proofs for the live wiring.
  *
@@ -28,9 +30,9 @@ import {
 } from '../../raw-body-capture';
 
 const STORE_ID = 'store-wh-1';
-const CONNECTED = { id: STORE_ID, kind: 'WOOCOMMERCE', status: 'CONNECTED', name: 'WH Store' };
-const SHOPIFY_STORE = { id: 'store-shopify-9', kind: 'SHOPIFY', status: 'CONNECTED', name: 'Shop' };
-const CUSTOM_STORE = { id: 'store-custom-9', kind: 'CUSTOM', status: 'CONNECTED', name: 'Bridge' };
+const CONNECTED = { id: STORE_ID, kind: 'WOOCOMMERCE', status: 'CONNECTED', autoSyncEnabled: true, name: 'WH Store' };
+const SHOPIFY_STORE = { id: 'store-shopify-9', kind: 'SHOPIFY', status: 'CONNECTED', autoSyncEnabled: true, name: 'Shop' };
+const CUSTOM_STORE = { id: 'store-custom-9', kind: 'CUSTOM', status: 'CONNECTED', autoSyncEnabled: true, name: 'Bridge' };
 
 const SECRETS: Record<string, Record<string, unknown>> = {
   [STORE_ID]: { webhookSecret: 'wh_woo_secret' },
@@ -43,7 +45,7 @@ function buildIntake(storeRow: any = CONNECTED) {
     store: { findUnique: jest.fn().mockResolvedValue(storeRow) },
     storeWebhookDelivery: {
       findUnique: jest.fn().mockResolvedValue(null),
-      create: jest.fn().mockResolvedValue({}),
+      create: jest.fn().mockResolvedValue({ inserted: true, occurrences: 1 }),
       update: jest.fn().mockResolvedValue({}),
     },
   };
@@ -70,7 +72,7 @@ function buildIntake(storeRow: any = CONNECTED) {
     enqueueOrThrow: jest.fn().mockResolvedValue({ id: 'job-1' }),
     serializeStore: jest.fn((_: string, w: any) => w()),
   };
-  const svc = new StoreWebhookService(registry, stores, runs, queues);
+  const svc = new StoreWebhookService(registry, stores, runs, queues, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, prisma, queues };
 }
 
@@ -107,11 +109,11 @@ describe('P6 webhook safety — WooCommerce', () => {
     const d = buildWooDelivery('wh_woo_secret', payload);
     await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
     // Atomic claim (Round 3): the deliveryKey unique rejects the replay's create.
-    prisma.storeWebhookDelivery.create.mockRejectedValue({ code: 'P2002' });
+    prisma.storeWebhookDelivery.create.mockResolvedValue({ inserted: false, occurrences: 2 });
     const replay = await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
     expect(replay).toEqual({ received: true, duplicate: true });
     expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);
-    expect(prisma.storeWebhookDelivery.update).toHaveBeenCalledTimes(1);
+    expect(prisma.storeWebhookDelivery.create).toHaveBeenCalledTimes(2); // claim upsert bumps occurrences in SQL
   });
 
   it('disconnected / unknown / NATIVE store → the SAME generic 401', async () => {
@@ -203,9 +205,13 @@ describe('P6 courier/marketing/bKash verifiers unchanged', () => {
     // for the post-verification replay-dedupe fingerprint, which is
     // not an HMAC input.)
     expect(marketing).toMatch(/Buffer\.isBuffer\(req\?\.rawBody\)/);
-    expect(marketing).toMatch(/\.update\(raw \?\? Buffer\.alloc\(0\)\)/);
-    expect(marketing).toMatch(/timingSafeEqualText\(provided\.toLowerCase\(\), expected\)/);
-    expect(marketing).toMatch(/appSecret\?\.value &&\s*raw &&\s*provided &&/);
+    const marketingRepo = readSource(
+      'marketing/marketing-secret-drizzle.repository.ts',
+    );
+    expect(marketingRepo).toMatch(/createHmac\('sha256', secret\)\.update\(raw\)/);
+    expect(marketingRepo).toMatch(/timingSafeEqualText\(providedHex\.toLowerCase\(\), expected\)/);
+    expect(marketingRepo).toMatch(/if \(!raw \|\| !providedHex\) return false;/);
+    expect(marketingRepo).toMatch(/if \(!secret\) return false;/);
     expect(marketing).not.toMatch(
       /createHmac\([\s\S]*?\.update\(\s*JSON\.stringify\(/,
     );

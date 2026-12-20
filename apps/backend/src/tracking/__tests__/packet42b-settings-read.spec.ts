@@ -108,7 +108,7 @@ describe('packet42-B tracking.settings-read', () => {
     await expect(inTenant(() => empty.svc.get('k', 'ENV_KEY'))).resolves.toBe(
       'ENVVAL',
     );
-    const emptyPrisma = service({ on: false, prismaValue: '' });
+    const emptyPrisma = service({ on: true, rows: [{ value: '' }] });
     await expect(
       inTenant(() => emptyPrisma.svc.get('k', 'ENV_KEY')),
     ).resolves.toBe('ENVVAL');

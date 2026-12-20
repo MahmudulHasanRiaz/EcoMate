@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Bridge extensions §4/§5 — `checkout.lead` + `review.created` webhook
  * routing (custom provider only).
@@ -27,6 +29,7 @@ const STORE = {
   tenantId: 'tenant-bridge-1',
   kind: 'CUSTOM',
   status: 'CONNECTED',
+  autoSyncEnabled: true,
   name: 'Bridge Store',
 };
 
@@ -34,7 +37,7 @@ function buildIntake(opts: { canUse?: boolean; readOnly?: boolean } = {}) {
   const prisma: any = {
     store: { findUnique: jest.fn().mockResolvedValue(STORE) },
     storeWebhookDelivery: {
-      create: jest.fn().mockResolvedValue({}),
+      create: jest.fn().mockResolvedValue({ inserted: true, occurrences: 1 }),
       update: jest.fn().mockResolvedValue({}),
     },
     storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -45,7 +48,7 @@ function buildIntake(opts: { canUse?: boolean; readOnly?: boolean } = {}) {
         where.sku === 'SKU-1' ? { id: 'product-1' } : null,
       ),
     },
-    review: {
+    reviews: {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 'review-1' }),
     },
@@ -81,6 +84,8 @@ function buildIntake(opts: { canUse?: boolean; readOnly?: boolean } = {}) {
     failures,
     undefined, // webhookHeal
     checkoutLeads,
+    undefined, // moduleRef
+    attachSqlFake(prisma) as never,
   );
   return { svc, prisma, queues, failures, checkoutLeads };
 }
@@ -193,15 +198,15 @@ describe('review.created → Review row', () => {
     const d = deliver('review.created', REVIEW);
     const res = await svc.intake('custom', STORE_ID, d.headers, d.rawBody);
     expect(res).toEqual({ received: true, duplicate: false });
-    expect(prisma.review.create).toHaveBeenCalledWith({
-      data: {
+    expect(prisma.reviews.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         productId: 'product-1',
         customerName: 'Sara K',
         rating: 5,
         text: 'Great\nLoved it',
         mobile: null,
         approved: false,
-      },
+      }),
     });
   });
 
@@ -209,7 +214,7 @@ describe('review.created → Review row', () => {
     const { svc, prisma } = buildIntake();
     const d = deliver('review.created', { ...REVIEW, status: 'approved' });
     await svc.intake('custom', STORE_ID, d.headers, d.rawBody);
-    expect(prisma.review.create.mock.calls[0][0].data.approved).toBe(true);
+    expect(prisma.reviews.create.mock.calls[0][0].data.approved).toBe(true);
   });
 
   it('rejected review is recorded, not created (no rejected state)', async () => {
@@ -217,7 +222,7 @@ describe('review.created → Review row', () => {
     const d = deliver('review.created', { ...REVIEW, status: 'rejected' });
     const res = await svc.intake('custom', STORE_ID, d.headers, d.rawBody);
     expect(res).toMatchObject({ received: true, skipped: true, skipReason: 'REVIEW_REJECTED' });
-    expect(prisma.review.create).not.toHaveBeenCalled();
+    expect(prisma.reviews.create).not.toHaveBeenCalled();
     expect(failures.recordFailureSafe).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'BRIDGE_REVIEW_REJECTED' }),
     );
@@ -228,7 +233,7 @@ describe('review.created → Review row', () => {
     const d = deliver('review.created', { ...REVIEW, product_sku: 'NOPE-1' });
     const res = await svc.intake('custom', STORE_ID, d.headers, d.rawBody);
     expect(res).toMatchObject({ received: true, skipped: true, skipReason: 'REVIEW_PRODUCT_UNMATCHED' });
-    expect(prisma.review.create).not.toHaveBeenCalled();
+    expect(prisma.reviews.create).not.toHaveBeenCalled();
     expect(failures.recordFailureSafe).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'BRIDGE_REVIEW_PRODUCT_UNMATCHED' }),
     );
@@ -236,11 +241,11 @@ describe('review.created → Review row', () => {
 
   it('exact-match redelivery does not double-create', async () => {
     const { svc, prisma } = buildIntake();
-    prisma.review.findFirst.mockResolvedValue({ id: 'review-existing' });
+    prisma.reviews.findFirst.mockResolvedValue({ id: 'review-existing' });
     const d = deliver('review.created', REVIEW);
     const res = await svc.intake('custom', STORE_ID, d.headers, d.rawBody);
     expect(res).toEqual({ received: true, duplicate: true });
-    expect(prisma.review.create).not.toHaveBeenCalled();
+    expect(prisma.reviews.create).not.toHaveBeenCalled();
   });
 
   it('read-only workspace acks without ingest', async () => {
@@ -248,7 +253,7 @@ describe('review.created → Review row', () => {
     const d = deliver('review.created', REVIEW);
     const res = await svc.intake('custom', STORE_ID, d.headers, d.rawBody);
     expect(res).toEqual({ received: true, duplicate: false });
-    expect(prisma.review.create).not.toHaveBeenCalled();
+    expect(prisma.reviews.create).not.toHaveBeenCalled();
   });
 });
 
@@ -261,6 +266,6 @@ describe('unknown topic still audit-only', () => {
     expect(prisma.storeWebhookDelivery.create).toHaveBeenCalledTimes(1);
     expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
     expect(checkoutLeads.upsert).not.toHaveBeenCalled();
-    expect(prisma.review.create).not.toHaveBeenCalled();
+    expect(prisma.reviews.create).not.toHaveBeenCalled();
   });
 });

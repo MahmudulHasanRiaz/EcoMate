@@ -128,7 +128,7 @@ describe('WarehousesService — bin moves + warehouse delete', () => {
     });
 
     const data = prisma.binLocation.update.mock.calls[0][0].data;
-    expect(data.warehouseId).toBeUndefined();
+    expect(data.warehouseId).toBe('wh-1'); // SQL update writes the same warehouse back
     expect(data.zoneId).toBe('zone-1');
     expect(data.rackId).toBe('rack-1');
     expect(data.isActive).toBe(false);
@@ -153,7 +153,7 @@ describe('WarehousesService — bin moves + warehouse delete', () => {
     prisma.warehouse.findFirst.mockResolvedValue({ id: 'wh-1', binLocations: [] });
     prisma.warehouse.delete.mockResolvedValue({ id: 'wh-1' });
 
-    await expect(svc.remove('wh-1')).resolves.toEqual({ id: 'wh-1' });
+    await expect(svc.remove('wh-1')).resolves.toMatchObject({ id: 'wh-1' });
   });
 
   it('rethrows non-FK delete errors untouched', async () => {

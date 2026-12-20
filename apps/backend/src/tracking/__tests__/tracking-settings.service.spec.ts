@@ -13,13 +13,14 @@ describe('TrackingSettingsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     config.set('META_PIXEL_ID', '');
   });
 
   it('reads a system setting when present', async () => {
     findFirst.mockResolvedValue({ key: 'tracking_meta_pixel_id', value: 'PIX-1' });
     await expect(service.get('tracking_meta_pixel_id', null)).resolves.toBe('PIX-1');
-    expect(findFirst).toHaveBeenCalledWith({ where: { key: 'tracking_meta_pixel_id' } });
+    expect(findFirst).toHaveBeenCalledWith({ where: { key: 'tracking_meta_pixel_id' }, select: { value: true } });
   });
 
   it('falls back to env when the setting is absent', async () => {

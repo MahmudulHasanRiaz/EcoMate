@@ -108,7 +108,7 @@ describe('tags.writes selection', () => {
   });
 
   it('enabled but db unwired throws', async () => {
-    const svc = new TagsService(attachSqlFake(makePrisma()), attachSqlFake(makePrisma()) as never, flagsOn());
+    const svc = new TagsService(makePrisma(), undefined as never, flagsOn());
     await expect(inTenant(() => svc.bulkDelete(['a'])))
       .rejects.toThrow('tags.writes');
   });

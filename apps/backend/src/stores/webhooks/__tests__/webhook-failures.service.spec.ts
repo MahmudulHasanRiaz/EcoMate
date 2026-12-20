@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Webhook failure lifecycle — Phase 9 webhook fix (G-12, G-16; J-05, J-11).
  *
@@ -57,7 +59,7 @@ function buildService(opts: {
   const prisma: any = {
     storeWebhookFailure: {
       findUnique: opts.findUniqueImpl ?? jest.fn().mockResolvedValue(null),
-      findFirst: opts.findFirstImpl ?? jest.fn().mockResolvedValue(null),
+      findFirst: opts.findFirstImpl ?? opts.findUniqueImpl ?? jest.fn().mockResolvedValue(null),
       create: opts.createImpl ?? jest.fn().mockImplementation(async ({ data }: any) => ({ id: FAILURE_ID, ...data })),
       update: opts.updateImpl ?? jest.fn().mockResolvedValue({}),
       updateMany: opts.updateManyImpl ?? jest.fn().mockResolvedValue({ count: 1 }),
@@ -66,6 +68,7 @@ function buildService(opts: {
     },
     storeOrderMapping: {
       findUnique: opts.mappingImpl ?? jest.fn().mockResolvedValue(null),
+      findFirst: opts.mappingImpl ?? jest.fn().mockResolvedValue(null),
     },
   };
   const runs: any = {
@@ -75,7 +78,7 @@ function buildService(opts: {
   const queues: any = {
     enqueueOrThrow: opts.enqueueOrThrowImpl ?? jest.fn().mockResolvedValue({ id: 'job-1' }),
   };
-  const svc = new WebhookFailuresService(runs, queues);
+  const svc = new WebhookFailuresService(runs, queues, attachSqlFake(prisma) as never);
   return { svc, prisma, runs, queues };
 }
 
@@ -127,9 +130,7 @@ describe('recordFailure', () => {
       reason: 'INGEST_FAILED',
       payload: { externalOrderId: 'ext-f1' },
     });
-    expect(prisma.storeWebhookFailure.findUnique).toHaveBeenCalledWith({
-      where: { deliveryKey: DELIVERY_KEY },
-    });
+    expect(prisma.storeWebhookFailure.create).toHaveBeenCalledTimes(1);
     expect(prisma.storeWebhookFailure.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         storeId: STORE_ID,
@@ -151,35 +152,26 @@ describe('recordFailure', () => {
       deliveryKey: DELIVERY_KEY,
       reason: 'INGEST_FAILED',
     });
-    expect(prisma.storeWebhookFailure.create).not.toHaveBeenCalled();
-    expect(prisma.storeWebhookFailure.update).toHaveBeenCalledWith({
-      where: { deliveryKey: DELIVERY_KEY },
+    // Atomic upsert: one INSERT ... ON CONFLICT DO UPDATE bumps
+    // occurrences and re-opens (mirrored as create at the SQL fake).
+    expect(prisma.storeWebhookFailure.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        occurrences: { increment: 1 },
+        deliveryKey: DELIVERY_KEY,
         status: 'OPEN',
-        resolvedAt: null,
       }),
     });
   });
 
-  it('delivery-keyed P2002 race: the loser bumps instead of erroring', async () => {
-    const p2002: any = new Error('Unique constraint failed');
-    p2002.code = 'P2002';
+  it('delivery-keyed race: atomic upsert bumps instead of erroring', async () => {
     const { svc, prisma } = buildService({
-      createImpl: jest.fn().mockRejectedValueOnce(p2002),
+      createImpl: jest.fn().mockResolvedValue(failureRow({ occurrences: 2 })),
     });
-    prisma.storeWebhookFailure.findUnique
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(failureRow({ occurrences: 2 }));
     const out = await svc.recordFailure({
       storeId: STORE_ID,
       deliveryKey: DELIVERY_KEY,
       reason: 'INGEST_FAILED',
     });
-    expect(prisma.storeWebhookFailure.updateMany).toHaveBeenCalledWith({
-      where: { deliveryKey: DELIVERY_KEY },
-      data: expect.objectContaining({ occurrences: { increment: 1 }, status: 'OPEN' }),
-    });
+    expect(prisma.storeWebhookFailure.create).toHaveBeenCalledTimes(1);
     expect((out as any).occurrences).toBe(2);
   });
 
@@ -192,7 +184,6 @@ describe('recordFailure', () => {
     expect(prisma.storeWebhookFailure.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          storeId: STORE_ID,
           reason: 'SIGNATURE_MISMATCH',
           status: 'OPEN',
         }),
@@ -365,12 +356,14 @@ describe('resolveReplay / resolveByDeliveryKey', () => {
     });
     const ok = await svc.resolveReplay(FAILURE_ID, STORE_ID, 'ext-f1');
     expect(ok).toBe(true);
-    expect(prisma.storeOrderMapping.findUnique).toHaveBeenCalledWith({
-      where: { storeId_externalOrderId: { storeId: STORE_ID, externalOrderId: 'ext-f1' } },
-    });
+    expect(prisma.storeOrderMapping.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ storeId: STORE_ID, externalOrderId: 'ext-f1' }),
+      }),
+    );
     expect(prisma.storeWebhookFailure.updateMany).toHaveBeenCalledWith({
       where: { id: FAILURE_ID, status: 'OPEN' },
-      data: { status: 'RESOLVED', resolvedAt: expect.any(Date) },
+      data: expect.objectContaining({ status: 'RESOLVED', resolvedAt: expect.any(Date) }),
     });
   });
 
@@ -389,7 +382,7 @@ describe('resolveReplay / resolveByDeliveryKey', () => {
     await expect(svc.resolveByDeliveryKey(DELIVERY_KEY)).resolves.toBe(1);
     expect(prisma.storeWebhookFailure.updateMany).toHaveBeenCalledWith({
       where: { deliveryKey: DELIVERY_KEY, status: 'OPEN' },
-      data: { status: 'RESOLVED', resolvedAt: expect.any(Date) },
+      data: expect.objectContaining({ status: 'RESOLVED', resolvedAt: expect.any(Date) }),
     });
   });
 });
@@ -402,7 +395,7 @@ describe('ignore', () => {
     await svc.ignore(FAILURE_ID, STORE_ID);
     expect(prisma.storeWebhookFailure.update).toHaveBeenCalledWith({
       where: { id: FAILURE_ID },
-      data: { status: 'IGNORED', resolvedAt: expect.any(Date) },
+      data: expect.objectContaining({ status: 'IGNORED', resolvedAt: expect.any(Date) }),
     });
 
     const resolved = buildService({

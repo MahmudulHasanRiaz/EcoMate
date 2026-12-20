@@ -105,18 +105,23 @@ describe('tasks.writes selection', () => {
     expect(prisma.task.update).not.toHaveBeenCalled();
   });
 
-  it('flag on: timer stays Prisma (exactly-once exclusion)', async () => {
+  it('flag on: timer runs on SQL (exactly-once tx)', async () => {
     const prisma = makePrisma();
-    prisma.task.findFirst.mockResolvedValue({ id: 'task-1', assignedEmployeeId: 'emp-1', status: 'in_progress' });
-    const { database, withTenant } = makeDb([]);
+    const { database, withTenant, calls } = makeDb([
+      [{ id: 'task-1', assignedEmployeeId: 'emp-1', status: 'in progress' }],
+      [],
+      [{ id: 'te-1', taskId: 'task-1', employeeId: 'emp-1', status: 'active', startedAt: new Date(), endedAt: null, durationSec: 0, notes: null, source: 'manual', createdAt: new Date(), updatedAt: new Date() }],
+      [rawRow],
+    ]);
     const svc = new TasksService(prisma, database, flagsOn());
     await inTenant(() => svc.startTimer('task-1', { employeeId: 'emp-1' } as any));
-    expect(prisma.taskTimeEntry.create).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(calls.some((c) => c.sql.includes('TaskTimeEntry'))).toBe(true);
+    expect(prisma.taskTimeEntry.create).not.toHaveBeenCalled();
   });
 
   it('enabled but db unwired throws, no silent Prisma fallback', async () => {
-    const svc = new TasksService(attachSqlFake(makePrisma()), attachSqlFake(makePrisma()) as never, flagsOn());
+    const svc = new TasksService(makePrisma(), undefined as never, flagsOn());
     await expect(inTenant(() => svc.bulkDelete(['a'])))
       .rejects.toThrow('tasks.writes');
   });

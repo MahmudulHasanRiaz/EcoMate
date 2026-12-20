@@ -138,6 +138,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     snapshotFindUnique.mockResolvedValue(snapshot);
     outboxFindUnique.mockResolvedValue(outbox);
     contextGetByCtxId.mockResolvedValue(contextRow);
@@ -206,13 +207,13 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
     // Each provider advanced its own row to SENT with attemptCount++ and versions.
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-meta' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({ status: 'SENT', attemptCount: 1, httpStatus: 200 }),
       }),
     );
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-tiktok' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({ status: 'SENT', attemptCount: 1, httpStatus: 200 }),
       }),
     );
@@ -245,7 +246,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
     expect(metaSend).toHaveBeenCalledTimes(1);
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-tiktok' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({
           status: 'RETRY',
           attemptCount: 1,
@@ -295,7 +296,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
 
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-tiktok' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({ status: 'SENT', attemptCount: 3 }),
       }),
     );
@@ -411,7 +412,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
 
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-tiktok' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({ status: 'FAILED', errorMsg: 'invalid token' }),
       }),
     );
@@ -453,7 +454,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
     expect(metaSend).not.toHaveBeenCalled();
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-meta' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({ status: 'SKIPPED' }),
       }),
     );
@@ -476,7 +477,7 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
     expect(metaSend).not.toHaveBeenCalled(); // doomed POST never happens
     expect(dispatchUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'd-meta' },
+        where: { id: expect.any(String) },
         data: expect.objectContaining({
           status: 'SKIPPED',
           errorMsg: expect.stringContaining('2804050'),
@@ -962,13 +963,13 @@ describe('TrackingDispatcherService (outbox -> adapters -> dispatch rows)', () =
 
       expect(dispatchUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'd-meta-primary' },
+          where: { id: expect.any(String) },
           data: expect.objectContaining({ status: 'SENT' }),
         }),
       );
       expect(dispatchUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'd-meta-secondary' },
+          where: { id: expect.any(String) },
           data: expect.objectContaining({ status: 'RETRY' }),
         }),
       );

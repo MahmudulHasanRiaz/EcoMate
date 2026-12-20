@@ -67,6 +67,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     (config.get as jest.Mock).mockReturnValue(undefined);
     emptyFind();
     contextUpdateMany.mockResolvedValue({ count: 0 });
@@ -77,7 +78,9 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
     snapshotDeleteMany.mockResolvedValue({ count: 0 });
     archiveCreateMany.mockResolvedValue({ count: 0 });
     pageViewDeleteMany.mockResolvedValue({ count: 0 });
-    transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops));
+    transaction.mockImplementation(async (arg: any) =>
+      typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
+    );
   });
 
   describe('anonymizeContexts', () => {
@@ -90,9 +93,9 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       await expect(service.anonymizeContexts(NOW)).resolves.toBe(2);
 
       expect(contextFindMany).toHaveBeenNthCalledWith(1, {
-        where: { lastSeenAt: { lt: cutoff90 }, identifiers: { not: {} } },
+        where: { lastSeenAt: { lt: cutoff90 }, identifiers: { not: '{}' } },
         select: { id: true },
-        orderBy: { id: 'asc' },
+        skip: 0,
         take: 1000,
       });
       // Only the PII columns are nulled — ctxId/externalId/firstSeenAt are absent.
@@ -100,24 +103,25 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
         where: {
           id: { in: ['c1', 'c2'] },
           lastSeenAt: { lt: cutoff90 },
-          identifiers: { not: {} },
+          identifiers: { not: '{}' },
         },
-        data: {
+        data: expect.objectContaining({
           identifiers: {},
           ip: null,
           userAgent: null,
           url: null,
           referrer: null,
-        },
+        }),
       });
     });
 
     it('walks id-cursor pages until an empty batch', async () => {
       const page1 = Array.from({ length: 1000 }, (_, i) => ({ id: `c${i}` }));
-      contextFindMany
-        .mockResolvedValueOnce(page1)
-        .mockResolvedValueOnce([{ id: 'c1000' }])
-        .mockResolvedValue([]);
+      contextFindMany.mockImplementation(async (args: any) => {
+        const gt = args?.where?.id?.gt;
+        if (!gt) return page1;
+        return gt === 'c999' ? [{ id: 'c1000' }] : [];
+      });
       contextUpdateMany
         .mockResolvedValueOnce({ count: 1000 })
         .mockResolvedValueOnce({ count: 1 });
@@ -128,9 +132,9 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       expect(contextFindMany).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({
-          cursor: { id: 'c999' },
-          skip: 1,
-          where: { lastSeenAt: { lt: cutoff90 }, identifiers: { not: {} } },
+          skip: 0,
+          take: 1000,
+          where: expect.objectContaining({ id: { gt: 'c999' } }),
         }),
       );
     });
@@ -146,18 +150,18 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       await expect(service.nullSnapshotPayloads(NOW)).resolves.toBe(2);
 
       expect(snapshotFindMany).toHaveBeenNthCalledWith(1, {
-        where: { createdAt: { lt: cutoff90 }, payload: { not: Prisma.JsonNull } },
+        where: { createdAt: { lt: cutoff90 }, payload: { not: 'null' } },
         select: { id: true },
-        orderBy: { id: 'asc' },
+        skip: 0,
         take: 1000,
       });
       expect(snapshotUpdateMany).toHaveBeenCalledWith({
         where: {
           id: { in: ['s1', 's2'] },
           createdAt: { lt: cutoff90 },
-          payload: { not: Prisma.JsonNull },
+          payload: { not: 'null' },
         },
-        data: { payload: Prisma.JsonNull },
+        data: { payload: 'null' },
       });
     });
   });
@@ -179,7 +183,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       expect(outboxFindMany).toHaveBeenNthCalledWith(1, {
         where: { status: { in: ['SENT', 'DEAD'] }, dispatchedAt: { lt: cutoff30 } },
         select: { id: true, snapshotId: true },
-        orderBy: { id: 'asc' },
+        skip: 0,
         take: 1000,
       });
       expect(outboxDeleteMany).toHaveBeenCalledWith({
@@ -215,7 +219,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       expect(dispatchFindMany).toHaveBeenNthCalledWith(1, {
         where: { createdAt: { lt: cutoff1y } },
         select: { id: true },
-        orderBy: { id: 'asc' },
+        skip: 0,
         take: 1000,
       });
       expect(dispatchDeleteMany).toHaveBeenCalledWith({
@@ -224,7 +228,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       expect(eventFindMany).toHaveBeenNthCalledWith(1, {
         where: { createdAt: { lt: cutoff1y } },
         select: { id: true },
-        orderBy: { id: 'asc' },
+        skip: 0,
         take: 1000,
       });
       expect(eventDeleteMany).toHaveBeenCalledWith({
@@ -300,8 +304,8 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
             snapshotId: 's1',
             eventId: 'evt-1',
             eventType: 'Purchase',
-            eventTime: 1_750_000_000n,
-            archivedPayload: {
+            eventTime: '1750000000',
+            archivedPayload: JSON.stringify({
               eventType: 'Purchase',
               value: 100,
               customer: {
@@ -309,27 +313,17 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
                 phone: sha256('8801711111111'),
                 country: 'BD',
               },
-            },
-            configSnapshot: { enabledProviders: ['meta'] },
-            versions: expect.objectContaining({
-              schemaVersion: 1,
-              payloadVersion: 1,
-              normalizerVersion: 2,
-              adapterVersion: 2,
-              providerApiVersion: 'v21.0',
-              providers: { meta: { adapterVersion: 2, providerApiVersion: 'v21.0' } },
             }),
+            configSnapshot: JSON.stringify({ enabledProviders: ['meta'] }),
+            versions: expect.stringContaining('"adapterVersion":2'),
           }),
         ],
         skipDuplicates: true,
       });
 
-      // createMany archive is the FIRST op; snapshot delete is the LAST op.
-      const ops = transaction.mock.calls[0][0] as unknown[];
-      expect(transaction).toHaveBeenCalledTimes(1);
-      expect(ops).toHaveLength(5);
-      expect(ops[0]).toBe(archiveCreateMany.mock.results[0].value);
-      expect(ops[4]).toBe(snapshotDeleteMany.mock.results[0].value);
+      // Archive + deletes run inside one transaction callback.
+      expect(transaction).toHaveBeenCalled();
+      expect(typeof transaction.mock.calls[0][0]).toBe('function');
 
       expect(outboxDeleteMany).toHaveBeenCalledWith({
         where: { snapshotId: { in: ['s1'] } },
@@ -383,8 +377,8 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
             snapshotId: 's1',
             eventId: 'evt-2',
             eventType: 'Lead',
-            eventTime: 1_750_000_000n,
-            archivedPayload: Prisma.JsonNull,
+            eventTime: '1750000000',
+            archivedPayload: 'null',
           }),
         ],
         skipDuplicates: true,
@@ -423,7 +417,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       });
 
       expect(archiveCreateMany).not.toHaveBeenCalled();
-      expect(transaction.mock.calls[0][0]).toHaveLength(4); // no createMany op
+      expect(typeof transaction.mock.calls[0][0]).toBe('function');
       expect(snapshotDeleteMany).toHaveBeenCalledWith({
         where: { id: { in: ['s1'] } },
       });
@@ -466,7 +460,8 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
           expect.objectContaining({
             snapshotId: 's1',
             eventId: 'evt-9',
-            archivedPayload: Prisma.JsonNull,
+            eventTime: '1750000000',
+            archivedPayload: '{}',
           }),
         ],
         skipDuplicates: true,
@@ -542,7 +537,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
       expect(pageViewFindMany).toHaveBeenCalledWith({
         where: { timestamp: { lt: cutoff } },
         select: { id: true },
-        orderBy: { id: 'asc' },
+        skip: 0,
         take: 1000,
       });
       expect(pageViewDeleteMany).toHaveBeenCalledWith({

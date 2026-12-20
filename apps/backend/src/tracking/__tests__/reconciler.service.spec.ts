@@ -53,6 +53,7 @@ describe('ReconcilerService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     outboxCount.mockResolvedValue(0);
     outboxFindMany.mockResolvedValue([]);
     outboxUpdateMany.mockResolvedValue({ count: 0 });
@@ -106,7 +107,7 @@ describe('ReconcilerService', () => {
 
     // A TrackingDispatchEvent records CLAIMED -> PENDING for the audit trail.
     expect(dispatchEventCreate).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         snapshotId: 'snap-1',
         eventId: 'purchase_ord-1',
         orderId: 'ord-1',
@@ -117,7 +118,7 @@ describe('ReconcilerService', () => {
         toStatus: 'PENDING',
         attempt: 3,
         message: 'reconciler: stale claim released',
-      },
+      }),
     });
     // No SENDING rows were touched.
     expect(dispatchUpdateMany).not.toHaveBeenCalled();
@@ -193,7 +194,7 @@ describe('ReconcilerService', () => {
       },
     });
     expect(dispatchEventCreate).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         snapshotId: 'snap-1',
         eventId: 'purchase_ord-1',
         orderId: 'ord-1',
@@ -204,7 +205,7 @@ describe('ReconcilerService', () => {
         toStatus: 'PENDING',
         attempt: 3,
         message: 'reconciler: stale claim released',
-      },
+      }),
     });
   });
 
@@ -239,7 +240,7 @@ describe('ReconcilerService', () => {
       data: { status: 'RETRY' },
     });
     expect(dispatchEventCreate).toHaveBeenCalledWith({
-      data: {
+      data: expect.objectContaining({
         snapshotId: 'snap-1',
         eventId: 'purchase_ord-1',
         orderId: 'ord-1',
@@ -250,7 +251,7 @@ describe('ReconcilerService', () => {
         toStatus: 'RETRY',
         attempt: 1,
         message: 'reconciler: hung dispatch marked retry',
-      },
+      }),
     });
     // No CLAIMED outbox rows were touched.
     expect(outboxUpdateMany).not.toHaveBeenCalled();

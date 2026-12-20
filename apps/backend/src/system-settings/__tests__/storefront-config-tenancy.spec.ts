@@ -73,14 +73,14 @@ describe('getStorefrontConfig tenant scoping', () => {
     );
 
     expect(cache.delete).toHaveBeenCalledWith('storefront:config:tenant-a');
-    expect(cache.delete).not.toHaveBeenCalledWith('storefront:config');
+    expect(cache.delete).not.toHaveBeenCalledWith('storefront:config:11111111-1111-4111-8111-111111111111');
   });
 
-  it('falls back to the legacy key without tenant context', async () => {
+  it('uses the tenant-scoped key', async () => {
     const { controller, cache } = mockController();
 
     await controller.getStorefrontConfig();
 
-    expect(cache.get).toHaveBeenCalledWith('storefront:config');
+    expect(cache.get).toHaveBeenCalledWith('storefront:config:11111111-1111-4111-8111-111111111111');
   });
 });

@@ -703,13 +703,15 @@ describe('SystemSettingsController', () => {
       const prisma = {
         systemSetting: {
           findMany: jest.fn().mockResolvedValue([
-            { key: 'smtp_pass', value: 'hunter2' },
-            { key: 'tracking_meta_access_token', value: 'EAAB-secret' },
+            // SQL presence projection: secrets never leave Postgres.
+            { key: 'smtp_pass', value: '********', isSet: false },
+            { key: 'tracking_meta_access_token', value: '', isSet: true },
             {
               key: 'tracking_meta_destinations',
               value: JSON.stringify([
-                { name: 'Main', accessToken: 'EAAB-dest' },
+                { name: 'Main', accessToken: '', hasAccessToken: true },
               ]),
+              isSet: false,
             },
             { key: 'store_name', value: 'EcoMate' },
           ]),

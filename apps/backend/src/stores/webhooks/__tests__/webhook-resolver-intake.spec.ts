@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Resolver-first webhook intake — SaaS §3.3 (Phase 9).
  *
@@ -28,6 +30,7 @@ const STORE_ROW = {
   id: STORE_ID,
   kind: 'SHOPIFY',
   status: 'CONNECTED',
+  autoSyncEnabled: true,
   name: 'Resolver Shop',
 };
 
@@ -46,6 +49,7 @@ function buildIntake(opts: {
         if (!storeRow || where?.id !== storeRow.id) return null;
         return storeRow;
       }),
+      findFirst: jest.fn(),
     },
     storeWebhookDelivery: {
       seen: new Set<string>(),
@@ -56,8 +60,10 @@ function buildIntake(opts: {
         return hit ? { deliveryKey: where?.deliveryKey, occurrences: 1 } : null;
       }),
       create: jest.fn().mockImplementation(async ({ data }: any) => {
-        (prisma.storeWebhookDelivery.seen as Set<string>).add(data.deliveryKey);
-        return {};
+        const seen = prisma.storeWebhookDelivery.seen as Set<string>;
+        const inserted = !seen.has(data.deliveryKey);
+        seen.add(data.deliveryKey);
+        return { inserted, occurrences: inserted ? 1 : 2 };
       }),
       update: jest.fn().mockResolvedValue({}),
     },
@@ -104,6 +110,11 @@ function buildIntake(opts: {
     queues,
     resolver,
     entitlements,
+    undefined, // failures
+    undefined, // webhookHeal
+    undefined, // checkoutLeads
+    undefined, // moduleRef
+    attachSqlFake(prisma) as never,
   );
   return { svc, prisma, queues, runs, resolver, entitlements };
 }
@@ -118,7 +129,7 @@ describe('resolver-first webhook intake (SaaS §3.3)', () => {
     expect(res).toEqual({ received: true, duplicate: false });
     expect(resolver.resolveStore).toHaveBeenCalledWith(STORE_ID);
     expect(resolver.resolveStore).toHaveBeenCalledTimes(1);
-    expect(prisma.store.findUnique).toHaveBeenCalledWith({ where: { id: STORE_ID } });
+    expect(prisma.store.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: STORE_ID }) }));
     expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);
   });
 
@@ -205,6 +216,7 @@ describe('webhook isolation (D12: per-store HMAC secret)', () => {
         id: storeId,
         kind: 'SHOPIFY',
         status: 'CONNECTED',
+        autoSyncEnabled: true,
         name: storeId,
       },
       resolveResult: { tenantId, status: 'ACTIVE' },

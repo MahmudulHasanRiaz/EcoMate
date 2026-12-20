@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Retry center suite — central-commerce P11 (§11 Failed & Retry).
  *
@@ -61,7 +63,7 @@ function retryHarness(attemptRows: any[]) {
   };
   const queues: any = { enqueue: jest.fn(async (q: string, name: string, data: any) => { enqueued.push({ q, name, data }); }) };
   const modules: any = { get: jest.fn(() => null) };
-  const svc = new SyncRetryService(runs, queues, modules);
+  const svc = new SyncRetryService(runs, queues, modules, attachSqlFake(prisma) as never);
   return { svc, prisma, runs, queues, enqueued, recordedAttempts, byId };
 }
 

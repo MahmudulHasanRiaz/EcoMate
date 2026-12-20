@@ -181,7 +181,7 @@ describe('closure-flag selection (fail-to-Prisma matrix)', () => {
 
 
 
-  it('cohort mismatch: Prisma path; cohort match: Drizzle path', async () => {
+  it('cohort flags ignored: SQL path for every tenant', async () => {
     const prisma = makePrisma();
     const { database, withTenant } = makeDatabase(() => [
       { key: 'Purchase', count: '7' },
@@ -192,12 +192,15 @@ describe('closure-flag selection (fail-to-Prisma matrix)', () => {
       DRIZZLE_CLOSURE_TRACKING_READS_TENANTS: TENANT_ID,
     });
     const service = makeMonitoring(prisma, database, flags);
-    await inTenant(
-      () => service.getVolumeByEventType(range),
+    await expect(
+      inTenant(() => service.getVolumeByEventType(range), OTHER_TENANT_ID),
+    ).resolves.toEqual([{ eventType: 'Purchase', count: 7 }]);
+    expect(prisma.trackingSnapshot.groupBy).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledWith(
       OTHER_TENANT_ID,
+      expect.any(Function),
+      { accessMode: 'read-only', operationClass: 'read' },
     );
-    expect(prisma.trackingSnapshot.groupBy).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
     await expect(
       inTenant(() => service.getVolumeByEventType(range)),
     ).resolves.toEqual([{ eventType: 'Purchase', count: 7 }]);

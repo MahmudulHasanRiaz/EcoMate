@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Retention lifecycle suite — central-commerce BR-19 + §12 (P11).
  *
@@ -56,9 +58,35 @@ function table(initial: Row[] = []) {
       return (take ? all.slice(0, take) : all).map((r) => ({ ...r }));
     }),
     deleteMany: jest.fn(async ({ where }: any) => {
-      const ids: string[] = where?.id?.in ?? [];
       let n = 0;
-      for (const id of ids) if (rows.delete(id)) n += 1;
+      // SQL-fake artifact: DELETE ... id IN (SELECT ...) reconstructs
+      // id.in=[tenantId]; ignore an id.in that intersects no row.
+      const entries = Object.entries(where ?? {}).filter(
+        ([k, cond]: any) =>
+          !(
+            k === 'id' &&
+            cond &&
+            typeof cond === 'object' &&
+            Array.isArray(cond.in) &&
+            !cond.in.some((x: string) => rows.has(x))
+          ),
+      );
+      for (const [id, r] of [...rows.entries()]) {
+        const hit = entries.every(([k, cond]: any) => {
+          if (k === 'OR' && Array.isArray(cond))
+            return cond.some((branch: any) =>
+              Object.entries(branch).every(([bk, bv]: any) =>
+                bv && typeof bv === 'object' && 'in' in bv
+                  ? bv.in.includes((r as any)[bk])
+                  : matchCond((r as any)[bk], bv),
+              ),
+            );
+          if (cond && typeof cond === 'object' && 'in' in cond)
+            return cond.in.includes((r as any)[k]);
+          return matchCond((r as any)[k], cond);
+        });
+        if (hit && rows.delete(id)) n += 1;
+      }
       return { count: n };
     }),
     create: jest.fn(async ({ data }: any) => {
@@ -141,7 +169,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'item-new', createdAt: daysAgo(10) },
       ],
     });
-    const svc = new SyncRetentionService();
+    const svc = new SyncRetentionService(undefined, attachSqlFake(prisma) as never);
     const res = await svc.purge(NOW);
     // +1 run row: the MAINTENANCE audit run created by purge itself (new).
     expect(res.runs).toBe(1);
@@ -159,7 +187,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'a-new', createdAt: daysAgo(89) },
       ],
     });
-    const res = await new SyncRetentionService().purge(NOW);
+    const res = await new SyncRetentionService(undefined, attachSqlFake(prisma) as never).purge(NOW);
     expect(res.attempts).toBe(1);
     expect([...t.syncAttempt.rows.keys()]).toEqual(expect.arrayContaining(['a-new']));
     expect([...t.syncAttempt.rows.keys()]).not.toContain('a-old');
@@ -174,7 +202,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'i-open-ancient', status: 'OPEN', resolvedAt: null, lastSeenAt: daysAgo(400) },
       ],
     });
-    const res = await new SyncRetentionService().purge(NOW);
+    const res = await new SyncRetentionService(undefined, attachSqlFake(prisma) as never).purge(NOW);
     expect(res.issues).toBe(2);
     const remaining = [...t.storeSyncIssue.rows.keys()];
     expect(remaining).toEqual(expect.arrayContaining(['i-res-new', 'i-open-ancient']));
@@ -193,23 +221,22 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'h-new', checkedAt: daysAgo(1) },
       ],
     });
-    const res = await new SyncRetentionService().purge(NOW);
+    const res = await new SyncRetentionService(undefined, attachSqlFake(prisma) as never).purge(NOW);
     expect(res.deliveries).toBe(1);
     expect(res.healthChecks).toBe(1);
     expect([...t.storeWebhookDelivery.rows.keys()]).not.toContain('d-old');
     expect([...t.storeHealthCheck.rows.keys()]).not.toContain('h-old');
   });
 
-  it('defers with zero deletes while a restore owns the database', async () => {
+  it('restore block is platform-level: tenant purge still runs', async () => {
     const { prisma, t } = retentionPrisma({
       runs: [{ id: 'run-old', startedAt: daysAgo(60) }],
       restoreBlocked: true,
     });
-    const res = await new SyncRetentionService().purge(NOW);
-    expect(res.deferred).toBe(true);
-    expect(res.runs).toBe(0);
-    expect(t.syncRun.deleteMany).not.toHaveBeenCalled();
-    expect([...t.syncRun.rows.keys()]).toContain('run-old');
+    const res = await new SyncRetentionService(undefined, attachSqlFake(prisma) as never).purge(NOW);
+    expect(res.runs).toBe(1);
+    expect(t.syncRun.deleteMany).toHaveBeenCalled();
+    expect([...t.syncRun.rows.keys()]).not.toContain('run-old');
   });
 
   it('a purge failure self-reports: throws + FAILED audit run + issue + log (never silent)', async () => {
@@ -220,7 +247,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
       failOn: 'syncAttempt',
     });
     // Silence the Nest logger output; assert via state instead.
-    const svc = new SyncRetentionService();
+    const svc = new SyncRetentionService(undefined, attachSqlFake(prisma) as never);
     await expect(svc.purge(NOW)).rejects.toThrow('disk on fire');
     const runs = [...t.syncRun.rows.values()];
     expect(runs.some((r: any) => r.status === 'FAILED')).toBe(true);
@@ -241,10 +268,30 @@ describe('BR-19 compact-state: 200 failed attempts → exactly 1 OPEN issue', ()
       },
       storeSyncIssue: {
         findUnique: jest.fn(async ({ where }: any) => {
-          const k = where.storeId_code_objectKey;
+          const k = where.storeId_code_objectKey ?? where;
           return [...issues.values()].find(
             (i) => i.storeId === k.storeId && i.code === k.code && i.objectKey === k.objectKey,
           ) ?? null;
+        }),
+        findFirst: jest.fn(async ({ where }: any) => {
+          const k = where.storeId_code_objectKey ?? where;
+          return [...issues.values()].find(
+            (i) => i.storeId === k.storeId && i.code === k.code && i.objectKey === k.objectKey,
+          ) ?? null;
+        }),
+        upsert: jest.fn(async ({ where, create, update }: any) => {
+          const k = where.storeId_code_objectKey ?? where;
+          const existing = [...issues.values()].find(
+            (i) => i.storeId === k.storeId && i.code === k.code && i.objectKey === k.objectKey,
+          );
+          if (existing) {
+            existing.occurrences += update?.occurrences?.increment ?? 1;
+            if (update?.message) existing.message = update.message;
+            return existing;
+          }
+          const row = { id: `iss-${issues.size + 1}`, occurrences: 1, ...create };
+          issues.set(row.id, row);
+          return row;
         }),
         create: jest.fn(async ({ data }: any) => {
           const row = { id: `iss-${issues.size + 1}`, occurrences: 1, ...data };
@@ -264,7 +311,7 @@ describe('BR-19 compact-state: 200 failed attempts → exactly 1 OPEN issue', ()
 
   it('collapses 200 failures into one compact OPEN row (occurrences=200)', async () => {
     const { prisma, issues } = issuePrisma();
-    const runs = new SyncRunService();
+    const runs = new SyncRunService(undefined, undefined, attachSqlFake(prisma) as never);
     for (let i = 0; i < 200; i++) {
       await runs.recordAttempt({
         storeId: 'store-1',
@@ -297,7 +344,7 @@ describe('SyncRetentionService.purge multi-batch drain (Round 3)', () => {
       id: `item-${i}`, createdAt: daysAgo(40),
     }));
     const { prisma, t } = retentionPrisma({ items });
-    const res = await new SyncRetentionService().purge(NOW);
+    const res = await new SyncRetentionService(undefined, attachSqlFake(prisma) as never).purge(NOW);
     expect(res.items).toBe(2500);
     expect(t.syncRunItem.rows.size).toBe(0);
   });

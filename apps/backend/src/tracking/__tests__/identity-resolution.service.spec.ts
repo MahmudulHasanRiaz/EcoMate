@@ -20,6 +20,7 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     (settings.isEnabledOrDefault as jest.Mock).mockResolvedValue(false);
   });
 
@@ -31,11 +32,11 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
     });
 
     it('lazily assigns a uuid when none exists', async () => {
-      findFirst.mockResolvedValue({ externalId: null });
-      update.mockResolvedValue({ externalId: 'new-uuid' });
-      await expect(service.ensureForCustomer('cust-1')).resolves.toBe('new-uuid');
+      findFirst.mockResolvedValue({ id: 'cust-1', externalId: null });
+      update.mockImplementation(async ({ data }: any) => ({ externalId: data.externalId }));
+      const assigned = await service.ensureForCustomer('cust-1');
       const data = update.mock.calls[0][0].data;
-      expect(typeof data.externalId).toBe('string');
+      expect(assigned).toBe(data.externalId);
       expect(data.externalId).toMatch(/^[0-9a-f-]{36}$/i);
     });
 
@@ -45,9 +46,10 @@ describe('IdentityResolutionService (Wave-2.1 — customer external_id, Candidat
     });
 
     it('absorbs a concurrent P2002 by re-reading the winner', async () => {
-      findFirst
-        .mockResolvedValueOnce({ externalId: null }) // initial
-        .mockResolvedValueOnce({ externalId: 'winner' }); // re-read after P2002
+      let reads = 0;
+      findFirst.mockImplementation(async () =>
+        ++reads === 1 ? { id: 'cust-1', externalId: null } : { id: 'cust-1', externalId: 'winner' },
+      );
       update.mockRejectedValue({ code: 'P2002' });
       await expect(service.ensureForCustomer('cust-1')).resolves.toBe('winner');
     });

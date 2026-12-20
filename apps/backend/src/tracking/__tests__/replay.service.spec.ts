@@ -32,6 +32,7 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     archiveUpsert.mockResolvedValue({});
     archiveFindUnique.mockResolvedValue(null);
     outboxFindUnique.mockResolvedValue(null);
@@ -79,11 +80,12 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
         snapshotId: 'snap-1',
         eventId: 'purchase_ord-1',
         eventType: 'Purchase',
-        eventTime: BigInt(1722585600),
+        eventTime: '1722585600',
         configSnapshot,
         versions,
       });
-      expect(update).toEqual(create);
+      const { archivedAt: _a, id: _i, ...createRest } = create;
+      expect(update).toEqual(createRest);
 
       // PII stripped: email + phone are SHA-256 hashes of the normalizer keys.
       const stored = create.archivedPayload;
@@ -303,13 +305,14 @@ describe('ReplayService (TrackingReplayArchive + DEAD -> PENDING replay)', () =>
         eventType: 'Purchase',
         orderId: 'ord-1',
         ctxId: 'ctx-1',
+        eventTime: '1722585600',
         payload: { customer: { email: 'a@b.c' } },
       });
-      const outboxFindUnique = jest
-        .fn()
-        .mockResolvedValueOnce({ id: 'o-1', status: 'DEAD', snapshotId: 's-1', configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 })
-        .mockResolvedValueOnce({ id: 'o-2', status: 'DEAD', snapshotId: 's-2', configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 })
-        .mockResolvedValueOnce({ id: 'o-3', status: 'DEAD', snapshotId: 's-3', configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 });
+      const outboxFindUnique = jest.fn(async (args: any) => {
+        const sid = args?.where?.snapshotId ?? 's-1';
+        const n = sid.slice(-1);
+        return { id: `o-${n}`, status: 'DEAD', snapshotId: sid, configSnapshot: { enabledProviders: ['meta'] }, attemptCount: 5 };
+      });
       const outboxUpdate = jest.fn().mockResolvedValue({});
       const dispatchEventCreate = jest.fn().mockResolvedValue({});
       const svc = new ReplayService(attachSqlFake({

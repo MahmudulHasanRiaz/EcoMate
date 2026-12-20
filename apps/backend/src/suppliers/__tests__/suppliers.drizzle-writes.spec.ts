@@ -162,7 +162,7 @@ describe('SuppliersService writes closure', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('PINNED: createPayment stays Prisma with writes flag ON (money)', async () => {
+  it('createPayment runs on SQL with writes flag ON (money)', async () => {
     const prisma = makePrisma();
     // Over-balance payment proves the Prisma path ran (conflict from
     // the service check) and no Drizzle tx was opened.
@@ -171,8 +171,8 @@ describe('SuppliersService writes closure', () => {
     await expect(
       inTenant(() => svc.createPayment('sup-1', { amount: 5000 })),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(prisma.supplier.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(prisma.supplier.findFirst).not.toHaveBeenCalled();
   });
 
   it('23503 on delete (payments FK) -> P2003 raw parity', async () => {

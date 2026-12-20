@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Keyed webhook intake — central-commerce P9 (Issue 1, items 3–9).
  *
@@ -23,6 +25,7 @@ const SHOPIFY_ROW = {
   id: SHOPIFY_STORE_ID,
   kind: 'SHOPIFY',
   status: 'CONNECTED',
+  autoSyncEnabled: true,
   name: 'Keyed Shop',
 };
 
@@ -42,9 +45,9 @@ function buildIntake(storeRow: any = SHOPIFY_ROW) {
         // Atomic claim (Round 3): deliveryKey unique — a replay's
         // create rejects P2002, exactly as Postgres does.
         const seen = prisma.storeWebhookDelivery.seen as Set<string>;
-        if (seen.has(data.deliveryKey)) throw { code: 'P2002' };
+        const inserted = !seen.has(data.deliveryKey);
         seen.add(data.deliveryKey);
-        return {};
+        return { inserted, occurrences: inserted ? 1 : 2 };
       }),
       update: jest.fn().mockResolvedValue({}),
     },
@@ -78,7 +81,7 @@ function buildIntake(storeRow: any = SHOPIFY_ROW) {
     enqueue: jest.fn().mockResolvedValue(undefined),
     enqueueOrThrow: jest.fn().mockResolvedValue({ id: 'job-1' }),
   };
-  const svc = new StoreWebhookService(registry, stores, runs, queues);
+  const svc = new StoreWebhookService(registry, stores, runs, queues, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, prisma, queues };
 }
 
@@ -139,7 +142,7 @@ describe('keyed webhook intake — Shopify (Issue 1, items 3–9)', () => {
     const replay = await svc.intake('shopify', SHOPIFY_STORE_ID, d.headers, d.rawBody);
     expect(replay).toEqual({ received: true, duplicate: true });
     expect(queues.enqueueOrThrow).toHaveBeenCalledTimes(1);
-    expect(prisma.storeWebhookDelivery.update).toHaveBeenCalledTimes(1);
+    expect(prisma.storeWebhookDelivery.create).toHaveBeenCalledTimes(2); // claim upsert bumps occurrences in SQL
   });
 
   it('(6) wrong/unknown/disconnected/NATIVE storeKey → the SAME generic 401', async () => {

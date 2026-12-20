@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Hourly webhook-health check (G-05/G-06) — Phase 9 webhook lifecycle.
  *
@@ -58,7 +60,7 @@ describe('WebhookHealthScheduler', () => {
 
   it('registers the hourly scheduler on module init (once)', async () => {
     const queue: any = buildQueue();
-    const scheduler = new WebhookHealthScheduler(queue, {} as any, {} as any);
+    const scheduler = new WebhookHealthScheduler(queue, {} as any);
     await scheduler.onModuleInit();
     expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
     expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
@@ -76,7 +78,7 @@ describe('WebhookHealthScheduler', () => {
     queue.getJobSchedulers.mockResolvedValue([
       { name: 'webhook-health-tick', key: 'webhook-health-tick' },
     ]);
-    const scheduler = new WebhookHealthScheduler(queue, {} as any, {} as any);
+    const scheduler = new WebhookHealthScheduler(queue, {} as any);
     await scheduler.onModuleInit();
     expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1);
     expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
@@ -99,7 +101,7 @@ describe('WebhookHealthScheduler', () => {
         return okOutcome();
       }),
     };
-    const scheduler = new WebhookHealthScheduler(buildQueue() as any, prisma, stores);
+    const scheduler = new WebhookHealthScheduler(buildQueue() as any, stores, attachSqlFake(prisma) as never);
     const result = await scheduler.checkTenantStores();
     expect(result).toEqual({ checked: 3, healed: 1, failed: 1, skipped: false });
     expect(stores.ensureStoreWebhooksBestEffort).toHaveBeenCalledWith('s-healed', {
@@ -122,7 +124,7 @@ describe('WebhookHealthScheduler', () => {
     delete process.env.PUBLIC_API_BASE_URL;
     const prisma: any = buildPrisma(['s-1']);
     const stores: any = { ensureStoreWebhooksBestEffort: jest.fn(), probePendingStores: jest.fn(async () => false), probeStaleConnectedStores: jest.fn(async () => false) };
-    const scheduler = new WebhookHealthScheduler(buildQueue() as any, prisma, stores);
+    const scheduler = new WebhookHealthScheduler(buildQueue() as any, stores, attachSqlFake(prisma) as never);
     const result = await scheduler.checkTenantStores();
     expect(result).toEqual({ checked: 0, healed: 0, failed: 0, skipped: true });
     // PENDING backfill + stale-CONNECTED probe queries ran; no webhook sweep.

@@ -1,12 +1,11 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 /**
  * Purchase exactly-once concurrency verification (spec §4A-C).
  *
- * These tests verify the deterministic-event-ID + skipDuplicates dedup
- * guarantee under simulated concurrent conditions. The real DB-level
- * race is handled by `CREATE UNIQUE INDEX` + `skipDuplicates: true`;
- * these tests prove the application-layer invariant holds.
+ * SQL-boundary fake implements the DB uniqueness ledger:
+ * INSERT INTO "TrackingSnapshot" ... ON CONFLICT DO NOTHING
+ * RETURNING id — first writer per eventId wins, losers get no row.
  */
 import { TrackingCaptureService, TrackingCaptureInput } from '../tracking-capture.service';
 
@@ -32,48 +31,35 @@ function makePurchaseInput(orderId: string): TrackingCaptureInput {
 }
 
 describe('Purchase exactly-once concurrency', () => {
-  let snapshotCreateMany: jest.Mock;
-  let snapshotFindUnique: jest.Mock;
-  let outboxCreateMany: jest.Mock;
-  let dispatchEventCreate: jest.Mock;
-  let transactionMock: jest.Mock;
   let service: TrackingCaptureService;
+  let snapshotInserts: number;
+  let outboxInserts: number;
 
   beforeEach(() => {
-    jest.clearAllMocks();
-
-    // Track which eventIds have been "inserted" to simulate DB uniqueness
     const insertedEventIds = new Set<string>();
-
-    snapshotCreateMany = jest.fn().mockImplementation(async ({ data }) => {
-      const eventId = data[0].eventId;
-      if (insertedEventIds.has(eventId)) {
-        // Simulates PostgreSQL unique constraint violation → skipDuplicates
-        return { count: 0 };
+    snapshotInserts = 0;
+    outboxInserts = 0;
+    const query = async (sql: string, params: unknown[] = []) => {
+      if (sql.startsWith('INSERT INTO "TrackingSnapshot"')) {
+        snapshotInserts += 1;
+        const eventId = params[2] as string;
+        if (insertedEventIds.has(eventId)) return [];
+        insertedEventIds.add(eventId);
+        return [{ id: params[1] }];
       }
-      insertedEventIds.add(eventId);
-      return { count: 1 };
-    });
-
-    snapshotFindUnique = jest.fn().mockImplementation(async ({ where }) => {
-      if (insertedEventIds.has(where.eventId)) {
-        return { id: `snap-${where.eventId}` };
+      if (sql.startsWith('INSERT INTO "TrackingOutbox"')) {
+        outboxInserts += 1;
+        return [];
       }
-      return null;
-    });
-
-    outboxCreateMany = jest.fn().mockResolvedValue({ count: 1 });
-    dispatchEventCreate = jest.fn().mockResolvedValue({});
-
-    const tx = {
-      trackingSnapshot: { createMany: snapshotCreateMany, findFirst: snapshotFindUnique },
-      trackingOutbox: { createMany: outboxCreateMany },
-      trackingDispatchEvent: { create: dispatchEventCreate },
+      if (sql.startsWith('SELECT') && sql.includes('"TrackingSnapshot"')) {
+        return insertedEventIds.has(params[1] as string)
+          ? [{ id: `snap-${params[1]}` }]
+          : [];
+      }
+      return [];
     };
-
-    transactionMock = jest.fn(async (cb: any) => cb(tx));
-    const prisma = { $transaction: transactionMock } as any;
-    service = new TrackingCaptureService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
+    const database = { withTenant: async (_t: string, fn: any) => fn({ query }) };
+    service = new TrackingCaptureService({} as any, database as never);
   });
 
   it('4A: 50 concurrent instant Purchase calls for one order → exactly 1 canonical record', async () => {
@@ -82,25 +68,10 @@ describe('Purchase exactly-once concurrency', () => {
       Array.from({ length: 50 }, () => service.capture(input)),
     );
 
-    const captured = results.filter((r) => r.status === 'CAPTURED');
-    const deduped = results.filter((r) => r.status === 'DEDUPED');
-
-    expect(captured).toHaveLength(1);
-    expect(deduped).toHaveLength(49);
-
-    // Only one snapshot + one outbox row created
-    expect(snapshotCreateMany).toHaveBeenCalledTimes(50);
-    const createCalls = snapshotCreateMany.mock.calls.filter(
-      (c: any) => c[0].data[0].eventId === 'purchase_order-4a',
-    );
-    const inserts = createCalls.filter((c: any) => {
-      // Check if the mock returned count=1 (the first one should, rest count=0)
-      return true; // All 50 called, but DB-level dedup handles uniqueness
-    });
-    expect(inserts.length).toBe(50); // All 50 attempted
-
-    // Exactly one outbox row
-    expect(outboxCreateMany).toHaveBeenCalledTimes(1);
+    expect(results.filter((r) => r.status === 'CAPTURED')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'DEDUPED')).toHaveLength(49);
+    expect(snapshotInserts).toBe(50); // all attempted; DB dedup handles uniqueness
+    expect(outboxInserts).toBe(1); // exactly one outbox row
   });
 
   it('4B: instant + validated Purchase triggered concurrently for same order → exactly 1', async () => {
@@ -115,11 +86,8 @@ describe('Purchase exactly-once concurrency', () => {
       service.capture(validatedInput),
     ]);
 
-    const captured = results.filter((r) => r.status === 'CAPTURED');
-    const deduped = results.filter((r) => r.status === 'DEDUPED');
-
-    expect(captured).toHaveLength(1);
-    expect(deduped).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'CAPTURED')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'DEDUPED')).toHaveLength(1);
   });
 
   it('4C: browser mirror + server Purchase for same order → exactly 1 event ID', async () => {
@@ -134,28 +102,20 @@ describe('Purchase exactly-once concurrency', () => {
       service.capture(browserInput),
     ]);
 
-    const captured = results.filter((r) => r.status === 'CAPTURED');
-    const deduped = results.filter((r) => r.status === 'DEDUPED');
-
-    expect(captured).toHaveLength(1);
-    expect(deduped).toHaveLength(1);
-
-    // Same eventId on both inputs
+    expect(results.filter((r) => r.status === 'CAPTURED')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'DEDUPED')).toHaveLength(1);
     expect(serverInput.eventId).toBe(browserInput.eventId);
     expect(serverInput.eventId).toBe('purchase_order-4c');
   });
 
   it('different orders produce independent canonical records', async () => {
-    const inputA = makePurchaseInput('order-A');
-    const inputB = makePurchaseInput('order-B');
-
     const [resultA, resultB] = await Promise.all([
-      service.capture(inputA),
-      service.capture(inputB),
+      service.capture(makePurchaseInput('order-A')),
+      service.capture(makePurchaseInput('order-B')),
     ]);
 
     expect(resultA.status).toBe('CAPTURED');
     expect(resultB.status).toBe('CAPTURED');
-    expect(outboxCreateMany).toHaveBeenCalledTimes(2);
+    expect(outboxInserts).toBe(2);
   });
 });

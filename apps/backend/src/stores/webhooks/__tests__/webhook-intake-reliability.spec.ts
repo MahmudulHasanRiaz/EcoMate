@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Intake reliability — Phase 9 webhook fix (G-11, G-16; J-03, J-06, J-07, J-11).
  *
@@ -28,6 +30,7 @@ const BASE_STORE = {
   tenantId: TENANT_ID,
   kind: 'WOOCOMMERCE',
   status: 'CONNECTED',
+  autoSyncEnabled: true,
   name: 'Reliability Store',
 };
 
@@ -62,7 +65,7 @@ function buildIntake(opts: {
     },
     storeWebhookDelivery: {
       findUnique: jest.fn().mockResolvedValue(null),
-      create: opts.deliveryCreateImpl ?? jest.fn().mockResolvedValue({}),
+      create: opts.deliveryCreateImpl ?? jest.fn().mockResolvedValue({ inserted: true, occurrences: 1 }),
       update: jest.fn().mockResolvedValue({}),
     },
     storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(null) },
@@ -105,6 +108,9 @@ function buildIntake(opts: {
     undefined,
     failures,
     webhookHeal,
+    undefined, // checkoutLeads
+    undefined, // moduleRef
+    attachSqlFake(prisma) as never,
   );
   return { svc, prisma, runs, queues, resolver, failures, webhookHeal };
 }
@@ -294,15 +300,13 @@ describe('intake reliability — signature + unknown-store rows (G-16, J-01)', (
 describe('intake reliability — atomic dedupe claim (Round 3)', () => {
   it('P2002 on the delivery claim → duplicate ack, counter bumped, no enqueue, no findUnique read', async () => {
     const { svc, prisma, queues } = buildIntake({
-      deliveryCreateImpl: jest.fn().mockRejectedValue({ code: 'P2002' }),
+      deliveryCreateImpl: jest.fn().mockResolvedValue({ inserted: false, occurrences: 2 }),
     });
     const d = buildWooDelivery(SECRET, ORDER_PAYLOAD);
     const res = await svc.intake('woocommerce', STORE_ID, d.headers, d.rawBody);
     expect(res).toEqual({ received: true, duplicate: true });
     expect(prisma.storeWebhookDelivery.findUnique).not.toHaveBeenCalled();
-    expect(prisma.storeWebhookDelivery.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { occurrences: { increment: 1 } } }),
-    );
+    expect(prisma.storeWebhookDelivery.create).toHaveBeenCalledTimes(1); // claim upsert bumps occurrences in SQL
     expect(queues.enqueueOrThrow).not.toHaveBeenCalled();
   });
 

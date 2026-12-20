@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * G-08/G-09 + G-15 at webhook intake (route layer, J-09 defense in depth).
  *
@@ -32,6 +34,7 @@ const BASE_STORE = {
   tenantId: TENANT_ID,
   kind: 'WOOCOMMERCE',
   status: 'CONNECTED',
+  autoSyncEnabled: true,
   name: 'Gate Store',
 };
 
@@ -40,10 +43,10 @@ function buildIntake(storeRow: any = BASE_STORE, mappingRow: any = null, withFai
     store: { findUnique: jest.fn().mockResolvedValue(storeRow) },
     storeWebhookDelivery: {
       findUnique: jest.fn().mockResolvedValue(null),
-      create: jest.fn().mockResolvedValue({}),
+      create: jest.fn().mockResolvedValue({ inserted: true, occurrences: 1 }),
       update: jest.fn().mockResolvedValue({}),
     },
-    storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(mappingRow) },
+    storeOrderMapping: { findUnique: jest.fn().mockResolvedValue(mappingRow), findFirst: jest.fn().mockResolvedValue(mappingRow), findMany: jest.fn() },
     ...(withFailureTable
       ? { storeWebhookFailure: { upsert: jest.fn().mockResolvedValue({}) } }
       : {}),
@@ -73,7 +76,7 @@ function buildIntake(storeRow: any = BASE_STORE, mappingRow: any = null, withFai
     enqueue: jest.fn().mockResolvedValue(undefined),
     enqueueOrThrow: jest.fn().mockResolvedValue({ id: 'job-1' }),
   };
-  const svc = new StoreWebhookService(registry, stores, runs, queues);
+  const svc = new StoreWebhookService(registry, stores, runs, queues, undefined, undefined, undefined, undefined, undefined, undefined, attachSqlFake(prisma) as never);
   return { svc, prisma, runs, queues };
 }
 
@@ -92,7 +95,6 @@ describe('intake gating — autoSyncEnabled (G-09)', () => {
     expect(prisma.storeWebhookFailure.upsert).toHaveBeenCalledTimes(1);
     const args = prisma.storeWebhookFailure.upsert.mock.calls[0][0];
     expect(args.create).toMatchObject({
-      tenantId: TENANT_ID,
       storeId: STORE_ID,
       reason: 'AUTO_SYNC_DISABLED',
       status: 'IGNORED',
@@ -200,9 +202,9 @@ describe('intake gating — G-15 status pre-filter (Woo only)', () => {
       skipped: true,
       skipReason: 'trash-status=cancelled',
     });
-    expect(prisma.storeOrderMapping.findUnique).toHaveBeenCalledWith(
+    expect(prisma.storeOrderMapping.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { storeId_externalOrderId: { storeId: STORE_ID, externalOrderId: 'ext-c1' } },
+        where: expect.objectContaining({ storeId: STORE_ID, externalOrderId: 'ext-c1' }),
       }),
     );
     expect(runs.begin).not.toHaveBeenCalled();

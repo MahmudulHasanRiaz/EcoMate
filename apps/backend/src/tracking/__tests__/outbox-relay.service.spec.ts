@@ -3,27 +3,42 @@ installTenantContext();
 import { getRetryBackoffMs, OutboxRelayService } from '../outbox-relay.service';
 
 describe('OutboxRelayService', () => {
-  const queryRaw = jest.fn();
-  const outboxFindUnique = jest.fn();
-  const outboxUpdate = jest.fn();
-  const prisma = {
-    $queryRaw: queryRaw,
-    trackingOutbox: { findFirst: outboxFindUnique, update: outboxUpdate },
-  } as any;
+  const prisma = { trackingOutbox: {} } as any;
   const trackingQueue = { add: jest.fn() } as any;
   const settings = { get: jest.fn() } as any;
-  const service = new OutboxRelayService(attachSqlFake(prisma), trackingQueue, settings, undefined, attachSqlFake(prisma) as never);
+  // Queue-based fake DatabaseService: claim returns staged rows,
+  // releaseLock SELECT returns the staged attemptCount, UPDATEs recorded.
+  let claimRows: any[] = [];
+  let releaseAttemptCount = 0;
+  const sqlCalls: Array<{ sql: string; params?: unknown[] }> = [];
+  const database = {
+    withTenant: async (_t: string, fn: any) =>
+      fn({
+        query: async (sql: string, params?: unknown[]) => {
+          sqlCalls.push({ sql, params });
+          if (sql.includes('SKIP LOCKED')) return claimRows;
+          if (sql.startsWith('SELECT')) return [{ attemptCount: releaseAttemptCount }];
+          return [];
+        },
+      }),
+  };
+  const service = new OutboxRelayService(attachSqlFake(prisma), trackingQueue, settings, undefined, database as never);
+  const releaseUpdates = () =>
+    sqlCalls.filter((c) => c.sql.includes("SET status = 'PENDING'"));
 
   beforeEach(() => {
     jest.clearAllMocks();
+    claimRows = [];
+    releaseAttemptCount = 0;
+    sqlCalls.length = 0;
     settings.get.mockResolvedValue('true');
   });
 
   it('claims PENDING rows and enqueues one job per row with a composite jobId', async () => {
-    queryRaw.mockResolvedValue([
+    claimRows = [
       { id: 'outbox-1', snapshotId: 'snap-1', attemptCount: 0 },
       { id: 'outbox-2', snapshotId: 'snap-2', attemptCount: 0 },
-    ]);
+    ];
     trackingQueue.add.mockResolvedValue({ id: 'job' });
 
     const enqueued = await service.poll(50, 'relay-1');
@@ -59,70 +74,51 @@ describe('OutboxRelayService', () => {
       expect.objectContaining({ jobId: 'outbox-2-0' }),
     );
     // Rows were claimed via raw SQL with the instance id and batch size.
-    expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(queryRaw.mock.calls[0][0].strings.join('')).toContain('SKIP LOCKED');
-    expect(queryRaw.mock.calls[0][0].strings.join('')).toContain('"TrackingOutbox"');
+    expect(sqlCalls).toHaveLength(1);
+    expect(sqlCalls[0].sql).toContain('SKIP LOCKED');
+    expect(sqlCalls[0].sql).toContain('"TrackingOutbox"');
+    expect(sqlCalls[0].params).toEqual([expect.any(String), 50, 'relay-1']);
   });
 
   it('releases the lock with attemptCount++ and backoff, excluding the row from the count when enqueue fails', async () => {
-    queryRaw.mockResolvedValue([
+    claimRows = [
       { id: 'outbox-1', snapshotId: 'snap-1', attemptCount: 1 },
       { id: 'outbox-2', snapshotId: 'snap-2', attemptCount: 2 },
-    ]);
+    ];
     trackingQueue.add
       .mockRejectedValueOnce(new Error('redis down'))
       .mockResolvedValueOnce({ id: 'job' });
     // releaseLock reads the current row to compute the next attempt + backoff.
-    outboxFindUnique.mockResolvedValue({ id: 'outbox-1', attemptCount: 1 });
+    releaseAttemptCount = 1;
 
     const enqueued = await service.poll();
 
     expect(enqueued).toBe(1);
-    expect(outboxFindUnique).toHaveBeenCalledWith({
-      where: { id: 'outbox-1' },
-      select: { attemptCount: true },
-    });
-    expect(outboxUpdate).toHaveBeenCalledTimes(1);
-    expect(outboxUpdate).toHaveBeenCalledWith({
-      where: { id: 'outbox-1' },
-      data: {
-        status: 'PENDING',
-        attemptCount: 2,
-        nextAttemptAt: expect.any(Date),
-        lockedAt: null,
-        lockedBy: null,
-      },
-    });
+    const updates = releaseUpdates();
+    expect(updates).toHaveLength(1);
+    expect(updates[0].sql).toContain('"lockedAt" = NULL');
+    expect(updates[0].params?.[1]).toBe('outbox-1');
+    expect(updates[0].params?.[2]).toBe(2);
     // nextAttemptAt follows the 1m/10m/1h/6h/24h schedule for the next attempt.
-    const [{ data }] = outboxUpdate.mock.calls[0];
+    const nextAttemptAt = new Date(`${updates[0].params?.[3]}Z`);
     const expected = Date.now() + getRetryBackoffMs(2);
-    expect(data.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(expected - 1000);
-    expect(data.nextAttemptAt.getTime()).toBeLessThanOrEqual(expected + 1000);
-    // The successfully enqueued row keeps its CLAIMED lock.
-    expect(outboxUpdate).not.toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'outbox-2' } }),
-    );
+    expect(nextAttemptAt.getTime()).toBeGreaterThanOrEqual(expected - 1000);
+    expect(nextAttemptAt.getTime()).toBeLessThanOrEqual(expected + 1000);
   });
 
   it('releaseLock resets a PENDING row to the next backoff step and clears the lock directly', async () => {
-    outboxFindUnique.mockResolvedValue({ id: 'outbox-1', attemptCount: 4 });
+    releaseAttemptCount = 4;
 
     await (service as any).releaseLock('outbox-1');
 
-    expect(outboxUpdate).toHaveBeenCalledWith({
-      where: { id: 'outbox-1' },
-      data: {
-        status: 'PENDING',
-        attemptCount: 5,
-        nextAttemptAt: expect.any(Date),
-        lockedAt: null,
-        lockedBy: null,
-      },
-    });
-    const [{ data }] = outboxUpdate.mock.calls[0];
+    const updates = releaseUpdates();
+    expect(updates).toHaveLength(1);
+    expect(updates[0].params?.[1]).toBe('outbox-1');
+    expect(updates[0].params?.[2]).toBe(5);
+    const nextAttemptAt = new Date(`${updates[0].params?.[3]}Z`);
     const expected = Date.now() + getRetryBackoffMs(5); // 5th retry -> 24h
-    expect(data.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(expected - 1000);
-    expect(data.nextAttemptAt.getTime()).toBeLessThanOrEqual(expected + 1000);
+    expect(nextAttemptAt.getTime()).toBeGreaterThanOrEqual(expected - 1000);
+    expect(nextAttemptAt.getTime()).toBeLessThanOrEqual(expected + 1000);
   });
 
   it('returns 0 without claiming or enqueueing when the relay is disabled', async () => {
@@ -131,7 +127,7 @@ describe('OutboxRelayService', () => {
     const enqueued = await service.poll();
 
     expect(enqueued).toBe(0);
-    expect(queryRaw).not.toHaveBeenCalled();
+    expect(sqlCalls).toHaveLength(0);
     expect(trackingQueue.add).not.toHaveBeenCalled();
   });
 
@@ -140,7 +136,7 @@ describe('OutboxRelayService', () => {
 
     await service.start();
 
-    expect(queryRaw).not.toHaveBeenCalled();
+    expect(sqlCalls).toHaveLength(0);
     await service.stop(); // no-op, no timer
   });
 

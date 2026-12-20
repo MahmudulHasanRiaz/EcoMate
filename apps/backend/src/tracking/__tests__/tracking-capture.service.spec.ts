@@ -1,21 +1,51 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { TrackingCaptureService, TrackingCaptureInput } from '../tracking-capture.service';
 import { SCHEMA_VERSION } from '../tracking.constants';
 
+/**
+ * SQL-boundary fake DatabaseService: implements the exactly-once
+ * eventId ledger (INSERT ... ON CONFLICT DO NOTHING RETURNING id)
+ * and staged rows for ensureValidatedDispatch's pinned reads.
+ */
 describe('TrackingCaptureService', () => {
-  const snapshotCreateMany = jest.fn();
-  const snapshotFindUnique = jest.fn();
-  const outboxCreateMany = jest.fn();
-  const dispatchEventCreate = jest.fn();
-  const tx = {
-    trackingSnapshot: { createMany: snapshotCreateMany, findFirst: snapshotFindUnique },
-    trackingOutbox: { createMany: outboxCreateMany },
-    trackingDispatchEvent: { create: dispatchEventCreate },
+  const seenEventIds = new Set<string>();
+  const sqlCalls: Array<{ sql: string; params: unknown[] }> = [];
+  let snapshotRow: any = null;
+  let outboxRow: any = null;
+  let dispatchRow: any = null;
+
+  const query = async (sql: string, params: unknown[] = []) => {
+    sqlCalls.push({ sql, params });
+    if (sql.startsWith('INSERT INTO "TrackingSnapshot"')) {
+      const eventId = params[2] as string;
+      if (seenEventIds.has(eventId)) return [];
+      seenEventIds.add(eventId);
+      return [{ id: params[1] }];
+    }
+    if (sql.startsWith('SELECT') && sql.includes('"TrackingSnapshot"')) {
+      if (snapshotRow) return [snapshotRow];
+      return seenEventIds.has(params[1] as string) ? [{ id: 'snap-1' }] : [];
+    }
+    if (sql.startsWith('SELECT') && sql.includes('"TrackingOutbox"')) {
+      return outboxRow ? [outboxRow] : [];
+    }
+    if (sql.startsWith('SELECT') && sql.includes('"TrackingDispatch"')) {
+      return dispatchRow ? [dispatchRow] : [];
+    }
+    if (sql.startsWith('UPDATE') || sql.startsWith('INSERT')) {
+      return [{ id: params[1] ?? 'row-1' }];
+    }
+    return [];
   };
-  const transactionMock = jest.fn((cb) => cb(tx));
-  const prisma = { $transaction: transactionMock } as any;
-  const service = new TrackingCaptureService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
+  const database = {
+    withTenant: async (_t: string, fn: any) => fn({ query }),
+  };
+  const service = new TrackingCaptureService({} as any, database as never);
+  const inserts = (table: string) =>
+    sqlCalls.filter((c) => c.sql.startsWith(`INSERT INTO "${table}"`));
+  const updates = (table: string) =>
+    sqlCalls.filter((c) => c.sql.startsWith('UPDATE') && c.sql.includes(`"${table}"`));
 
   const baseInput: TrackingCaptureInput = {
     eventId: 'evt-1',
@@ -35,174 +65,138 @@ describe('TrackingCaptureService', () => {
   };
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    seenEventIds.clear();
+    sqlCalls.length = 0;
+    snapshotRow = null;
+    outboxRow = null;
+    dispatchRow = null;
   });
 
   it('captures a snapshot + outbox and returns CAPTURED', async () => {
-    snapshotCreateMany.mockResolvedValue({ count: 1 });
-    snapshotFindUnique.mockResolvedValue({ id: 'snap-1' });
-    outboxCreateMany.mockResolvedValue({ count: 1 });
-
     const result = await service.capture(baseInput);
 
-    expect(transactionMock).toHaveBeenCalled();
-    expect(result).toEqual({ status: 'CAPTURED', snapshotId: 'snap-1' });
+    expect(result.status).toBe('CAPTURED');
+    const snapshotId = (result as { snapshotId: string }).snapshotId;
+    expect(snapshotId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // Snapshot: canonical, raw, provider-agnostic — schemaVersion + BigInt eventTime
-    const [snapCall] = snapshotCreateMany.mock.calls;
-    expect(snapCall[0].skipDuplicates).toBe(true);
-    expect(snapCall[0].data[0]).toMatchObject({
-      eventId: 'evt-1',
-      eventType: 'AddToCart',
-      orderId: 'ord-1',
-      ctxId: 'ctx-1',
-      actionSource: 'web',
-      schemaVersion: SCHEMA_VERSION,
-      payload: baseInput.payload,
-    });
-    expect(snapCall[0].data[0].eventTime).toBe(BigInt(1722585600));
+    const [snap] = inserts('TrackingSnapshot');
+    expect(snap.sql).toContain('ON CONFLICT DO NOTHING');
+    expect(snap.params[1]).toBe(snapshotId);
+    expect(snap.params[2]).toBe('evt-1');
+    expect(snap.params[3]).toBe('AddToCart');
+    expect(snap.params[4]).toBe('ord-1');
+    expect(snap.params[5]).toBe('ctx-1');
+    expect(snap.params[6]).toBe('1722585600');
+    expect(snap.params[7]).toBe('web');
+    expect(snap.params[8]).toBe(SCHEMA_VERSION);
+    expect(JSON.parse(snap.params[9] as string)).toEqual(baseInput.payload);
 
-    // Outbox: linked to the just-created snapshot, PENDING with retry/priority defaults
-    const [outboxCall] = outboxCreateMany.mock.calls;
-    expect(outboxCall[0].skipDuplicates).toBe(true);
-    expect(outboxCall[0].data[0]).toMatchObject({
-      snapshotId: 'snap-1',
-      configSnapshot: baseInput.configSnapshot,
-      status: 'PENDING',
-      priority: 0,
-    });
-    expect(outboxCall[0].data[0].nextAttemptAt).toBeInstanceOf(Date);
+    const [outbox] = inserts('TrackingOutbox');
+    expect(outbox.sql).toContain("'PENDING'");
+    expect(outbox.params[2]).toBe(snapshotId);
+    expect(JSON.parse(outbox.params[3] as string)).toEqual(baseInput.configSnapshot);
+    expect(outbox.params[4]).toBe(0);
   });
 
   it('returns DEDUPED for a repeat eventId without touching the outbox', async () => {
-    snapshotCreateMany.mockResolvedValue({ count: 0 });
-    snapshotFindUnique.mockResolvedValue({ id: 'snap-1' });
-
+    seenEventIds.add('evt-1');
     const result = await service.capture(baseInput);
 
     expect(result).toEqual({ status: 'DEDUPED' });
-    // The dedup marker (provider-null 'capture dedup' dispatch event) is the
-    // durable signal feeding the monitoring dedupRate — findUnique only used to
-    // resolve the required snapshotId FK.
-    expect(snapshotFindUnique).toHaveBeenCalledWith({
-      where: { eventId: 'evt-1' },
-      select: { id: true },
-    });
-    expect(dispatchEventCreate).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        snapshotId: 'snap-1',
-        eventId: 'evt-1',
-        provider: null,
-        toStatus: 'DEDUPED',
-        message: 'capture dedup',
-      }),
-    });
-    expect(outboxCreateMany).not.toHaveBeenCalled();
+    expect(inserts('TrackingOutbox')).toHaveLength(0);
+    const [marker] = inserts('TrackingDispatchEvent');
+    expect(marker.sql).toContain("'capture dedup'");
+    expect(marker.params[2]).toBe('snap-1');
+    expect(marker.params[3]).toBe('evt-1');
   });
 
   it('sets priority 10 for Purchase and Refund events, 0 otherwise', async () => {
-    snapshotCreateMany.mockResolvedValue({ count: 1 });
-    snapshotFindUnique.mockResolvedValue({ id: 'snap-x' });
-
     await service.capture({ ...baseInput, eventId: 'evt-purchase', eventType: 'Purchase' });
     await service.capture({ ...baseInput, eventId: 'evt-refund', eventType: 'Refund' });
     await service.capture({ ...baseInput, eventId: 'evt-ctc', eventType: 'InitiateCheckout' });
 
-    const priorities = outboxCreateMany.mock.calls.map((c) => c[0].data[0].priority);
+    const priorities = inserts('TrackingOutbox').map((c) => c.params[4]);
     expect(priorities).toEqual([10, 10, 0]);
   });
 
   it('uses a caller-supplied transaction instead of opening a new one', async () => {
-    snapshotCreateMany.mockResolvedValue({ count: 1 });
-    snapshotFindUnique.mockResolvedValue({ id: 'snap-tx' });
-
+    const createMany = jest.fn().mockResolvedValue({ count: 1 });
+    const findFirst = jest.fn().mockResolvedValue({ id: 'snap-tx' });
+    const outboxCreateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      trackingSnapshot: { createMany, findFirst },
+      trackingOutbox: { createMany: outboxCreateMany },
+      trackingDispatchEvent: { create: jest.fn() },
+    };
     const result = await service.capture(baseInput, tx as any);
-
-    expect(transactionMock).not.toHaveBeenCalled();
     expect(result).toEqual({ status: 'CAPTURED', snapshotId: 'snap-tx' });
+    expect(sqlCalls).toHaveLength(0);
   });
 
   describe('ensureValidatedDispatch', () => {
-    const snapshotFind = jest.fn();
-    const outboxFind = jest.fn();
-    const outboxUpdate = jest.fn();
-    const dispatchFind = jest.fn();
-    const dispatchUpdate = jest.fn();
-    const dispatchCreate = jest.fn();
-    const dispatchEventCreate2 = jest.fn();
-    const svc = new TrackingCaptureService(attachSqlFake({} as any), attachSqlFake({} as any) as never);
-    // ensureValidatedDispatch reads this.pinnedDb() directly (not via $transaction)
-    svc.prisma = {
-      trackingSnapshot: { findFirst: snapshotFind },
-      trackingOutbox: { findFirst: outboxFind, update: outboxUpdate },
-      trackingDispatch: { findFirst: dispatchFind, update: dispatchUpdate, create: dispatchCreate },
-      trackingDispatchEvent: { create: dispatchEventCreate2 },
-    } as any;
-
-    beforeEach(() => jest.clearAllMocks());
-
     it('revives a SKIPPED dispatch row for a validated-mode provider', async () => {
-      snapshotFind.mockResolvedValue({ id: 'snap-1' });
-      outboxFind.mockResolvedValue({ id: 'ob-1', status: 'SENT' });
-      dispatchFind.mockResolvedValue({ id: 'd-1', status: 'SKIPPED', orderId: 'ord-1', ctxId: 'ctx-1', attemptCount: 0 });
+      snapshotRow = { id: 'snap-1' };
+      outboxRow = { id: 'ob-1', status: 'SENT', configSnapshot: {} };
+      dispatchRow = { id: 'd-1', status: 'SKIPPED', orderId: 'ord-1', ctxId: 'ctx-1', attemptCount: 0 };
 
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
 
       expect(result.requeued).toBe(true);
       expect(result.providers).toEqual(['meta']);
-      expect(dispatchUpdate).toHaveBeenCalledWith({
-        where: { id: 'd-1' },
-        data: { status: 'PENDING', errorMsg: null },
-      });
-      expect(outboxUpdate).toHaveBeenCalledWith({
-        where: { id: 'ob-1' },
-        data: expect.objectContaining({ status: 'PENDING', nextAttemptAt: expect.any(Date) }),
-      });
+      const dispatchUpdates = updates('TrackingDispatch');
+      expect(dispatchUpdates).toHaveLength(1);
+      expect(dispatchUpdates[0].params).toContain('d-1');
+      expect(dispatchUpdates[0].params).toContain('PENDING');
+      const outboxUpdates = updates('TrackingOutbox');
+      expect(outboxUpdates).toHaveLength(1);
+      expect(outboxUpdates[0].params).toContain('ob-1');
+      expect(outboxUpdates[0].params).toContain('PENDING');
     });
 
     it('creates a new PENDING row when provider never dispatched', async () => {
-      snapshotFind.mockResolvedValue({ id: 'snap-2' });
-      outboxFind.mockResolvedValue({ id: 'ob-2', status: 'SENT' });
-      dispatchFind.mockResolvedValue(null); // no row for this provider
+      snapshotRow = { id: 'snap-2' };
+      outboxRow = { id: 'ob-2', status: 'SENT', configSnapshot: {} };
+      dispatchRow = null;
 
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', ['tiktok']);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', ['tiktok']);
 
       expect(result.requeued).toBe(true);
       expect(result.providers).toEqual(['tiktok']);
-      expect(dispatchCreate).toHaveBeenCalledWith({
-        data: expect.objectContaining({ status: 'PENDING', provider: 'tiktok' }),
-      });
+      const created = inserts('TrackingDispatch');
+      expect(created).toHaveLength(1);
+      expect(created[0].params).toContain('tiktok');
+      expect(created[0].params).toContain('PENDING');
     });
 
     it('skips already-SENT rows to prevent duplicate delivery', async () => {
-      snapshotFind.mockResolvedValue({ id: 'snap-3' });
-      outboxFind.mockResolvedValue({ id: 'ob-3', status: 'SENT' });
-      dispatchFind.mockResolvedValue({ id: 'd-3', status: 'SENT', orderId: null, ctxId: null, attemptCount: 1 });
+      snapshotRow = { id: 'snap-3' };
+      outboxRow = { id: 'ob-3', status: 'SENT', configSnapshot: {} };
+      dispatchRow = { id: 'd-3', status: 'SENT', orderId: null, ctxId: null, attemptCount: 1 };
 
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
 
       expect(result.requeued).toBe(false);
       expect(result.providers).toEqual([]);
-      expect(dispatchUpdate).not.toHaveBeenCalled();
-      expect(outboxUpdate).not.toHaveBeenCalled();
+      expect(updates('TrackingDispatch')).toHaveLength(0);
+      expect(updates('TrackingOutbox')).toHaveLength(0);
     });
 
     it('returns no requeue when snapshot does not exist', async () => {
-      snapshotFind.mockResolvedValue(null);
-      const result = await svc.ensureValidatedDispatch('purchase_nonexistent', ['meta']);
+      snapshotRow = null;
+      const result = await service.ensureValidatedDispatch('purchase_nonexistent', ['meta']);
       expect(result.requeued).toBe(false);
       expect(result.providers).toEqual([]);
     });
 
     it('returns no requeue when providers list is empty', async () => {
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', []);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', []);
       expect(result.requeued).toBe(false);
       expect(result.providers).toEqual([]);
     });
 
     it('revives EVERY capture-time destination of the provider (destination scope)', async () => {
-      snapshotFind.mockResolvedValue({ id: 'snap-multi' });
-      outboxFind.mockResolvedValue({
+      snapshotRow = { id: 'snap-multi' };
+      outboxRow = {
         id: 'ob-multi',
         status: 'SENT',
         configSnapshot: {
@@ -211,42 +205,24 @@ describe('TrackingCaptureService', () => {
             { provider: 'meta', destinationId: 'secondary', pixelId: '222' },
           ],
         },
-      });
-      dispatchFind.mockResolvedValue({
-        id: 'd-x',
-        status: 'SKIPPED',
-        orderId: 'ord-1',
-        ctxId: 'ctx-1',
-        attemptCount: 0,
-      });
+      };
+      dispatchRow = { id: 'd-x', status: 'SKIPPED', orderId: 'ord-1', ctxId: 'ctx-1', attemptCount: 0 };
 
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
 
       expect(result.requeued).toBe(true);
-      // Backward-compatible field stays provider-granular…
       expect(result.providers).toEqual(['meta']);
-      // …and the new field reports the destination granularity.
       expect(result.destinations.sort()).toEqual(['meta:primary', 'meta:secondary']);
-      // One revive per destination, keyed by the destination-aware composite.
-      expect(dispatchFind).toHaveBeenCalledWith({
-        where: {
-          snapshotId: 'snap-multi',
-          provider: 'meta',
-          destinationId: 'primary',
-        },
-      });
-      expect(dispatchFind).toHaveBeenCalledWith({
-        where: {
-          snapshotId: 'snap-multi',
-          provider: 'meta',
-          destinationId: 'secondary',
-        },
-      });
+      const dispatchSelects = sqlCalls.filter(
+        (c) => c.sql.startsWith('SELECT') && c.sql.includes('"TrackingDispatch"'),
+      );
+      const lookedUp = dispatchSelects.map((c) => c.params.find((p) => p === 'primary' || p === 'secondary'));
+      expect(lookedUp).toEqual(expect.arrayContaining(['primary', 'secondary']));
     });
 
     it('does not revive another provider’s destinations', async () => {
-      snapshotFind.mockResolvedValue({ id: 'snap-mixed' });
-      outboxFind.mockResolvedValue({
+      snapshotRow = { id: 'snap-mixed' };
+      outboxRow = {
         id: 'ob-mixed',
         status: 'SENT',
         configSnapshot: {
@@ -255,70 +231,50 @@ describe('TrackingCaptureService', () => {
             { provider: 'tiktok', destinationId: 'default', pixelId: 'tt-1' },
           ],
         },
-      });
-      dispatchFind.mockResolvedValue({
-        id: 'd-y',
-        status: 'SKIPPED',
-        orderId: null,
-        ctxId: null,
-        attemptCount: 0,
-      });
+      };
+      dispatchRow = { id: 'd-y', status: 'SKIPPED', orderId: null, ctxId: null, attemptCount: 0 };
 
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
 
       expect(result.destinations).toEqual(['meta:primary']);
-      // Only the meta destination was looked up.
-      const lookedUp = dispatchFind.mock.calls.map(
-        (c) => c[0].where.destinationId,
+      const dispatchSelects = sqlCalls.filter(
+        (c) => c.sql.startsWith('SELECT') && c.sql.includes('"TrackingDispatch"'),
       );
+      const lookedUp = dispatchSelects.map((c) => c.params.find((p) => p === 'primary' || p === 'default'));
       expect(lookedUp).toEqual(['primary']);
     });
 
     it('falls back to the legacy single destination for a pre-Step-3 snapshot', async () => {
-      snapshotFind.mockResolvedValue({ id: 'snap-legacy' });
-      outboxFind.mockResolvedValue({ id: 'ob-legacy', status: 'SENT' });
-      dispatchFind.mockResolvedValue({
-        id: 'd-z',
-        status: 'SKIPPED',
-        orderId: null,
-        ctxId: null,
-        attemptCount: 0,
-      });
+      snapshotRow = { id: 'snap-legacy' };
+      outboxRow = { id: 'ob-legacy', status: 'SENT', configSnapshot: {} };
+      dispatchRow = { id: 'd-z', status: 'SKIPPED', orderId: null, ctxId: null, attemptCount: 0 };
 
-      const result = await svc.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
+      const result = await service.ensureValidatedDispatch('purchase_ord-uuid', ['meta']);
 
       expect(result.destinations).toEqual(['meta:default']);
     });
   });
 
-describe('order-lifecycle idempotency (§30: concurrent same-stage captures)', () => {
-  const lifecycleInput: TrackingCaptureInput = {
-    eventId: 'order_confirmed_ord-9',
-    eventType: 'OrderConfirmed',
-    orderId: 'ORD-9',
-    eventTime: 1722585600,
-    actionSource: 'website',
-    payload: { value: 100, currency: 'BDT' },
-    configSnapshot: {},
-  };
+  describe('order-lifecycle idempotency (§30: concurrent same-stage captures)', () => {
+    const lifecycleInput: TrackingCaptureInput = {
+      eventId: 'order_confirmed_ord-9',
+      eventType: 'OrderConfirmed',
+      orderId: 'ORD-9',
+      eventTime: 1722585600,
+      actionSource: 'website',
+      payload: { value: 100, currency: 'BDT' },
+      configSnapshot: {},
+    };
 
-  it('two simultaneous same-stage captures yield one CAPTURED + one DEDUPED (unique-index serialization)', async () => {
-    // First writer wins the UNIQUE(eventId) insert; the loser conflicts.
-    snapshotCreateMany
-      .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValue({ count: 0 });
-    snapshotFindUnique.mockResolvedValue({ id: 'snap-lc' });
-    outboxCreateMany.mockResolvedValue({ count: 1 });
+    it('two simultaneous same-stage captures yield one CAPTURED + one DEDUPED (unique-index serialization)', async () => {
+      const [first, second] = await Promise.all([
+        service.capture({ ...lifecycleInput }),
+        service.capture({ ...lifecycleInput }),
+      ]);
 
-    const [first, second] = await Promise.all([
-      service.capture({ ...lifecycleInput }),
-      service.capture({ ...lifecycleInput }),
-    ]);
-
-    const statuses = [first.status, second.status].sort();
-    expect(statuses).toEqual(['CAPTURED', 'DEDUPED']);
-    // Exactly one outbox row for the logical event — the loser never enqueues.
-    expect(outboxCreateMany).toHaveBeenCalledTimes(1);
+      const statuses = [first.status, second.status].sort();
+      expect(statuses).toEqual(['CAPTURED', 'DEDUPED']);
+      expect(inserts('TrackingOutbox')).toHaveLength(1);
+    });
   });
-});
 });

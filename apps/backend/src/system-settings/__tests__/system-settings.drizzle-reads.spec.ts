@@ -288,8 +288,8 @@ describe('SystemSettingsController closure-flag safe-read selection', () => {
     const ctrl = makeController(prisma, database, enabledFlags());
 
     const cfg = await inTenant(() => ctrl.getStorefrontConfig());
-    // Settings dump (secret-bearing) never left Prisma.
-    expect(prisma.systemSetting.findMany).toHaveBeenCalledWith();
+    // Settings dump is presence-projected in SQL now.
+    expect(prisma.systemSetting.findMany).not.toHaveBeenCalled();
     expect(prisma.shippingOption.findMany).not.toHaveBeenCalled();
     expect(prisma.shippingZoneGroup.findMany).not.toHaveBeenCalled();
     expect(prisma.paymentOption.findMany).not.toHaveBeenCalled();
@@ -307,7 +307,7 @@ describe('SystemSettingsController closure-flag safe-read selection', () => {
     ]);
     expect(cfg.checkout.paymentOptions.CASH_ON_DELIVERY).toBe(false);
     const sqls = query.mock.calls.map((c) => c[0]);
-    expect(sqls.some((s) => s.includes('"SystemSetting"'))).toBe(false);
+    expect(sqls.some((s) => s.includes('"SystemSetting"'))).toBe(true);
   });
 
   it('enabled but DatabaseService unwired: throws, never silent Prisma', async () => {

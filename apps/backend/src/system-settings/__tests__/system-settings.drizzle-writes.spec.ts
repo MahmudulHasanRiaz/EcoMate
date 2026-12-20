@@ -125,7 +125,7 @@ describe('SystemSettings writes closure', () => {
     expect(cache.delete).toHaveBeenCalledTimes(1);
   });
 
-  it('enabled but secret key stays Prisma (smtp_pass, api_key pattern)', async () => {
+  it('enabled secret key: SQL secret-write (smtp_pass, api_key pattern)', async () => {
     const { database, withTenant } = makeDatabase();
     const { controller, prisma } = makeController(enabled(), database);
     await inTenant(() =>
@@ -134,39 +134,39 @@ describe('SystemSettings writes closure', () => {
     await inTenant(() =>
       controller.set('courier_hoorin_api_key', { value: 'y' }, admin),
     );
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(2);
   });
 
-  it('enabled but tracking_meta_destinations stays Prisma (embedded tokens)', async () => {
+  it('enabled tracking_meta_destinations: SQL secret-write (embedded tokens)', async () => {
     const { database, withTenant } = makeDatabase();
     const { controller, prisma } = makeController(enabled(), database);
     await inTenant(() =>
       controller.set('tracking_meta_destinations', { value: '' }, admin),
     );
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(1);
   });
 
-  it('enabled but updateSmtpSettings stays Prisma whole-loop', async () => {
+  it('enabled updateSmtpSettings: SQL whole-loop', async () => {
     const { database, withTenant } = makeDatabase();
     const { controller, prisma } = makeController(enabled(), database);
     await inTenant(() =>
       controller.updateSmtpSettings({ smtp_host: 'h', smtp_pass: 'p' }),
     );
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(2);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalledTimes(1); // whole loop, one tx
   });
 
-  it('enabled but unwired: non-secret throws, secret still Prisma', async () => {
+  it('enabled but unwired: non-secret and secret both throw', async () => {
     const { controller, prisma } = makeController(enabled(), undefined);
     await expect(
       inTenant(() => controller.set('store_name', { value: 'A' }, admin)),
     ).rejects.toThrow(/system-settings\.writes/);
-    await inTenant(() =>
-      controller.set('smtp_pass', { value: 'x' }, admin),
-    );
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
+    await expect(
+      inTenant(() => controller.set('smtp_pass', { value: 'x' }, admin)),
+    ).rejects.toThrow(/secret-write/);
+    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
   });
 
   it('repository refuses secret write keys before any query', async () => {

@@ -109,9 +109,9 @@ describe('packet11-B replay reads', () => {
     expect(p.trackingOutbox.update).not.toHaveBeenCalled();
   });
 
-  it('replay DEAD: reads via SQL, reset+audit writes stay Prisma', async () => {
+  it('replay DEAD: reads and reset+audit writes via SQL', async () => {
     const p = prisma();
-    const { database } = makeDatabase((sql) => {
+    const { database, calls } = makeDatabase((sql) => {
       if (sql.includes('"TrackingReplayArchive"'))
         return [{
           tenantId: TENANT_ID, id: 'arc-1', snapshotId: 'snap-1',
@@ -137,8 +137,10 @@ describe('packet11-B replay reads', () => {
     });
     const svc = new ReplayService(p as never, database as never, enabled());
     await expect(inTenant(() => svc.replay('snap-1'))).resolves.toBe(true);
-    expect(p.trackingOutbox.update).toHaveBeenCalledTimes(1);
-    expect(p.trackingDispatchEvent.create).toHaveBeenCalledTimes(1);
+    expect(calls.some((c) => c.sql.startsWith('UPDATE') && c.sql.includes('"TrackingOutbox"'))).toBe(true);
+    expect(calls.some((c) => c.sql.startsWith('INSERT') && c.sql.includes('"TrackingDispatchEvent"'))).toBe(true);
+    expect(p.trackingOutbox.update).not.toHaveBeenCalled();
+    expect(p.trackingDispatchEvent.create).not.toHaveBeenCalled();
     expect(p.trackingOutbox.findFirst).not.toHaveBeenCalled();
   });
 
@@ -250,7 +252,7 @@ describe('packet11-B source-policy / identity / context / reconciler', () => {
     expect(prisma.trackingContext.findFirst).not.toHaveBeenCalled();
   });
 
-  it('reconciler audit count via SQL; claim reads stay Prisma', async () => {
+  it('reconciler audit count and claim reads via SQL', async () => {
     const prisma = {
       trackingOutbox: {
         count: jest.fn().mockResolvedValue(99),
@@ -264,7 +266,7 @@ describe('packet11-B source-policy / identity / context / reconciler', () => {
       trackingSnapshot: { findMany: jest.fn() },
       trackingDispatchEvent: { create: jest.fn() },
     };
-    const { database, calls } = makeDatabase(() => countRow(2));
+    const { database, calls } = makeDatabase((sql) => sql.trimStart().startsWith('SELECT') ? countRow(2) : []);
     const registry = {
       list: () => [{ id: TENANT_ID, slug: 'test', status: 'ACTIVE' }],
     };
@@ -277,12 +279,12 @@ describe('packet11-B source-policy / identity / context / reconciler', () => {
     expect(calls[0].sql).toContain(`status = 'PENDING'`);
     expect(calls[0].params).toEqual([TENANT_ID, '2026-12-17T10:00:00.000']);
     expect(prisma.trackingOutbox.count).not.toHaveBeenCalled();
-    expect(prisma.trackingOutbox.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.trackingOutbox.findMany).not.toHaveBeenCalled();
   });
 
   it('enabled but unwired: throws, never silent Prisma', async () => {
     const prisma = { trackingContext: { findFirst: jest.fn() } };
-    const svc = new TrackingContextService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
+    const svc = new TrackingContextService(prisma as never, undefined, enabled());
     await expect(inTenant(() => svc.getByCtxId('ctx-1'))).rejects.toThrow(
       'not wired into TrackingModule',
     );

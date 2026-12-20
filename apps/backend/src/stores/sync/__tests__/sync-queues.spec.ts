@@ -1,3 +1,5 @@
+import { installTenantContext, SQL_FAKE_TENANT } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * replaceFinishedJob: BullMQ dedupes by job id while ANY record exists, so a
  * second stock change for the same product would be swallowed by the first
@@ -65,7 +67,7 @@ describe('SyncQueuesService.enqueueOrThrow / enqueue (G-11)', () => {
     expect(payload).toMatchObject({
       runId: 'run-1',
       storeId: 's1',
-      tenantId: '00000000-0000-4000-8000-000000000000',
+      tenantId: SQL_FAKE_TENANT,
     });
     expect(opts).toMatchObject({ removeOnComplete: 100, removeOnFail: 1000 });
   });
@@ -177,14 +179,11 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
       canUse: jest.fn((key: string) => opts.granted.includes(key)),
     };
     if (opts.storeKind !== undefined || opts.lookupError) {
-      s.prisma = {
-        store: {
-          findUnique: jest.fn().mockImplementation(async () => {
-            if (opts.lookupError) throw new Error('db down');
-            if (opts.storeKind === null) return null;
-            return { kind: opts.storeKind };
-          }),
-        },
+      s.drizzleRepo = {
+        storeKind: jest.fn().mockImplementation(async () => {
+          if (opts.lookupError) throw new Error('db down');
+          return opts.storeKind ?? null;
+        }),
       };
     }
     return { svc: s as SyncQueuesService, queue, add };
@@ -233,10 +232,10 @@ describe('SyncQueuesService.enqueue — per-provider gating (D1/D10)', () => {
     );
     expect(out).toBeNull();
     expect(add).not.toHaveBeenCalled();
-    expect(svc['prisma'].store.findUnique).toHaveBeenCalledWith({
-      where: { id: 's1' },
-      select: { kind: true },
-    });
+    expect((svc as any).drizzleRepo.storeKind).toHaveBeenCalledWith(
+      SQL_FAKE_TENANT,
+      's1',
+    );
   });
 
   it('queues when the store lookup says Woo and Woo is granted', async () => {

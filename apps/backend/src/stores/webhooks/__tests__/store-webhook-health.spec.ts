@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../../testing/sql-fake';
+installTenantContext();
 /**
  * Phase 9 P2 (J-12) — webhook health summary + failure-rate alerting
  * (StoreWebhookHealthService, behind GET /stores/:id/webhooks/health).
@@ -104,7 +106,7 @@ describe('StoreWebhookHealthService', () => {
 
   it('summarizes deliveries, ingest and hook status for a healthy store', async () => {
     const { prisma, runs } = mocks();
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
 
     expect(h.storeId).toBe('store-1');
@@ -136,7 +138,7 @@ describe('StoreWebhookHealthService', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
     });
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     // 2/2 failed — but volume 2 < min 10, so no rate and no alert.
     expect(h.ingest.lastHour.failureRate).toBeNull();
@@ -152,7 +154,7 @@ describe('StoreWebhookHealthService', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
     });
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     expect(h.ingest.lastHour.failureRate).toBeCloseTo(0.01);
     expect(h.alert.triggered).toBe(false);
@@ -171,7 +173,7 @@ describe('StoreWebhookHealthService', () => {
         ]),
       },
     });
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     expect(h.hooks.status).toBe('attention');
     expect(h.issues.openCount).toBe(1);
@@ -185,7 +187,7 @@ describe('StoreWebhookHealthService', () => {
         findFirst: jest.fn().mockResolvedValue(null),
       },
     });
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     expect(h.hooks.status).toBe('unknown');
     expect(h.deliveries.lastSeenAt).toBeNull();
@@ -199,7 +201,7 @@ describe('StoreWebhookHealthService', () => {
         findFirst: jest.fn().mockResolvedValue({ lastSeenAt: lastSeen, reason: 'SIGNATURE_MISMATCH' }),
       },
     });
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     expect(h.intakeFailures).toEqual({
       openLast24h: 7,
@@ -214,7 +216,7 @@ describe('StoreWebhookHealthService', () => {
   it('degrades to zero intake failures when the delegate is absent (stale client)', async () => {
     const { prisma, runs } = mocks();
     delete (prisma as any).storeWebhookFailure;
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     expect(h.intakeFailures).toEqual({ openLast24h: 0, lastSeenAt: null, lastReason: null });
     expect(h.hooks.status).toBe('active');
@@ -224,13 +226,13 @@ describe('StoreWebhookHealthService', () => {
     const { prisma, runs } = mocks({
       store: { findUnique: jest.fn().mockResolvedValue(null) },
     });
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     await expect(svc.getHealth('nope')).rejects.toThrow(NotFoundException);
   });
 
   it('evaluateAndAlert writes ONE issue row when the alert triggers', async () => {
     const { prisma, runs } = mocks();
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     expect(h.alert.triggered).toBe(true);
 
@@ -250,7 +252,7 @@ describe('StoreWebhookHealthService', () => {
 
   it('evaluateAndAlert is a no-op when the alert did not trigger', async () => {
     const { prisma, runs } = mocks();
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const res = await svc.evaluateAndAlert('store-1', {
       alert: { triggered: false, threshold: 0.1, minVolume: 10 },
       ingest: { lastHour: { failureRate: 0.01, failed: 1, total: 100 } },
@@ -262,7 +264,7 @@ describe('StoreWebhookHealthService', () => {
   it('evaluateAndAlert never throws (alerting must not fail the caller)', async () => {
     const { prisma, runs } = mocks();
     runs.upsertIssue.mockRejectedValueOnce(new Error('db down'));
-    const svc = new StoreWebhookHealthService(runs);
+    const svc = new StoreWebhookHealthService(runs, attachSqlFake(prisma) as never);
     const h = await svc.getHealth('store-1');
     await expect(svc.evaluateAndAlert('store-1', h)).resolves.toEqual({ alerted: false });
   });

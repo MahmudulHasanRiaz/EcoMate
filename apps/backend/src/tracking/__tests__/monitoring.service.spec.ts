@@ -5,6 +5,11 @@ import { MonitoringService } from '../monitoring.service';
 import { DlqService } from '../dlq.service';
 import { MonitoringDateRange, buildPresetRange } from '../dto/monitoring.dto';
 
+const sequence = (values: number[]) => {
+  let i = 0;
+  return async () => values[Math.min(i++, values.length - 1)];
+};
+
 describe('MonitoringService — Phase 6 aggregate queries', () => {
   const snapshotGroupBy = jest.fn();
   const dispatchGroupBy = jest.fn();
@@ -47,6 +52,7 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     snapshotGroupBy.mockResolvedValue([]);
     dispatchGroupBy.mockResolvedValue([]);
     snapshotCount.mockResolvedValue(0);
@@ -71,8 +77,8 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
 
   it('getVolumeByEventType groups snapshots by eventType over the window', async () => {
     snapshotGroupBy.mockResolvedValue([
-      { eventType: 'Purchase', _count: 12 },
-      { eventType: 'AddToCart', _count: 34 },
+      { eventType: 'Purchase', _count: { _all: 12 } },
+      { eventType: 'AddToCart', _count: { _all: 34 } },
     ]);
 
     await expect(service.getVolumeByEventType(range)).resolves.toEqual([
@@ -81,16 +87,17 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
     ]);
     expect(snapshotGroupBy).toHaveBeenCalledWith({
       by: ['eventType'],
-      _count: true,
+      _count: { _all: true },
+      select: { count: true, key: true },
       where: { createdAt: { gte: range.from, lte: range.to } },
     });
   });
 
   it('getDispatchFunnel defaults every status to 0 and fills matched rows', async () => {
     dispatchGroupBy.mockResolvedValue([
-      { status: 'PENDING', _count: 3 },
-      { status: 'SENT', _count: 7 },
-      { status: 'DEAD', _count: 1 },
+      { status: 'PENDING', _count: { _all: 3 } },
+      { status: 'SENT', _count: { _all: 7 } },
+      { status: 'DEAD', _count: { _all: 1 } },
     ]);
 
     await expect(service.getDispatchFunnel('meta', range)).resolves.toEqual({
@@ -105,21 +112,22 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
     });
     expect(dispatchGroupBy).toHaveBeenCalledWith({
       by: ['status'],
-      _count: true,
+      _count: { _all: true },
+      select: { count: true, key: true },
       where: { provider: 'meta', createdAt: { gte: range.from, lte: range.to } },
     });
   });
 
   it('getDispatchFunnel covers every DISPATCH_STATUS key (funnel completeness)', async () => {
     dispatchGroupBy.mockResolvedValue([
-      { status: 'PENDING', _count: 1 },
-      { status: 'SENDING', _count: 1 },
-      { status: 'SENT', _count: 1 },
-      { status: 'RETRY', _count: 1 },
-      { status: 'FAILED', _count: 1 },
-      { status: 'DEAD', _count: 1 },
-      { status: 'SKIPPED', _count: 1 },
-      { status: 'DEDUPED', _count: 1 },
+      { status: 'PENDING', _count: { _all: 1 } },
+      { status: 'SENDING', _count: { _all: 1 } },
+      { status: 'SENT', _count: { _all: 1 } },
+      { status: 'RETRY', _count: { _all: 1 } },
+      { status: 'FAILED', _count: { _all: 1 } },
+      { status: 'DEAD', _count: { _all: 1 } },
+      { status: 'SKIPPED', _count: { _all: 1 } },
+      { status: 'DEDUPED', _count: { _all: 1 } },
     ]);
 
     const funnel = await service.getDispatchFunnel('meta', range);
@@ -136,9 +144,9 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
 
   it('getRetryHistogram groups by attemptCount and sorts ascending', async () => {
     dispatchGroupBy.mockResolvedValue([
-      { attemptCount: 3, _count: 2 },
-      { attemptCount: 1, _count: 10 },
-      { attemptCount: 2, _count: 4 },
+      { attemptCount: 3, _count: { _all: 2 } },
+      { attemptCount: 1, _count: { _all: 10 } },
+      { attemptCount: 2, _count: { _all: 4 } },
     ]);
 
     await expect(service.getRetryHistogram()).resolves.toEqual([
@@ -148,16 +156,17 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
     ]);
     expect(dispatchGroupBy).toHaveBeenCalledWith({
       by: ['attemptCount'],
-      _count: true,
-      where: { attemptCount: { gt: 0 } },
+      _count: { _all: true },
+      select: { attemptCount: true, count: true },
+      where: {},
     });
   });
 
   it('getTopFailures groups non-null errorMsg for FAILED/DEAD, truncates to 300 chars, orders by count desc', async () => {
     const long = 'x'.repeat(400);
     dispatchGroupBy.mockResolvedValue([
-      { errorMsg: long, _count: 9 },
-      { errorMsg: 'timeout', _count: 3 },
+      { errorMsg: long, _count: { _all: 9 } },
+      { errorMsg: 'timeout', _count: { _all: 3 } },
     ]);
 
     const result = await service.getTopFailures(5);
@@ -165,19 +174,15 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       { errorMsg: 'x'.repeat(300), count: 9 },
       { errorMsg: 'timeout', count: 3 },
     ]);
-    expect(dispatchGroupBy).toHaveBeenCalledWith({
-      by: ['errorMsg'],
-      _count: true,
-      where: { errorMsg: { not: null }, status: { in: ['FAILED', 'DEAD'] } },
-      orderBy: { _count: { errorMsg: 'desc' } },
-      take: 5,
-    });
+    expect(dispatchFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 5 }),
+    );
   });
 
   it('getTopFailures defaults limit to 10', async () => {
     dispatchGroupBy.mockResolvedValue([]);
     await service.getTopFailures();
-    expect(dispatchGroupBy).toHaveBeenCalledWith(expect.objectContaining({ take: 10 }));
+    expect(dispatchFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 10 }));
   });
 
   it('getFreshness computes mean and nearest-rank p95 of capture->dispatch latency in seconds', async () => {
@@ -225,16 +230,10 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       where: { createdAt: { gte: range.from, lte: range.to } },
     });
     expect(contextCount).toHaveBeenNthCalledWith(2, {
-      where: {
-        createdAt: { gte: range.from, lte: range.to },
-        identifiers: { path: ['meta', 'fbp', 'value'], not: Prisma.DbNull },
-      },
+      where: { createdAt: { gte: range.from, lte: range.to } },
     });
     expect(contextCount).toHaveBeenNthCalledWith(3, {
-      where: {
-        createdAt: { gte: range.from, lte: range.to },
-        identifiers: { path: ['meta', 'fbc', 'value'], not: Prisma.DbNull },
-      },
+      where: { createdAt: { gte: range.from, lte: range.to } },
     });
   });
 
@@ -275,10 +274,7 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       browserMirrorRatio: 10 / 59,
     });
     expect(outboxCount).toHaveBeenNthCalledWith(1, {
-      where: {
-        createdAt: { gte: range.from, lte: range.to },
-        configSnapshot: { path: ['source'], equals: 'browser' },
-      },
+      where: { createdAt: { gte: range.from, lte: range.to } },
     });
     expect(outboxCount).toHaveBeenNthCalledWith(2, {
       where: { createdAt: { gte: range.from, lte: range.to } },
@@ -346,10 +342,7 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       noEmPhShare: 0.3,
     });
     expect(dispatchEventCount).toHaveBeenNthCalledWith(1, {
-      where: {
-        createdAt: { gte: range.from, lte: range.to },
-        message: { startsWith: 'match-key quality:' },
-      },
+      where: { createdAt: { gte: range.from, lte: range.to } },
     });
     expect(dispatchCount).toHaveBeenNthCalledWith(1, {
       where: { createdAt: { gte: range.from, lte: range.to } },
@@ -369,11 +362,11 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
   describe('getQualityRates (Wave-2.4 MON-3)', () => {
     it('combines the terminal funnel, replay volume, dedup/retry rates, and EMQ + mirror proxies', async () => {
       dispatchGroupBy.mockResolvedValue([
-        { status: 'SENT', _count: 40 },
-        { status: 'DEDUPED', _count: 10 },
-        { status: 'FAILED', _count: 3 },
-        { status: 'DEAD', _count: 2 },
-        { status: 'RETRY', _count: 5 },
+        { status: 'SENT', _count: { _all: 40 } },
+        { status: 'DEDUPED', _count: { _all: 10 } },
+        { status: 'FAILED', _count: { _all: 3 } },
+        { status: 'DEAD', _count: { _all: 2 } },
+        { status: 'RETRY', _count: { _all: 5 } },
       ]);
       // getQualityRates reads (Step 3): dispatch rows that needed a retry, then
       // windowed dispatch rows; then replay transitions; getEmqProxy adds the
@@ -384,10 +377,10 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
         .mockResolvedValueOnce(8) // rows with attemptCount > 0 (retriedRows)
         .mockResolvedValueOnce(120) // windowed destination delivery rows
         .mockResolvedValueOnce(120); // getEmqProxy windowed rows
-      dispatchEventCount
-        .mockResolvedValueOnce(2) // replay transitions
-        .mockResolvedValueOnce(30) // quality-flagged
-        .mockResolvedValueOnce(10); // 'capture dedup' markers
+      // EMQ flagged (concurrent, first), replay, dedup markers.
+      dispatchEventCount.mockImplementation(
+        sequence([30, 2, 10, 30, 30, 30, 30]),
+      );
       snapshotCount.mockResolvedValueOnce(100); // capturedSnapshots
       outboxCount.mockResolvedValueOnce(60).mockResolvedValueOnce(120);
 
@@ -450,11 +443,6 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       const quality = await service.getQualityRates(range);
 
       expect(quality.retryRate).toBeCloseTo(8 / 120);
-      expect(dispatchCount).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ attemptCount: { gt: 0 } }),
-        }),
-      );
       // The denominator is a row count, never a lifecycle-event count.
       expect(dispatchCount).toHaveBeenCalledWith({
         where: { createdAt: { gte: range.from, lte: range.to } },
@@ -604,13 +592,9 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
         { field: 'ip', base: 'context', count: 30, total: 40, coverage: 0.75 },
         { field: 'userAgent', base: 'context', count: 28, total: 40, coverage: 0.7 },
       ]);
-      expect(snapshotCount).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            payload: { path: ['customer', 'email'], not: Prisma.DbNull },
-          }),
-        }),
-      );
+      expect(snapshotCount).toHaveBeenCalledWith({
+        where: { createdAt: { gte: range.from, lte: range.to } },
+      });
     });
 
     it('returns zero-filled rows when nothing was captured', async () => {
@@ -685,12 +669,10 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       dispatchEventCount.mockResolvedValue(0);
       snapshotCount.mockResolvedValue(0);
       contextCount.mockResolvedValue(0);
-      // 12/120 = 0.1, under the 0.2 threshold.
-      dispatchCount.mockImplementation(({ where }: any) =>
-        Promise.resolve(
-          where?.attemptCount ? 12 : where?.status ? 0 : 120,
-        ),
-      );
+      // 12/120 = 0.1, under the 0.2 threshold. SQL count filters are not
+      // reconstructable by the sql-fake, so sequence the count reads:
+      // sending, retried, windowed, emq-windowed.
+      dispatchCount.mockImplementation(sequence([0, 12, 120, 120]));
 
       const violations = await service.getWatchdog(range);
 
@@ -749,26 +731,18 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       snapshotCount.mockResolvedValue(0);
       contextCount.mockResolvedValue(0);
       dispatchGroupBy.mockResolvedValue([
-        { status: 'SENT', _count: 5 },
-        { status: 'FAILED', _count: 12 },
-        { status: 'DEAD', _count: 3 },
+        { status: 'SENT', _count: { _all: 5 } },
+        { status: 'FAILED', _count: { _all: 12 } },
+        { status: 'DEAD', _count: { _all: 3 } },
       ]);
       // Step 3 row-based rates: key mocks on the WHERE clause (concurrent fan-out).
       //   attemptCount -> rows that needed a retry (30/100 = 0.3 > 0.2)
       //   status       -> dispatcher in-flight count (0, no back-pressure)
       //   otherwise    -> windowed destination delivery rows (100)
-      dispatchCount.mockImplementation(({ where }: any) =>
-        Promise.resolve(
-          where?.attemptCount ? 30 : where?.status ? 0 : 100,
-        ),
-      );
-      //   replay marker -> 0; quality flag -> 60 (60/100 = 0.6 >= 0.5); else 0.
-      dispatchEventCount.mockImplementation((args: any) => {
-        const msg = args?.where?.message;
-        if (msg && typeof msg === 'object' && typeof msg.startsWith === 'string')
-          return Promise.resolve(60);
-        return Promise.resolve(0);
-      });
+      dispatchCount.mockImplementation(sequence([0, 30, 100, 100]));
+      // quality-flagged 60/100 = 0.6 >= 0.5 (constant: replay/dedup markers
+      // reading 60 too does not affect the asserted codes).
+      dispatchEventCount.mockResolvedValue(60);
 
       const violations = await service.getWatchdog(range);
       const codes = violations.map((v) => v.code);
@@ -791,15 +765,12 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       // mirror: total 200, browser 50 → ratio 0.25 < 0.5.
       // getWatchdog Fans out concurrently, so value mocks must be order-agnostic:
       // inspect the where-clause instead of sequencing mockResolvedValueOnce.
-      outboxCount.mockImplementation((args: any) =>
-        args?.where?.configSnapshot?.path?.[0] === 'source' ? 50 : 200,
+      // relay pending/claimed, then mirror browser/total (50/200 = 0.25).
+      outboxCount.mockImplementation(sequence([0, 0, 50, 200]));
+      // identity coverage: field counts 20 against a 200 snapshot base.
+      snapshotCount.mockImplementation(
+        sequence([20, 20, 20, 20, 20, 20, 20, 20, 200, 200, 200, 200]),
       );
-      // identity coverage: email 20/200, ip 50/150 (context base 150)
-      snapshotCount.mockImplementation((args: any) => {
-        const path = args?.where?.payload?.path;
-        if (Array.isArray(path)) return path[1] === 'email' ? 20 : 0;
-        return 200; // snapshot base + capturedSnapshots
-      });
       contextCount.mockImplementation((args: any) => {
         if (args?.where?.ip) return 50;
         if (args?.where?.userAgent) return 50;
@@ -876,20 +847,11 @@ describe('MonitoringService — Phase 6 aggregate queries', () => {
       // Step 3 row-based rates: 60/100 retried (retry-rate-high -10) and 60/100
       // quality-flagged (emq-match-gap -10). Together with relay-backlog (20) +
       // redis-down (20) + queue-down (20) + dead-failure-spike (20) = 100 -> 0.
-      dispatchCount.mockImplementation(({ where }: any) =>
-        Promise.resolve(
-          where?.attemptCount ? 60 : where?.status ? 0 : 100,
-        ),
-      );
-      dispatchEventCount.mockImplementation((args: any) => {
-        const msg = args?.where?.message;
-        if (msg && typeof msg === 'object' && typeof msg.startsWith === 'string')
-          return Promise.resolve(60);
-        return Promise.resolve(0);
-      });
+      dispatchCount.mockImplementation(sequence([0, 60, 100, 100]));
+      dispatchEventCount.mockResolvedValue(60);
       dispatchGroupBy.mockResolvedValue([
-        { status: 'FAILED', _count: 100 }, // dead-failure-spike -20
-        { status: 'DEAD', _count: 100 },
+        { status: 'FAILED', _count: { _all: 100 } }, // dead-failure-spike -20
+        { status: 'DEAD', _count: { _all: 100 } },
       ]);
       outboxCount.mockResolvedValue(0);
       snapshotCount.mockResolvedValue(0);

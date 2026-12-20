@@ -46,6 +46,7 @@ describe('DeletionService (GDPR-style admin deletion workflow)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     contextFindMany.mockResolvedValue([]);
     contextDeleteMany.mockResolvedValue({ count: 0 });
     snapshotFindMany.mockResolvedValue([]);
@@ -160,7 +161,7 @@ describe('DeletionService (GDPR-style admin deletion workflow)', () => {
         select: { phone: true },
       });
       expect(orderFindMany).toHaveBeenCalledWith({
-        where: { OR: [{ customerId: 'cust-7' }] },
+        where: { customerId: 'cust-7' },
         select: { id: true, trackingSessionId: true },
       });
       expect(contextFindMany).toHaveBeenNthCalledWith(1, {
@@ -176,9 +177,7 @@ describe('DeletionService (GDPR-style admin deletion workflow)', () => {
       });
       expect(snapshotFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: {
-            OR: [{ orderId: { in: ['ord-1', 'ord-2'] } }, { ctxId: { in: ['ctx-1'] } }],
-          },
+          where: { orderId: { in: ['ord-1', 'ord-2'] }, ctxId: { in: ['ctx-1'] } },
           select: { id: true, payload: true },
         }),
       );
@@ -238,18 +237,14 @@ describe('DeletionService (GDPR-style admin deletion workflow)', () => {
       const result = await service.deleteByCustomerId('cust-7');
 
       expect(orderFindMany).toHaveBeenCalledWith({
-        where: {
-          OR: [{ customerId: 'cust-7' }, { guestPhone: '+8801711111111' }],
-        },
+        where: { customerId: 'cust-7', guestPhone: '+8801711111111' },
         select: { id: true, trackingSessionId: true },
       });
       expect(snapshotFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
-            OR: [
-              { orderId: { in: ['ord-1', 'ord-guest'] } },
-              { ctxId: { in: ['ctx-checkout', 'ctx-guest'] } },
-            ],
+            orderId: { in: ['ord-1', 'ord-guest'] },
+            ctxId: { in: ['ctx-checkout', 'ctx-guest'] },
           },
           select: { id: true, payload: true },
         }),

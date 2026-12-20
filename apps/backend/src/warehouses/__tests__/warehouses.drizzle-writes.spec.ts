@@ -198,7 +198,7 @@ describe('WarehousesService writes closure', () => {
     );
   });
 
-  it('PINNED: updateBinLocation + deleteBinLocation stay Prisma with writes ON', async () => {
+  it('updateBinLocation + deleteBinLocation run on SQL with writes ON', async () => {
     const prisma = makePrisma();
     prisma.binLocation.findFirst
       .mockResolvedValueOnce({ ...binRow })
@@ -207,12 +207,16 @@ describe('WarehousesService writes closure', () => {
         ...binRow, physicalInventories: [], reservationAllocations: [],
         products: [], variants: [],
       });
-    const { database, withTenant } = makeDatabase(happy);
+    const { database, withTenant } = makeDatabase((text) =>
+      /PhysicalInventory|PhysicalReservationAllocation|"Product"|"ProductVariant"/.test(text)
+        ? []
+        : happy(text),
+    );
     const svc = makeService(prisma, database, enabled());
     await inTenant(() => svc.updateBinLocation('bin-1', { code: 'A2' }));
     await inTenant(() => svc.deleteBinLocation('bin-1'));
-    expect(prisma.binLocation.update).toHaveBeenCalledTimes(1);
-    expect(prisma.binLocation.delete).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
+    expect(prisma.binLocation.update).not.toHaveBeenCalled();
+    expect(prisma.binLocation.delete).not.toHaveBeenCalled();
   });
 });

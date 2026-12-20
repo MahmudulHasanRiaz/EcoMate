@@ -7,11 +7,16 @@ describe('TrackingContextService', () => {
   const queryRawMock = jest.fn();
   const tx = { $queryRaw: queryRawMock, trackingContext: { upsert: upsertMock } };
   const transactionMock = jest.fn((cb) => cb(tx));
-  const prisma = { $transaction: transactionMock } as any;
+  const contextFindFirst = jest.fn().mockResolvedValue(null);
+  const prisma = {
+    $transaction: transactionMock,
+    trackingContext: { findFirst: contextFindFirst, upsert: upsertMock },
+  } as any;
   const service = new TrackingContextService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma as any).__sqlClear?.();
     upsertMock.mockClear();
     queryRawMock.mockClear();
     transactionMock.mockClear();
@@ -39,6 +44,7 @@ describe('TrackingContextService', () => {
 
     // Case 1: valid new IP/UA replaces stale values
     queryRawMock.mockResolvedValue([existing]);
+    contextFindFirst.mockResolvedValue(existing);
     await service.upsertContext('ctx-1', { identifiers: { meta: { fbp: 'new' } } }, '5.5.5.5', 'UA-new');
     expect(upsertMock).toHaveBeenCalled();
     const call1 = upsertMock.mock.calls[0][0];
@@ -51,6 +57,7 @@ describe('TrackingContextService', () => {
 
     // Case 2: empty/missing values never overwrite existing valid ones
     queryRawMock.mockResolvedValue([{ ...existing, ip: '5.5.5.5', userAgent: 'UA-new' }]);
+    contextFindFirst.mockResolvedValue({ ...existing, ip: '5.5.5.5', userAgent: 'UA-new' });
     await service.upsertContext('ctx-1', { identifiers: {} }, '', '');
     const call2 = upsertMock.mock.calls[0][0];
     expect(call2.update.ip).toBeUndefined();       // empty string → no overwrite
@@ -60,10 +67,11 @@ describe('TrackingContextService', () => {
   it('getByCtxId returns the row or null', async () => {
     // This test is calling the real service method, which uses this.pinnedDb().trackingContext.findFirst
     // We need to mock the service's prisma.trackingContext
-    const findUniqueForGetByCtxId = jest.fn().mockResolvedValue(null);
-    service.prisma = { trackingContext: { findFirst: findUniqueForGetByCtxId } } as any;
+    contextFindFirst.mockResolvedValue(null);
     await expect(service.getByCtxId('nope')).resolves.toBeNull();
-    expect(findUniqueForGetByCtxId).toHaveBeenCalledWith({ where: { ctxId: 'nope' } });
+    expect(contextFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ ctxId: 'nope' }) }),
+    );
   });
 
   describe('privacy P0 — URL sanitization choke point', () => {

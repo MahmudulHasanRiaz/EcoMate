@@ -135,7 +135,7 @@ describe('POST /system-settings/canonical_domain', () => {
       create: { key: 'canonical_domain', value: 'https://shop.example.com' },
       update: { value: 'https://shop.example.com' },
     });
-    expect(cache.delete).toHaveBeenCalledWith('storefront:config');
+    expect(cache.delete).toHaveBeenCalledWith('storefront:config:11111111-1111-4111-8111-111111111111');
     expect(cachePurge.revalidateStorefront).toHaveBeenCalled();
   });
 
