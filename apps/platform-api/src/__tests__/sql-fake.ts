@@ -708,9 +708,15 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
             });
             if (typeof v === 'number') row[alias] = String(v);
           } else {
+            const subFixture = await fixtureRows(subTable, sm[0], params).catch(
+              () => undefined,
+            );
             const subRows =
-              (await fixtureRows(subTable, sm[0], params).catch(() => undefined)) ??
-              storeRows(subTable);
+              subFixture && subFixture.length
+                ? subFixture
+                : storeRows(subTable).length
+                  ? storeRows(subTable)
+                  : (subFixture ?? []);
             let filtered = applyWhere(subRows, sm[0], params);
             const corr = sm[0].match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*[A-Za-z_][A-Za-z0-9_]*\.id\b/);
             if (corr && params.length)
@@ -722,6 +728,15 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
               : String(filtered.length);
           }
         }
+      }
+      if (aliases.includes('collectedCurrency')) {
+        const payRows =
+          (await fixtureRows('Payment', sql, params).catch(() => undefined)) ??
+          [];
+        const currencies = [
+          ...new Set(payRows.map((r) => r.currency).filter(Boolean)),
+        ];
+        row.collectedCurrency = currencies.length === 1 ? currencies[0] : null;
       }
       for (const alias of aliases) {
         if (row[alias] === undefined) {
