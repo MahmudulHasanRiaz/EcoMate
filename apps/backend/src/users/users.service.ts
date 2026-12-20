@@ -452,7 +452,8 @@ export class UsersService {
     // response). One single-row internal call at most.
     let currentRole: UserRole | undefined;
     const getCurrentRole = async (): Promise<UserRole> => {
-      if (!currentRole) currentRole = await this.resolveRoleForProfile(existingUser);
+      if (!currentRole)
+        currentRole = await this.resolveRoleForProfile(existingUser as any);
       return currentRole;
     };
 
@@ -835,7 +836,7 @@ export class UsersService {
       { select: ['id', 'betterAuthUserId'] },
     );
     const memberRoles = await this.resolveMemberRoles();
-    const isStaff = (u: { betterAuthUserId: string | null }) =>
+    const isStaff = (u: { betterAuthUserId?: string | null }) =>
       !!u.betterAuthUserId && memberRoles.has(u.betterAuthUserId);
     if (users.some(isStaff)) {
       throw new BadRequestException(

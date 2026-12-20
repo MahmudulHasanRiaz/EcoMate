@@ -350,13 +350,13 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification token');
     }
 
-    const updatedUser = await pinned.repository.updateWhere(
+    const updatedUser = (await pinned.repository.updateWhere(
       pinned.tenantId,
       'UserProfile',
       [['email', 'eq', matched.email]],
       { emailVerified: true },
       { requireOne: true },
-    );
+    ))!;
 
     if (updatedUser.betterAuthUserId) {
       // EMAIL_VERIFICATION OTP stays live (open decision): the

@@ -12,6 +12,7 @@ import type { DatabaseService } from '../database/database.service';
 import {
   StockPinnedDrizzleRepository,
   stockPinned,
+  type Row,
 } from './stock-pinned-drizzle.repository';
 
 function stockKeyOf(productId: string, variantId?: string | null): string {
@@ -162,13 +163,18 @@ export class CancelReturnStockService {
       return {
         order: {
           ...order,
-          items: items.map((i) => ({
-            ...i,
-            product: i.productId
-              ? (productById.get(i.productId) ?? null)
-              : null,
-            combo: i.comboId ? (comboById.get(i.comboId) ?? null) : null,
-          })),
+          items: items.map(
+            (i) =>
+              ({
+                ...i,
+                product: i.productId
+                  ? (productById.get(i.productId) ?? null)
+                  : null,
+                combo: i.comboId ? (comboById.get(i.comboId) ?? null) : null,
+              }) as Row & { product: Row | null; combo: Row | null },
+          ),
+        } as Row & {
+          items: (Row & { product: Row | null; combo: Row | null })[];
         },
         cycleId: cycle?.id ?? null,
       };
@@ -191,10 +197,13 @@ export class CancelReturnStockService {
             ? await ops.many('Product', [['id', 'in', pids]])
             : [];
           const byId = new Map(prods.map((x) => [x.id, x]));
-          return rows.map((r) => ({
-            ...r,
-            product: byId.get(r.productId) ?? null,
-          }));
+          return rows.map(
+            (r) =>
+              ({
+                ...r,
+                product: byId.get(r.productId) ?? null,
+              }) as Row & { product: Row | null },
+          );
         });
         for (const snap of snapshots) {
           if (!snap.managedStockDeducted || !snap.managedStockReserved)

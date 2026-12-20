@@ -59,6 +59,7 @@ import {
   EmployeesPinnedDrizzleRepository,
   employeesPinned,
   type PinnedOps,
+  type Row,
 } from './employees-pinned-drizzle.repository';
 
 const TERMINAL_STATUSES: EmployeeStatus[] = ['terminated', 'resigned'];
@@ -985,7 +986,11 @@ export class EmployeesService {
         ],
       },
     );
-    const current = currentRow
+    const current: (Row & {
+      department: Row | null;
+      designation: Row | null;
+      reportingTo: Row | null;
+    }) | null = currentRow
       ? await pinned.repository.read(pinned.tenantId, async (ops) => ({
           ...currentRow,
           department: currentRow.departmentId
@@ -1022,11 +1027,11 @@ export class EmployeesService {
       dto.departmentId !== undefined &&
       dto.departmentId !== current.departmentId
     ) {
-      newDepartment = await pinned.repository.one(
+      newDepartment = (await pinned.repository.one(
         pinned.tenantId,
         'Department',
         [['id', 'eq', dto.departmentId]],
-      );
+      )) as { id: string; name: string } | null;
       if (!newDepartment) throw new NotFoundException('Department not found');
     }
     let newDesignation: { id: string; name: string } | null = null;
@@ -1034,11 +1039,11 @@ export class EmployeesService {
       dto.designationId !== undefined &&
       dto.designationId !== current.designationId
     ) {
-      newDesignation = await pinned.repository.one(
+      newDesignation = (await pinned.repository.one(
         pinned.tenantId,
         'Designation',
         [['id', 'eq', dto.designationId]],
-      );
+      )) as { id: string; name: string } | null;
       if (!newDesignation) throw new NotFoundException('Designation not found');
     }
     if (
@@ -1065,12 +1070,16 @@ export class EmployeesService {
       if (dto.reportingToId === current.id) {
         throw new BadRequestException('Employee cannot report to themselves');
       }
-      newManager = await pinned.repository.one(
+      newManager = (await pinned.repository.one(
         pinned.tenantId,
         'Employee',
         [['id', 'eq', dto.reportingToId]],
         { select: ['id', 'employeeId', 'betterAuthUserId'] },
-      );
+      )) as {
+        id: string;
+        employeeId: string;
+        betterAuthUserId: string;
+      } | null;
       if (!newManager) throw new NotFoundException('Employee not found');
     }
 
@@ -1206,7 +1215,10 @@ export class EmployeesService {
         employeeId: id,
         field: 'reporting_manager',
         oldValue: reporterLabel(
-          current.reportingTo,
+          current.reportingTo as {
+            employeeId: string;
+            betterAuthUserId: string | null;
+          } | null,
           current.reportingToId ?? null,
         ),
         newValue: reporterLabel(newManager, dto.reportingToId ?? null),
@@ -1361,7 +1373,8 @@ export class EmployeesService {
                   ['dayOfWeek', 'eq', dayOfWeek],
                   ['effectiveTo', 'isNull'],
                 ]);
-                const open = openRow
+                const open: (Row & { shiftPreset: Row | null }) | null =
+                  openRow
                   ? {
                       ...openRow,
                       shiftPreset: await tx.one('ShiftPreset', [
@@ -1384,7 +1397,7 @@ export class EmployeesService {
                     employeeId: id,
                     field: 'shift',
                     oldValue: open
-                      ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+                      ? `${open.dayOfWeek}:${open.shiftPreset?.name}`
                       : null,
                     newValue: `${dayOfWeek}:${preset.name}`,
                     effectiveFrom: now,
@@ -1399,7 +1412,8 @@ export class EmployeesService {
                   ['dayOfWeek', 'eq', item.dayOfWeek],
                   ['effectiveTo', 'isNull'],
                 ]);
-                const open = openRow
+                const open: (Row & { shiftPreset: Row | null }) | null =
+                  openRow
                   ? {
                       ...openRow,
                       shiftPreset: await tx.one('ShiftPreset', [
@@ -1435,7 +1449,7 @@ export class EmployeesService {
                     employeeId: id,
                     field: 'shift',
                     oldValue: open
-                      ? `${open.dayOfWeek}:${open.shiftPreset.name}`
+                      ? `${open.dayOfWeek}:${open.shiftPreset?.name}`
                       : null,
                     newValue: `${item.dayOfWeek}:${preset.name}`,
                     effectiveFrom: now,

@@ -1278,8 +1278,12 @@ export class SystemSettingsController {
 
     const groups = resolveFooterGroups(config, {
       pages: new Map(pages.map((pg) => [pg.id, pg])),
-      categories: new Map(categories.map((c) => [c.id, c])),
-      brands: new Map(brands.map((b) => [b.id, b])),
+      categories: new Map(
+        categories.map((c) => [c.id, c] as [string, FooterEntityRef]),
+      ),
+      brands: new Map(
+        brands.map((b) => [b.id, b] as [string, FooterEntityRef]),
+      ),
     });
     const brokenItemIds = findBrokenFooterItems(config, {
       pageIds: new Set(pages.map((pg) => pg.id)),

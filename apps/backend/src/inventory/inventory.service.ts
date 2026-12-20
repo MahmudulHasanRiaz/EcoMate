@@ -26,6 +26,7 @@ import {
   InventoryPinnedDrizzleRepository,
   inventoryPinned,
   type PinnedOps,
+  type Row,
 } from './inventory-pinned-drizzle.repository';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 
@@ -1822,12 +1823,15 @@ export class InventoryService {
           rows.map((r) => r.id),
           { select: ['sku', 'managedStockQuantity'] },
         );
-        return rows.map((r) => ({
-          ...r,
-          variants: (variantsByProduct.get(r.id) ?? []).map(
-            ({ attributeValues, ...v }: any) => v,
-          ),
-        }));
+        return rows.map(
+          (r) =>
+            ({
+              ...r,
+              variants: (variantsByProduct.get(r.id) ?? []).map(
+                ({ attributeValues, ...v }: any) => v,
+              ),
+            }) as Row & { variants: any[] },
+        );
       },
     );
 

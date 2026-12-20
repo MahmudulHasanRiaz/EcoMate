@@ -30,6 +30,7 @@ import {
   StockPinnedDrizzleRepository,
   stockPinned,
   type PinnedOps,
+  type Row,
 } from './stock-pinned-drizzle.repository';
 import { operateManagedInTx } from './stock-write-drizzle.repository';
 
@@ -433,18 +434,27 @@ export class StockReconciliationService implements OnApplicationBootstrap {
         })
       : [];
     const orphanProductById = new Map(orphanProducts.map((x) => [x.id, x]));
-    const items = itemRows.map((i) => ({
-      ...i,
-      product: i.productId
-        ? (orphanProductById.get(i.productId) ?? null)
-        : null,
-      comboComponents: compRows
-        .filter((c) => c.orderItemId === i.id)
-        .map((c) => ({
-          ...c,
-          product: orphanProductById.get(c.productId) ?? null,
-        })),
-    }));
+    const items = itemRows.map(
+      (i) =>
+        ({
+          ...i,
+          product: i.productId
+            ? (orphanProductById.get(i.productId) ?? null)
+            : null,
+          comboComponents: compRows
+            .filter((c) => c.orderItemId === i.id)
+            .map(
+              (c) =>
+                ({
+                  ...c,
+                  product: orphanProductById.get(c.productId) ?? null,
+                }) as Row & { product: Row | null },
+            ),
+        }) as Row & {
+          product: Row | null;
+          comboComponents: (Row & { product: Row | null })[];
+        },
+    );
 
     const itemIds: string[] = [];
     const componentIds: string[] = [];

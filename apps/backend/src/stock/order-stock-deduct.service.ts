@@ -444,7 +444,7 @@ export class OrderStockDeductService {
           : [];
         const snapProductById = new Map(snapProducts.map((x) => [x.id, x]));
         for (const snap of snapshots) {
-          const compProduct = snapProductById.get(snap.productId);
+          const compProduct = snapProductById.get(snap.productId)!;
           const decision = this.stockRouter.resolve(
             compProduct.availabilityMode,
             'deduct',
