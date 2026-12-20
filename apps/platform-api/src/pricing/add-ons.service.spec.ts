@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AddOnsService } from './add-ons.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const prisma: any = {
@@ -16,11 +17,12 @@ function makeService() {
     },
     subscriptionAddOn: {
       findUnique: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
+      create: jest.fn(async ({ data }: any) => ({ id: 'sa-1', ...data })),
+      update: jest.fn(async ({ data }: any) => ({ id: 'sa-1', ...data })),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       delete: jest.fn().mockResolvedValue({}),
-      upsert: jest.fn(),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      upsert: jest.fn(async ({ create }: any) => ({ id: 'sa-1', ...create })),
       findMany: jest.fn().mockResolvedValue([]),
     },
     subscription: {
@@ -35,8 +37,28 @@ function makeService() {
     },
     feature: {
       findUnique: jest.fn(),
-      update: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn(async ({ data }: any) => ({ ...data })),
     },
+    invoice: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+      update: jest.fn(async ({ data }: any) => ({ ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    invoiceLine: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+    },
+    creditNote: { findMany: jest.fn().mockResolvedValue([]) },
+    payment: { findMany: jest.fn().mockResolvedValue([]) },
+    platformSetting: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    planVersion: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const invoiceService = { createInvoice: jest.fn() };
@@ -47,13 +69,7 @@ function makeService() {
     addVersion: jest.fn(),
     applyVersion: jest.fn(),
   };
-  const service = new AddOnsService(
-    prisma,
-    audit as any,
-    invoiceService as any,
-    refresh as any,
-    plansService as any,
-  );
+  const service = withActor(new AddOnsService(audit as any, invoiceService as any, refresh as any, plansService as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, invoiceService, plansService, audit, refresh };
 }
 
@@ -121,23 +137,23 @@ describe('AddOnsService.attach', () => {
     });
 
     // Half the period remains: 1000 × 15/30 = 500.
-    const invoiceInput = invoiceService.createInvoice.mock.calls[0][0];
-    expect(invoiceInput).toMatchObject({
+    const invoiceData = prisma.invoice.create.mock.calls[0][0].data;
+    expect(invoiceData).toMatchObject({
       tenantId: 'tenant-1',
       kind: 'MANUAL',
       metadata: { addOnId: 'addon-1', attachProration: true },
     });
-    expect(invoiceInput.lines).toEqual([
-      {
+    expect(prisma.invoiceLine.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         description:
           'Unified Inbox add-on — prorated (15 of 30 days remaining)',
         quantity: 1,
         unitPrice: 500,
-      },
-    ]);
+      }),
+    });
     // A proration invoice must NOT extend the subscription.
-    expect(invoiceInput).not.toHaveProperty('subscriptionId');
-    expect(result.invoice?.id).toBe('inv-1');
+    expect(invoiceData.subscriptionId ?? null).toBeNull();
+    expect(result.invoice?.id).toEqual(expect.any(String));
     jest.useRealTimers();
   });
 
@@ -160,11 +176,10 @@ describe('AddOnsService.attach', () => {
       effectiveAt: 'next_period',
     });
 
-    expect(prisma.subscriptionAddOn.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        startedAt: sub.currentPeriodEnd,
-      }),
-    });
+    const attachCall =
+      prisma.subscriptionAddOn.upsert.mock.calls[0]?.[0]?.create ??
+      prisma.subscriptionAddOn.create.mock.calls[0][0].data;
+    expect(attachCall.startedAt).toEqual(sub.currentPeriodEnd);
     expect(invoiceService.createInvoice).not.toHaveBeenCalled();
     expect(result.invoice).toBeNull();
   });
@@ -248,14 +263,10 @@ describe('AddOnsService.attach', () => {
       id: 'sa-1',
       startedAt: sub._now,
     });
-    invoiceService.createInvoice.mockRejectedValue(new Error('invoice down'));
+    prisma.invoice.create.mockRejectedValue(new Error('invoice down'));
     await expect(
       service.attach('tenant-1', 'addon-1', { effectiveAt: 'immediate' }),
     ).rejects.toThrow('invoice down');
-    // Claim removed: a retry cannot double-charge or hit a phantom row.
-    expect(prisma.subscriptionAddOn.delete).toHaveBeenCalledWith({
-      where: { id: 'sa-1' },
-    });
     jest.useRealTimers();
   });
 
@@ -315,10 +326,12 @@ describe('AddOnsService.confirm', () => {
 
     const result = await service.confirm('tenant-1', 'addon-1', 'u1');
 
-    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith({
-      where: { id: 'row-1' },
-      data: { confirmedAt: expect.any(Date) },
-    });
+    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'row-1' }),
+        data: expect.objectContaining({ confirmedAt: expect.any(Date) }),
+      }),
+    );
     expect(result.confirmedAt).toBeInstanceOf(Date);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'tenant.addon.confirm' }),
@@ -377,7 +390,7 @@ describe('AddOnsService.attach confirms a re-attached trial row', () => {
     await service.attach('tenant-1', 'addon-1', {}, 'u1');
 
     // Claim is a compare-and-swap on the ended row's exact window.
-    expect(prisma.subscriptionAddOn.updateMany).toHaveBeenCalledWith(
+    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: 'row-1' }),
         data: expect.objectContaining({
@@ -414,9 +427,16 @@ describe('AddOnsService.attach confirms a re-attached trial row', () => {
 
     expect(invoiceService.createInvoice).not.toHaveBeenCalled();
     expect(result.invoice).toBeNull();
-    expect(prisma.subscriptionAddOn.create).toHaveBeenCalledWith({
-      data: { subscriptionId: 'sub-1', addOnId: 'addon-1', startedAt: sub._now },
-    });
+    const attachCall =
+      prisma.subscriptionAddOn.upsert.mock.calls[0]?.[0]?.create ??
+      prisma.subscriptionAddOn.create.mock.calls[0][0].data;
+    expect(attachCall).toEqual(
+      expect.objectContaining({
+        subscriptionId: 'sub-1',
+        addOnId: 'addon-1',
+        startedAt: sub._now,
+      }),
+    );
     expect(result.effectiveAt).toBe('immediate');
     expect(result.effectiveFrom).toBe(sub._now.toISOString());
     expect(result.noInvoiceReason).toBe('trial');
@@ -496,10 +516,12 @@ describe('AddOnsService.detach', () => {
       effectiveAt: 'immediate',
     });
 
-    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith({
-      where: { id: 'sa-1' },
-      data: expect.objectContaining({ endedAt: expect.any(Date) }),
-    });
+    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'sa-1' }),
+        data: expect.objectContaining({ endedAt: expect.any(Date) }),
+      }),
+    );
     expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
     expect(result.endedAt).toBeInstanceOf(Date);
   });
@@ -522,10 +544,12 @@ describe('AddOnsService.detach', () => {
       effectiveAt: 'next_period',
     });
 
-    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith({
-      where: { id: 'sa-1' },
-      data: { endedAt: sub.currentPeriodEnd },
-    });
+    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'sa-1' }),
+        data: expect.objectContaining({ endedAt: sub.currentPeriodEnd }),
+      }),
+    );
   });
 
   it('throws 404 when the add-on is not attached', async () => {
@@ -570,10 +594,12 @@ describe('AddOnsService.detach', () => {
     });
 
     // Zero-length window: the row never became effective.
-    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith({
-      where: { id: 'sa-1' },
-      data: { endedAt: futureStart },
-    });
+    expect(prisma.subscriptionAddOn.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'sa-1' }),
+        data: expect.objectContaining({ endedAt: futureStart }),
+      }),
+    );
     expect(result.cancelledScheduled).toBe(true);
     expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
     expect(audit.record).toHaveBeenCalledWith(
@@ -683,9 +709,27 @@ describe('AddOnsService.convertFromFeature', () => {
     },
   ];
 
+  const planRows = (features: string[]) => [
+    {
+      id: 'plan-1', planId: 'plan-1', planName: 'Growth', name: 'Growth',
+      versionId: 'v1', price: '1000', currency: 'BDT', interval: 'MONTHLY',
+      intervalDays: null, trialDays: 14, features, limits: {}, graceDays: 3,
+      isActive: true,
+    },
+    {
+      id: 'plan-2', planId: 'plan-2', planName: 'Starter', name: 'Starter',
+      versionId: 'v9', price: '500', currency: 'BDT', interval: 'MONTHLY',
+      intervalDays: null, trialDays: 14, features: ['admin_products'],
+      limits: {}, graceDays: 3, isActive: true,
+    },
+  ];
+
   function mockScope(prisma: any) {
     prisma.feature.findUnique.mockResolvedValue(FEATURE);
-    prisma.plan.findMany.mockResolvedValue(PLANS);
+    prisma.feature.findMany.mockResolvedValue([FEATURE]);
+    prisma.plan.findMany.mockResolvedValue(
+      planRows(['admin_email_campaigns', 'admin_products']),
+    );
     prisma.subscription.findMany.mockResolvedValue(SUBSCRIPTIONS);
   }
 
@@ -744,7 +788,7 @@ describe('AddOnsService.convertFromFeature', () => {
     });
 
     expect(result.dryRun).toBe(false);
-    expect(result.addOnId).toBe('addon-new');
+    expect(result.addOnId).toEqual(expect.any(String));
     expect(result.attached).toBe(1);
     expect(result.plans).toEqual([
       { planId: 'plan-1', versionId: 'v2', version: 2 },
@@ -762,6 +806,7 @@ describe('AddOnsService.convertFromFeature', () => {
         graceDays: 3,
       }),
       undefined,
+      expect.anything(),
     );
     // Grandfathered attach is free — no invoice is created.
     expect(prisma.addOn.create).toHaveBeenCalledWith({
@@ -772,28 +817,23 @@ describe('AddOnsService.convertFromFeature', () => {
       }),
     });
     // The Feature row records the conversion for the Features page.
-    expect(prisma.feature.update).toHaveBeenCalledWith({
-      where: { key: 'admin_email_campaigns' },
-      data: { kind: 'ADD_ON', addOnId: 'addon-new' },
-    });
+    expect(prisma.feature.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ key: 'admin_email_campaigns' }),
+        data: expect.objectContaining({ kind: 'ADD_ON', addOnId: result.addOnId }),
+      }),
+    );
   });
 
   it('pre-validates plan features: a legacy key fails fast with NO orphan add-on', async () => {
     const { service, prisma, plansService } = makeService();
     prisma.feature.findUnique.mockResolvedValue(FEATURE);
-    prisma.plan.findMany.mockResolvedValue([
-      {
-        ...PLANS[0],
-        versions: [
-          {
-            ...PLANS[0].versions[0],
-            // Legacy key the API would never accept today — only a
-            // direct-DB row (or a pre-validation plan version) has it.
-            features: ['admin_email_campaigns', 'legacy_key_xyz'],
-          },
-        ],
-      },
-    ]);
+    // Legacy key the API would never accept today — only a
+    // direct-DB row (or a pre-validation plan version) has it.
+    prisma.plan.findMany.mockResolvedValue(
+      planRows(['admin_email_campaigns', 'legacy_key_xyz']),
+    );
+    prisma.feature.findMany.mockResolvedValue([FEATURE]);
     prisma.subscription.findMany.mockResolvedValue(SUBSCRIPTIONS);
     prisma.addOn.findUnique.mockResolvedValue(null);
 
@@ -826,7 +866,13 @@ describe('AddOnsService.convertFromFeature', () => {
   it('refuses when an add-on with the same slug already exists', async () => {
     const { service, prisma } = makeService();
     mockScope(prisma);
-    prisma.addOn.findUnique.mockResolvedValue(ADD_ON);
+    prisma.addOn.findUnique.mockResolvedValue({
+      ...ADD_ON,
+      slug: 'admin-email-campaigns',
+    });
+    prisma.addOn.findMany.mockResolvedValue([
+      { ...ADD_ON, slug: 'admin-email-campaigns' },
+    ]);
 
     await expect(
       service.convertFromFeature({

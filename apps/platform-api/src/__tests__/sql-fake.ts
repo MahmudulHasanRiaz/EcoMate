@@ -195,6 +195,14 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         row[alias] = row.subscription_planVersion_pricing;
         continue;
       }
+      if ((alias === 'tenantName' || alias === 'tenantSlug') && row[`tenant_${alias.slice(6).toLowerCase()}`] !== undefined) {
+        row[alias] = row[`tenant_${alias.slice(6).toLowerCase()}`];
+        continue;
+      }
+      if (alias === 'planId' && row.planVersion_planId !== undefined) {
+        row[alias] = row.planVersion_planId;
+        continue;
+      }
       if (alias === 'planLimits' && row.planVersion_limits !== undefined) {
         row[alias] = row.planVersion_limits;
         continue;
@@ -336,6 +344,15 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       if (!eqByCol.has(col)) eqByCol.set(col, new Set());
       eqByCol.get(col)!.add(String(value));
     }
+    // OR branches on one column: row must match ANY branch value
+    // (param equalities + literal equalities for that column).
+    for (const [col, values] of eqByCol) {
+      if (values.size <= 1) continue;
+      const lits = [...sql.matchAll(new RegExp(`"?${col}"?\\s*=\\s*'([^']*)'`, 'gi'))].map((x) => x[1]);
+      const allowed = new Set([...values, ...lits]);
+      if (out.some((r) => r[col] !== undefined))
+        out = out.filter((r) => r[col] === undefined || allowed.has(String(r[col])));
+    }
     for (const [col, value] of eqs) {
       if ((eqByCol.get(col)?.size ?? 0) > 1) continue;
       if (value === undefined || value === null)
@@ -388,6 +405,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         const col = nm[1];
         if (out.some((r) => r[col] !== undefined))
           out = out.filter((r) => r[col] !== null);
+      }
+      const nRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NULL/gi;
+      while ((nm = nRe.exec(wherePart))) {
+        const col = nm[1];
+        if (out.some((r) => r[col] !== undefined))
+          out = out.filter((r) => r[col] === null || r[col] === undefined);
       }
     }
     // col <= $n / < / >= / > date-or-number comparisons
@@ -532,6 +555,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           row[aggCol] = v;
           row.max = v; row.min = v; row.value = v; row.held = v;
         }
+        // Balance shape: i.total::text AS total is the row's total,
+        // not the aggregate count.
+        if (filtered.length === 1 && /total::text\s+AS\s+total/i.test(sql) && filtered[0].total !== undefined)
+          row.total = String(filtered[0].total);
         const sumCol = sql.match(/\bsum\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1];
         if (sumCol && filtered.some((r) => r[sumCol] !== undefined)) {
           const total = filtered.reduce(
@@ -945,6 +972,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         data[col] = [];
       } else if (colRef && colRef[1] !== col && base[colRef[1]] !== undefined) {
         data[col] = base[colRef[1]];
+      } else if (/^"?([A-Za-z_][A-Za-z0-9_]*)"?\s*([+-])\s*\$(\d+)(?:::numeric)?$/.test(expr)) {
+        const mm = expr.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?\s*([+-])\s*\$(\d+)/)!;
+        const delta = Number(params[Number(mm[3]) - 1]) || 0;
+        data[col] = (Number(base[mm[1]]) || 0) + (mm[2] === '+' ? delta : -delta);
       } else if (/^"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\+\s*1$/.test(expr)) {
         const src = expr.match(/^"?([A-Za-z_][A-Za-z0-9_]*)"?/)![1];
         data[col] = (Number(base[src]) || 0) + 1;
@@ -1177,7 +1208,7 @@ export function withActor<T extends object>(
         if (!actorLike) {
           // Actor is the trailing declared parameter; pad any
           // omitted actorId/options slots before it.
-          while (args.length < value.length - 1) args.push(undefined);
+          while (args.length < params.length - 1) args.push(undefined);
           args.push(
             /writeCtx/i.test(lastParam)
               ? { actor, action: 'settings.update', entityId: 'settings' }

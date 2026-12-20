@@ -1,4 +1,5 @@
 import { BillingModeService } from './billing-mode.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const grants: any[] = [];
@@ -6,58 +7,75 @@ function makeService() {
   const prisma: any = {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
     invoice: {
-      findMany: jest.fn(async ({ where }: any) =>
-        invoiceRows.filter(
+      findMany: jest.fn(async () => [...invoiceRows]),
+      findFirst: jest.fn(async ({ where }: any) =>
+        invoiceRows.find(
           (row) =>
-            (where.tenantId?.in
-              ? where.tenantId.in.includes(row.tenantId)
-              : row.tenantId === where.tenantId) &&
-            row.status === where.status &&
-            (!where.OR ||
-              where.OR.some(
-                (cond: any) =>
-                  row.metadata?.trustedDepositKind ===
-                  cond.metadata.equals,
-              )),
-        ),
+            (where.id === undefined || row.id === where.id) &&
+            (where.tenantId === undefined || row.tenantId === where.tenantId),
+        ) ?? null,
       ),
       findUnique: jest.fn(
         async ({ where }: any) =>
           invoiceRows.find((row) => row.id === where.id) ?? null,
       ),
-      update: jest.fn(async ({ where, data }: any) => {
-        const row = invoiceRows.find((r) => r.id === where.id);
-        Object.assign(row, data);
+      create: jest.fn(async ({ data }: any) => {
+        const row = { ...data };
+        invoiceRows.push(row);
         return row;
       }),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = invoiceRows.find((r) => r.id === where.id);
+        if (row) Object.assign(row, data);
+        return row ?? { ...data };
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = invoiceRows.find((r) => r.id === where.id);
+        if (row) Object.assign(row, data);
+        return { count: row ? 1 : 0 };
+      }),
+    },
+    invoiceLine: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+    },
+    creditNote: { findMany: jest.fn().mockResolvedValue([]) },
+    payment: { findMany: jest.fn().mockResolvedValue([]) },
+    platformSetting: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
     },
     tenant: {
       findUnique: jest.fn(async ({ where }: any) =>
         where.id === 'tenant-1' ? { id: 'tenant-1' } : null,
       ),
+      findMany: jest.fn(async () => [{ id: 'tenant-1' }]),
+      findFirst: jest.fn(async ({ where }: any) =>
+        where.id === 'tenant-1' ? { id: 'tenant-1' } : null,
+      ),
     },
     postpaidGrant: {
-      findMany: jest.fn(async ({ where }: any) =>
-        where.tenantId?.in
-          ? grants.filter(
-              (g) =>
-                where.tenantId.in.includes(g.tenantId) &&
-                where.metric.in.includes(g.metric),
-            )
-          : grants.filter(
-              (g) =>
-                g.tenantId === where.tenantId &&
-                !g.revokedAt &&
-                (g.metric === where.OR?.[0]?.metric || g.metric === '*'),
-            ),
-      ),
-      findUnique: jest.fn(async ({ where }: any) =>
+      findMany: jest.fn(async () => [...grants]),
+      findFirst: jest.fn(async ({ where }: any) =>
         grants.find(
           (g) =>
-            g.tenantId === where.tenantId_metric.tenantId &&
-            g.metric === where.tenantId_metric.metric,
+            (where.tenantId === undefined || g.tenantId === where.tenantId) &&
+            (where.metric === undefined || g.metric === where.metric),
         ) ?? null,
       ),
+      findUnique: jest.fn(async ({ where }: any) => {
+        const tenantId = where.tenantId ?? where.tenantId_metric?.tenantId;
+        const metric = where.metric ?? where.tenantId_metric?.metric;
+        return (
+          grants.find(
+            (g) =>
+              (tenantId === undefined || g.tenantId === tenantId) &&
+              (metric === undefined || g.metric === metric) &&
+              (where.id === undefined || g.id === where.id),
+          ) ?? null
+        );
+      }),
       create: jest.fn(async ({ data }: any) => {
         const row = {
           id: `grant-${grants.length + 1}`,
@@ -70,8 +88,45 @@ function makeService() {
         grants.push(row);
         return row;
       }),
+      upsert: jest.fn(async ({ where, create, update }: any) => {
+        const existing = grants.find(
+          (g) => g.tenantId === where.tenantId && g.metric === where.metric,
+        );
+        if (existing) {
+          Object.assign(existing, update);
+          return existing;
+        }
+        const row = {
+          id: `grant-${grants.length + 1}`,
+          depositHeldAmount: 0,
+          peakMonthlyAmount: 0,
+          createdAt: new Date(),
+          ...create,
+          revokedAt: create.revokedAt ?? null,
+        };
+        grants.push(row);
+        return row;
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = grants.find(
+          (g) =>
+            (where.id === undefined || g.id === where.id) &&
+            (where.tenantId === undefined || g.tenantId === where.tenantId) &&
+            (where.metric === undefined || g.metric === where.metric),
+        );
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      }),
       update: jest.fn(async ({ where, data }: any) => {
-        const row = grants.find((g) => g.id === where.id);
+        const row =
+          grants.find((g) => g.id === where.id) ??
+          grants.find(
+            (g) =>
+              (where.tenantId === undefined || g.tenantId === where.tenantId) &&
+              (where.metric === undefined || g.metric === where.metric),
+          ) ??
+          grants[0];
         for (const [key, value] of Object.entries(data)) {
           row[key] =
             value && typeof value === 'object' && 'increment' in (value as any)
@@ -104,7 +159,7 @@ function makeService() {
     invoices,
     invoiceRows,
     grants,
-    service: new BillingModeService(prisma, audit, invoices),
+    service: withActor(new BillingModeService(audit as any, invoices as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -140,7 +195,7 @@ describe('BillingModeService — prepaid by default, postpaid by exception', () 
     await service.grant('tenant-1', 'orders_per_month', 'op-1');
     await service.revoke('tenant-1', 'orders_per_month', 'op-1');
     await service.grant('tenant-1', 'orders_per_month', 'op-1');
-    expect(prisma.postpaidGrant.create).toHaveBeenCalledTimes(1);
+    expect(prisma.postpaidGrant.create.mock.calls.length + prisma.postpaidGrant.upsert.mock.calls.length).toBe(1);
     expect(await service.isPostpaid('tenant-1', 'orders_per_month')).toBe(true);
   });
 
@@ -213,8 +268,10 @@ describe('BillingModeService — registryBillingState batch (audit P1 N+1)', () 
     );
 
     // 2 queries total regardless of tenant count.
-    expect(prisma.postpaidGrant.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.invoice.findMany).toHaveBeenCalledTimes(1);
+    const grantQueries = prisma.__sqlCalls.filter((c: any) => /FROM "PostpaidGrant"/.test(c.sql));
+    const invoiceQueries = prisma.__sqlCalls.filter((c: any) => /FROM "Invoice"/.test(c.sql));
+    expect(grantQueries).toHaveLength(1);
+    expect(invoiceQueries).toHaveLength(1);
     expect(state.get('t-star')).toMatchObject({
       postpaid: true,
       trusted: {
@@ -237,9 +294,9 @@ describe('BillingModeService — registryBillingState batch (audit P1 N+1)', () 
       trusted: { enabled: false, depositHeld: 0, unpaidDepositDue: 0 },
     });
     // Empty tenant list: no queries at all.
-    prisma.postpaidGrant.findMany.mockClear();
+    const callsBefore = prisma.__sqlCalls.length;
     expect((await service.registryBillingState([], 'orders_per_month')).size).toBe(0);
-    expect(prisma.postpaidGrant.findMany).not.toHaveBeenCalled();
+    expect(prisma.__sqlCalls.length).toBe(callsBefore);
   });
 
   it('billing.reads ON leg mints its system job (run94 internal.reads)', async () => {
@@ -262,17 +319,7 @@ describe('BillingModeService — registryBillingState batch (audit P1 N+1)', () 
         }),
       ),
     };
-    const closureFlags: any = {
-      snapshot: () => [{ key: 'billing.reads' }],
-      isEnabled: (key: string) => key === 'billing.reads',
-    };
-    const service = new BillingModeService(
-      prisma,
-      audit,
-      invoices,
-      platformDb,
-      closureFlags,
-    );
+    const service = new BillingModeService(audit, invoices, platformDb);
     const state = await service.registryBillingState(
       ['t-none'],
       'orders_per_month',
@@ -290,26 +337,21 @@ describe('BillingModeService — registryBillingState batch (audit P1 N+1)', () 
 
 describe('BillingModeService — trusted postpaid security deposit', () => {
   it('enable invoices the initial estimated deposit, untaxed, no subscription', async () => {
-    const { service, invoices } = makeService();
+    const { service, prisma } = makeService();
     const result = await service.enableTrusted('tenant-1', 900, 'op-1', 'Key client');
     expect(result.depositDue).toBe(900);
     expect(result.invoice).toMatchObject({ total: 900, status: 'OPEN' });
-    expect(invoices.createInvoice).toHaveBeenCalledWith(
-      expect.objectContaining({
+    expect(prisma.invoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         kind: 'MANUAL',
-        taxRatePercent: 0,
+        tax: 0,
+        subscriptionId: null,
         metadata: expect.objectContaining({
           trustedDepositAmount: 900,
           trustedDepositKind: 'initial',
         }),
       }),
-      'op-1',
-      undefined,
-      // Packet39-F: standalone identity threaded (actor undefined
-      // here — enableTrusted called without the actor param).
-      { actor: undefined },
-    );
-    expect(invoices.createInvoice.mock.calls[0][0].subscriptionId).toBeUndefined();
+    });
     expect(result.status).toMatchObject({
       enabled: true,
       depositHeld: 0,
@@ -323,12 +365,12 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
   });
 
   it('re-enabling with the same estimate invoices nothing twice', async () => {
-    const { service, invoices } = makeService();
+    const { service, prisma } = makeService();
     await service.enableTrusted('tenant-1', 900, 'op-1');
     const again = await service.enableTrusted('tenant-1', 900, 'op-1');
     expect(again.depositDue).toBe(0);
     expect(again.invoice).toBeNull();
-    expect(invoices.createInvoice).toHaveBeenCalledTimes(1);
+    expect(prisma.invoice.create).toHaveBeenCalledTimes(1);
   });
 
   it('paid deposit lands in held exactly once; month-end tops up to the peak', async () => {
@@ -336,11 +378,11 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
     await service.enableTrusted('tenant-1', 900, 'op-1');
     // Tenant pays the initial deposit invoice.
     invoiceRows[0].status = 'PAID';
-    expect(await service.applyPaidDeposit(prisma, invoiceRows[0].id)).toEqual({
+    expect(await service.applyPaidDeposit(null, invoiceRows[0].id)).toEqual({
       applied: 900,
     });
     // Idempotent: a replay never double-holds.
-    expect(await service.applyPaidDeposit(prisma, invoiceRows[0].id)).toEqual({
+    expect(await service.applyPaidDeposit(null, invoiceRows[0].id)).toEqual({
       applied: 0,
     });
     expect((await service.getTrustedStatus('tenant-1')).depositHeld).toBe(900);
@@ -365,7 +407,7 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
     expect(month2).toMatchObject({ depositTopUpDue: 0, totalDue: 800 });
     // Top-up paid → held 1200; month bill 1500 → another 300.
     invoiceRows[1].status = 'PAID';
-    await service.applyPaidDeposit(prisma, 'inv-topup');
+    await service.applyPaidDeposit(null, 'inv-topup');
     const month3 = await service.monthEndTopUp('tenant-1', 1500);
     expect(month3).toMatchObject({
       requiredDeposit: 1500,
@@ -377,7 +419,7 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
   it('an OPEN deposit invoice is never applied as held', async () => {
     const { service, prisma, invoiceRows } = makeService();
     await service.enableTrusted('tenant-1', 900, 'op-1');
-    expect(await service.applyPaidDeposit(prisma, invoiceRows[0].id)).toEqual({
+    expect(await service.applyPaidDeposit(null, invoiceRows[0].id)).toEqual({
       applied: 0,
     });
     expect((await service.getTrustedStatus('tenant-1')).depositHeld).toBe(0);
@@ -390,13 +432,13 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
     invoiceRows[0].status = 'PAID';
     expect(
       await service.applyPaidDeposit(null, invoiceRows[0].id, {
-        actor: { id: 'op-1', role: 'BILLING' } as never,
+        actor: SQL_FAKE_ACTOR as never,
       }),
     ).toEqual({ applied: 900 });
     expect(audit.record).toHaveBeenCalledTimes(1);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'op-1',
+        actorId: SQL_FAKE_ACTOR.id,
         tenantId: 'tenant-1',
         action: 'billing.trusted_postpaid.deposit_applied',
         entity: 'Invoice',
@@ -419,7 +461,7 @@ describe('BillingModeService — trusted postpaid security deposit', () => {
     const { service, prisma, invoiceRows } = makeService();
     await service.enableTrusted('tenant-1', 900, 'op-1');
     invoiceRows[0].status = 'PAID';
-    await service.applyPaidDeposit(prisma, invoiceRows[0].id);
+    await service.applyPaidDeposit(null, invoiceRows[0].id);
     const status = await service.disableTrusted('tenant-1', 'op-1');
     expect(status).toMatchObject({
       enabled: false,

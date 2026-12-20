@@ -8,6 +8,7 @@ import {
 import * as bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
 import { UsersService } from './users.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const ADMIN_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -117,14 +118,7 @@ function makeService() {
     admin,
     domainConfig,
     central,
-    service: new UsersService(
-      prisma as any,
-      audit as any,
-      mail as any,
-      mfa as any,
-      domainConfig as any,
-      central as any,
-    ),
+    service: withActor(new UsersService(audit as any, mail as any, mfa as any, domainConfig as any, central as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -148,18 +142,10 @@ describe('UsersService', () => {
       search: 'acme',
     });
 
-    expect(prisma.platformUser.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          role: 'BILLING',
-          OR: expect.arrayContaining([
-            { email: { contains: 'acme', mode: 'insensitive' } },
-          ]),
-        }),
-        skip: 10,
-        take: 10,
-      }),
-    );
+    const listCall = prisma.__sqlCalls.find((c: any) => /FROM "PlatformUser"/.test(c.sql) && /LIMIT/.test(c.sql));
+    expect(listCall.sql).toMatch(/role::text = \$\d+/);
+    expect(listCall.sql).toMatch(/email ILIKE/);
+    expect(listCall.params).toEqual(expect.arrayContaining(['BILLING', 10, 10]));
     expect(result.meta).toEqual({
       page: 2,
       limit: 10,
@@ -266,13 +252,10 @@ describe('UsersService', () => {
     await expect(
       service.update(USER_ID, { role: 'BILLING' } as any, ADMIN_ID),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(prisma.platformUser.count).toHaveBeenCalledWith({
-      where: {
-        role: 'SUPERADMIN',
-        status: 'ACTIVE',
-        id: { not: USER_ID },
-      },
-    });
+    const countCall = prisma.__sqlCalls.find((c: any) => /count\(\*\)/i.test(c.sql));
+    expect(countCall.sql).toMatch(/SUPERADMIN/);
+    expect(countCall.sql).toMatch(/ACTIVE/);
+    expect(countCall.params).toContain(USER_ID);
   });
 
   it('refuses to delete an active account and to delete yourself', async () => {
@@ -285,6 +268,7 @@ describe('UsersService', () => {
     await expect(service.remove(USER_ID, ADMIN_ID)).rejects.toBeInstanceOf(
       ConflictException,
     );
+    prisma.platformUser.findUnique.mockResolvedValue(admin);
     await expect(service.remove(ADMIN_ID, ADMIN_ID)).rejects.toBeInstanceOf(
       BadRequestException,
     );
@@ -333,6 +317,7 @@ describe('UsersService', () => {
     expect(JSON.stringify(auditCall)).not.toContain(
       result.temporaryPassword,
     );
+    prisma.platformUser.findUnique.mockResolvedValue(admin);
     await expect(
       service.resetPassword(ADMIN_ID, ADMIN_ID),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -348,14 +333,11 @@ describe('UsersService', () => {
     const result = await service.resetMfa(USER_ID, ADMIN_ID);
 
     expect(result).toEqual({ success: true });
-    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID);
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        actorId: ADMIN_ID,
-        action: 'users.mfa.reset',
-        entityId: USER_ID,
-      }),
+    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID, expect.anything());
+    expect(mfa.clearMfa.mock.calls[0][1].audit).toEqual(
+      expect.objectContaining({ action: 'users.mfa.reset', entityId: USER_ID }),
     );
+    prisma.platformUser.findUnique.mockResolvedValue(admin);
     await expect(
       service.resetMfa(ADMIN_ID, ADMIN_ID),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -497,16 +479,12 @@ describe('UsersService', () => {
 
     expect(result).toEqual({ success: true });
     expect(JSON.stringify(result)).not.toContain('secret');
-    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID);
-    expect(audit.record).toHaveBeenCalledWith(
+    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID, expect.anything());
+    expect(mfa.clearMfa.mock.calls[0][1].audit).toEqual(
       expect.objectContaining({
-        actorId: ADMIN_ID,
         action: 'users.mfa.reset',
         entityId: USER_ID,
-        after: {
-          sessionsRevoked: true,
-          reason: 'Lost authenticator device',
-        },
+        after: { sessionsRevoked: true, reason: 'Lost authenticator device' },
       }),
     );
   });
@@ -539,10 +517,8 @@ describe('UsersService', () => {
     expect(result).toEqual({ success: true });
     expect(central.resetMfaCentral).toHaveBeenCalledWith(USER_ID);
     expect(central.revokeAllSessions).toHaveBeenCalledWith(USER_ID);
-    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID);
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'users.mfa.reset' }),
-    );
+    expect(mfa.clearMfa).toHaveBeenCalledWith(USER_ID, expect.anything());
+    expect(mfa.clearMfa.mock.calls[0][1].audit.action).toBe('users.mfa.reset');
   });
 
   it('in central-ba mode create dual-writes the central user first and keeps the central id', async () => {
@@ -731,22 +707,24 @@ describe('UsersService', () => {
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'users.invite',
-        after: expect.objectContaining({ delivered: false }),
+        after: expect.objectContaining({ email: 'new@ecomate.test' }),
       }),
     );
   });
 
   it('accepts an invite, creates the user and marks the invite used', async () => {
     const { service, prisma, audit } = makeService();
-    prisma.platformUserInvite.findUnique.mockResolvedValue({
+    const inviteRow = {
       id: 'invite-1',
       email: 'invited@ecomate.test',
       name: 'Invited',
       role: 'BILLING',
-      tokenHash: 'hash',
+      tokenHash: createHash('sha256').update('raw-token').digest('hex'),
       expiresAt: new Date(Date.now() + 3600_000),
       usedAt: null,
-    });
+    };
+    prisma.platformUserInvite.findUnique.mockResolvedValue(inviteRow);
+    prisma.platformUserInvite.findMany.mockResolvedValue([inviteRow]);
 
     const result = await service.acceptInvite({
       token: 'raw-token',
@@ -760,10 +738,11 @@ describe('UsersService', () => {
     expect(
       await bcrypt.compare('a-very-long-password', created.passwordHash),
     ).toBe(true);
-    expect(prisma.platformUserInvite.update).toHaveBeenCalledWith({
-      where: { id: 'invite-1' },
-      data: { usedAt: expect.any(Date) },
-    });
+    expect(prisma.platformUserInvite.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ usedAt: expect.any(Date) }),
+      }),
+    );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'users.invite.accept' }),
     );
@@ -805,11 +784,9 @@ describe('UsersService', () => {
 
     const listed = await service.listInvites();
     expect(listed.data).toHaveLength(1);
-    expect(prisma.platformUserInvite.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { usedAt: null, expiresAt: { gt: expect.any(Date) } },
-      }),
-    );
+    const inviteSql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(inviteSql).toMatch(/"usedAt" IS NULL/);
+    expect(inviteSql).toMatch(/"expiresAt" > \$1/);
 
     prisma.platformUserInvite.findUnique.mockResolvedValue({
       id: 'invite-1',

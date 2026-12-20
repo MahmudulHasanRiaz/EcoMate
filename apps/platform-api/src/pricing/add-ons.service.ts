@@ -939,6 +939,7 @@ export class AddOnsService {
         price: dto.price,
         affectedPlans: scan.affectedPlans.map((plan) => ({
           planId: plan.planId,
+          planName: plan.planName,
           latestVersionId: plan.latest?.id ?? null,
         })),
         affectedTenants: scan.tenants.length,

@@ -1747,6 +1747,7 @@ export interface ConvertFeatureScan {
   feature: { key: string; name: string } | null;
   affectedPlans: Array<{
     planId: string;
+    planName: string;
     latest: ConvertFeatureLatestVersion | null;
   }>;
   tenants: Array<{
@@ -1781,7 +1782,7 @@ export async function convertFeatureScanRow(
   }
   const plans = await query(
     tx,
-    'SELECT p.id AS "planId", pv.id AS "versionId", ' +
+    'SELECT p.id AS "planId", p.name AS "planName", pv.id AS "versionId", ' +
       'pv.price::text AS price, pv.currency, pv.interval, ' +
       'pv."intervalDays", pv."trialDays", pv.features, pv.limits, ' +
       'pv."graceDays" FROM "Plan" p ' +
@@ -1796,6 +1797,7 @@ export async function convertFeatureScanRow(
     )
     .map((row) => ({
       planId: row.planId as string,
+      planName: row.planName as string,
       latest:
         row.versionId === null || row.versionId === undefined
           ? null
