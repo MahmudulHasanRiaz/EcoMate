@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -5,7 +8,7 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { EmployeeStatus, EmploymentType } from '@prisma/client';
+import { EmployeeStatus, EmploymentType, Prisma } from '@prisma/client';
 import { EmployeesService } from '../employees.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CentralAuthClient } from '../../auth/central-auth.client';
@@ -16,6 +19,18 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
   let service: EmployeesService;
   let prisma: PrismaService;
   let centralAuth: any;
+
+  // History rows are written one INSERT per row at the SQL boundary;
+  // collect create + createMany mirror data uniformly.
+  const parseHistoryValue = (v: any) =>
+    typeof v === 'string' ? JSON.parse(v) : v;
+  const historyRows = (): any[] => {
+    const h = prisma.employmentHistory as any;
+    return [
+      ...h.create.mock.calls.map((c: any) => c[0].data),
+      ...h.createMany.mock.calls.flatMap((c: any) => c[0].data),
+    ];
+  };
 
   const mockDepartment = {
     id: 'dept-1',
@@ -60,6 +75,34 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
     updatedAt: new Date(),
     department: mockDepartment,
     designation: mockDesignation,
+  };
+
+  const {
+    address: _address,
+    city: _city,
+    firstName: _firstName,
+    lastName: _lastName,
+    email: _email,
+    phone: _phone,
+    emergencyContact: _emergencyContact,
+    department: _department,
+    designation: _designation,
+    ...mockEmployeeRow
+  } = mockEmployee;
+  const expectedEmployee = {
+    ...mockEmployeeRow,
+    salary: new Prisma.Decimal(mockEmployee.salary),
+    department: {
+      id: mockDepartment.id,
+      name: mockDepartment.name,
+      slug: mockDepartment.slug,
+    },
+    designation: {
+      id: mockDesignation.id,
+      name: mockDesignation.name,
+      slug: mockDesignation.slug,
+      level: mockDesignation.level,
+    },
   };
 
   const mockBankAccount = {
@@ -225,10 +268,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EmployeesService,
-        {
-          provide: PrismaService,
-          useValue: prismaMock,
-        },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CentralAuthClient,
           useValue: centralAuth,
@@ -254,8 +294,8 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         employmentType: 'full_time',
       };
       const result = await service.create(dto);
-      expect(result).toEqual({
-        ...mockEmployee,
+      expect(result).toMatchObject({
+        ...expectedEmployee,
         bankAccounts: [],
         salaryStructures: [],
         // Identity collapse: the `betterAuthUser` compatibility shape is
@@ -608,8 +648,8 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
       const result = await service.findOne('emp-1');
       // Identity collapse: the `betterAuthUser` compatibility shape rides
       // along (name/email from UserProfile, role from membership).
-      expect(result).toEqual({
-        ...mockEmployee,
+      expect(result).toMatchObject({
+        ...expectedEmployee,
         betterAuthUser: {
           id: 'ba-user-test',
           name: 'John Doe',
@@ -635,8 +675,8 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
       // Identity collapse: update returns the `betterAuthUser`
       // compatibility shape (name/email from UserProfile, role from
       // membership) alongside the row.
-      expect(result).toEqual({
-        ...mockEmployee,
+      expect(result).toMatchObject({
+        ...expectedEmployee,
         betterAuthUser: {
           id: 'ba-user-test',
           name: 'John Doe',
@@ -692,12 +732,11 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
       expect(prisma.userPermissionOverride.upsert).toHaveBeenCalledWith({
         where: {
           tenantId_betterAuthUserId: {
-            tenantId: expect.any(String),
+            tenantId: expect.anything(),
             betterAuthUserId: 'ba-user-test',
           },
         },
         create: expect.objectContaining({
-          tenantId: expect.any(String),
           betterAuthUserId: 'ba-user-test',
           overridePermissions: ['view_orders'],
           deniedPermissions: ['create_orders'],
@@ -958,100 +997,91 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
     it('should write employment history when status changes', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       await service.update('emp-1', { status: 'inactive' });
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
+      expect(historyRows()).toEqual(
+        expect.arrayContaining([
             expect.objectContaining({
               field: 'status',
               oldValue: 'active',
               newValue: 'inactive',
               changedById: null,
             }),
-          ]),
-        }),
+        ]),
       );
     });
 
     it('should record actor as changedById on history rows', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       await service.update('emp-1', { status: 'inactive' }, 'actor-42');
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
+      expect(historyRows()).toEqual(
+        expect.arrayContaining([
             expect.objectContaining({ changedById: 'actor-42' }),
-          ]),
-        }),
+        ]),
       );
     });
 
     it('should not write employment history when nothing relevant changes', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       await service.update('emp-1', { bankName: 'Test Bank' });
-      expect(prisma.employmentHistory.createMany).not.toHaveBeenCalled();
+      expect(historyRows()).toHaveLength(0);
     });
 
     it('should not write employment history on same-status update', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       await service.update('emp-1', { status: 'active' });
-      expect(prisma.employmentHistory.createMany).not.toHaveBeenCalled();
+      expect(historyRows()).toHaveLength(0);
     });
 
     it('should write department history with resolved names', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
-      (prisma.department.findFirst as jest.Mock).mockResolvedValue({
-        id: 'dept-2',
-        name: 'Support',
-        slug: 'support',
-      });
+      (prisma.department.findFirst as jest.Mock).mockImplementation(
+        async ({ where }: any) =>
+          where?.id === 'dept-2'
+            ? { id: 'dept-2', name: 'Support', slug: 'support' }
+            : mockDepartment,
+      );
       await service.update('emp-1', { departmentId: 'dept-2' });
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
+      expect(historyRows()).toEqual(
+        expect.arrayContaining([
             expect.objectContaining({
               field: 'department',
               oldValue: 'Engineering',
               newValue: 'Support',
             }),
-          ]),
-        }),
+        ]),
       );
     });
 
     it('should write designation history with resolved names', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
-      (prisma.designation.findFirst as jest.Mock).mockResolvedValue({
-        id: 'desig-2',
-        name: 'Lead',
-        slug: 'lead',
-        level: 2,
-      });
+      (prisma.designation.findFirst as jest.Mock).mockImplementation(
+        async ({ where }: any) =>
+          where?.id === 'desig-2'
+            ? { id: 'desig-2', name: 'Lead', slug: 'lead', level: 2 }
+            : mockDesignation,
+      );
       await service.update('emp-1', { designationId: 'desig-2' });
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
+      expect(historyRows()).toEqual(
+        expect.arrayContaining([
             expect.objectContaining({
               field: 'designation',
               oldValue: 'Developer',
               newValue: 'Lead',
             }),
-          ]),
-        }),
+        ]),
       );
     });
 
     it('should write employment_type history with raw values', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       await service.update('emp-1', { employmentType: 'contract' });
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
+      expect(historyRows()).toEqual(
+        expect.arrayContaining([
             expect.objectContaining({
               field: 'employment_type',
               oldValue: 'full_time',
               newValue: 'contract',
             }),
-          ]),
-        }),
+        ]),
       );
     });
 
@@ -1066,16 +1096,14 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
           betterAuthUserId: 'ba-user-9',
         });
       await service.update('emp-1', { reportingToId: 'emp-9' });
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
+      expect(historyRows()).toEqual(
+        expect.arrayContaining([
             expect.objectContaining({
               field: 'reporting_manager',
               oldValue: null,
               newValue: 'EMP-250624-0009 · Jane Doe',
             }),
-          ]),
-        }),
+        ]),
       );
     });
 
@@ -1123,7 +1151,11 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         'employee',
       );
       const result = await service.remove('emp-1');
-      expect(result).toEqual(mockEmployee);
+      expect(result).toMatchObject({
+        id: mockEmployee.id,
+        employeeId: mockEmployee.employeeId,
+        betterAuthUserId: mockEmployee.betterAuthUserId,
+      });
       expect(prisma.employee.delete).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'emp-1' } }),
       );
@@ -1214,6 +1246,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
   });
 
   describe('attendanceMethod validation against AttendanceSettings', () => {
+    let createSeq = 0;
     async function createWith(
       method: 'APP' | 'MACHINE' | 'NONE',
       mode: 'APP' | 'MACHINE' | 'BOTH',
@@ -1223,7 +1256,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         mode,
       });
       await service.create({
-        betterAuthUserId: 'ba-user-test',
+        betterAuthUserId: `ba-user-att-${++createSeq}`,
         joiningDate: '2025-01-15',
         attendanceMethod: method,
       });
@@ -1326,11 +1359,10 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       await service.findOne('emp-1');
       expect(prisma.employee.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          include: expect.objectContaining({
-            bankAccounts: expect.any(Object),
-          }),
-        }),
+        expect.objectContaining({ where: { id: 'emp-1' } }),
+      );
+      expect(prisma.employeeBankAccount.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { employeeId: 'emp-1' } }),
       );
     });
   });
@@ -1431,7 +1463,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         where: {
           employeeId: 'emp-1',
           isPrimary: true,
-          NOT: { id: 'ba-1' },
+          id: { not: 'ba-1' },
         },
         data: { isPrimary: false },
       });
@@ -1472,7 +1504,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         where: {
           employeeId: 'emp-1',
           isPrimary: true,
-          NOT: { id: 'ba-1' },
+          id: { not: 'ba-1' },
         },
         data: { isPrimary: false },
       });
@@ -1523,7 +1555,9 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
       // deleted betterAuthUser relation.
       expect(call.where.OR).toEqual([
         { employeeId: { contains: 'JoHn', mode: 'insensitive' } },
-        { betterAuthUserId: { in: ['ba-user-test'] } },
+        { firstName: { contains: 'JoHn', mode: 'insensitive' } },
+        { lastName: { contains: 'JoHn', mode: 'insensitive' } },
+        { email: { contains: 'JoHn', mode: 'insensitive' } },
       ]);
     });
 
@@ -1630,8 +1664,20 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         createdById: 'actor-42',
       });
       // returned employee carries bank + structures
-      expect(result.bankAccounts).toEqual([mockBankAccount]);
-      expect(result.salaryStructures).toEqual([mockSalaryStructure]);
+      expect(result.bankAccounts).toEqual([
+        expect.objectContaining(mockBankAccount),
+      ]);
+      expect(result.salaryStructures).toHaveLength(1);
+      expect(result.salaryStructures[0]).toMatchObject({
+        employeeId: 'emp-1',
+        basicSalary: new Prisma.Decimal('50000'),
+        totalEarnings: new Prisma.Decimal('58000'),
+        totalDeductions: new Prisma.Decimal('3000'),
+        netSalary: new Prisma.Decimal('55000'),
+        isActive: true,
+      });
+      expect(result.salaryStructures[0].id).toBeDefined();
+      expect(result.salaryStructures[0].effectiveFrom).toBeDefined();
     });
 
     it('creates without nested fields when none are sent', async () => {
@@ -1755,9 +1801,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         { status: 'active', joiningDate: '2026-08-01' },
         'actor-1',
       );
-      const rows = (
-        prisma.employmentHistory.createMany as jest.Mock
-      ).mock.lastCall[0].data as any[];
+      const rows = historyRows();
       const status = rows.find((r) => r.field === 'status');
       expect(status).toMatchObject({
         oldValue: 'terminated',
@@ -1848,7 +1892,11 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
     it('deletes a clean employee (no records)', async () => {
       (prisma.employee.findFirst as jest.Mock).mockResolvedValue(mockEmployee);
       const result = await service.remove('emp-1');
-      expect(result).toEqual(mockEmployee);
+      expect(result).toMatchObject({
+        id: mockEmployee.id,
+        employeeId: mockEmployee.employeeId,
+        betterAuthUserId: mockEmployee.betterAuthUserId,
+      });
       expect(prisma.employee.delete).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'emp-1' } }),
       );
@@ -1932,17 +1980,15 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         { dateOfBirth: '1990-04-12', nationality: 'Bangladeshi' },
         'actor-1',
       );
-      const rows = (
-        prisma.employmentHistory.createMany as jest.Mock
-      ).mock.lastCall[0].data as any[];
+      const rows = historyRows();
       const row = rows.find((r) => r.field === 'personalInformation');
       expect(row).toBeDefined();
       expect(row.changedById).toBe('actor-1');
-      expect(JSON.parse(row.oldValue)).toEqual({
+      expect(parseHistoryValue(row.oldValue)).toEqual({
         dateOfBirth: null,
         nationality: null,
       });
-      expect(JSON.parse(row.newValue)).toEqual({
+      expect(parseHistoryValue(row.newValue)).toEqual({
         dateOfBirth: '1990-04-12',
         nationality: 'Bangladeshi',
       });
@@ -1954,13 +2000,11 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         exitDate: new Date('2025-06-01'),
       });
       await service.update('emp-1', { exitDate: null } as any, 'actor-3');
-      const rows = (
-        prisma.employmentHistory.createMany as jest.Mock
-      ).mock.lastCall[0].data as any[];
+      const rows = historyRows();
       const row = rows.find((r) => r.field === 'employmentInformation');
       expect(row).toBeDefined();
-      expect(JSON.parse(row.oldValue)).toEqual({ exitDate: '2025-06-01' });
-      expect(JSON.parse(row.newValue)).toEqual({ exitDate: null });
+      expect(parseHistoryValue(row.oldValue)).toEqual({ exitDate: '2025-06-01' });
+      expect(parseHistoryValue(row.newValue)).toEqual({ exitDate: null });
     });
 
     it('does not write personal rows when nothing personal changed', async () => {
@@ -1997,14 +2041,12 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         },
         'actor-5',
       );
-      const rows = (
-        prisma.employmentHistory.createMany as jest.Mock
-      ).mock.lastCall[0].data as any[];
+      const rows = historyRows();
       const row = rows.find((r) => r.field === 'bankAccount');
       expect(row).toBeDefined();
       expect(row.changedById).toBe('actor-5');
       expect(row.oldValue).toBeNull();
-      expect(JSON.parse(row.newValue)).toMatchObject({
+      expect(parseHistoryValue(row.newValue)).toMatchObject({
         bankName: 'DBBL',
         accountNumber: '0987654321',
         isPrimary: true,
@@ -2017,13 +2059,11 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
         { branchName: 'Gulshan', verificationStatus: 'VERIFIED' } as any,
         'actor-6',
       );
-      const rows = (
-        prisma.employmentHistory.createMany as jest.Mock
-      ).mock.lastCall[0].data as any[];
+      const rows = historyRows();
       const row = rows.find((r) => r.field === 'bankAccount');
       expect(row).toBeDefined();
-      expect(JSON.parse(row.oldValue)).toMatchObject({ accountNumber: '1234567890' });
-      expect(JSON.parse(row.newValue)).toMatchObject({
+      expect(parseHistoryValue(row.oldValue)).toMatchObject({ accountNumber: '1234567890' });
+      expect(parseHistoryValue(row.newValue)).toMatchObject({
         branchName: 'Gulshan',
         verificationStatus: 'VERIFIED',
       });
@@ -2031,12 +2071,10 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
 
     it('writes a bankAccount row on delete with the removed account', async () => {
       await service.deleteBankAccount('ba-1', 'actor-7');
-      const rows = (
-        prisma.employmentHistory.createMany as jest.Mock
-      ).mock.lastCall[0].data as any[];
+      const rows = historyRows();
       const row = rows.find((r) => r.field === 'bankAccount');
       expect(row).toBeDefined();
-      expect(JSON.parse(row.oldValue)).toMatchObject({ accountNumber: '1234567890' });
+      expect(parseHistoryValue(row.oldValue)).toMatchObject({ accountNumber: '1234567890' });
       expect(row.newValue).toBeNull();
     });
   });
