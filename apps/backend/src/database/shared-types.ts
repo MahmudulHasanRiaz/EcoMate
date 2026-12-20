@@ -24,10 +24,11 @@ export type InputJsonValue =
   | number
   | boolean
   | InputJsonObject
-  | InputJsonValue[]
-  | null;
+  | InputJsonValue[];
 
-export type InputJsonObject = { [key: string]: InputJsonValue };
+export type InputJsonObject = {
+  readonly [Key in string]?: InputJsonValue | null;
+};
 
 export const UserStatus = {
   active: 'active',
