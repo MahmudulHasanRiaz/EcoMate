@@ -32,5 +32,19 @@
  } finally {
   if(uid){const d=await req('DELETE','/internal/users/'+uid,undefined,{'x-platform-service-token':SECRET});console.log('EVIDENCE diag cleanup-delete '+d.status);}
  }
+ try{
+  const {createRequire}=await import('node:module');
+  const pg=createRequire('/app/package.json')('pg');
+  const pool=new pg.Pool({connectionString:process.env.AUTH_DB_URL,max:1});
+  const cols=await pool.query("SELECT column_name,data_type,is_nullable FROM information_schema.columns WHERE table_name='social_handoff' ORDER BY ordinal_position");
+  console.log('EVIDENCE diag columns '+JSON.stringify(cols.rows));
+  const id=crypto.randomUUID();
+  try{
+   await pool.query('INSERT INTO social_handoff (id,"codeHash","userId","organizationId","returnTo","expiresAt","usedAt","consumedIp","consumedUserAgent","createdAt") VALUES ($1,$2,$3,$4,$5,$6,NULL,NULL,NULL,$7)',[id,'diag'+S,'diag-user','platform','app',new Date(Date.now()+60000),new Date()]);
+   console.log('EVIDENCE diag pg-insert ok');
+   await pool.query('DELETE FROM social_handoff WHERE id=$1',[id]);
+  }catch(e){console.log('EVIDENCE diag pg-insert FAIL '+e.code+' '+e.message)}
+  await pool.end();
+ }catch(e){console.log('EVIDENCE diag pg FAIL '+e.message)}
  console.log('EVIDENCE DONE diag');
 })().catch(e=>{console.error('EVIDENCE FAIL diag '+e.message);process.exit(1)});
