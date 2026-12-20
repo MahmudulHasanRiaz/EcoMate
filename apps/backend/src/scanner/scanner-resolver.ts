@@ -1,5 +1,5 @@
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '@db/client';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import {
   DispatchPreview,
   OrderPreview,
@@ -212,7 +212,7 @@ export function toOrderPreview(
 }
 
 export async function resolveScanIdentifier(
-  prisma: PrismaService,
+  db: LaneDPinnedClient,
   raw: string,
   // Packet12-C 'scanner.reads': passed ONLY by resolve() entry
   // points; execute() paths omit it and stay on Prisma.
@@ -233,7 +233,7 @@ export async function resolveScanIdentifier(
     ? await drizzle.repository.statusMap(drizzle.tenantId)
     : new Map<string, string>(
         (
-          await prisma.orderStatus.findMany({
+          await db.orderStatus.findMany({
             select: { id: true, name: true },
           })
         ).map((s: { id: string; name: string }) => [s.id, s.name]),
@@ -272,7 +272,7 @@ export async function resolveScanIdentifier(
   if (ORDER_NUMBER.test(identifier)) {
     const order: any = drizzle
       ? await drizzle.repository.orderByDisplayId(drizzle.tenantId, identifier)
-      : await prisma.order.findFirst({
+      : await db.order.findFirst({
           where: { displayId: { equals: identifier, mode: 'insensitive' } },
           include: {
             status: true,
@@ -310,7 +310,7 @@ export async function resolveScanIdentifier(
         identifier,
         core,
       )
-    : await prisma.dispatch.findMany({
+    : await db.dispatch.findMany({
         where: {
           OR: [
             {

@@ -24,6 +24,10 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { HrSelfServiceDrizzleRepository } from './hr-self-service-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 interface SelfUser {
   betterAuthUserId?: string | null;
@@ -34,6 +38,8 @@ interface SelfUser {
 @Injectable()
 export class HrSelfServiceService {
   private readonly drizzleReads?: HrSelfServiceDrizzleRepository;
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private prisma: PrismaService,
@@ -54,6 +60,8 @@ export class HrSelfServiceService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new HrSelfServiceDrizzleRepository(database)
       : undefined;
@@ -131,7 +139,7 @@ export class HrSelfServiceService {
         'No employee record is linked to this account',
       );
     }
-    const employee = await this.prisma.employee.findFirst({
+    const employee = await this.db.employee.findFirst({
       where: { betterAuthUserId: linkId },
       include: {
         department: true,
@@ -166,7 +174,7 @@ export class HrSelfServiceService {
     // BA row deleted). `image` is null: the employee's own photo is
     // `profilePictureUrl`.
     const displays = await loadProfileDisplays(
-      this.prisma,
+      this.db,
       [
         employee.betterAuthUserId,
         employee.reportingTo?.betterAuthUserId,
@@ -535,7 +543,7 @@ export class HrSelfServiceService {
 
   async cancelLeaveRequest(user: SelfUser, id: string) {
     const employee = await this.resolveEmployeePrisma(user);
-    const request = await this.prisma.leaveRequest.findFirst({ where: { id } });
+    const request = await this.db.leaveRequest.findFirst({ where: { id } });
     if (!request || request.employeeId !== employee.id) {
       throw new NotFoundException('Leave request not found');
     }

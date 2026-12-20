@@ -18,6 +18,10 @@ import { CreateTemplateDto } from './dto/create-template.dto';
 import { UpdateTemplateDto } from './dto/update-template.dto';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 import { UpdateCampaignDto } from './dto/update-campaign.dto';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class CampaignsService {
@@ -31,6 +35,7 @@ export class CampaignsService {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private prisma: PrismaService,
     private emailQueue: EmailQueueService,
@@ -42,6 +47,7 @@ export class CampaignsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new CampaignsDrizzleRepository(database)
       : undefined;
@@ -155,7 +161,7 @@ export class CampaignsService {
    * 'campaigns.reads' is enabled (pinned by test).
    */
   private async prismaFindTemplate(id: string) {
-    const template = await this.prisma.emailTemplate.findFirst({
+    const template = await this.db.emailTemplate.findFirst({
       where: { id },
     });
     if (!template) throw new NotFoundException('Template not found');
@@ -164,7 +170,7 @@ export class CampaignsService {
 
   /** Prisma existence/content read for write/send paths ONLY. */
   private async prismaFindOne(id: string) {
-    const campaign = await this.prisma.emailCampaign.findFirst({
+    const campaign = await this.db.emailCampaign.findFirst({
       where: { id },
       include: { template: true },
     });

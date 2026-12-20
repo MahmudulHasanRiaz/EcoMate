@@ -51,6 +51,10 @@ import {
   selectHrAttendanceDayState,
 } from './hr-attendance-day-state-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 const DAY_INCLUDE = {
   sessions: {
@@ -101,6 +105,7 @@ export class HrAttendanceService {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private prisma: PrismaService,
     private shifts: ShiftService,
@@ -112,6 +117,7 @@ export class HrAttendanceService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new HrAttendanceDrizzleRepository(database)
       : undefined;
@@ -253,7 +259,7 @@ export class HrAttendanceService {
     const ids = rows
       .map((r) => r.employee?.betterAuthUserId)
       .filter(Boolean) as string[];
-    const displays = await loadProfileDisplays(this.prisma, ids);
+    const displays = await loadProfileDisplays(this.db, ids);
     return rows.map((row) => {
       const emp: any = row.employee;
       if (!emp) return row;
@@ -288,7 +294,7 @@ export class HrAttendanceService {
   }
 
   private async loadEmployee(employeeId: string) {
-    const employee = await this.prisma.employee.findFirst({
+    const employee = await this.db.employee.findFirst({
       where: { id: employeeId },
     });
     if (!employee) throw new NotFoundException('Employee not found');
@@ -416,7 +422,7 @@ export class HrAttendanceService {
     } = {},
   ): Promise<T> {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      return await this.db.$transaction(async (tx) => {
         const locked: { id: string }[] = await tx.$queryRaw`
           SELECT id FROM "AttendanceDay"
           WHERE "employeeId" = ${employeeId} AND date = ${date}::date

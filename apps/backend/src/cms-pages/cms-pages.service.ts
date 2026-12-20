@@ -17,6 +17,10 @@ import {
   extractUploadImagePaths,
   rewriteUploadImages,
 } from '../media/html-image-rewrite';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class CmsPagesService implements OnModuleInit {
@@ -31,6 +35,7 @@ export class CmsPagesService implements OnModuleInit {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     private readonly mediaResolver: MediaResolverService,
@@ -42,6 +47,7 @@ export class CmsPagesService implements OnModuleInit {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new CmsPagesDrizzleRepository(database)
       : undefined;
@@ -139,13 +145,13 @@ export class CmsPagesService implements OnModuleInit {
   async ensureTemplatePages(): Promise<number> {
     let created = 0;
     for (const def of templatePages) {
-      const existing = await this.prisma.cmsPage.findFirst({
+      const existing = await this.db.cmsPage.findFirst({
         where: { slug: def.slug },
       });
       if (existing) continue;
       try {
         const config = await this.migrateTemplateConfig(def);
-        await this.prisma.cmsPage.create({
+        await this.db.cmsPage.create({
           data: {
             slug: def.slug,
             title: def.title,
@@ -177,7 +183,7 @@ export class CmsPagesService implements OnModuleInit {
     if (!keyMap) return config;
     const keys = Object.keys(keyMap);
     if (keys.length === 0) return config;
-    const rows = await this.prisma.systemSetting.findMany({
+    const rows = await this.db.systemSetting.findMany({
       where: { key: { in: keys } },
       select: { key: true, value: true },
     });

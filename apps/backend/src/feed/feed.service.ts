@@ -36,6 +36,10 @@ import {
   FeedCreateConfigPresenceDrizzleRepository,
   selectFeedCreateConfigPresence,
 } from './feed-create-config-presence-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /** Per-platform product-feed micro add-on keys (packaging slice C).
  * Each key gates feed generation for that platform only (public
@@ -133,6 +137,8 @@ export class FeedService {
   private readonly drizzleUpdateConfigPresence?: FeedUpdateConfigPresenceDrizzleRepository;
   private readonly drizzleCreateConfigPresence?: FeedCreateConfigPresenceDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: FeatureFlagsService,
@@ -144,6 +150,8 @@ export class FeedService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new FeedDrizzleRepository(database)
       : undefined;
@@ -252,7 +260,7 @@ export class FeedService {
     token: string,
     platform: string,
   ): Promise<{ config: any; tenantId: string }> {
-    const config = await this.prisma.productFeedConfig.findFirst({
+    const config = await this.db.productFeedConfig.findFirst({
       where: { secureToken: token, platform, isActive: true },
     });
     if (!config) throw new NotFoundException('Feed not found');
@@ -328,7 +336,7 @@ export class FeedService {
                 chunkSize,
                 lastId,
               )
-            : await this.prisma.product.findMany(queryOpts)
+            : await this.db.product.findMany(queryOpts)
         ) as any[];
 
         await this.enrichProductsWithStock(products, tenantId);
@@ -445,7 +453,7 @@ export class FeedService {
     await Promise.all([
       this.logAccess(tenantId, platform, durationMs, ipAddress, userAgent),
       (async () => {
-        if (!(await this.prisma.isRestoreWriteBlocked())) {
+        if (!(await this.db.isRestoreWriteBlocked())) {
           const drizzle = selectFeedWrites(
             this.flags,
             this.drizzleReads,
@@ -745,7 +753,7 @@ export class FeedService {
     ipAddress: string,
     userAgent: string,
   ) {
-    if (await this.prisma.isRestoreWriteBlocked()) return;
+    if (await this.db.isRestoreWriteBlocked()) return;
 
     const drizzle = selectFeedWrites(this.flags, this.drizzleReads, tenantId);
     {
@@ -781,14 +789,14 @@ export class FeedService {
             resolved.drizzle.tenantId,
             resolved.feedFilter,
           )
-        : this.prisma.product.count({ where: filter }),
+        : this.db.product.count({ where: filter }),
       (resolved.drizzle
         ? resolved.drizzle.repository.productChunk(
             resolved.drizzle.tenantId,
             resolved.feedFilter,
             5,
           )
-        : this.prisma.product.findMany({
+        : this.db.product.findMany({
             take: 5,
             orderBy: { id: 'asc' },
             where: filter,
@@ -887,7 +895,7 @@ export class FeedService {
       );
 
     const token = crypto.randomBytes(32).toString('hex');
-    return this.prisma.productFeedConfig.create({
+    return this.db.productFeedConfig.create({
       data: {
         tenantId: 'default',
         platform: dto.platform,
@@ -940,7 +948,7 @@ export class FeedService {
     const config = (await presence.repository.findConfigExistence(presence.tenantId, id));
     if (config) this.assertFeedFeature(config.platform);
     const token = crypto.randomBytes(32).toString('hex');
-    return this.prisma.productFeedConfig.update({
+    return this.db.productFeedConfig.update({
       where: { id },
       data: { secureToken: token },
     });

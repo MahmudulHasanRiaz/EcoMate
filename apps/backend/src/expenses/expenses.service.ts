@@ -23,10 +23,16 @@ import { UpdateExpenseDto } from './dto/update-expense.dto';
 import { dhakaDateParts, dhakaDayRange } from '../common/utils/dhaka-time';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class ExpensesService {
   private readonly drizzleReads?: ExpensesDrizzleRepository;
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private prisma: PrismaService,
@@ -43,6 +49,8 @@ export class ExpensesService {
     // constructions without RealtimeModule keep working; fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ExpensesDrizzleRepository(database)
       : undefined;
@@ -154,7 +162,7 @@ export class ExpensesService {
     createExpenseDto: CreateExpenseDto,
     userId?: string,
   ) {
-    const cat = await this.prisma.expenseCategory.findFirst({
+    const cat = await this.db.expenseCategory.findFirst({
       where: { id: createExpenseDto.categoryId },
     });
     if (!cat)
@@ -164,7 +172,7 @@ export class ExpensesService {
 
     // Validate paymentAccountId is asset-type if provided
     if (createExpenseDto.paymentAccountId) {
-      const acct = await this.prisma.account.findFirst({
+      const acct = await this.db.account.findFirst({
         where: { id: createExpenseDto.paymentAccountId },
       });
       if (!acct)
@@ -186,7 +194,7 @@ export class ExpensesService {
       cat.accountId &&
       createExpenseDto.paymentAccountId
     ) {
-      const periodExists = await this.prisma.financialPeriod.findFirst({
+      const periodExists = await this.db.financialPeriod.findFirst({
         where: {
           startDate: { lte: createExpenseDto.expenseDate },
           endDate: { gte: createExpenseDto.expenseDate },
@@ -200,7 +208,7 @@ export class ExpensesService {
     }
 
     // Create expense in transaction — if accounting is active, generate journal entry too
-    const expense = await this.prisma.$transaction(async (tx) => {
+    const expense = await this.db.$transaction(async (tx) => {
       const exp = await tx.expense.create({
         data: {
           ...createExpenseDto,
@@ -237,7 +245,7 @@ export class ExpensesService {
       return exp;
     });
 
-    const created = await this.prisma.expense.findFirst({
+    const created = await this.db.expense.findFirst({
       where: { id: expense.id },
       include: this.expenseInclude,
     });
@@ -333,7 +341,7 @@ export class ExpensesService {
     const existing = await this.findOne(id);
 
     if (updateExpenseDto.categoryId) {
-      const cat = await this.prisma.expenseCategory.findFirst({
+      const cat = await this.db.expenseCategory.findFirst({
         where: { id: updateExpenseDto.categoryId },
       });
       if (!cat)
@@ -343,7 +351,7 @@ export class ExpensesService {
     }
 
     if (updateExpenseDto.paymentAccountId) {
-      const acct = await this.prisma.account.findFirst({
+      const acct = await this.db.account.findFirst({
         where: { id: updateExpenseDto.paymentAccountId },
       });
       if (!acct)
@@ -356,7 +364,7 @@ export class ExpensesService {
         );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.db.$transaction(async (tx) => {
       await tx.expense.update({
         where: { id },
         data: { ...updateExpenseDto, updatedBy: userId },
@@ -493,7 +501,7 @@ export class ExpensesService {
 
   private async isAccountingEnabled(): Promise<boolean> {
     try {
-      const setting = await this.prisma.systemSetting.findFirst({
+      const setting = await this.db.systemSetting.findFirst({
         where: { key: 'accounting_enabled' },
       });
       return setting?.value === 'true';

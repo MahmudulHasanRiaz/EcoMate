@@ -1,8 +1,14 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 
 export type CompensationSourceType =
   | 'payroll'
@@ -62,12 +68,19 @@ const CATEGORY_FALLBACKS: Record<
 export class CompensationExpenseService {
   private readonly logger = new Logger(CompensationExpenseService.name);
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     // WS-first topic publisher (ADR-010). Optional so unit constructions
     // without RealtimeModule keep working; publish is fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
-  ) {}
+
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+
+  ) {
+
+    this.db = laneDPinned(database, prisma);}
 
   /** WS-first (ADR-010): system-posted expenses move the same
    * dashboard/analytics aggregates as manual ones. Action only. */
@@ -79,7 +92,7 @@ export class CompensationExpenseService {
     input: PostCompensationExpenseInput,
     tx?: Prisma.TransactionClient | PrismaService,
   ): Promise<void> {
-    const db = tx ?? this.prisma;
+    const db = tx ?? this.db;
     const categoryId = await this.resolveCategory(input.categorySlug, db);
 
     try {
@@ -108,7 +121,7 @@ export class CompensationExpenseService {
     input: ReverseCompensationExpenseInput,
     tx?: Prisma.TransactionClient | PrismaService,
   ): Promise<void> {
-    const db = tx ?? this.prisma;
+    const db = tx ?? this.db;
 
     const original = await db.expense.findFirst({
       where: { sourceType: input.sourceType, sourceId: input.sourceId },

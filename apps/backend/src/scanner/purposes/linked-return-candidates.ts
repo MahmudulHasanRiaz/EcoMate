@@ -1,5 +1,5 @@
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../prisma/prisma.service';
+import { Prisma } from '@db/client';
+import type { LaneDPinnedClient } from '../../common/lane-d-pinned-drizzle.repository';
 import { ITEM_PREVIEW_CAP, orderItemPreview } from '../scanner-resolver';
 import { ScanItemPreview, ScanLinkedCandidate } from '../scanner.types';
 import type {
@@ -122,7 +122,7 @@ export function dedupeLinkedCandidates(
 }
 
 export async function loadLinkedReturnCandidates(
-  prisma: PrismaService,
+  db: LaneDPinnedClient,
   orderId: string,
   dual?: LinkedDualPath | null,
   shadowCtx?: LinkedShadowPath | null,
@@ -134,13 +134,13 @@ export async function loadLinkedReturnCandidates(
   // Packet63-G shadow (OFF): loadLinked candidate dual-read
   // compare only; return receive/finalize writes are never
   // dual-executed.
-  const prismaLeg = async (): Promise<ScanLinkedCandidate[]> => {
+  const pinnedLeg = async (): Promise<ScanLinkedCandidate[]> => {
   const [returns, exchanges, order] = await Promise.all([
-    prisma.return.findMany({
+    db.return.findMany({
       where: { orderId, status: { not: 'CLOSED' } },
       orderBy: { createdAt: 'desc' },
     }),
-    prisma.order.findMany({
+    db.order.findMany({
       where: { exchangeOfOrderId: orderId, trashedAt: null },
       include: {
         status: true,
@@ -152,7 +152,7 @@ export async function loadLinkedReturnCandidates(
     }),
     // Coverage denominator: Σ ordered quantities — ONE query, self-contained
     // (dispatch-scan outcomes can have a null order preview).
-    prisma.order.findFirst({
+    db.order.findFirst({
       where: { id: orderId },
       select: {
         displayId: true,
@@ -184,13 +184,13 @@ export async function loadLinkedReturnCandidates(
     }
     const [pRows, vRows] = await Promise.all([
       productIds.length
-        ? (prisma as any).product.findMany({
+        ? (db as any).product.findMany({
             where: { id: { in: [...new Set(productIds)] } },
             select: PRODUCT_SELECT,
           })
         : Promise.resolve([]),
       variantIds.length
-        ? (prisma as any).productVariant.findMany({
+        ? (db as any).productVariant.findMany({
             where: { id: { in: [...new Set(variantIds)] } },
             select: VARIANT_SELECT,
           })
@@ -211,7 +211,7 @@ export async function loadLinkedReturnCandidates(
   const tenantId = getTenantContext()?.tenantId;
   const repo = shadowCtx?.repository;
   return (async () =>
-          shapeLinkedCandidates(await repo!.loadLinked(tenantId!, orderId)))() ?? prismaLeg();
+          shapeLinkedCandidates(await repo!.loadLinked(tenantId!, orderId)))() ?? pinnedLeg();
 }
 
 /**
@@ -357,7 +357,7 @@ export interface ScannedOrderReturnCandidates {
  * Bounded: at most two loader rounds (scanned + parent), each bounded.
  */
 export async function loadReturnCandidatesForScannedOrder(
-  prisma: PrismaService,
+  db: LaneDPinnedClient,
   scannedOrderId: string,
   dual?: LinkedDualPath | null,
   shadowCtx?: LinkedShadowPath | null,
@@ -401,7 +401,7 @@ export async function loadReturnCandidatesForScannedOrder(
       parentDisplayId: (bundle.parent as any)?.displayId ?? null,
     };
   }
-  const scanned = (await prisma.order.findFirst({
+  const scanned = (await db.order.findFirst({
     where: { id: scannedOrderId },
     select: {
       id: true,
@@ -411,7 +411,7 @@ export async function loadReturnCandidatesForScannedOrder(
     },
   })) as any;
   const direct = await loadLinkedReturnCandidates(
-    prisma,
+    db,
     scannedOrderId,
     null,
     shadowCtx,
@@ -437,11 +437,11 @@ export async function loadReturnCandidatesForScannedOrder(
     };
   }
   const [parent, parentCandidates] = await Promise.all([
-    prisma.order.findFirst({
+    db.order.findFirst({
       where: { id: parentOrderId },
       select: { displayId: true },
     }) as Promise<any>,
-    loadLinkedReturnCandidates(prisma, parentOrderId, null, shadowCtx),
+    loadLinkedReturnCandidates(db, parentOrderId, null, shadowCtx),
   ]);
   // The scanned order's OWN return rows are its returns; its exchange
   // children are other orders and never this scan's returns.

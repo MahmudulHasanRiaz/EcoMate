@@ -23,6 +23,10 @@ import {
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { SecurityDrizzleRepository } from './security-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class SecurityService implements OnModuleInit, OnModuleDestroy {
@@ -42,6 +46,8 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
 
   private readonly drizzleReads?: SecurityDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly blockedEntries: BlockedEntriesService,
@@ -58,6 +64,8 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new SecurityDrizzleRepository(database)
       : undefined;
@@ -390,7 +398,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
 
   private async cleanup() {
     try {
-      if (await this.prisma.isRestoreWriteBlocked()) return;
+      if (await this.db.isRestoreWriteBlocked()) return;
 
       const settings = await this.blockSettings.getSettings();
       const now = Date.now();

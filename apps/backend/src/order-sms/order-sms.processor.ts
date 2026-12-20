@@ -15,6 +15,10 @@ import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { OrderSmsExactlyOnceDrizzleRepository } from './order-sms-exactly-once-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 interface RelayResult {
   sent: boolean;
@@ -76,6 +80,8 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
 
   private readonly drizzleExactlyOnce?: OrderSmsExactlyOnceDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: TenantFeatureFlagsService,
@@ -85,6 +91,8 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     super(tenantRegistry);
     this.drizzleExactlyOnce = database
       ? new OrderSmsExactlyOnceDrizzleRepository(database)
@@ -112,7 +120,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     const loaded = (await exactlyOnce.loadForSend(tenantId, job.data.logId));
     const log = loaded
       ? loaded.log
-      : await this.prisma.orderSmsLog.findFirst({
+      : await this.db.orderSmsLog.findFirst({
           where: { id: job.data.logId },
         });
     if (!log) {
@@ -139,7 +147,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
         ? loaded.transitionExists
           ? { id: log.transitionId }
           : null
-        : await this.prisma.orderStatusTransition.findFirst({
+        : await this.db.orderStatusTransition.findFirst({
             where: { id: log.transitionId },
             select: { id: true },
           });
@@ -241,7 +249,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       });
       return;
     }
-    await this.prisma.orderSmsLog.update({
+    await this.db.orderSmsLog.update({
       where: { id: logId },
       data: {
         attempts,
@@ -271,7 +279,7 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
       });
       return;
     }
-    await this.prisma.orderSmsLog.update({
+    await this.db.orderSmsLog.update({
       where: { id: logId },
       data: {
         status: 'failed',

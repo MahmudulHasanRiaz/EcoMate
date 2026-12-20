@@ -42,6 +42,10 @@ import {
   validateOrderSmsTemplate,
   type OrderSmsEventType,
 } from './order-sms-template';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export const ORDER_SMS_QUEUE = 'order-sms';
 
@@ -143,6 +147,8 @@ export class OrderSmsService {
   private readonly drizzleReads?: OrderSmsDrizzleRepository;
   private readonly drizzleExactlyOnce?: OrderSmsExactlyOnceDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly featureFlags: TenantFeatureFlagsService,
@@ -157,6 +163,8 @@ export class OrderSmsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new OrderSmsDrizzleRepository(database)
       : undefined;
@@ -387,10 +395,10 @@ export class OrderSmsService {
     }
     const prismaRead = async () => {
       const [rows, custom] = await Promise.all([
-        this.prisma.notificationSetting.findMany({
+        this.db.notificationSetting.findMany({
           where: { channel: ORDER_SMS_CHANNEL },
         }),
-        this.prisma.orderStatus
+        this.db.orderStatus
           .findMany({ select: { name: true }, orderBy: { sortOrder: 'asc' } })
           .catch(() => [] as { name: string }[]),
       ]);
@@ -596,7 +604,7 @@ export class OrderSmsService {
         ));
     const settingRows = pre
       ? pre.settingRows
-      : await this.prisma.notificationSetting.findMany({
+      : await this.db.notificationSetting.findMany({
           where: { channel: ORDER_SMS_CHANNEL },
         });
     // Opt-in: no rows / status switched off = no SMS. Per-status
@@ -606,7 +614,7 @@ export class OrderSmsService {
 
     const order = pre
       ? pre.order
-      : await this.prisma.order.findFirst({
+      : await this.db.order.findFirst({
           where: { id: input.orderId },
           select: {
             id: true,
@@ -734,7 +742,7 @@ export class OrderSmsService {
     toStatus: string,
   ): Promise<string | null> {
     try {
-      const row = await this.prisma.orderStatusTransition.findFirst({
+      const row = await this.db.orderStatusTransition.findFirst({
         where: { orderId, toStatus },
         orderBy: [
           { occurredAt: 'desc' },
@@ -753,7 +761,7 @@ export class OrderSmsService {
 
   private async storeName(): Promise<string> {
     try {
-      const row = await this.prisma.systemSetting.findFirst({
+      const row = await this.db.systemSetting.findFirst({
         where: { key: 'store_name' },
         select: { value: true },
       });

@@ -17,6 +17,10 @@ import {
   ScanPurposeId,
   ScanResult,
 } from './scanner.types';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export const SCAN_PURPOSE_HANDLERS = Symbol('SCAN_PURPOSE_HANDLERS');
 
@@ -32,6 +36,7 @@ export class ScannerService {
   private readonly handlers = new Map<ScanPurposeId, ScanPurposeHandler>();
 
   private readonly drizzleReads?: ScannerDrizzleRepository;
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Inject(SCAN_PURPOSE_HANDLERS) handlers: ScanPurposeHandler[],
@@ -42,6 +47,7 @@ export class ScannerService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ScannerDrizzleRepository(database)
       : undefined;
@@ -74,7 +80,7 @@ export class ScannerService {
     if (handler) return handler.resolve(identifier);
     const drizzle = selectScannerReads(this.flags, this.drizzleReads);
     {
-      return resolveScanIdentifier(this.prisma, identifier, drizzle);
+      return resolveScanIdentifier(this.db, identifier, drizzle);
     }
   }
 

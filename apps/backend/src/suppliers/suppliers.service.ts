@@ -26,6 +26,10 @@ import {
   resolvePaymentAccountId,
 } from '../payments/payment-account';
 import { PaymentJournalService } from '../accounting/payment-journal.service';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class SuppliersService {
@@ -38,6 +42,7 @@ export class SuppliersService {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private prisma: PrismaService,
     // Phase 2 — auto-journal for recorded supplier payments. Optional so the
@@ -51,6 +56,7 @@ export class SuppliersService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new SuppliersDrizzleRepository(database)
       : undefined;
@@ -157,7 +163,7 @@ export class SuppliersService {
   }
 
   async createPayment(supplierId: string, dto: CreatePaymentDto) {
-    const supplier = await this.prisma.supplier.findFirst({
+    const supplier = await this.db.supplier.findFirst({
       where: { id: supplierId },
     });
 
@@ -187,9 +193,9 @@ export class SuppliersService {
     // gateway must exist; the mapped account is stamped unless an eligible
     // account is supplied explicitly.
     const gateway = dto.paymentMethod
-      ? await requireConfiguredGateway(this.prisma, dto.paymentMethod)
+      ? await requireConfiguredGateway(this.db, dto.paymentMethod)
       : null;
-    const accountId = await resolvePaymentAccountId(this.prisma, {
+    const accountId = await resolvePaymentAccountId(this.db, {
       accountId: dto.accountId,
       gatewayAccountId: gateway?.accountId,
     });
@@ -198,7 +204,7 @@ export class SuppliersService {
     const dateStr = `${now.getFullYear().toString().slice(-2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
     const todayPrefix = `PINV-${dateStr}-`;
 
-    return this.prisma
+    return this.db
       .$transaction(async (tx) => {
         const lastTodayInvoice = await tx.supplierPaymentInvoice.findFirst({
           where: { invoiceNo: { startsWith: todayPrefix } },

@@ -59,6 +59,10 @@ import {
   CreateBankAccountDto,
   UpdateBankAccountDto,
 } from './dto/bank-account.dto';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Public-safe shape of a BankAccount row. Every field is a customer-facing
@@ -85,6 +89,8 @@ export class GatewayConfigController implements OnApplicationBootstrap {
   private readonly drizzlePublicListPresence?: GatewayPublicListPresenceDrizzleRepository;
   private readonly drizzleDatabase?: DatabaseService;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     // Packaging entitlement (gateway_manual / gateway_cod unlocks +
@@ -100,6 +106,8 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new GatewaysDrizzleRepository(database)
       : undefined;
@@ -326,7 +334,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     };
     const def = defaults[type];
     if (!def) return;
-    await this.prisma.paymentOption.upsert({
+    await this.db.paymentOption.upsert({
       where: { tenantId_type: tenantCompound({ type }) },
       create: { type, enabled: true, ...def },
       update: {},
@@ -373,7 +381,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       },
     ];
     for (const opt of paymentOptions) {
-      await this.prisma.paymentOption.upsert({
+      await this.db.paymentOption.upsert({
         where: { tenantId_type: tenantCompound({ type: opt.type }) },
         create: opt,
         update: {},
@@ -489,7 +497,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
       },
     ];
     for (const g of gateways) {
-      await this.prisma.paymentGateway.upsert({
+      await this.db.paymentGateway.upsert({
         where: { tenantId_code: tenantCompound({ code: g.code }) },
         create: g,
         update: {},
@@ -502,7 +510,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
     // the app from booting.
     for (const g of gateways) {
       try {
-        const row = await this.prisma.paymentGateway.findFirst({
+        const row = await this.db.paymentGateway.findFirst({
           where: { code: g.code },
           select: { id: true, code: true, name: true, accountId: true },
         });

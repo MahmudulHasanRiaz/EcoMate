@@ -15,6 +15,10 @@ import {
   ScanPurposeHandler,
   ScanResult,
 } from '../scanner.types';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Purpose 1 — Dispatch → Handed Over.
@@ -31,6 +35,8 @@ export class HandedOverPurpose implements ScanPurposeHandler {
   readonly description =
     'Mark a dispatch as handed over to the courier. Runs the existing Handed Over side effects (order advance + idempotent stock deduction).';
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly dispatchService: DispatchService,
@@ -38,6 +44,8 @@ export class HandedOverPurpose implements ScanPurposeHandler {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ScannerDrizzleRepository(database)
       : undefined;
@@ -49,7 +57,7 @@ export class HandedOverPurpose implements ScanPurposeHandler {
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
     const outcome = await resolveScanIdentifier(
-      this.prisma,
+      this.db,
       identifier,
       this.drizzleRead(),
     );
@@ -98,7 +106,7 @@ export class HandedOverPurpose implements ScanPurposeHandler {
     }
 
     const dispatch = params.dispatchId
-      ? await this.prisma.dispatch.findFirst({
+      ? await this.db.dispatch.findFirst({
           where: { id: params.dispatchId },
         })
       : null;

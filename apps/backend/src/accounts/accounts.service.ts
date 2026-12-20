@@ -12,10 +12,16 @@ import {
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { AccountsDrizzleRepository } from './accounts-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class AccountsService {
   private readonly drizzleReads?: AccountsDrizzleRepository;
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private prisma: PrismaService,
@@ -30,6 +36,8 @@ export class AccountsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new AccountsDrizzleRepository(database)
       : undefined;
@@ -126,7 +134,7 @@ export class AccountsService {
    * split onto the Drizzle read path when the flag is on.
    */
   private async prismaFindOne(id: string) {
-    const account = await this.prisma.account.findFirst({
+    const account = await this.db.account.findFirst({
       where: { id },
       include: { children: true },
     });

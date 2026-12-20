@@ -51,6 +51,10 @@ import { CacheService } from '../cache/cache.service';
 import { getTenantContext } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export interface PosActor {
   role?: string | null;
@@ -80,6 +84,8 @@ export class PosOrdersService {
    * so an ALWAYS_IN_STOCK product reports this sentinel instead of null.
    */
   private static readonly ALWAYS_IN_STOCK_QTY = 999_999;
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -111,6 +117,8 @@ export class PosOrdersService {
     @Optional() @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new PosDrizzleRepository(database)
       : undefined;
@@ -367,7 +375,7 @@ export class PosOrdersService {
    * read the mutable CustomerProfile relation.
    */
   async getOrderForReceipt(id: string, showroomId?: string) {
-    const order = await this.prisma.order.findFirst({
+    const order = await this.db.order.findFirst({
       where: {
         id,
         source: 'POS',
@@ -458,7 +466,7 @@ export class PosOrdersService {
     );
 
     const [data, total] = await Promise.all([
-      this.prisma.product.findMany({
+      this.db.product.findMany({
         where,
         include: {
           variants: {
@@ -481,7 +489,7 @@ export class PosOrdersService {
         take: perPage,
         orderBy: { name: 'asc' },
       }),
-      this.prisma.product.count({ where }),
+      this.db.product.count({ where }),
     ]);
 
     // Inventory-management flag drives POS stock semantics (physical vs

@@ -28,6 +28,10 @@ import {
   selectHrLeaveBalancesCalendar,
 } from './hr-leave-balances-calendar-drizzle.repository';
 import { HrLeaveOverlapGateDrizzleRepository } from './hr-leave-overlap-gate-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class HrLeaveService {
@@ -42,6 +46,7 @@ export class HrLeaveService {
    * (fail-to-Prisma). HrLeaveModule imports both; construction
    * never connects (lazy pool), so flag-off boot is unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
@@ -52,6 +57,7 @@ export class HrLeaveService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new HrLeaveDrizzleRepository(database)
       : undefined;
@@ -262,7 +268,7 @@ export class HrLeaveService {
     meta: { total: number; page: number; perPage: number; totalPages: number },
   ) {
     const displays = await loadProfileDisplays(
-      this.prisma,
+      this.db,
       data
         .map((r: any) => r.employee?.betterAuthUserId)
         .filter(Boolean) as string[],
@@ -284,7 +290,7 @@ export class HrLeaveService {
   }
 
   private async loadPending(id: string) {
-    const req = await this.prisma.leaveRequest.findFirst({ where: { id } });
+    const req = await this.db.leaveRequest.findFirst({ where: { id } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (req.status !== 'pending') {
       throw new BadRequestException(

@@ -15,6 +15,10 @@ import {
   ScanPurposeHandler,
   ScanResult,
 } from '../scanner.types';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Purpose 3 — Order → Status Update.
@@ -30,6 +34,8 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
   readonly description =
     'Scan one or more orders, then apply a status change. Every transition is validated against the same order state machine the admin UI uses — no scanner bypass.';
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ordersService: OrdersService,
@@ -37,6 +43,8 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ScannerDrizzleRepository(database)
       : undefined;
@@ -48,7 +56,7 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
     const outcome = await resolveScanIdentifier(
-      this.prisma,
+      this.db,
       identifier,
       this.drizzleRead(),
     );
@@ -96,7 +104,7 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
       let succeeded = 0;
       let failed = 0;
       for (const orderId of params.orderIds) {
-        const order = await this.prisma.order.findFirst({
+        const order = await this.db.order.findFirst({
           where: { id: orderId },
           include: { status: true },
         });
@@ -173,7 +181,7 @@ export class OrderStatusPurpose implements ScanPurposeHandler {
       };
     }
 
-    const order = await this.prisma.order.findFirst({
+    const order = await this.db.order.findFirst({
       where: { id: params.orderId },
       include: { status: true },
     });

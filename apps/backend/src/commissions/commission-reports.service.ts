@@ -11,6 +11,10 @@ import {
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 
 /**
@@ -22,11 +26,13 @@ import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
  */
 @Injectable()
 export class CommissionReportsService {
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
-  ) {}
+  ) {
+    this.db = laneDPinned(database, prisma);}
 
   /** LedgerFilter twin of buildWhere/applyDateRange (same Dhaka bounds). */
   private ledgerFilter(query: {
@@ -330,7 +336,7 @@ export class CommissionReportsService {
     }
 
     if (query.departmentId) {
-      const staff = await this.prisma.employee.findMany({
+      const staff = await this.db.employee.findMany({
         where: { departmentId: query.departmentId },
         select: { id: true },
       });

@@ -23,10 +23,16 @@ import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { PurchasesDrizzleRepository } from './purchases-drizzle.repository';
 import { CacheService } from '../cache/cache.service';
 import { StockStatusSyncService } from '../stores/sync/stock-status-sync.service';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class PurchasesService {
   private readonly drizzleReads?: PurchasesDrizzleRepository;
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private prisma: PrismaService,
@@ -48,6 +54,8 @@ export class PurchasesService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new PurchasesDrizzleRepository(database)
       : undefined;
@@ -278,7 +286,7 @@ export class PurchasesService {
           notes: dto.notes,
         });
     }
-    const purchase = await this.prisma.purchase.findFirst({
+    const purchase = await this.db.purchase.findFirst({
       where: { id },
       select: { id: true, status: true },
     });
@@ -287,7 +295,7 @@ export class PurchasesService {
       throw new NotFoundException(`Purchase with ID ${id} not found`);
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx) => {
       const data: Record<string, unknown> = {};
 
       const grnCount = await tx.goodsReceiptNote.count({

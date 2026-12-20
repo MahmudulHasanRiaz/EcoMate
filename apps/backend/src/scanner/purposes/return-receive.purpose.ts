@@ -28,6 +28,10 @@ import {
   ScanPurposeHandler,
   ScanResult,
 } from '../scanner.types';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Hardening (3) — Return / Exchange Receive (backend part).
@@ -52,6 +56,8 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
   readonly description =
     'Receive a returned parcel against its linked return. Resolves an order barcode to linked returns/exchanges without ever marking the order itself.';
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly returns: ReturnsService,
@@ -64,6 +70,8 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = this.database
       ? new ScannerDrizzleRepository(this.database)
       : undefined;
@@ -82,7 +90,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
     const outcome = await resolveScanIdentifier(
-      this.prisma,
+      this.db,
       identifier,
       this.drizzleRead(),
     );
@@ -165,7 +173,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     // exchange order with a return leg never appears as a second candidate
     // next to its own leg (the shared loader suppresses that face).
     const scope = await loadReturnCandidatesForScannedOrder(
-      this.prisma,
+      this.db,
       orderId,
       scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
       this.linkedShadow(),
@@ -184,7 +192,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
       damagedQuantity?: number;
     }>,
   ): Promise<ScanResult> {
-    const ret = await this.prisma.return.findFirst({ where: { id: returnId } });
+    const ret = await this.db.return.findFirst({ where: { id: returnId } });
     if (!ret) {
       return {
         status: 'error',
@@ -199,7 +207,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     // Return-Order row to resolve).
     const ownDisplayId = normalizeScanIdentifier((ret as any).displayId ?? '');
     if (identifier && normalizeScanIdentifier(identifier) !== ownDisplayId) {
-      const outcome = await resolveScanIdentifier(this.prisma, identifier);
+      const outcome = await resolveScanIdentifier(this.db, identifier);
       const orderId =
         outcome.order?.id ?? outcome.dispatches[0]?.orderId ?? null;
       if (orderId && (ret as any).orderId !== orderId) {
@@ -214,7 +222,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
           (ret as any).exchangeOrderId === orderId;
         let isChildOfReturnOrder = false;
         if (!isOwnExchange) {
-          const child = (await this.prisma.order.findFirst({
+          const child = (await this.db.order.findFirst({
             where: { id: orderId },
             select: { exchangeOfOrderId: true, returnOfOrderId: true },
           })) as any;
@@ -297,7 +305,7 @@ export class ReturnReceivePurpose implements ScanPurposeHandler {
     identifier: string,
     exchangeId: string,
   ): Promise<ScanResult> {
-    const exchange = await this.prisma.order.findFirst({
+    const exchange = await this.db.order.findFirst({
       where: { id: exchangeId },
       include: { status: true },
     });

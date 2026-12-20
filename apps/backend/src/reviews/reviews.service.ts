@@ -19,6 +19,10 @@ import {
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { ReviewsDrizzleRepository } from './reviews-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 // Public review shape — `mobile` is NEVER selected here. Admin `findAll`
 // keeps full rows (mobile included, admin-only endpoint).
@@ -43,6 +47,7 @@ export class ReviewsService {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly moduleRef?: ModuleRef,
@@ -53,6 +58,7 @@ export class ReviewsService {
     @Optional() @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ReviewsDrizzleRepository(database)
       : undefined;
@@ -198,7 +204,7 @@ export class ReviewsService {
         ];
       }
       const [data, total] = await Promise.all([
-        this.prisma.review.findMany({
+        this.db.review.findMany({
           where,
           skip: (page - 1) * perPage,
           take: perPage,
@@ -209,7 +215,7 @@ export class ReviewsService {
           },
           orderBy: { createdAt: 'desc' },
         }),
-        this.prisma.review.count({ where }),
+        this.db.review.count({ where }),
       ]);
       return {
         data,

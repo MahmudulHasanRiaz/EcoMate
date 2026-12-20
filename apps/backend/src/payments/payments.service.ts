@@ -27,6 +27,10 @@ import { ModuleRef } from '@nestjs/core';
 import { notifyBridgePaymentVerdict } from '../stores/bridge-notify';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class PaymentsService {
@@ -44,6 +48,8 @@ export class PaymentsService {
       status: payment.status != null ? String(payment.status) : undefined,
     });
   }
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -74,6 +80,8 @@ export class PaymentsService {
     // without RealtimeModule keep working; publish is fail-closed.
     @Optional() private readonly tenantEvents?: TenantEventsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new PaymentsDrizzleRepository(database)
       : undefined;
@@ -294,7 +302,7 @@ export class PaymentsService {
         ? `idem:${dto.idempotencyKey.trim()}`
         : undefined);
     if (dedupeTxnId) {
-      const existing = await this.prisma.payment.findFirst({
+      const existing = await this.db.payment.findFirst({
         where: {
           orderId,
           gatewayCode: dto.gatewayCode,

@@ -72,7 +72,7 @@ export interface PermissionsLoaderClient {
 }
 
 export async function loadEffectivePermissions(
-  prisma: PermissionsLoaderClient,
+  db: PermissionsLoaderClient,
   user: PermissionsLoaderInput,
 ): Promise<string[]> {
   const role = user.role || 'customer';
@@ -92,14 +92,14 @@ export async function loadEffectivePermissions(
     return getRoleDefaultPermissions(role);
   }
   const [overrides, employee, profile] = await Promise.all([
-    prisma.userPermissionOverride.findFirst({
+    db.userPermissionOverride.findFirst({
       where: { betterAuthUserId: user.betterAuthUserId },
       select: {
         overridePermissions: true,
         deniedPermissions: true,
       },
     }),
-    prisma.employee.findFirst({
+    db.employee.findFirst({
       where: { betterAuthUserId: user.betterAuthUserId },
       select: {
         accessPresetId: true,
@@ -111,8 +111,8 @@ export async function loadEffectivePermissions(
     // tenant identity row but always have a UserProfile.
     user.moduleAccess !== undefined
       ? Promise.resolve({ moduleAccess: user.moduleAccess })
-      : prisma.userProfile
-        ? prisma.userProfile.findFirst({
+      : db.userProfile
+        ? db.userProfile.findFirst({
           where: { betterAuthUserId: user.betterAuthUserId },
           select: { moduleAccess: true },
         })

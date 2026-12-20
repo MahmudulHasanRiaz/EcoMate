@@ -44,6 +44,10 @@ import {
   selectAccountingJournalPosting,
 } from './accounting-drizzle.repository';
 import { LedgerLeg, isBalanced, isCourierSettledCodReceipt, round2 } from './payment-journal.entry';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export type PaymentJournalStatus =
   | 'posted'
@@ -130,6 +134,8 @@ export class PaymentJournalService {
 
   private readonly drizzleJournalRepo?: AccountingDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly accounting: AccountingService,
@@ -144,6 +150,8 @@ export class PaymentJournalService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleJournalRepo = database
       ? new AccountingDrizzleRepository(database)
       : undefined;
@@ -346,7 +354,7 @@ export class PaymentJournalService {
       rows.map((r) => ({ id: r.id, amount: String(r.amount) }));
     const prismaLeg = async () => ({
       payroll: project(
-        await this.prisma.payrollPayment.findMany({
+        await this.db.payrollPayment.findMany({
           where: {
             journalEntryId: null,
             voidedAt: null,
@@ -358,7 +366,7 @@ export class PaymentJournalService {
         }),
       ),
       supplier: project(
-        await this.prisma.supplierPayment.findMany({
+        await this.db.supplierPayment.findMany({
           where: { journalEntryId: null, accountId: { not: null } },
           select: { id: true, amount: true },
           orderBy: { paidAt: 'desc' },
@@ -366,7 +374,7 @@ export class PaymentJournalService {
         }),
       ),
       receipts: project(
-        await this.prisma.payment.findMany({
+        await this.db.payment.findMany({
           where: {
             journalEntryId: null,
             status: PaymentStatus.PAID,

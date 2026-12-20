@@ -1,9 +1,15 @@
-import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { schedulersEnabled } from '../../common/worker-mode';
 import { EventAggregatorService } from './event-aggregator.service';
 import { runPerTenant } from '../../tenancy/tenant-job';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
 
 /**
  * Periodic retention cleanup job.
@@ -16,12 +22,19 @@ export class RetentionCleanupService implements OnModuleInit {
   private readonly logger = new Logger(RetentionCleanupService.name);
   private readonly CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly aggregator: EventAggregatorService,
     private readonly prisma: PrismaService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,
-  ) {}
+
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+
+  ) {
+
+    this.db = laneDPinned(database, prisma);}
 
   onModuleInit() {
     // Worker split (WORKER_MODE): the retention cleanup sweep is scheduler
@@ -44,7 +57,7 @@ export class RetentionCleanupService implements OnModuleInit {
   private async runCleanup() {
     this.logger.log('Starting periodic retention cleanup...');
     try {
-      if (await this.prisma.isRestoreWriteBlocked()) {
+      if (await this.db.isRestoreWriteBlocked()) {
         this.logger.debug(
           'Retention cleanup deferred while a restore owns the database',
         );

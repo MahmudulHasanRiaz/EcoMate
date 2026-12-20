@@ -30,7 +30,7 @@ import {
  * same needsCategories/needsSaleDetection/needsVariants query
  * short-circuits, same service-skipped reasons/order):
  * - findActiveRules equivalent runs INSIDE the tx (Prisma path reads
- *   rules via this.prisma OUTSIDE the order tx today — packet24-A
+ *   rules via the pinned client OUTSIDE the order tx today — packet24-A
  *   census; in-tx read is the pinned atomicity hardening).
  * - Gated-rule lock carries explicit tenant_id = $1 and ORDER BY id
  *   (deterministic lock order; Prisma lock is `WHERE id IN (...)`

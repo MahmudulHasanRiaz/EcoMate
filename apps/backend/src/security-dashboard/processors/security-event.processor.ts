@@ -14,6 +14,10 @@ import {
   SecurityDashboardDrizzleRepository,
   selectSecurityWrites,
 } from '../services/security-dashboard-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 interface EventJobData extends TenantJobData {
   id: string;
@@ -46,6 +50,8 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
 
   private readonly drizzleWrites?: SecurityDashboardDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() tenantRegistry?: TenantRegistryService,
@@ -56,6 +62,8 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     super(tenantRegistry);
     this.drizzleWrites = database
       ? new SecurityDashboardDrizzleRepository(database)
@@ -138,7 +146,7 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
       // Fast-path retry check: a retry after a committed run must not touch
       // the aggregates again. (Inside the transaction the create would abort
       // the whole tx on P2002, which is the race safety net below.)
-      const alreadyProcessed = await this.prisma.securityEvent.findFirst({
+      const alreadyProcessed = await this.db.securityEvent.findFirst({
         where: { dedupKey: data.dedupKey },
         select: { id: true },
       });
@@ -153,7 +161,7 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
       // A BullMQ retry after a partial failure therefore rolls back and
       // re-runs the whole unit, instead of incrementing the hourly/daily/block
       // counters for an event that was already counted.
-      await this.prisma.$transaction(async (tx) => {
+      await this.db.$transaction(async (tx) => {
         // ── Step 1: Insert raw event (dedupKey constraint handles retry duplicates) ──
         await tx.securityEvent.create({
           data: {

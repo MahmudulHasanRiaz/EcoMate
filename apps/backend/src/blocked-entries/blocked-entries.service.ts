@@ -19,6 +19,10 @@ import { BlockedEntriesDrizzleRepository } from './blocked-entries-drizzle.repos
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { normalizePhone } from '../common/utils/phone-utils';
 import { schedulersEnabled } from '../common/worker-mode';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Audit round2-B: admin list cap per entry type. Auto-blocks can grow
@@ -42,6 +46,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
    * (fail-to-Prisma). BlockedEntriesModule imports both; construction
    * never connects (lazy pool), so flag-off boot is unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
@@ -56,6 +61,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleCrud = database
       ? new BlockedEntriesDrizzleRepository(database)
       : undefined;
@@ -279,18 +285,18 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (type === 'ip') {
-      const entry = await this.prisma.blockedIp.findFirst({ where: { id } });
+      const entry = await this.db.blockedIp.findFirst({ where: { id } });
       if (!entry) throw new NotFoundException(`Blocked IP ${id} not found`);
-      await this.prisma.blockedIp.update({
+      await this.db.blockedIp.update({
         where: { id },
         data: { isActive: false },
       });
     } else if (type === 'phone') {
-      const entry = await this.prisma.blockedPhone.findFirst({
+      const entry = await this.db.blockedPhone.findFirst({
         where: { id },
       });
       if (!entry) throw new NotFoundException(`Blocked phone ${id} not found`);
-      await this.prisma.blockedPhone.update({
+      await this.db.blockedPhone.update({
         where: { id },
         data: { isActive: false },
       });
@@ -319,18 +325,18 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (type === 'ip') {
-      const entry = await this.prisma.blockedIp.findFirst({ where: { id } });
+      const entry = await this.db.blockedIp.findFirst({ where: { id } });
       if (!entry) throw new NotFoundException(`Blocked IP ${id} not found`);
-      await this.prisma.blockedIp.update({
+      await this.db.blockedIp.update({
         where: { id },
         data: { whitelisted: !entry.whitelisted },
       });
     } else if (type === 'phone') {
-      const entry = await this.prisma.blockedPhone.findFirst({
+      const entry = await this.db.blockedPhone.findFirst({
         where: { id },
       });
       if (!entry) throw new NotFoundException(`Blocked phone ${id} not found`);
-      await this.prisma.blockedPhone.update({
+      await this.db.blockedPhone.update({
         where: { id },
         data: { whitelisted: !entry.whitelisted },
       });
@@ -452,7 +458,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
   async lazyExpire() {
     await runPerTenant(this.tenantRegistry, async () => {
-      if (await this.prisma.isRestoreWriteBlocked()) return;
+      if (await this.db.isRestoreWriteBlocked()) return;
 
       const now = new Date();
       // Selection per tenant, inside runPerTenant's context; the
@@ -463,7 +469,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         await drizzle.repository.expireIps(drizzle.tenantId, now);
       }
 
-      if (await this.prisma.isRestoreWriteBlocked()) return;
+      if (await this.db.isRestoreWriteBlocked()) return;
 
       {
         await drizzle.repository.expirePhones(drizzle.tenantId, now);

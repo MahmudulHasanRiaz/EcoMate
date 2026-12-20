@@ -7,6 +7,10 @@ import {
   SecurityDashboardDrizzleRepository,
   selectSecurityAggregator,
 } from './security-dashboard-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Periodic aggregation recalculation and retention cleanup.
@@ -22,6 +26,8 @@ export class EventAggregatorService {
 
   private readonly drizzleRepo?: SecurityDashboardDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     // Packet28 'security-dashboard.aggregator' (flag OFF):
@@ -31,6 +37,8 @@ export class EventAggregatorService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleRepo = database
       ? new SecurityDashboardDrizzleRepository(database)
       : undefined;
@@ -78,7 +86,7 @@ export class EventAggregatorService {
    * Uses batched DELETE with SKIP LOCKED to avoid long table locks.
    */
   async cleanExpiredEvents(): Promise<{ deleted: number }> {
-    if (await this.prisma.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked()) {
       return { deleted: 0 };
     }
 
@@ -169,7 +177,7 @@ export class EventAggregatorService {
       // Batch delete non-override events
       let batch: number;
       do {
-        if (await this.prisma.isRestoreWriteBlocked()) {
+        if (await this.db.isRestoreWriteBlocked()) {
           return { deleted: totalDeleted };
         }
 
@@ -192,7 +200,7 @@ export class EventAggregatorService {
           Date.now() - policy.criticalDays * 86400000,
         );
         do {
-          if (await this.prisma.isRestoreWriteBlocked()) {
+          if (await this.db.isRestoreWriteBlocked()) {
             return { deleted: totalDeleted };
           }
 
@@ -212,7 +220,7 @@ export class EventAggregatorService {
     }
 
     // Clean stale aggregates older than 365 days
-    if (await this.prisma.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked()) {
       return { deleted: totalDeleted };
     }
 
@@ -225,7 +233,7 @@ export class EventAggregatorService {
       );
     }
 
-    if (await this.prisma.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked()) {
       return { deleted: totalDeleted };
     }
 
@@ -237,7 +245,7 @@ export class EventAggregatorService {
       );
     }
 
-    if (await this.prisma.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked()) {
       return { deleted: totalDeleted };
     }
 

@@ -34,6 +34,10 @@ import {
   selectReturnsCreateAdjust,
   selectReturnsWrites,
 } from './returns-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export interface ReturnItemInput {
   productId: string;
@@ -114,6 +118,8 @@ export class ReturnsService {
 
   private readonly drizzleReads?: ReturnsDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cancelReturnStock: CancelReturnStockService,
@@ -129,6 +135,8 @@ export class ReturnsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ReturnsDrizzleRepository(database)
       : undefined;
@@ -210,7 +218,7 @@ export class ReturnsService {
     // catch-up-converts an order delivered before this hook existed.
     if (dto.type === 'PARTIAL' && this.referralsService) {
       try {
-        const order = await this.prisma.order.findFirst({
+        const order = await this.db.order.findFirst({
           where: { id: dto.orderId },
           select: {
             guestPhone: true,
@@ -268,7 +276,7 @@ export class ReturnsService {
     discountAdjustment: number,
     hasAdjustments: boolean,
   ) {
-    const db = (tx ?? this.prisma) as Prisma.TransactionClient & {
+    const db = (tx ?? this.db) as Prisma.TransactionClient & {
       order: { findUnique: (...args: any[]) => Promise<any> };
       orderStatus: { findUnique: (...args: any[]) => Promise<any> };
     };
@@ -716,7 +724,7 @@ export class ReturnsService {
     }
 
     const performedBy = opts?.performedBy;
-    const finalRow = await this.prisma.$transaction(async (tx) =>
+    const finalRow = await this.db.$transaction(async (tx) =>
       restoreStockForReturnTx(
         { db: tx, cancelReturnStock: this.cancelReturnStock },
         id,
@@ -815,7 +823,7 @@ export class ReturnsService {
       warehouseId: string | null;
     }> = [];
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx) => {
       for (const req of requested) {
         const qty = Math.floor(Number(req.quantity) || 0);
         const key = keyOf(req.productId, req.variantId ?? null);
@@ -947,7 +955,7 @@ export class ReturnsService {
 
   async linkRefund(id: string, dto: { refundId: string }) {
     await this.load(id);
-    const refund = await this.prisma.refund.findFirst({
+    const refund = await this.db.refund.findFirst({
       where: { id: dto.refundId },
     });
     if (!refund)
@@ -1087,7 +1095,7 @@ export class ReturnsService {
    * standalone lines as-is; combo lines expanded to their component products.
    */
   async orderItemsSnapshot(orderId: string): Promise<ReturnItemInput[]> {
-    return orderItemsSnapshotForClient(this.prisma, orderId);
+    return orderItemsSnapshotForClient(this.db, orderId);
   }
 
   // ------------------------------------------------------------------ helpers
@@ -1111,7 +1119,7 @@ export class ReturnsService {
    * confirm exact quantities at mark-received (which restores later).
    */
   async findOpenStaffReturnWithItems(orderId: string) {
-    const candidates = await this.prisma.return.findMany({
+    const candidates = await this.db.return.findMany({
       where: {
         orderId,
         source: 'STAFF' as any,
@@ -1129,7 +1137,7 @@ export class ReturnsService {
   }
 
   private async load(id: string) {
-    const ret = await this.prisma.return.findFirst({ where: { id } });
+    const ret = await this.db.return.findFirst({ where: { id } });
     if (!ret) throw new NotFoundException(`Return not found: ${id}`);
     return ret;
   }
@@ -1143,7 +1151,7 @@ export class ReturnsService {
    * ReturnCounter so order numbering never shifts).
    */
   private async generateDisplayId(): Promise<string> {
-    return this.prisma.$transaction(async (tx) => generateReturnDisplayId(tx));
+    return this.db.$transaction(async (tx) => generateReturnDisplayId(tx));
   }
 
   /**

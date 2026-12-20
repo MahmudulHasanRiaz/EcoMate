@@ -41,12 +41,7 @@
 // - Permissions come from the ONE loader (loadEffectivePermissions) —
 //   one DB re-read per call via the injected tenant PrismaService, never
 //   the session object. A loader error denies fail-closed (401).
-import {
-  ForbiddenException,
-  Injectable,
-  UnauthorizedException,
-  ExecutionContext,
-} from '@nestjs/common';
+import { ForbiddenException, Injectable, UnauthorizedException, ExecutionContext, Inject, Optional } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { UserRole } from '@prisma/client';
 import {
@@ -59,14 +54,23 @@ import { getTenantContext } from '../../tenancy/tenant-context';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { loadEffectivePermissions } from '../permissions/permissions-loader';
 import { forbidden } from '../errors/forbidden';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../lane-d-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
 
 @Injectable()
 export class CentralSessionAuthGuard {
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly reflector: Reflector,
     private readonly prisma: PrismaService,
     private readonly centralAuth: CentralAuthClient,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.db = laneDPinned(database, prisma);}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(
@@ -107,7 +111,7 @@ export class CentralSessionAuthGuard {
     const memberPromise = this.centralAuth
       .getOrganizationMember(cookie, host, tenantId, centralUserId)
       .catch((err) => ({ __error: err }) as const);
-    let profile = await this.prisma.userProfile.findFirst({
+    let profile = await this.db.userProfile.findFirst({
       where: { betterAuthUserId: centralUserId },
     });
 
@@ -149,7 +153,7 @@ export class CentralSessionAuthGuard {
       // No membership: staff markers without membership are a REVOKED
       // staff account, not a shopper — fail closed (see the contract
       // above). Genuine customers carry neither marker.
-      const staffMarker = await this.prisma.employee.findFirst({
+      const staffMarker = await this.db.employee.findFirst({
         where: { betterAuthUserId: centralUserId },
         select: { id: true },
       });
@@ -159,7 +163,7 @@ export class CentralSessionAuthGuard {
           'You are not a member of this organization',
         );
       }
-      const customerProfile = await this.prisma.customerProfile.upsert({
+      const customerProfile = await this.db.customerProfile.upsert({
         where: {
           tenantId_betterAuthUserId: {
             tenantId,
@@ -180,7 +184,7 @@ export class CentralSessionAuthGuard {
 
     let permissions: string[];
     try {
-      permissions = await loadEffectivePermissions(this.prisma, {
+      permissions = await loadEffectivePermissions(this.db, {
         role,
         betterAuthUserId: centralUserId,
         moduleAccess: profile.moduleAccess,
@@ -261,11 +265,11 @@ export class CentralSessionAuthGuard {
       let username = baseUsername;
       let counter = 1;
       while (
-        await this.prisma.userProfile.findFirst({ where: { username } })
+        await this.db.userProfile.findFirst({ where: { username } })
       ) {
         username = `${baseUsername}${counter++}`;
       }
-      const newProfile = await this.prisma.userProfile.create({
+      const newProfile = await this.db.userProfile.create({
         data: {
           firstName,
           lastName,
@@ -276,11 +280,11 @@ export class CentralSessionAuthGuard {
           betterAuthUserId: sessionUser.id,
         },
       });
-      await this.prisma.userSettings.create({
+      await this.db.userSettings.create({
         data: { userId: newProfile.id },
       });
       if (!isStaff) {
-        await this.prisma.customerProfile.upsert({
+        await this.db.customerProfile.upsert({
           where: {
             tenantId_betterAuthUserId: {
               tenantId,
@@ -304,7 +308,7 @@ export class CentralSessionAuthGuard {
       return await create();
     } catch {
       // Race: another concurrent request created the profile first.
-      const existing = await this.prisma.userProfile.findFirst({
+      const existing = await this.db.userProfile.findFirst({
         where: { betterAuthUserId: sessionUser.id },
       });
       if (!existing) {

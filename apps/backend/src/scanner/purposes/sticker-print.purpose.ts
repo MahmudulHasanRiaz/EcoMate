@@ -14,6 +14,10 @@ import {
   ScanPurposeHandler,
   ScanResult,
 } from '../scanner.types';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Purpose 4 — Sticker Print (optional, non-blocking).
@@ -30,12 +34,14 @@ export class StickerPrintPurpose implements ScanPurposeHandler {
     'Resolve an order and open its sticker label for printing. Uses the existing print page — no separate print pipeline.';
 
   private readonly drizzleReads?: ScannerDrizzleRepository;
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     // Drizzle read path (packet12-C, 'scanner.reads', flag-off).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ScannerDrizzleRepository(database)
       : undefined;
@@ -46,7 +52,7 @@ export class StickerPrintPurpose implements ScanPurposeHandler {
 
   async resolve(identifier: string): Promise<ResolveOutcome> {
     const outcome = await resolveScanIdentifier(
-      this.prisma,
+      this.db,
       identifier,
       this.drizzleRead(),
     );
@@ -65,7 +71,7 @@ export class StickerPrintPurpose implements ScanPurposeHandler {
     params: { identifier: string },
     _actor: ScanActor,
   ): Promise<ScanResult> {
-    const outcome = await resolveScanIdentifier(this.prisma, params.identifier);
+    const outcome = await resolveScanIdentifier(this.db, params.identifier);
     if (!outcome.order) {
       return {
         status: 'error',

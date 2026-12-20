@@ -1,15 +1,15 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  Logger,
-  Optional,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { DiscoveryService } from '@nestjs/core';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { ExternalStoreResolver } from '../external-stores/external-store-resolver.service';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 
 const DEFAULT_MAX_ROWS_PER_TABLE = 250_000;
 /** Default rows per export chunk; the caller may ask for fewer, never more. */
@@ -42,6 +42,8 @@ function maxRows(): number {
 export class TenantDataService {
   private readonly logger = new Logger(TenantDataService.name);
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
@@ -58,7 +60,12 @@ export class TenantDataService {
     // release endpoint is PENDING-only, so the backend must not call it
     // for ACTIVE bindings; the cache invalidation is the backend's half.
     @Optional() private readonly storeResolver?: ExternalStoreResolver,
-  ) {}
+
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+
+  ) {
+
+    this.db = laneDPinned(database, prisma);}
 
   async exportTenant(tenantId: string) {
     const tableOrder = await this.tenantTableOrder();
@@ -66,7 +73,7 @@ export class TenantDataService {
     const limit = maxRows();
 
     for (const table of tableOrder) {
-      const rows = await this.prisma.$queryRawUnsafe<{ row: unknown }[]>(
+      const rows = await this.db.$queryRawUnsafe<{ row: unknown }[]>(
         `SELECT row_to_json(t) AS row FROM ${quoteIdentifier(table)} t ` +
           `WHERE tenant_id = $1::uuid LIMIT ${limit + 1}`,
         tenantId,
@@ -106,7 +113,7 @@ export class TenantDataService {
     const counts: Record<string, number> = {};
     let totalRows = 0;
     for (const table of tableOrder) {
-      const rows = await this.prisma.$queryRawUnsafe<{ count: string }[]>(
+      const rows = await this.db.$queryRawUnsafe<{ count: string }[]>(
         `SELECT COUNT(*) AS count FROM ${quoteIdentifier(table)} ` +
           `WHERE tenant_id = $1::uuid`,
         tenantId,
@@ -138,7 +145,7 @@ export class TenantDataService {
         ? Math.min(Math.floor(limit as number), MAX_CHUNK_SIZE)
         : DEFAULT_CHUNK_SIZE;
     const after = cursor ?? '(0,0)';
-    const rows = await this.prisma.$queryRawUnsafe<{
+    const rows = await this.db.$queryRawUnsafe<{
       row: unknown;
       ctid: string;
     }[]>(
@@ -175,7 +182,7 @@ export class TenantDataService {
     // runs without tenant context, so the Prisma proxy cannot scope it.
     let storeRows: { id: string; kind: string; domainNormalised: string | null }[] = [];
     try {
-      storeRows = await this.prisma.$queryRawUnsafe(
+      storeRows = await this.db.$queryRawUnsafe(
         `SELECT id, kind, "domainNormalised" FROM "Store" WHERE tenant_id = $1::uuid`,
         tenantId,
       );
@@ -193,7 +200,7 @@ export class TenantDataService {
     // Children before parents. FK cascades may remove already-empty child
     // rows; $executeRaw reports the affected count either way.
     for (const table of [...tableOrder].reverse()) {
-      const count = await this.prisma.$executeRawUnsafe(
+      const count = await this.db.$executeRawUnsafe(
         `DELETE FROM ${quoteIdentifier(table)} WHERE tenant_id = $1::uuid`,
         tenantId,
       );
@@ -314,7 +321,7 @@ export class TenantDataService {
    * export/purge can never hang on a schema cycle.
    */
   private async tenantTableOrder(): Promise<string[]> {
-    const tables = await this.prisma.$queryRawUnsafe<{ table_name: string }[]>(
+    const tables = await this.db.$queryRawUnsafe<{ table_name: string }[]>(
       `SELECT c.relname AS table_name
          FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -331,7 +338,7 @@ export class TenantDataService {
     const names = tables.map((table) => table.table_name);
     if (names.length === 0) return [];
 
-    const edges = await this.prisma.$queryRawUnsafe<
+    const edges = await this.db.$queryRawUnsafe<
       { child: string; parent: string }[]
     >(
       `SELECT child.relname AS child, parent.relname AS parent

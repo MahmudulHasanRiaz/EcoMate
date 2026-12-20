@@ -43,12 +43,18 @@ import { buildOrderAttributionSnapshot } from '../orders/order-attribution-snaps
 
 import { PaymentJournalService } from '../accounting/payment-journal.service';
 import { OrdersService } from '../orders/orders.service';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class CheckoutLeadsService {
   private readonly logger = new Logger(CheckoutLeadsService.name);
   private readonly drizzleReads?: CheckoutLeadsDrizzleRepository;
   private readonly drizzleConvert?: CheckoutLeadsConvertDrizzleRepository;
+
+  private readonly db: LaneDPinnedClient;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -75,6 +81,8 @@ export class CheckoutLeadsService {
     @Optional() @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new CheckoutLeadsDrizzleRepository(database)
       : undefined;
@@ -232,7 +240,7 @@ export class CheckoutLeadsService {
    * Drizzle detail read.
    */
   private async findOnePrisma(id: string) {
-    const lead = await this.prisma.checkoutLead.findFirst({
+    const lead = await this.db.checkoutLead.findFirst({
       where: { id },
       include: {
         assignedTo: { select: { id: true, firstName: true, lastName: true } },
@@ -243,7 +251,7 @@ export class CheckoutLeadsService {
     if (!lead) throw new NotFoundException('Checkout lead not found');
     let convertedOrder: { id: string; displayId: string } | null = null;
     if (lead.convertedOrderId) {
-      const order = await this.prisma.order.findFirst({
+      const order = await this.db.order.findFirst({
         where: { id: lead.convertedOrderId },
         select: { id: true, displayId: true },
       });
@@ -368,7 +376,7 @@ export class CheckoutLeadsService {
       if (reads.recent) return;
       drizzleProducts = reads.products;
     } else {
-      const recent = await this.prisma.trackingSnapshot.findFirst({
+      const recent = await this.db.trackingSnapshot.findFirst({
         where: {
           eventType: 'Lead',
           payload: { path: ['customer', 'phone'], equals: phone },
@@ -402,7 +410,7 @@ export class CheckoutLeadsService {
     const products =
       drizzleProducts ??
       (itemIds.length
-        ? await this.prisma.product.findMany({
+        ? await this.db.product.findMany({
             where: { id: { in: itemIds } },
             select: { id: true, sku: true },
           })
@@ -587,7 +595,7 @@ private async resolveCanonicalLead(
 
     const initialStatus: any = preReads
       ? preReads.initialStatus
-      : await this.prisma.orderStatus.findFirst({
+      : await this.db.orderStatus.findFirst({
           where: { isInitial: true },
         });
     if (!initialStatus)
@@ -605,7 +613,7 @@ private async resolveCanonicalLead(
 
     const userData = preReads
       ? preReads.userData
-      : await this.prisma.userProfile.findFirst({
+      : await this.db.userProfile.findFirst({
           where: { id: userId },
           select: { firstName: true, lastName: true },
         });
@@ -673,7 +681,7 @@ private async resolveCanonicalLead(
     const sessionFallback: any = preReads
       ? preReads.sessionFallback
       : lead.ctxId
-        ? await this.prisma.marketingSession.findFirst({
+        ? await this.db.marketingSession.findFirst({
           where: { sessionToken: lead.ctxId },
           select: {
             utmSource: true,
@@ -845,7 +853,7 @@ private async resolveCanonicalLead(
           },
         },
       );
-      fullOrder = await this.prisma.order.findFirst({
+      fullOrder = await this.db.order.findFirst({
         where: { id: orderId },
         include: {
           customer: true,
@@ -1016,7 +1024,7 @@ private async resolveCanonicalLead(
     const dateStr = `${yy}${mm}${dd}`;
     const prefix = `LEAD-${dateStr}`;
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx) => {
       const counter = await tx.orderCounter.upsert({
         // LEAD-YYMMDD is already a namespaced date key (never the shared
         // order row); family 'ORD' is the default — the compound PK

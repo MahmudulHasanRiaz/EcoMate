@@ -21,6 +21,10 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { LandingPagesDrizzleRepository } from './landing-pages-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * Custom Landing Page micro add-on: template/ready-made mode is part
@@ -72,6 +76,7 @@ export class LandingPagesService {
    * unchanged. They sit after entitlements so existing direct
    * constructions (prisma, entitlements) keep working.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
@@ -84,6 +89,7 @@ export class LandingPagesService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new LandingPagesDrizzleRepository(database)
       : undefined;
@@ -253,7 +259,7 @@ export class LandingPagesService {
    * precedent).
    */
   private async findByIdPrisma(id: string) {
-    const page = await this.prisma.landingPage.findFirst({ where: { id } });
+    const page = await this.db.landingPage.findFirst({ where: { id } });
     if (!page) throw new NotFoundException('Landing page not found');
     return page;
   }

@@ -39,6 +39,10 @@ import {
   EvaluateDiscountsDto,
   UpdateDiscountDto,
 } from './dto/discount.dto';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * D19 — Advanced (automatic) discounts, extended by Discount V2
@@ -62,6 +66,8 @@ export class DiscountsService {
   private readonly drizzleReads?: DiscountsDrizzleRepository;
   private readonly drizzleEvaluateRepo?: DiscountsEvaluateDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private prisma: PrismaService,
     @Optional()
@@ -74,6 +80,8 @@ export class DiscountsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new DiscountsDrizzleRepository(database)
       : undefined;
@@ -251,7 +259,7 @@ export class DiscountsService {
 
   /** Schedule-active rules only (condition + scope are evaluated per cart). */
   async findActiveRules(now = new Date()): Promise<DiscountRule[]> {
-    const rows = await this.prisma.discount.findMany({
+    const rows = await this.db.discount.findMany({
       where: {
         isActive: true,
         OR: [{ startsAt: null }, { startsAt: { lte: now } }],
@@ -412,19 +420,19 @@ export class DiscountsService {
     // of three sequential round trips.
     const [foundCategories, foundProducts, foundVariants] = await Promise.all([
       categoryIds.length > 0
-        ? this.prisma.category.findMany({
+        ? this.db.category.findMany({
             where: { id: { in: categoryIds } },
             select: { id: true },
           })
         : Promise.resolve([]),
       productIds.length > 0
-        ? this.prisma.product.findMany({
+        ? this.db.product.findMany({
             where: { id: { in: productIds } },
             select: { id: true },
           })
         : Promise.resolve([]),
       variantIds.length > 0
-        ? this.prisma.productVariant.findMany({
+        ? this.db.productVariant.findMany({
             where: { id: { in: variantIds } },
             select: { id: true, productId: true },
           })
@@ -480,7 +488,7 @@ export class DiscountsService {
    */
   async evaluateForCart(
     dto: EvaluateDiscountsDto,
-    client: any = this.prisma,
+    client: any = this.db,
     now = new Date(),
     opts: {
       couponCode?: string;
@@ -497,7 +505,7 @@ export class DiscountsService {
     // Packet25-A: standalone (public cart, default client) may take
     // the SQL leaf under 'discounts.evaluate'; a caller-supplied
     // Prisma tx client (order creation) never splits pools.
-    if (client === this.prisma) {
+    if (client === this.db) {
       const drizzle = this.drizzleEvaluate();
       {
         return drizzle.repository.evaluateForCart(

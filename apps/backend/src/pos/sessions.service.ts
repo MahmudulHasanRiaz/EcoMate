@@ -13,10 +13,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { OpenSessionDto } from './dto/open-session.dto';
 import { CloseSessionDto } from './dto/close-session.dto';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class SessionsService {
   private readonly drizzleReads?: PosDrizzleRepository;
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     // Drizzle read path (packet11-E, 'pos.reads', flag-off).
@@ -25,6 +30,7 @@ export class SessionsService {
     @Optional() @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new PosDrizzleRepository(database)
       : undefined;
@@ -60,7 +66,7 @@ export class SessionsService {
   }
 
   async getOrders(id: string) {
-    return this.prisma.order.findMany({
+    return this.db.order.findMany({
       where: { posSessionId: id, trashedAt: null },
       include: { items: true, payments: true, customer: true },
       orderBy: { createdAt: 'desc' },

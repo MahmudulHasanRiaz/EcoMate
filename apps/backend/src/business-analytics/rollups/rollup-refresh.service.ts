@@ -92,6 +92,10 @@ import {
   type DailyRollupRow,
   type RollupOrderInput,
 } from './rollup-derive';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 /** 6h cadence (matches the tracking retention schedulers). */
 export const ROLLUP_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -252,6 +256,8 @@ export class AnalyticsDailyRollupRefreshService
 
   private readonly drizzleWrites?: BusinessAnalyticsDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional()
@@ -272,6 +278,8 @@ export class AnalyticsDailyRollupRefreshService
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleWrites = database
       ? new BusinessAnalyticsDrizzleRepository(database)
       : undefined;
@@ -396,19 +404,19 @@ export class AnalyticsDailyRollupRefreshService
 
     const [byRevenue, byCreated, byUpdated, refundOrderIds, paymentOrderIds, returnOrderIds] =
       await Promise.all([
-        this.prisma.order.findMany({
+        this.db.order.findMany({
           where: { ...baseWhere, revenueDate: { gte: start, lte: end } },
           select: { id: true },
         }),
-        this.prisma.order.findMany({
+        this.db.order.findMany({
           where: { ...baseWhere, createdAt: { gte: start, lte: end } },
           select: { id: true },
         }),
-        this.prisma.order.findMany({
+        this.db.order.findMany({
           where: { ...baseWhere, updatedAt: { gte: start, lte: end } },
           select: { id: true },
         }),
-        this.prisma.refund
+        this.db.refund
           .findMany({
             where: {
               status: 'completed',
@@ -420,14 +428,14 @@ export class AnalyticsDailyRollupRefreshService
             select: { orderId: true },
           })
           .catch(() => [] as { orderId: string }[]),
-        this.prisma.payment.findMany({
+        this.db.payment.findMany({
           where: {
             status: PaymentStatus.PAID,
             createdAt: { gte: start, lte: end },
           },
           select: { orderId: true },
         }),
-        this.prisma.return
+        this.db.return
           .findMany({
             where: {
               OR: [
@@ -447,7 +455,7 @@ export class AnalyticsDailyRollupRefreshService
     }
     if (ids.size === 0) return [];
 
-    return this.prisma.order.findMany({
+    return this.db.order.findMany({
       where: { ...baseWhere, id: { in: [...ids] } },
       select: ORDER_SELECT,
     });
@@ -455,7 +463,7 @@ export class AnalyticsDailyRollupRefreshService
 
   private async loadOrdersByIds(ids: string[]): Promise<any[]> {
     if (ids.length === 0) return [];
-    return this.prisma.order.findMany({
+    return this.db.order.findMany({
       where: { trashedAt: null, kind: 'SALE', id: { in: ids } },
       select: ORDER_SELECT,
     });

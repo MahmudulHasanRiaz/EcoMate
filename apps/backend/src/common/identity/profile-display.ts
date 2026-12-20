@@ -42,13 +42,13 @@ function toDisplay(row: ProfileRow): ProfileDisplay {
 
 /** Batch: central ids → display rows (missing ids are simply absent). */
 export async function loadProfileDisplays(
-  prisma: ProfileReader,
+  db: ProfileReader,
   centralIds: string[],
 ): Promise<Map<string, ProfileDisplay>> {
   const out = new Map<string, ProfileDisplay>();
   const ids = [...new Set(centralIds.filter(Boolean))];
   if (ids.length === 0) return out;
-  const rows = await prisma.userProfile.findMany({
+  const rows = await db.userProfile.findMany({
     where: { betterAuthUserId: { in: ids } },
     select: {
       betterAuthUserId: true,
@@ -66,11 +66,11 @@ export async function loadProfileDisplays(
 
 /** Single: display row for one central id, or null. */
 export async function loadProfileDisplay(
-  prisma: ProfileReader,
+  db: ProfileReader,
   centralId: string | null | undefined,
 ): Promise<ProfileDisplay | null> {
   if (!centralId) return null;
-  const map = await loadProfileDisplays(prisma, [centralId]);
+  const map = await loadProfileDisplays(db, [centralId]);
   return map.get(centralId) ?? null;
 }
 
@@ -80,13 +80,13 @@ export async function loadProfileDisplay(
  * Used where an actor arrives as an email address (timeline `performedBy`).
  */
 export async function loadProfileDisplaysByEmail(
-  prisma: ProfileReader,
+  db: ProfileReader,
   emails: string[],
 ): Promise<Map<string, ProfileDisplay>> {
   const out = new Map<string, ProfileDisplay>();
   const list = [...new Set(emails.filter(Boolean))];
   if (list.length === 0) return out;
-  const rows = await prisma.userProfile.findMany({
+  const rows = await db.userProfile.findMany({
     where: { email: { in: list, mode: 'insensitive' } },
     select: {
       betterAuthUserId: true,

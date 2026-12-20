@@ -13,6 +13,10 @@ import {
   SYSTEM_ACTOR_USER_ID,
   type ThresholdPeriod,
 } from './commission-math';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export interface RecordTransitionInput {
   orderId: string;
@@ -69,12 +73,16 @@ export interface QualificationOutcome {
 export class CommissionEngineService {
   private readonly logger = new Logger(CommissionEngineService.name);
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly compensation: CompensationExpenseService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional() @Inject(CLOSURE_FLAGS) private flags?: ClosureFlagsService,
-  ) {}
+  ) {
+
+    this.db = laneDPinned(database, prisma);}
 
   /**
    * Record a status transition, and credit commission if this is the first
@@ -100,7 +108,7 @@ export class CommissionEngineService {
         return outcome;
       }
     }
-    const client = tx ?? this.prisma;
+    const client = tx ?? this.db;
     const occurredAt = input.occurredAt ?? new Date();
     const actorIsSystem = input.actorUserId === SYSTEM_ACTOR_USER_ID;
     const actorUserId = actorIsSystem ? SYSTEM_ACTOR_USER_ID : input.actorUserId ?? null;

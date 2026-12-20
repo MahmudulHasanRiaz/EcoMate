@@ -24,6 +24,10 @@ import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { PosAnalyticsDrizzleRepository } from './pos-analytics-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /** Order statuses that never count (spec §3/§9). Compared case-insensitively. */
 const EXCLUDED_STATUS_NAMES = new Set(['cancelled', 'returned', 'damaged']);
@@ -98,6 +102,8 @@ function dhakaWall(d: Date): { date: string; time: string } {
 export class PosAnalyticsService {
   private readonly drizzleReads?: PosAnalyticsDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     // Optional (appended last) so existing tests/boot without the
@@ -111,6 +117,8 @@ export class PosAnalyticsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new PosAnalyticsDrizzleRepository(database)
       : undefined;
@@ -349,7 +357,7 @@ export class PosAnalyticsService {
             cursor,
             take: FETCH_CHUNK,
           })
-        : await this.prisma.order.findMany({
+        : await this.db.order.findMany({
             where: {
               trashedAt: null,
               source: 'POS',

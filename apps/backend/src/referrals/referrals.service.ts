@@ -16,6 +16,10 @@ import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { ClaimReferralDto } from './dto/claim-referral.dto';
 import { ReferralSettingsDto } from './dto/referral-settings.dto';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export type ReferralRewardTrigger = 'delivered' | 'placed';
 
@@ -62,6 +66,7 @@ export function poishaToBdt(poisha: number): string {
 
 @Injectable()
 export class ReferralsService {
+  private readonly db: LaneDPinnedClient;
   constructor(
     private prisma: PrismaService,
     // Global tenant-entitlement bridge. @Optional so unit tests that build
@@ -77,6 +82,7 @@ export class ReferralsService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ReferralsDrizzleRepository(database)
       : undefined;
@@ -162,7 +168,7 @@ export class ReferralsService {
         ));
     if (!referral) {
       const code = await this.generateUniqueCode();
-      referral = await this.prisma.referral.create({
+      referral = await this.db.referral.create({
         data: { code, referrerId: userId },
         include: { rewards: true },
       });
@@ -249,7 +255,7 @@ export class ReferralsService {
     ) {
       return { converted: false as const, reason: 'below_min_order' as const };
     }
-    return this.prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx) => {
       const lead = await tx.referralLead.findFirst({ where: { id: leadId } });
       if (!lead) throw new NotFoundException('Referral lead not found');
       if (lead.status === 'converted') {
@@ -376,7 +382,7 @@ export class ReferralsService {
     const normalized = normalizePhone(phone);
     if (!normalized)
       return { converted: false as const, reason: 'invalid_phone' as const };
-    const lead = await this.prisma.referralLead.findFirst({
+    const lead = await this.db.referralLead.findFirst({
       where: { phone: { in: phoneVariants(normalized) }, status: 'pending' },
       orderBy: { createdAt: 'asc' },
       include: { referral: { select: { isActive: true } } },
@@ -450,7 +456,7 @@ export class ReferralsService {
   private async generateUniqueCode(): Promise<string> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = randomReferralCode();
-      const exists = await this.prisma.referral.findFirst({ where: { code } });
+      const exists = await this.db.referral.findFirst({ where: { code } });
       if (!exists) return code;
     }
     throw new Error('Unable to generate unique referral code after 5 attempts');

@@ -34,6 +34,10 @@ import {
   SHADOW_COMPARE,
   type ShadowCompareService,
 } from '../../database/shadow';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../../common/lane-d-pinned-drizzle.repository';
 
 // Aligned with scanner-resolver's ORDER_NUMBER: exchange orders scan as
 // `Ex-…` too, and a return scan may name ANY of the three order kinds.
@@ -88,6 +92,8 @@ export class ReturnPurpose implements ScanPurposeHandler {
   readonly description =
     'Finalize a returned dispatch. Full returns close the original order; Partial returns close the RTN and restore exactly the returned quantities to stock.';
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly rtnService: RtnService,
@@ -100,6 +106,8 @@ export class ReturnPurpose implements ScanPurposeHandler {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = this.database
       ? new ScannerDrizzleRepository(this.database)
       : undefined;
@@ -128,7 +136,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
     }
 
     const outcome = await resolveScanIdentifier(
-      this.prisma,
+      this.db,
       identifier,
       this.drizzleRead(),
     );
@@ -152,7 +160,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
     // resolved through the shared scoped loader.
     const scope = scannedOrderId
       ? await loadReturnCandidatesForScannedOrder(
-          this.prisma,
+          this.db,
           scannedOrderId,
           scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
           this.linkedShadow(),
@@ -190,7 +198,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
       scope.parentDisplayId
     ) {
       const parentOutcome = await resolveScanIdentifier(
-        this.prisma,
+        this.db,
         scope.parentDisplayId,
         this.drizzleRead(),
       );
@@ -246,14 +254,14 @@ export class ReturnPurpose implements ScanPurposeHandler {
   private async resolveReturnDisplayId(
     identifier: string,
   ): Promise<ResolveOutcome | null> {
-    const ret = (await this.prisma.return.findFirst({
+    const ret = (await this.db.return.findFirst({
       where: { displayId: { equals: identifier, mode: 'insensitive' } },
       include: { order: { select: { displayId: true } } },
     })) as any;
     if (!ret) return null;
 
     const linked = await loadLinkedReturnCandidates(
-        this.prisma,
+        this.db,
         ret.orderId,
         scannerDrizzleLinkedReturnCandidates(this.database, this.flags),
         this.linkedShadow(),
@@ -275,7 +283,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
     const orderDisplayId = ret.order?.displayId as string | undefined;
     const orderOutcome = orderDisplayId
       ? await resolveScanIdentifier(
-          this.prisma,
+          this.db,
           orderDisplayId,
           this.drizzleRead(),
         )
@@ -335,7 +343,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
     } satisfies Prisma.OrderItemInclude;
 
     const [orders, rtns] = await Promise.all([
-      this.prisma.order.findMany({
+      this.db.order.findMany({
         where: { id: { in: orderIds } },
         include: {
           status: true,
@@ -346,7 +354,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
           },
         },
       }),
-      this.prisma.order.findMany({
+      this.db.order.findMany({
         where: { returnOfOrderId: { in: orderIds } },
         include: {
           status: true,
@@ -456,7 +464,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
       };
     }
 
-    const dispatch = await this.prisma.dispatch.findFirst({
+    const dispatch = await this.db.dispatch.findFirst({
       where: { id: params.dispatchId },
       select: { consignmentId: true, courier: true, status: true },
     });

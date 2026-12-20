@@ -13,6 +13,10 @@ import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { dhakaToday, dhakaStartOfDay } from '../hr-attendance/attendance-date';
 import { OrderStaffPerformanceService } from '../orders/order-staff-performance.service';
 import { loadProfileDisplays } from '../common/identity/profile-display';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 const toNumber = (
   value: { toString(): string } | string | null | undefined,
@@ -20,6 +24,7 @@ const toNumber = (
 
 @Injectable()
 export class HrService {
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     // The order funnel has exactly one definition, and it lives in the
@@ -35,6 +40,7 @@ export class HrService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new HrDrizzleRepository(database)
       : undefined;
@@ -195,7 +201,7 @@ export class HrService {
     // batch lookup for the recent-payments rows below.
     const paymentDisplays = includePayroll
       ? await loadProfileDisplays(
-          this.prisma,
+          this.db,
           recentPayments.map((p) => p.employee.betterAuthUserId),
         )
       : new Map();
@@ -208,11 +214,11 @@ export class HrService {
     let commissionThisMonth: number | null = null;
     if (includePayroll) {
       const [earned, reversed] = await Promise.all([
-        this.prisma.commissionEarning.aggregate({
+        this.db.commissionEarning.aggregate({
           where: { createdAt: { gte: monthStart } },
           _sum: { amount: true },
         }),
-        this.prisma.commissionReversal.aggregate({
+        this.db.commissionReversal.aggregate({
           where: { commissionEarning: { createdAt: { gte: monthStart } } },
           _sum: { amount: true },
         }),

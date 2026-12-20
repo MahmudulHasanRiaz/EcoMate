@@ -1,7 +1,13 @@
-import { Injectable, NestMiddleware, Logger } from '@nestjs/common';
+import { Injectable, NestMiddleware, Logger, Inject, Optional } from '@nestjs/common';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { PrismaService } from '../../prisma/prisma.service';
 import { resolveClientIp } from '../client-ip';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../lane-d-pinned-drizzle.repository';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
 
 @Injectable()
 export class IpBlockMiddleware implements NestMiddleware {
@@ -9,7 +15,15 @@ export class IpBlockMiddleware implements NestMiddleware {
   private cache: { ips: Map<string, true>; timestamp: number } | null = null;
   private readonly TTL = 60_000;
 
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly db: LaneDPinnedClient;
+
+  constructor(private readonly prisma: PrismaService,
+
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+
+  ) {
+
+    this.db = laneDPinned(database, prisma);}
 
   async use(req: IncomingMessage, res: ServerResponse, next: () => void) {
     // Raw middie request (no Fastify req.ip): resolve under the
@@ -49,7 +63,7 @@ export class IpBlockMiddleware implements NestMiddleware {
     const now = Date.now();
     if (!this.cache || now - this.cache.timestamp > this.TTL) {
       try {
-        const entries = await this.prisma.blockedIp.findMany({
+        const entries = await this.db.blockedIp.findMany({
           where: {
             isActive: true,
             whitelisted: false,

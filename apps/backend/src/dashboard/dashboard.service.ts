@@ -65,6 +65,10 @@ import {
   type ResponseTimeStats,
 } from '../inbox/response-time-stats';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export type { ResponseTimeStats } from '../inbox/response-time-stats';
 
@@ -120,6 +124,7 @@ export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
 
   private readonly drizzleReads?: DashboardDrizzleRepository;
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     // @Optional so unit tests that build the service with only Prisma keep
@@ -133,6 +138,7 @@ export class DashboardService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new DashboardDrizzleRepository(database)
       : undefined;
@@ -471,14 +477,14 @@ export class DashboardService {
           ));
       const orders: any[] =
         dist?.orders ??
-        ((await (this.prisma.order.groupBy as any)({
+        ((await (this.db.order.groupBy as any)({
           by: ['statusId'],
           _count: true,
           _sum: { total: true },
           where: { ...df, trashedAt: null, kind: 'SALE' },
         })) as any[]);
       const statuses: any[] =
-        dist?.statuses ?? (await this.prisma.orderStatus.findMany());
+        dist?.statuses ?? (await this.db.orderStatus.findMany());
       const statusMap = new Map(statuses.map((s) => [s.id, s.name]));
       return orders.map((o) => ({
         status: statusMap.get(o.statusId) || 'Unknown',
@@ -587,7 +593,7 @@ export class DashboardService {
         PENDING_DISPATCH_STATUS_NAMES,
       );
       if (statusIds.length === 0) return [];
-      return this.prisma.order.findMany({
+      return this.db.order.findMany({
         where: { statusId: { in: statusIds }, trashedAt: null },
         take: 10,
         orderBy: { createdAt: 'asc' },
@@ -821,7 +827,7 @@ export class DashboardService {
     if (conversationIds.length === 0) return new Map();
     try {
       return await fetchResponseTimeStats(
-        this.prisma,
+        this.db,
         tenantId ?? requireTenantId(),
         conversationIds,
         now,

@@ -31,6 +31,10 @@ import {
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 
 import { loadProfileDisplay } from '../common/identity/profile-display';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 const VALID_PERIODS: ThresholdPeriod[] = [
   'daily',
@@ -84,6 +88,8 @@ export class CommissionRulesService {
 
   private readonly drizzleReads?: CommissionsDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
@@ -92,6 +98,8 @@ export class CommissionRulesService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new CommissionsDrizzleRepository(database)
       : undefined;
@@ -144,7 +152,7 @@ export class CommissionRulesService {
   }
 
   async get(id: string) {
-    const rule = await this.prisma.commissionRuleV2.findFirst({
+    const rule = await this.db.commissionRuleV2.findFirst({
       where: { id },
       include: {
         employee: {
@@ -159,7 +167,7 @@ export class CommissionRulesService {
     });
     if (!rule) throw new NotFoundException('Commission rule not found');
     const display = await loadProfileDisplay(
-      this.prisma,
+      this.db,
       rule.employee?.betterAuthUserId,
     );
     return this.toResponse(rule, rule.employee, display);
@@ -207,12 +215,12 @@ export class CommissionRulesService {
   /** Preview the human-readable effect of a rule without saving it. */
   async preview(dto: RuleInput) {
     await this.validate(dto);
-    const employee = await this.prisma.employee.findFirst({
+    const employee = await this.db.employee.findFirst({
       where: { id: dto.employeeId },
       select: { betterAuthUserId: true },
     });
     const display = await loadProfileDisplay(
-      this.prisma,
+      this.db,
       employee?.betterAuthUserId,
     );
 
@@ -233,7 +241,7 @@ export class CommissionRulesService {
   private async validate(dto: RuleInput) {
     if (!dto.employeeId) throw new BadRequestException('Employee is required');
 
-    const employee = await this.prisma.employee.findFirst({
+    const employee = await this.db.employee.findFirst({
       where: { id: dto.employeeId },
       select: { id: true },
     });
@@ -245,7 +253,7 @@ export class CommissionRulesService {
         `Commission action must be one of: ${COMMISSIONABLE_PURPOSES.join(', ')}`,
       );
     }
-    const status = await this.prisma.orderStatus.findFirst({
+    const status = await this.db.orderStatus.findFirst({
       where: { name: dto.purpose },
       select: { id: true },
     });
@@ -349,7 +357,7 @@ export class CommissionRulesService {
     const fromDate = from ? normalizeEffectiveFrom(from) : null;
     const toDate = to ? normalizeEffectiveTo(to) : null;
 
-    const existing = await this.prisma.commissionRuleV2.findMany({
+    const existing = await this.db.commissionRuleV2.findMany({
       where: {
         employeeId,
         purpose,

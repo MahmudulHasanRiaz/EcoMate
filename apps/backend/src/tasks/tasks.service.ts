@@ -23,6 +23,10 @@ import {
 
 import { loadProfileDisplays } from '../common/identity/profile-display';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 const TASK_INCLUDE = {
   createdBy: {
@@ -51,6 +55,7 @@ export class TasksService {
    * (fail-to-Prisma). TasksModule imports both; construction never
    * connects (lazy pool), so flag-off boot is unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
@@ -61,6 +66,7 @@ export class TasksService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleRepo = database
       ? new TasksDrizzleRepository(database)
       : undefined;
@@ -183,7 +189,7 @@ export class TasksService {
         if (te.employee?.betterAuthUserId) ids.add(te.employee.betterAuthUserId);
       }
     }
-    const displays = await loadProfileDisplays(this.prisma, [...ids]);
+    const displays = await loadProfileDisplays(this.db, [...ids]);
     const shape = (emp: any) =>
       emp
         ? {
@@ -418,7 +424,7 @@ export class TasksService {
 
     // Names live on UserProfile now (tenant BA row deleted).
     const displays = await loadProfileDisplays(
-      this.prisma,
+      this.db,
       entries.map((e: any) => e.employee?.betterAuthUserId).filter(Boolean) as string[],
     );
     const data = entries.map((e: any) => ({
@@ -488,7 +494,7 @@ export class TasksService {
     }
 
     const displays = await loadProfileDisplays(
-      this.prisma,
+      this.db,
       employees.map((e) => e.betterAuthUserId),
     );
 
@@ -590,14 +596,14 @@ export class TasksService {
     if (query.status) where.status = query.status;
 
     const [tasks, total] = await Promise.all([
-      this.prisma.task.findMany({
+      this.db.task.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * perPage,
         take: perPage,
         include: TASK_INCLUDE,
       }),
-      this.prisma.task.count({ where }),
+      this.db.task.count({ where }),
     ]);
 
     return { data: await this.attachTaskIdentities(tasks), meta: { total, page, perPage, totalPages: Math.ceil(total / perPage) } };

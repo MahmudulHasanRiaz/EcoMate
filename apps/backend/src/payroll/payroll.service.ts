@@ -18,10 +18,15 @@ import { SetSalaryStructureDto } from './dto/set-salary-structure.dto';
 import { toDhakaDateOnly } from '../common/utils/dhaka-time';
 import { PayslipStatus } from '@prisma/client';
 import { loadProfileDisplays } from '../common/identity/profile-display';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class PayrollService {
   private readonly drizzleReads?: PayrollDrizzleRepository;
+  private readonly db: LaneDPinnedClient;
   constructor(
     private prisma: PrismaService,
     private readonly compensation: CompensationExpenseService,
@@ -32,6 +37,7 @@ export class PayrollService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new PayrollDrizzleRepository(database)
       : undefined;
@@ -165,7 +171,7 @@ export class PayrollService {
     // `employee.betterAuthUser.{name,email}` shape the admin payslip
     // list reads (tenant BA row deleted).
     const displays = await loadProfileDisplays(
-      this.prisma,
+      this.db,
       data
         .map((r: any) => r.employee?.betterAuthUserId)
         .filter(Boolean) as string[],
@@ -271,7 +277,7 @@ export class PayrollService {
         return dm.repository.setStatusMoney(dm.tenantId, id, status, actorId);
       }
     }
-    const payslip = await this.prisma.payslip.findFirst({ where: { id } });
+    const payslip = await this.db.payslip.findFirst({ where: { id } });
     if (!payslip)
       throw new NotFoundException(`Payslip with ID ${id} not found`);
 
@@ -300,7 +306,7 @@ export class PayrollService {
       data.approvedById = actorId ?? null;
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.db.$transaction(async (tx) => {
       const updated = await tx.payslip.update({
         where: { id },
         data,

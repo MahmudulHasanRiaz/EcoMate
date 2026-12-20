@@ -32,6 +32,10 @@ import {
   AttendanceDeviceExistencePresenceDrizzleRepository,
   selectAttendanceDeviceExistencePresence,
 } from './attendance-device-existence-presence-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
 
@@ -79,6 +83,7 @@ export class AttendanceDevicesService {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
@@ -93,6 +98,7 @@ export class AttendanceDevicesService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleCrud = database
       ? new AttendanceDevicesDrizzleRepository(database)
       : undefined;
@@ -458,7 +464,7 @@ export class AttendanceDevicesService {
     };
     for (const event of events) {
       const idempotencyKey = this.idempotencyKey(deviceId, event);
-      const existing = await this.prisma.rawAttendanceEvent.findFirst({
+      const existing = await this.db.rawAttendanceEvent.findFirst({
         where: { idempotencyKey },
         select: { id: true },
       });
@@ -466,7 +472,7 @@ export class AttendanceDevicesService {
         counters.duplicates += 1;
         continue;
       }
-      const mapping = await this.prisma.deviceEmployeeMapping.findFirst({
+      const mapping = await this.db.deviceEmployeeMapping.findFirst({
         where: { deviceId, deviceEmployeeId: event.deviceEmployeeId },
         select: {
           employeeId: true,
@@ -579,7 +585,7 @@ export class AttendanceDevicesService {
     // outside this closure (see drizzle() doc).
     const device = drizzle
       ? await drizzle.repository.findDevice(drizzle.tenantId, id)
-      : await this.prisma.attendanceDevice.findFirst({
+      : await this.db.attendanceDevice.findFirst({
           where: { id },
         });
     if (!device) {
@@ -623,7 +629,7 @@ export class AttendanceDevicesService {
     if (presence) return this.requireDevicePresence(id, presence);
     if (drizzle) return this.requireDevice(id, drizzle);
     const prismaLeg = async () => {
-      const row = await this.prisma.attendanceDevice.findFirst({
+      const row = await this.db.attendanceDevice.findFirst({
         where: { id },
       });
       return row
@@ -705,7 +711,7 @@ export class AttendanceDevicesService {
     } else if (drizzle) {
       await drizzle.repository.updateSyncState(drizzle.tenantId, id, fields);
     } else {
-      await this.prisma.attendanceDevice.update({
+      await this.db.attendanceDevice.update({
         where: { id },
         data: fields as any,
       });
@@ -810,7 +816,7 @@ export class AttendanceDevicesService {
     rawPayload?: Record<string, unknown>,
   ) {
     try {
-      return await this.prisma.rawAttendanceEvent.create({
+      return await this.db.rawAttendanceEvent.create({
         data: {
           deviceId,
           deviceEmployeeId: event.deviceEmployeeId,

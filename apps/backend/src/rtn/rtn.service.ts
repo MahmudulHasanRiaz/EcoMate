@@ -36,6 +36,10 @@ import {
   RtnFinalizePartialDrizzleRepository,
   selectRtnFinalizePartialDamage,
 } from './rtn-finalize-partial-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export interface RtnActor {
   userId: string;
@@ -105,6 +109,7 @@ export class RtnService {
    * imports both; construction never connects (lazy pool),
    * so flag-off boot is unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     private readonly ordersService: OrdersService,
@@ -121,6 +126,7 @@ export class RtnService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new RtnDrizzleRepository(database)
       : undefined;
@@ -270,7 +276,7 @@ export class RtnService {
       }
     }
 
-    const original = await this.prisma.order.findFirst({
+    const original = await this.db.order.findFirst({
       where: { id: originalOrderId },
       include: {
         status: true,
@@ -395,7 +401,7 @@ export class RtnService {
               nowIso: new Date().toISOString(),
             },
           )
-        : await this.prisma.$transaction(async (tx) => {
+        : await this.db.$transaction(async (tx) => {
             // Re-read inside the transaction: a concurrent creator must not slip
             // through the pre-check above.
             const fresh = await tx.order.findFirst({
@@ -719,7 +725,7 @@ export class RtnService {
     actor: RtnActor,
     items?: DispatchDamageItem[],
   ): Promise<FinalizeReturnResult> {
-    const dispatch = await this.prisma.dispatch.findFirst({
+    const dispatch = await this.db.dispatch.findFirst({
       where: { id: dispatchId },
     });
     if (!dispatch) throw new NotFoundException('Dispatch not found.');
@@ -730,7 +736,7 @@ export class RtnService {
     }
     const dispatchOrderId: string = dispatch.orderId;
 
-    const order = await this.prisma.order.findFirst({
+    const order = await this.db.order.findFirst({
       where: { id: dispatchOrderId },
       include: { status: true },
     });
@@ -743,7 +749,7 @@ export class RtnService {
       );
     }
 
-    const rtn = await this.prisma.order.findFirst({
+    const rtn = await this.db.order.findFirst({
       where: { returnOfOrderId: order.id },
       include: { status: true },
     });
@@ -862,7 +868,7 @@ export class RtnService {
               actorEmail: actor.email,
             },
           )
-        : await this.prisma.$transaction(async (tx) => {
+        : await this.db.$transaction(async (tx) => {
             // Atomic claim: only one scanner/webhook race wins the transition.
             const claim = await tx.dispatch.updateMany({
               where: { id: dispatch.id, status: dispatch.status as any },

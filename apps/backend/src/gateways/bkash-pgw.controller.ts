@@ -30,6 +30,10 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import type { FastifyReply } from 'fastify';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * ATOMIC IDEMPOTENCY: Schema now has
@@ -47,6 +51,8 @@ import type { FastifyReply } from 'fastify';
 export class BkashPgwController {
   private readonly drizzleClaim?: PgwClaimDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly bkash: BkashPgwService,
     private readonly prisma: PrismaService,
@@ -60,6 +66,8 @@ export class BkashPgwController {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleClaim = database
       ? new PgwClaimDrizzleRepository(database)
       : undefined;
@@ -90,7 +98,7 @@ export class BkashPgwController {
   ) {
     // D6: the PGW is a website-surface gateway — refuse initiation when it
     // is disabled or hidden from the storefront.
-    await assertGatewayUsableOnSurface(this.prisma, 'bkash_pgw', 'storefront');
+    await assertGatewayUsableOnSurface(this.db, 'bkash_pgw', 'storefront');
     const selected = this.drizzle();
     {
       const reserved = await selected.repository.reservePayment(
@@ -133,7 +141,7 @@ export class BkashPgwController {
       // Provider create failed — mark reservation FAILED (no active provider session)
       const markFailed = selected
         ? selected.repository.markFailed(selected.tenantId, paymentRecord.id)
-        : this.prisma.payment.update({
+        : this.db.payment.update({
             where: { id: paymentRecord.id },
             data: { status: PaymentStatus.FAILED },
           });
@@ -152,7 +160,7 @@ export class BkashPgwController {
           bkashResult.paymentID,
         );
       } else {
-        await this.prisma.payment.update({
+        await this.db.payment.update({
           where: { id: paymentRecord.id },
           data: { providerPaymentId: bkashResult.paymentID },
         });

@@ -32,6 +32,10 @@ import {
   ExchangeCreateDrizzleRepository,
   selectExchangeCreate,
 } from './exchange-create-drizzle.repository';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 export interface ExchangeActor {
   userId: string;
@@ -106,6 +110,8 @@ export class ExchangeService {
   private readonly drizzleReads?: ExchangeDrizzleRepository;
   private readonly drizzleCreate?: ExchangeCreateDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ordersService: OrdersService,
@@ -123,6 +129,8 @@ export class ExchangeService {
     @Inject(SHADOW_COMPARE)
     private shadow?: ShadowCompareService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleReads = database
       ? new ExchangeDrizzleRepository(database)
       : undefined;
@@ -219,7 +227,7 @@ export class ExchangeService {
         ));
     const children = drizzleData
       ? drizzleData.children
-      : await this.prisma.order.findMany({
+      : await this.db.order.findMany({
           where: { exchangeOfOrderId: originalOrderId, trashedAt: null },
           select: {
             id: true,
@@ -265,7 +273,7 @@ export class ExchangeService {
     const exchanges = (children ?? []).filter((e) => e?.id !== originalOrderId);
     const exReturns = drizzleData
       ? drizzleData.exReturns
-      : await this.prisma.return.findMany({
+      : await this.db.return.findMany({
           where: { orderId: originalOrderId, type: 'EXCHANGE' },
           select: { id: true, displayId: true, status: true },
           orderBy: { createdAt: 'asc' },
@@ -286,7 +294,7 @@ export class ExchangeService {
     const dispatches = drizzleData
       ? drizzleData.dispatches
       : exchanges.length > 0
-        ? await this.prisma.dispatch.findMany({
+        ? await this.db.dispatch.findMany({
             where: { orderId: { in: exchanges.map((e) => e.id) } },
             select: { orderId: true, status: true },
           })
@@ -359,7 +367,7 @@ export class ExchangeService {
   }
 
   async findById(id: string) {
-    const exchange = await this.prisma.order.findFirst({
+    const exchange = await this.db.order.findFirst({
       where: { id },
       include: {
         status: true,
@@ -407,7 +415,7 @@ export class ExchangeService {
     if (mode !== 'FULL' && mode !== 'PARTIAL') {
       throw new BadRequestException(`Invalid exchange mode: ${dto.mode}`);
     }
-    const original = await this.prisma.order.findFirst({
+    const original = await this.db.order.findFirst({
       where: { id: originalOrderId },
       include: {
         status: true,
@@ -526,7 +534,7 @@ export class ExchangeService {
       }[];
     };
 
-    const products = (await this.prisma.product.findMany({
+    const products = (await this.db.product.findMany({
       where: { id: { in: productIds } },
       select: {
         id: true,
@@ -604,7 +612,7 @@ export class ExchangeService {
     // Hardening (4): the dialog confirms what the customer paid. Recorded Σ
     // PAID stays the default; a differing confirmed figure needs a reason
     // (fail-closed — silent money adjustments are never allowed).
-    const recordedAgg = await this.prisma.payment.aggregate({
+    const recordedAgg = await this.db.payment.aggregate({
       where: { orderId: original.id, status: 'PAID' },
       _sum: { amount: true },
     });
@@ -926,11 +934,11 @@ export class ExchangeService {
    */
   private async availableCredit(orderId: string): Promise<number> {
     const [paid, prior, refunded] = await Promise.all([
-      this.prisma.payment.aggregate({
+      this.db.payment.aggregate({
         where: { orderId, status: 'PAID' },
         _sum: { amount: true },
       }),
-      this.prisma.order.aggregate({
+      this.db.order.aggregate({
         where: {
           exchangeOfOrderId: orderId,
           exchangedCreditAmount: { not: null },
@@ -939,8 +947,8 @@ export class ExchangeService {
       }),
       // Sibling-exchange refunds already returned the unused credit —
       // it is not available a second time (see settle()).
-      typeof (this.prisma as any)?.refund?.aggregate === 'function'
-        ? this.prisma.refund.aggregate({
+      typeof (this.db as any)?.refund?.aggregate === 'function'
+        ? this.db.refund.aggregate({
             where: {
               orderId,
               exchangeOrderId: { not: null },

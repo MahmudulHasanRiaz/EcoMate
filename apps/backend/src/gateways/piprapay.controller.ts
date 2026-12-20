@@ -20,6 +20,10 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import type { FastifyReply } from 'fastify';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * PipraPay checkout, mirroring the bKash PGW atomic pattern: reserve a
@@ -35,6 +39,8 @@ import type { FastifyReply } from 'fastify';
 export class PipraPayController {
   private readonly drizzleClaim?: PgwClaimDrizzleRepository;
 
+  private readonly db: LaneDPinnedClient;
+
   constructor(
     private readonly piprapay: PipraPayService,
     private readonly prisma: PrismaService,
@@ -46,6 +52,8 @@ export class PipraPayController {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+
+    this.db = laneDPinned(database, prisma);
     this.drizzleClaim = database
       ? new PgwClaimDrizzleRepository(database)
       : undefined;
@@ -64,7 +72,7 @@ export class PipraPayController {
     @Body() dto: { orderId: string; token?: string; email?: string },
     @CurrentUser() user?: { userId: string },
   ) {
-    await assertGatewayUsableOnSurface(this.prisma, 'piprapay', 'storefront');
+    await assertGatewayUsableOnSurface(this.db, 'piprapay', 'storefront');
     const selected = this.drizzle();
     {
       const reserved = await selected.repository.reservePayment(
@@ -113,7 +121,7 @@ export class PipraPayController {
     } catch (err) {
       const markFailed = selected
         ? selected.repository.markFailed(selected.tenantId, payment.id)
-        : this.prisma.payment.update({
+        : this.db.payment.update({
             where: { id: payment.id },
             data: { status: PaymentStatus.FAILED },
           });
@@ -128,7 +136,7 @@ export class PipraPayController {
           created.ppId,
         );
       } else {
-        await this.prisma.payment.update({
+        await this.db.payment.update({
           where: { id: payment.id },
           data: { providerPaymentId: created.ppId },
         });

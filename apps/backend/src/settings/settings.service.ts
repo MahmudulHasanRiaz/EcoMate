@@ -10,6 +10,10 @@ import { UpdateAccountDto } from './dto/update-account.dto';
 import { UpdateAppearanceDto } from './dto/update-appearance.dto';
 import { UpdateNotificationsDto } from './dto/update-notifications.dto';
 import { UpdateDisplayDto } from './dto/update-display.dto';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 
 @Injectable()
 export class SettingsService {
@@ -22,6 +26,7 @@ export class SettingsService {
    * construction never connects (lazy pool), so flag-off boot is
    * unchanged.
    */
+  private readonly db: LaneDPinnedClient;
   constructor(
     private readonly prisma: PrismaService,
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
@@ -29,6 +34,7 @@ export class SettingsService {
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
   ) {
+    this.db = laneDPinned(database, prisma);
     this.drizzleWrites = database
       ? new SettingsDrizzleRepository(database)
       : undefined;
@@ -94,12 +100,12 @@ export class SettingsService {
     const legs = (await drizzle.repository.getSettingsLegs(drizzle.tenantId, userId));
     let settings = legs
       ? legs.settings
-      : await this.prisma.userSettings.findFirst({
+      : await this.db.userSettings.findFirst({
           where: { userId },
         });
 
     if (!settings) {
-      settings = await this.prisma.userSettings.create({
+      settings = await this.db.userSettings.create({
         data: { userId },
       });
     }
@@ -113,7 +119,7 @@ export class SettingsService {
     // account-level source and stays empty until set.
     const account = legs
       ? legs.account
-      : await this.prisma.userProfile.findFirst({
+      : await this.db.userProfile.findFirst({
           where: { id: userId },
           select: { username: true, email: true },
         });
