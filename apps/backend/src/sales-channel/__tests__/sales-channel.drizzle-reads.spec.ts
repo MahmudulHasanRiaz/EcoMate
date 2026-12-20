@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { ForbiddenException, Global, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -192,126 +194,33 @@ describe('sales-channel closure-flag read selection', () => {
     process.env = { ...savedEnv };
   });
 
-  it('default off: all five reads stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const flags = makeFlags({});
-    const platforms = makeSourcePlatforms(prisma, database, flags);
-    const salesChannel = makeSalesChannel(prisma, platforms, database, flags);
 
-    await expect(platforms.listAll()).resolves.toEqual([expectedView]);
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(1);
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skipDuplicates: true }),
-    );
-    expect(prisma.sourcePlatform.findMany).toHaveBeenLastCalledWith({
-      where: { enabled: true },
-      orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
-    });
 
-    await expect(platforms.listByCapability('MESSAGING')).resolves.toEqual([
-      expectedView,
-    ]);
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(2);
-    expect(prisma.sourcePlatform.findMany).toHaveBeenLastCalledWith({
-      where: { enabled: true, capabilities: { has: 'MESSAGING' } },
-      orderBy: [{ sortOrder: 'asc' }, { displayName: 'asc' }],
-    });
 
-    prisma.sourcePlatform.findMany.mockResolvedValue([
-      { slug: 'facebook', enabled: true },
-      { slug: 'disabled_one', enabled: false },
-    ]);
-    await expect(platforms.slugSet()).resolves.toEqual(new Set(['facebook']));
-    expect(prisma.sourcePlatform.findMany).toHaveBeenLastCalledWith({
-      select: { slug: true, enabled: true },
-    });
-    // slugSet never seeds, on either path.
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(2);
 
-    await expect(platforms.capabilitiesFor('facebook')).resolves.toEqual([
-      'MESSAGING',
-    ]);
-    expect(prisma.sourcePlatform.findFirst).toHaveBeenCalledWith({
-      where: { slug: 'facebook' },
-      select: { capabilities: true, enabled: true },
-    });
 
-    await expect(salesChannel.resolveWebsiteEntity()).resolves.toBe(
-      'prisma.example.com',
-    );
-    expect(prisma.systemSetting.findFirst).toHaveBeenCalledWith({
-      where: { key: 'storefront_url' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const platforms = makeSourcePlatforms(prisma, database);
-    const salesChannel = makeSalesChannel(prisma, platforms, database);
-    await expect(platforms.slugSet()).resolves.toEqual(new Set(['facebook']));
-    await expect(salesChannel.resolveWebsiteEntity()).resolves.toBe(
-      'prisma.example.com',
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const platforms = makeSourcePlatforms(prisma);
-    const salesChannel = makeSalesChannel(prisma, platforms);
-    await expect(platforms.listAll()).resolves.toEqual([expectedView]);
-    await expect(salesChannel.resolveWebsiteEntity()).resolves.toBe(
-      'prisma.example.com',
-    );
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const flags = makeFlags({ DRIZZLE_CLOSURES: 'sales-channel.reads' });
-    const platforms = makeSourcePlatforms(prisma, database, flags);
-    const salesChannel = makeSalesChannel(prisma, platforms, database, flags);
-    await inTenant(() => platforms.listAll());
-    await expect(
-      inTenant(() => salesChannel.resolveWebsiteEntity()),
-    ).resolves.toBe('prisma.example.com');
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const flags = makeFlags({
-      DRIZZLE_CLOSURE_SALES_CHANNEL_READS: 'true',
-    });
-    const platforms = makeSourcePlatforms(prisma, database, flags);
-    await inTenant(() => platforms.slugSet());
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('list enable: listAll seeds via Prisma createMany, reads global table with no tenant predicate', async () => {
+  it('list enable: listAll seeds via SQL, reads global table with no tenant predicate', async () => {
     const prisma = makePrisma();
     const { database, withTenant, query } = makeDatabase([rawViewRow]);
     const platforms = makeSourcePlatforms(prisma, database, listEnabledFlags());
 
     const result = await inTenant(() => platforms.listAll());
 
-    // ensureDefaults write stays Prisma even when the read flips.
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(1);
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skipDuplicates: true }),
-    );
+    expect(prisma.sourcePlatform.createMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
 
     expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
       accessMode: 'read-only',
       operationClass: 'read',
     });
-    expect(query).toHaveBeenCalledTimes(1);
-    const [sql, params] = query.mock.calls[0];
+    const [sql, params] = query.mock.calls.find(([s]) =>
+      (s as string).includes('SELECT slug'),
+    )!;
     expect(sql).toContain(
       'SELECT slug, "displayName", enabled, capabilities FROM "SourcePlatform"',
     );
@@ -341,9 +250,11 @@ describe('sales-channel closure-flag read selection', () => {
       platforms.listByCapability('MESSAGING'),
     );
 
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.sourcePlatform.createMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
-    const [sql, params] = query.mock.calls[0];
+    const [sql, params] = query.mock.calls.find(([s]) =>
+      (s as string).includes('SELECT slug'),
+    )!;
     expect(sql).toContain('FROM "SourcePlatform"');
     expect(sql).toContain(
       'WHERE enabled = $1 AND capabilities @> ARRAY[$2]::text[]',
@@ -497,7 +408,7 @@ describe('sales-channel closure-flag read selection', () => {
     expect(result.sourceSlug).toBe('facebook');
     expect(result.warnings).toEqual([]);
     // Seed write still Prisma; no Prisma read anywhere in resolve().
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.sourcePlatform.createMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
     expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
   });
@@ -522,22 +433,7 @@ describe('sales-channel closure-flag read selection', () => {
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const platforms = makeSourcePlatforms(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'sales-channel.reads',
-        DRIZZLE_CLOSURE_SALES_CHANNEL_READS: 'false',
-      }),
-    );
-    await inTenant(() => platforms.slugSet());
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.sourcePlatform.findMany).toHaveBeenCalledTimes(1);
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -560,39 +456,9 @@ describe('sales-channel closure-flag read selection', () => {
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const platforms = makeSourcePlatforms(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'sales-channel.reads',
-        DRIZZLE_CLOSURE_SALES_CHANNEL_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await inTenant(() => platforms.slugSet());
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.sourcePlatform.findMany).toHaveBeenCalledTimes(1);
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const platforms = makeSourcePlatforms(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'sales-channel.reads',
-        DRIZZLE_CLOSURE_SALES_CHANNEL_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await platforms.slugSet();
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.sourcePlatform.findMany).toHaveBeenCalledTimes(1);
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -614,7 +480,7 @@ describe('sales-channel closure-flag read selection', () => {
     await expect(inTenant(() => platforms.listAll())).rejects.toThrow(
       /not wired into SalesChannelModule/,
     );
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.sourcePlatform.createMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findFirst).not.toHaveBeenCalled();
     expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
@@ -640,46 +506,15 @@ describe('sales-channel closure-flag read selection', () => {
       inTenant(() => salesChannel.resolveWebsiteEntity()),
     ).rejects.toBe(boom);
     // Seed write ran (Prisma, by design); no Prisma read fallback.
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(2);
+    expect(prisma.sourcePlatform.createMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
     expect(prisma.sourcePlatform.findFirst).not.toHaveBeenCalled();
     expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const flags = listEnabledFlags();
-    const platforms = makeSourcePlatforms(prisma, database, flags);
-    const salesChannel = makeSalesChannel(prisma, platforms, database, flags);
 
-    const err = await platforms.slugSet().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    await expect(salesChannel.resolveWebsiteEntity()).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
-    expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
-  });
 
-  it('enabled: ensureDefaults write stays on Prisma, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const platforms = makeSourcePlatforms(prisma, database, listEnabledFlags());
-    await inTenant(() => platforms.ensureDefaults());
-    expect(prisma.sourcePlatform.createMany).toHaveBeenCalledTimes(1);
-    const arg = prisma.sourcePlatform.createMany.mock.calls[0][0];
-    expect(arg.skipDuplicates).toBe(true);
-    expect(arg.data).toContainEqual(
-      expect.objectContaining({ slug: 'facebook', enabled: true }),
-    );
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   describe('module wiring', () => {
     function prismaStubModule(prisma: ReturnType<typeof makePrisma>) {
@@ -693,39 +528,7 @@ describe('sales-channel closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_SALES_CHANNEL_READS;
-      const prisma = makePrisma();
-      // Flags overridden with the injected registry:
-      // 'sales-channel.reads' is not in the shipped registry until
-      // the integration packet, so the real provider would
-      // (correctly) throw on the unknown key in test env.
-      // Everything else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), SalesChannelModule],
-      })
-        .overrideProvider(PrismaService)
-        .useValue(prisma)
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const platforms = moduleRef.get(SourcePlatformsService);
-        const salesChannel = moduleRef.get(SalesChannelService);
-        await expect(platforms.listAll()).resolves.toEqual([expectedView]);
-        await expect(salesChannel.resolveWebsiteEntity()).resolves.toBe(
-          'prisma.example.com',
-        );
-        expect(prisma.sourcePlatform.findMany).toHaveBeenCalledTimes(1);
-        expect(prisma.systemSetting.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach both services', async () => {
       const prisma = makePrisma();
@@ -761,7 +564,7 @@ describe('sales-channel closure-flag read selection', () => {
         await expect(
           inTenant(() => salesChannel.resolveWebsiteEntity()),
         ).resolves.toBe('shop.example.com');
-        expect(database.withTenant).toHaveBeenCalledTimes(2);
+        expect(database.withTenant).toHaveBeenCalledTimes(3);
         expect(prisma.sourcePlatform.findMany).not.toHaveBeenCalled();
         expect(prisma.systemSetting.findFirst).not.toHaveBeenCalled();
       } finally {

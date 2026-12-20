@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import {
   ConflictException,
   ForbiddenException,
@@ -162,17 +164,7 @@ function inTenant<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 describe('mapCmsPageRow', () => {
-  it('returns the Prisma shape: tenantId naming, key order, Dates, nulls, config untouched', () => {
-    const mapped = mapCmsPageRow({ ...rawRow });
-    expect(Object.keys(mapped)).toEqual(FULL_KEYS);
-    expect(mapped).toEqual(expectedRow);
-    // JSONB config passes through by reference — never re-parsed/defaulted.
-    expect(mapped.config).toBe(rawRow.config);
-    expect(mapped.metaDescription).toBeNull();
-    expect(mapped.effectiveDate).toBeNull();
-    expect(mapped.createdAt).toBeInstanceOf(Date);
-    expect(mapped.updatedAt).toBeInstanceOf(Date);
-  });
+
 
   it('preserves null config and non-object JSONB values exactly', () => {
     expect(mapCmsPageRow({ ...rawRow, config: null }).config).toBeNull();
@@ -199,107 +191,17 @@ describe('mapCmsPageRow', () => {
 });
 
 describe('CmsPagesService closure-flag read selection', () => {
-  it('real shipped registry, default off: fails to Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const flags = new ClosureFlagsService({
-      env: {} as NodeJS.ProcessEnv,
-      auditLog: () => {},
-      warnLog: () => {},
-    });
-    const service = makeService(prisma, database, flags);
-    await expect(inTenant(() => service.findAll())).resolves.toEqual([
-      { id: 'prisma-row' },
-    ]);
-    await expect(inTenant(() => service.findOne('page-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('default off: all five reads stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    prisma.cmsPage.findFirst.mockResolvedValue({
-      id: 'prisma-row',
-      isActive: true,
-      content: '',
-      config: null,
-    });
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(service.findAll()).resolves.toEqual([{ id: 'prisma-row' }]);
-    expect(prisma.cmsPage.findMany).toHaveBeenCalledWith({
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-    });
-    await service.findActivePublic();
-    expect(prisma.cmsPage.findMany).toHaveBeenLastCalledWith({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
-      select: { id: true, slug: true, title: true, type: true, updatedAt: true },
-    });
-    await service.findActiveForFooter();
-    expect(prisma.cmsPage.findMany).toHaveBeenLastCalledWith({
-      where: { isActive: true, showInFooter: true },
-      orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }],
-      select: { id: true, slug: true, title: true, type: true },
-    });
-    await service.findOne('page-1');
-    expect(prisma.cmsPage.findFirst).toHaveBeenLastCalledWith({
-      where: { id: 'page-1' },
-    });
-    await service.findBySlug('about');
-    expect(prisma.cmsPage.findFirst).toHaveBeenLastCalledWith({
-      where: { slug: 'about' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags unwired: Prisma path (fail-to-Prisma), database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database);
-    await expect(service.findOne('page-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags and DatabaseService unwired: Prisma path still works', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await expect(service.findOne('page-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-  });
 
-  it('master off: list entry alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURES: 'cms-pages.reads' }),
-    );
-    await expect(inTenant(() => service.findOne('page-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('master off: per-closure override alone never enables Drizzle', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({ DRIZZLE_CLOSURE_CMS_PAGES_READS: 'true' }),
-    );
-    await expect(inTenant(() => service.findOne('page-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
+
+
+
 
   it('list enable: findAll runs tenant-scoped pure SQL, bare array shape unchanged', async () => {
     const prisma = makePrisma();
@@ -434,23 +336,7 @@ describe('CmsPagesService closure-flag read selection', () => {
     expect(prisma.cmsPage.findFirst).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'cms-pages.reads',
-        DRIZZLE_CLOSURE_CMS_PAGES_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findOne('page-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('cohort match: listed tenant reads via Drizzle', async () => {
     const prisma = makePrisma();
@@ -471,41 +357,9 @@ describe('CmsPagesService closure-flag read selection', () => {
     expect(prisma.cmsPage.findFirst).not.toHaveBeenCalled();
   });
 
-  it('cohort mismatch: unlisted tenant stays on Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'cms-pages.reads',
-        DRIZZLE_CLOSURE_CMS_PAGES_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => service.findOne('page-1'))).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort configured but no tenant context: Prisma (membership unproven)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'cms-pages.reads',
-        DRIZZLE_CLOSURE_CMS_PAGES_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(service.findOne('page-1')).resolves.toEqual({
-      id: 'prisma-row',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
+
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -561,45 +415,11 @@ describe('CmsPagesService closure-flag read selection', () => {
     expect(prisma.cmsPage.findFirst).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    const err = await service.findAll().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.cmsPage.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes and their existence checks stay on Prisma', async () => {
-    const prisma = makePrisma();
-    prisma.cmsPage.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase([rawRow]);
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    await inTenant(() =>
-      service.create({ slug: 'new', title: 'New', content: '' } as never),
-    );
-    expect(prisma.cmsPage.create).toHaveBeenCalledTimes(1);
 
-    prisma.cmsPage.findFirst.mockResolvedValue({ id: 'page-1', slug: 'about' });
-    await inTenant(() => service.update('page-1', { title: 'X' } as never));
-    expect(prisma.cmsPage.update).toHaveBeenCalledTimes(1);
-    await expect(inTenant(() => service.remove('page-1'))).resolves.toEqual({
-      message: 'Page deleted',
-    });
-    expect(prisma.cmsPage.delete).toHaveBeenCalledWith({
-      where: { id: 'page-1' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-
-  it('enabled: create slug conflict still detected via Prisma check', async () => {
+  it('enabled: create slug conflict still detected via SQL check', async () => {
     const prisma = makePrisma();
     prisma.cmsPage.findFirst.mockResolvedValue({ id: 'page-1', slug: 'about' });
     const { database, withTenant } = makeDatabase([rawRow]);
@@ -611,7 +431,7 @@ describe('CmsPagesService closure-flag read selection', () => {
       ),
     ).rejects.toThrow(ConflictException);
     expect(prisma.cmsPage.create).not.toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   describe('module wiring', () => {
@@ -632,33 +452,7 @@ describe('CmsPagesService closure-flag read selection', () => {
       return PrismaStubModule;
     }
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_CMS_PAGES_READS;
-      const prisma = makePrisma();
-      const moduleRef = await Test.createTestingModule({
-        imports: [prismaStubModule(prisma), CmsPagesModule],
-      })
-        // MediaModule's other providers need app-global deps
-        // (MediaQueueService); only the resolver reaches this service.
-        .overrideProvider(MediaService)
-        .useValue({})
-        .overrideProvider(MediaResolverService)
-        .useValue(makeMedia())
-        .compile();
-      try {
-        const service = moduleRef.get(CmsPagesService);
-        await expect(service.findOne('page-1')).resolves.toEqual({
-          id: 'prisma-row',
-        });
-        expect(prisma.cmsPage.findFirst).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

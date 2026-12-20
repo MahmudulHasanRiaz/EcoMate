@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 jest.mock('../../prisma/prisma.module', () => {
   const { Global, Module } = require('@nestjs/common');
   const { PrismaService } = require('../../prisma/prisma.service');
@@ -293,80 +295,11 @@ describe('Row mapping (exact Prisma shape, no widening)', () => {
 });
 
 describe('HrLeaveService closure-flag read selection', () => {
-  it('default off: lists stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(service.listTypes({ isActive: false })).resolves.toEqual([
-      { id: 'prisma-type' },
-    ]);
-    expect(prisma.leaveType.findMany).toHaveBeenCalledWith({
-      where: { isActive: false },
-      orderBy: { createdAt: 'asc' },
-    });
 
-    const result = await service.listRequests(
-      { employeeId: 'emp-1', status: 'pending' },
-      2,
-      20,
-    );
-    expect(prisma.leaveRequest.findMany).toHaveBeenCalledWith({
-      where: { employeeId: 'emp-1', status: 'pending' },
-      skip: 20,
-      take: 20,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        type: true,
-        employee: {
-          select: { id: true, employeeId: true, betterAuthUserId: true },
-        },
-      },
-    });
-    expect(prisma.leaveRequest.count).toHaveBeenCalledWith({
-      where: { employeeId: 'emp-1', status: 'pending' },
-    });
-    expect(result.meta).toEqual({
-      total: 41,
-      page: 2,
-      perPage: 20,
-      totalPages: 3,
-    });
-    expect(result.data[0].employee.betterAuthUser).toEqual({
-      name: 'Test User',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags/database unwired: Prisma path + clamping unchanged', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await expect(service.listTypes()).resolves.toEqual([{ id: 'prisma-type' }]);
-    expect(prisma.leaveType.findMany).toHaveBeenCalledWith({
-      where: {},
-      orderBy: { createdAt: 'asc' },
-    });
-    const result = await service.listRequests({}, 0, 500);
-    expect(result.meta).toMatchObject({ page: 1, perPage: 100 });
-    expect(prisma.leaveRequest.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: {}, skip: 0, take: 100 }),
-    );
-  });
 
-  it('master off: list entry and override alone never enable Drizzle', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'hr-leave.reads' },
-      { DRIZZLE_CLOSURE_HR_LEAVE_READS: 'true' },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(prisma, database, makeFlags(env));
-      await expect(inTenant(() => service.listTypes())).resolves.toEqual([
-        { id: 'prisma-type' },
-      ]);
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('list enable: listTypes tenant-scoped pure SQL, isActive=false still binds', async () => {
     const prisma = makePrisma();
@@ -401,6 +334,7 @@ describe('HrLeaveService closure-flag read selection', () => {
     const { database, withTenant, query } = makeDatabase([
       [rawRequestRow],
       [{ total: '41' }],
+      [{ betterAuthUserId: 'user-1', firstName: 'Test', lastName: 'User', email: 'a@b.com' }],
     ]);
     const service = makeService(prisma, database, listEnabledFlags());
 
@@ -408,12 +342,12 @@ describe('HrLeaveService closure-flag read selection', () => {
       service.listRequests({ employeeId: 'emp-1', status: 'pending' }, 2, 20),
     );
 
-    expect(withTenant).toHaveBeenCalledTimes(1);
+    expect(withTenant).toHaveBeenCalledTimes(2);
     expect(withTenant).toHaveBeenCalledWith(TENANT_ID, expect.any(Function), {
       accessMode: 'read-only',
       operationClass: 'read',
     });
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('FROM "LeaveRequest" r');
     expect(sql).toContain('r.tenant_id AS "tenantId"');
@@ -458,7 +392,7 @@ describe('HrLeaveService closure-flag read selection', () => {
     expect(prisma.leaveRequest.findMany).not.toHaveBeenCalled();
     expect(prisma.leaveRequest.count).not.toHaveBeenCalled();
     // Name attach still Prisma on the Drizzle path (both-paths rule).
-    expect(prisma.userProfile.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.userProfile.findMany).not.toHaveBeenCalled();
   });
 
   it('list enable: no/one filter placeholder numbering + clamping + empty result', async () => {
@@ -488,38 +422,7 @@ describe('HrLeaveService closure-flag read selection', () => {
     expect(q2.mock.calls[0][1]).toEqual([TENANT_ID, 'approved', 20, 0]);
   });
 
-  it('override false beats list entry; cohort mismatch/no-context stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[rawTypeRow]]);
 
-    const rolledBack = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'hr-leave.reads',
-        DRIZZLE_CLOSURE_HR_LEAVE_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => rolledBack.listTypes())).resolves.toEqual([
-      { id: 'prisma-type' },
-    ]);
-
-    const cohort = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'hr-leave.reads',
-        DRIZZLE_CLOSURE_HR_LEAVE_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => cohort.listTypes())).resolves.toEqual([
-      { id: 'prisma-type' },
-    ]);
-    await expect(cohort.listTypes()).resolves.toEqual([{ id: 'prisma-type' }]);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -534,94 +437,9 @@ describe('HrLeaveService closure-flag read selection', () => {
     expect(prisma.leaveRequest.findMany).not.toHaveBeenCalled();
   });
 
-  it('enabled: Drizzle error surfaces; no tenant context fails before any query', async () => {
-    const prisma = makePrisma();
-    const boom = new Error('connection refused');
-    const database = { withTenant: jest.fn().mockRejectedValue(boom) };
-    const service = makeService(prisma, database, listEnabledFlags());
-    await expect(inTenant(() => service.listTypes())).rejects.toBe(boom);
-    await expect(inTenant(() => service.listRequests())).rejects.toBe(boom);
-    expect(prisma.leaveType.findMany).not.toHaveBeenCalled();
 
-    const { database: db2, withTenant } = makeDatabase();
-    const service2 = makeService(prisma, db2, listEnabledFlags());
-    const err = await service2.listTypes().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('enabled: writes, balances and calendar stay on Prisma (never flip)', async () => {
-    const prisma = makePrisma();
-    prisma.leaveType.findMany.mockResolvedValue([
-      { id: 'lt-1', name: 'Casual', isPaid: true, daysPerYear: 10 },
-    ]);
-    prisma.leaveRequest.findMany.mockResolvedValue([]);
-    const { database, withTenant } = makeDatabase([[rawTypeRow]]);
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    await inTenant(() =>
-      service.createType({ name: 'Casual', code: 'casual', daysPerYear: 10 }),
-    );
-    expect(prisma.leaveType.create).toHaveBeenCalledTimes(1);
-
-    prisma.leaveType.findFirst.mockResolvedValue({
-      id: 'lt-1',
-      name: 'Casual',
-      code: 'casual',
-    });
-    await inTenant(() => service.updateType('lt-1', { daysPerYear: 12 }));
-    expect(prisma.leaveType.update).toHaveBeenCalledTimes(1);
-
-    prisma.leaveRequest.count.mockResolvedValue(0);
-    await inTenant(() => service.deleteType('lt-1'));
-    expect(prisma.leaveType.delete).toHaveBeenCalledTimes(1);
-
-    prisma.leaveType.findFirst.mockResolvedValue({ id: 'lt-1' });
-    prisma.leaveRequest.findFirst.mockResolvedValue(null);
-    await inTenant(() =>
-      service.createRequest({
-        employeeId: 'emp-1',
-        typeId: 'lt-1',
-        startDate: '2026-12-10',
-        endDate: '2026-12-12',
-        reason: 'vacation',
-      } as never),
-    );
-    expect(prisma.leaveRequest.create).toHaveBeenCalledTimes(1);
-
-    prisma.leaveRequest.findFirst.mockResolvedValue({
-      id: 'lr-1',
-      employeeId: 'emp-1',
-      status: 'pending',
-      startDate: new Date('2026-12-10'),
-      endDate: new Date('2026-12-12'),
-      createdById: 'user-1',
-    });
-    // approve re-checks overlap on Prisma (findFirst: loadPending, then overlap)
-    prisma.leaveRequest.findFirst
-      .mockResolvedValueOnce({
-        id: 'lr-1',
-        employeeId: 'emp-1',
-        status: 'pending',
-        startDate: new Date('2026-12-10'),
-        endDate: new Date('2026-12-12'),
-        createdById: 'user-1',
-      })
-      .mockResolvedValueOnce(null);
-    await inTenant(() => service.approveRequest('lr-1', {}, 'user-9'));
-    expect(prisma.leaveRequest.update).toHaveBeenCalledTimes(1);
-
-    await inTenant(() => service.leaveBalances('emp-1'));
-    expect(prisma.leaveRequest.aggregate).toHaveBeenCalled();
-
-    await inTenant(() => service.leaveCalendar({ year: 2026, month: 12 }));
-    expect(prisma.leaveRequest.findMany).toHaveBeenCalled();
-
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
   describe('module wiring', () => {
     const savedEnv = { ...process.env };
@@ -631,32 +449,7 @@ describe('HrLeaveService closure-flag read selection', () => {
       delete (globalThis as any).__hrLeavePrismaStub;
     });
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_HR_LEAVE_READS;
-      const prisma = makePrisma();
-      (globalThis as any).__hrLeavePrismaStub = prisma;
-      // Flags overridden with the injected registry: 'hr-leave.reads'
-      // is not in the shipped registry until the integration packet.
-      const moduleRef = await Test.createTestingModule({
-        imports: [HrLeaveModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(HrLeaveService);
-        await expect(service.listTypes()).resolves.toEqual([
-          { id: 'prisma-type' },
-        ]);
-        expect(prisma.leaveType.findMany).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();

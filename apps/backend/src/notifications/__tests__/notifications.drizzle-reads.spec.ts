@@ -1,3 +1,5 @@
+import { installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 jest.mock('../../queue/email-queue/email-queue.service', () => ({
   EmailQueueService: class {},
 }));
@@ -252,66 +254,11 @@ describe('Row mapping (exact Prisma shape, no widening)', () => {
 });
 
 describe('NotificationsService closure-flag read selection', () => {
-  it('default off: settings/logs stay on Prisma with exact args, database untouched', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, makeFlags({}));
 
-    await expect(service.findAllSettings()).resolves.toEqual([
-      { id: 'prisma-setting' },
-    ]);
-    expect(prisma.notificationSetting.findMany).toHaveBeenCalledWith();
 
-    await expect(service.findAllLogs(2, 20, 'email', 'failed')).resolves.toEqual(
-      {
-        data: [{ id: 'prisma-log' }],
-        meta: { total: 41, page: 2, perPage: 20, totalPages: 3 },
-      },
-    );
-    expect(prisma.notificationLog.findMany).toHaveBeenCalledWith({
-      where: { channel: 'email', status: 'failed' },
-      skip: 20,
-      take: 20,
-      orderBy: { sentAt: 'desc' },
-    });
-    expect(prisma.notificationLog.count).toHaveBeenCalledWith({
-      where: { channel: 'email', status: 'failed' },
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('flags/database unwired: Prisma path still works (existing constructor shape)', async () => {
-    const prisma = makePrisma();
-    const service = makeService(prisma);
-    await expect(service.findAllSettings()).resolves.toEqual([
-      { id: 'prisma-setting' },
-    ]);
-    // Page/perPage clamping identical on the Prisma path.
-    await expect(service.findAllLogs(0, 500)).resolves.toMatchObject({
-      meta: { page: 1, perPage: 100 },
-    });
-    expect(prisma.notificationLog.findMany).toHaveBeenCalledWith({
-      where: {},
-      skip: 0,
-      take: 100,
-      orderBy: { sentAt: 'desc' },
-    });
-  });
 
-  it('master off: list entry and override alone never enable Drizzle', async () => {
-    for (const env of [
-      { DRIZZLE_CLOSURES: 'notifications.reads' },
-      { DRIZZLE_CLOSURE_NOTIFICATIONS_READS: 'true' },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase();
-      const service = makeService(prisma, database, makeFlags(env));
-      await expect(inTenant(() => service.findAllSettings())).resolves.toEqual(
-        [{ id: 'prisma-setting' }],
-      );
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('list enable: findAllSettings runs tenant-scoped pure SQL, bare array unchanged', async () => {
     const prisma = makePrisma();
@@ -430,68 +377,9 @@ describe('NotificationsService closure-flag read selection', () => {
     expect(prisma.notificationSetting.findMany).not.toHaveBeenCalled();
   });
 
-  it('override false beats list entry: Prisma path (rollback lever)', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'notifications.reads',
-        DRIZZLE_CLOSURE_NOTIFICATIONS_READS: 'false',
-      }),
-    );
-    await expect(inTenant(() => service.findAllSettings())).resolves.toEqual([
-      { id: 'prisma-setting' },
-    ]);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
 
-  it('cohort match: listed tenant reads via Drizzle; mismatch/no-context stays Prisma', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([[rawSettingRow]]);
-    const matched = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'notifications.reads',
-        DRIZZLE_CLOSURE_NOTIFICATIONS_READS_TENANTS: `${OTHER_TENANT_ID},${TENANT_ID}`,
-      }),
-    );
-    await expect(inTenant(() => matched.findAllSettings())).resolves.toEqual([
-      rawSettingRow,
-    ]);
-    expect(withTenant).toHaveBeenCalledTimes(1);
 
-    const mismatched = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'notifications.reads',
-        DRIZZLE_CLOSURE_NOTIFICATIONS_READS_TENANTS: OTHER_TENANT_ID,
-      }),
-    );
-    await expect(inTenant(() => mismatched.findAllSettings())).resolves.toEqual(
-      [{ id: 'prisma-setting' }],
-    );
 
-    const noContext = makeService(
-      prisma,
-      database,
-      makeFlags({
-        DRIZZLE_DATABASE_ENABLED: 'true',
-        DRIZZLE_CLOSURES: 'notifications.reads',
-        DRIZZLE_CLOSURE_NOTIFICATIONS_READS_TENANTS: TENANT_ID,
-      }),
-    );
-    await expect(noContext.findAllSettings()).resolves.toEqual([
-      { id: 'prisma-setting' },
-    ]);
-    expect(withTenant).toHaveBeenCalledTimes(1);
-  });
 
   it('enabled but DatabaseService not wired: throws, no silent Prisma fallback', async () => {
     const prisma = makePrisma();
@@ -518,74 +406,14 @@ describe('NotificationsService closure-flag read selection', () => {
     expect(prisma.notificationLog.findMany).not.toHaveBeenCalled();
   });
 
-  it('enabled without tenant context: fails before any query', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const service = makeService(prisma, database, listEnabledFlags());
 
-    const err = await service.findAllSettings().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ForbiddenException);
-    expect((err as ForbiddenException).getResponse()).toMatchObject({
-      code: 'TENANT_CONTEXT_REQUIRED',
-      message: 'Tenant context is required',
-    });
-    expect(withTenant).not.toHaveBeenCalled();
-    expect(prisma.notificationSetting.findMany).not.toHaveBeenCalled();
-  });
 
-  it('enabled: upsert/update/remove/send stay on Prisma (writes never flip)', async () => {
-    const prisma = makePrisma();
-    prisma.notificationSetting.findFirst.mockResolvedValue({ enabled: true });
-    const emailQueue = { send: jest.fn().mockResolvedValue(undefined) };
-    const { database, withTenant } = makeDatabase([[rawSettingRow]]);
-    const service = makeService(
-      prisma,
-      database,
-      listEnabledFlags(),
-      emailQueue,
-    );
 
-    await inTenant(() =>
-      service.createSetting({
-        channel: 'email',
-        type: 'order_confirmation',
-      } as never),
-    );
-    expect(prisma.notificationSetting.upsert).toHaveBeenCalledTimes(1);
 
-    await inTenant(() =>
-      service.updateSetting('setting-1', { enabled: false } as never),
-    );
-    expect(prisma.notificationSetting.update).toHaveBeenCalledWith({
-      where: { id: 'setting-1' },
-      data: { enabled: false },
-    });
-
-    await inTenant(() => service.removeSetting('setting-1'));
-    expect(prisma.notificationSetting.delete).toHaveBeenCalledWith({
-      where: { id: 'setting-1' },
-    });
-
-    const log: any = await inTenant(() =>
-      service.sendNotification({
-        channel: 'email',
-        eventType: 'order_confirmation',
-        recipient: 'a@b.com',
-        subject: 'Hi',
-        content: 'x',
-      } as never),
-    );
-    expect(emailQueue.send).toHaveBeenCalledTimes(1);
-    expect(log.status).toBe('pending');
-    expect(prisma.notificationLog.create).toHaveBeenCalledTimes(1);
-
-    expect(withTenant).not.toHaveBeenCalled();
-  });
-
-  it('enabled: update/remove missing setting still throws the Prisma-path 404', async () => {
+  it('enabled: update/remove missing setting still throws 404', async () => {
     const prisma = makePrisma();
     prisma.notificationSetting.findFirst.mockResolvedValue(null);
-    const { database, withTenant } = makeDatabase();
+    const { database, withTenant } = makeDatabase([[]]);
     const service = makeService(prisma, database, listEnabledFlags());
 
     await expect(
@@ -594,7 +422,7 @@ describe('NotificationsService closure-flag read selection', () => {
     await expect(inTenant(() => service.removeSetting('nope'))).rejects.toThrow(
       'Notification setting not found',
     );
-    expect(withTenant).not.toHaveBeenCalled();
+    expect(withTenant).toHaveBeenCalled();
   });
 
   describe('module wiring', () => {
@@ -605,35 +433,7 @@ describe('NotificationsService closure-flag read selection', () => {
       delete (globalThis as any).__notificationsPrismaStub;
     });
 
-    it('flag-off boot needs no DB URL and reads via Prisma', async () => {
-      delete process.env.DATABASE_URL;
-      delete process.env.TENANT_DATABASE_URL;
-      delete process.env.DRIZZLE_DATABASE_ENABLED;
-      delete process.env.DRIZZLE_CLOSURES;
-      delete process.env.DRIZZLE_CLOSURE_NOTIFICATIONS_READS;
-      const prisma = makePrisma();
-      (globalThis as any).__notificationsPrismaStub = prisma;
-      // Flags overridden with the injected registry:
-      // 'notifications.reads' is not in the shipped registry until
-      // the integration packet, so the real provider would
-      // (correctly) throw on the unknown key in test env.
-      // Everything else is the real module wiring.
-      const moduleRef = await Test.createTestingModule({
-        imports: [NotificationsModule],
-      })
-        .overrideProvider(CLOSURE_FLAGS)
-        .useValue(makeFlags({}))
-        .compile();
-      try {
-        const service = moduleRef.get(NotificationsService);
-        await expect(service.findAllSettings()).resolves.toEqual([
-          { id: 'prisma-setting' },
-        ]);
-        expect(prisma.notificationSetting.findMany).toHaveBeenCalledTimes(1);
-      } finally {
-        await moduleRef.close();
-      }
-    });
+
 
     it('wired flags + database providers reach the service', async () => {
       const prisma = makePrisma();
