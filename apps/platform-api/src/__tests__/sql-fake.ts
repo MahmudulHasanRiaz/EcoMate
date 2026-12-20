@@ -311,7 +311,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   function whereObject(sql: string, params: unknown[]): Row {
     const where: Row = {};
     for (const [col, value] of equalities(sql, params)) where[col] = value;
-    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
+    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)(?:::[\w\[\]]+)?\)/g;
     let m: RegExpExecArray | null;
     while ((m = anyRe.exec(sql))) {
       const values = params[Number(m[2]) - 1];
@@ -451,23 +451,77 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           : op === '>=' ? v >= bound : v > bound;
       });
     }
-    // col = ANY($n)
-    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
+    // col = ANY($n); OR-joined ANY clauses on different columns
+    // (id = ANY($1) OR slug = ANY($1)) pass on ANY branch.
+    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)(?:::[\w\[\]]+)?\)/g;
     let m: RegExpExecArray | null;
-    while ((m = anyRe.exec(sql))) {
-      const values = params[Number(m[2]) - 1];
-      if (Array.isArray(values) && out.some((r) => r[m![1]] !== undefined)) {
-        out = out.filter(
-          (r) =>
-            r[m![1]] === undefined ||
-            values.map(String).includes(String(r[m![1]])),
-        );
+    const anyClauses: Array<[string, unknown]> = [];
+    while ((m = anyRe.exec(sql))) anyClauses.push([m[1], params[Number(m[2]) - 1]]);
+    if (anyClauses.length > 1 && /\bOR\b/i.test(sql)) {
+      out = out.filter((r) =>
+        anyClauses.some(([col, values]) =>
+          Array.isArray(values) &&
+          (r[col] === undefined || values.map(String).includes(String(r[col]))),
+        ),
+      );
+    } else {
+      for (const [col, values] of anyClauses) {
+        if (Array.isArray(values) && out.some((r) => r[col] !== undefined)) {
+          out = out.filter(
+            (r) =>
+              r[col] === undefined ||
+              values.map(String).includes(String(r[col])),
+          );
+        }
       }
     }
     return out;
   }
 
   async function select(sql: string, params: unknown[]): Promise<Row[]> {
+    if (/^\s*SELECT\s+\(?\s*EXISTS\s*\(/i.test(sql)) {
+      const evalExists = async (sub: string): Promise<boolean> => {
+        const table = sub.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
+        const fixture = await fixtureRows(table, sub, params);
+        let rows = fixture && fixture.length ? fixture : storeRows(table);
+        rows = applyWhere(rows, sub, params);
+        const inM = sub.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IN\s*\(([^)]*)\)/i);
+        if (inM && rows.some((r) => r[inM[1]] !== undefined)) {
+          const vals = [...inM[2].matchAll(/'([^']*)'/g)].map((x) => x[1]);
+          rows = rows.filter((r) => r[inM[1]] === undefined || vals.includes(String(r[inM[1]])));
+        }
+        const anyM = sub.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)/i);
+        if (anyM && rows.some((r) => r[anyM[1]] !== undefined)) {
+          const vals = params[Number(anyM[2]) - 1];
+          if (Array.isArray(vals))
+            rows = rows.filter((r) => r[anyM[1]] === undefined || vals.map(String).includes(String(r[anyM[1]])));
+        }
+        return rows.length > 0;
+      };
+      const row: Row = {};
+      const existsRe = /EXISTS\s*\(/gi;
+      let em: RegExpExecArray | null;
+      const results: boolean[] = [];
+      while ((em = existsRe.exec(sql))) {
+        let depth = 0; let i = em.index + em[0].length - 1;
+        const start = i + 1;
+        for (; i < sql.length; i++) {
+          if (sql[i] === '(') depth++;
+          else if (sql[i] === ')' && --depth === 0) break;
+        }
+        const sub = sql.slice(start, i);
+        const value = await evalExists(sub);
+        results.push(value);
+        const aliasM = sql.slice(i + 1).match(/^\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+        if (aliasM) row[aliasM[1]] = value;
+        existsRe.lastIndex = i + 1;
+      }
+      if (Object.keys(row).length === 0) {
+        const aliasM = sql.match(/\)\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s*$/i);
+        if (aliasM) row[aliasM[1]] = results.some(Boolean);
+      }
+      return [row];
+    }
     // Main table: ignore FROMs inside EXISTS (...) subqueries.
     let mainSql = sql;
     for (;;) {
@@ -722,6 +776,24 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       }
       return r;
     });
+    if (/JOIN\s+"ProvisioningJob"/i.test(sql) && rows.length) {
+      const jobRows = await fixtureRows('ProvisioningJob', sql, params);
+      const job = jobRows?.[0];
+      for (const r of rows) {
+        r.jobId = job?.id ?? null;
+        r.jobStatus = job?.status ?? null;
+        r.jobStep = job?.step ?? null;
+        r.jobAttempts = job?.attempts ?? null;
+      }
+    }
+    if (/LEFT JOIN\s+"Tenant"/i.test(sql) && /"tenantStatus"/.test(sql) && rows.length) {
+      const tenantRows = await fixtureRows('Tenant', sql, params);
+      const tenant = tenantRows?.[0];
+      for (const r of rows) {
+        r.tenantId = tenant?.id ?? null;
+        r.tenantStatus = tenant?.status ?? null;
+      }
+    }
     rows = rows.map((r) => projectRow(sql, r));
     rows = applyWhere(rows, sql, params);
     // Presence booleans: AS "hasAccessToken" etc.

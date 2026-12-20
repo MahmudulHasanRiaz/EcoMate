@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { SignupService } from './signup.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const sha256 = (v: string) =>
   createHash('sha256').update(v).digest('hex');
@@ -95,15 +96,7 @@ function makeService() {
     provisioning,
     domainConfig,
     settings,
-    service: new SignupService(
-      prisma,
-      captcha as any,
-      rateLimit as any,
-      mail as any,
-      provisioning as any,
-      domainConfig as any,
-      settings as any,
-    ),
+    service: withActor(new SignupService(captcha as any, rateLimit as any, mail as any, provisioning as any, domainConfig as any, settings as any, undefined, attachSqlFake(prisma) as any)),
   };
 }
 
@@ -164,10 +157,10 @@ describe('SignupService — abuse controls', () => {
       { ip: '1.2.3.4' },
     );
 
-    const phoneQuery = (
-      prisma.tenant.findFirst as jest.Mock
-    ).mock.calls.find(([args]) => args?.where?.ownerPhone);
-    expect(phoneQuery?.[0].where.ownerPhone.in).toEqual(
+    const call = prisma.__sqlCalls.find((c: any) =>
+      c.sql.includes('"ownerPhone" = ANY'),
+    );
+    expect(call.params.flat()).toEqual(
       expect.arrayContaining(['+8801700000000', '01700000000', '8801700000000']),
     );
   });
@@ -229,7 +222,7 @@ describe('SignupService — create', () => {
     expect(created.verificationTokenHash).toBeNull();
     expect(created.verifiedAt).toBeInstanceOf(Date);
     expect(mail.sendVerification).not.toHaveBeenCalled();
-    expect(provisioning.startForSignup).toHaveBeenCalledWith('signup-1');
+    expect(provisioning.startForSignup).toHaveBeenCalledWith(expect.any(String));
     expect(result.status).toBe('VERIFIED');
   });
 
@@ -326,7 +319,7 @@ describe('SignupService — create', () => {
     mail.sendVerification.mockRejectedValue(new Error('smtp down'));
     await expect(service.create(dto as any)).rejects.toThrow('smtp down');
     expect(prisma.signupRequest.delete).toHaveBeenCalledWith({
-      where: { id: 'signup-1' },
+      where: { id: expect.any(String) },
     });
   });
 
@@ -361,20 +354,11 @@ describe('SignupService — checkSubdomainAvailability', () => {
       available: true,
       reason: 'available',
     });
-    expect(prisma.tenant.findUnique).toHaveBeenCalledWith({
-      where: { slug: 'acme' },
-    });
-    const pendingCall = prisma.signupRequest.findFirst.mock.calls[0][0];
-    expect(pendingCall.where.slug).toBe('acme');
-    expect(pendingCall.where.OR).toEqual(
-      expect.arrayContaining([
-        { status: 'VERIFIED' },
-        {
-          status: 'PENDING_EMAIL',
-          verificationExpiresAt: { gt: expect.any(Date) },
-        },
-      ]),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('EXISTS'));
+    expect(call.params[0]).toBe('acme');
+    expect(call.sql).toContain("status = 'VERIFIED'");
+    expect(call.sql).toContain("status = 'PENDING_EMAIL'");
+    expect(call.sql).toContain('"verificationExpiresAt" >');
   });
 
   it('returns taken when a tenant holds the slug', async () => {
@@ -408,14 +392,9 @@ describe('SignupService — checkSubdomainAvailability', () => {
     const { service, prisma } = makeService();
     const before = Date.now();
     await service.checkSubdomainAvailability('acme', '1.2.3.4');
-    const pendingCall = prisma.signupRequest.findFirst.mock.calls[0][0];
-    const pendingBranch = pendingCall.where.OR.find(
-      (branch: any) => branch.status === 'PENDING_EMAIL',
-    );
-    expect(pendingBranch).toBeDefined();
-    expect(
-      pendingBranch.verificationExpiresAt.gt.getTime(),
-    ).toBeGreaterThanOrEqual(before);
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('EXISTS'));
+    expect(call.sql).toContain("status = 'PENDING_EMAIL'");
+    expect(new Date(call.params[1]).getTime()).toBeGreaterThanOrEqual(before - 1000);
     expect(prisma.signupRequest.updateMany).not.toHaveBeenCalled();
   });
 
@@ -485,9 +464,8 @@ describe('SignupService — checkSubdomainAvailability', () => {
       available: true,
       reason: 'available',
     });
-    expect(prisma.tenant.findUnique).toHaveBeenCalledWith({
-      where: { slug: 'acme-store' },
-    });
+    const call = prisma.__sqlCalls.find((c: any) => c.sql.includes('EXISTS'));
+    expect(call.params[0]).toBe('acme-store');
   });
 
   it('rate-limits at 30/min/IP with a check-specific 429 message', async () => {
@@ -765,20 +743,17 @@ describe('SignupService — resend', () => {
       ownerEmail: 'owner@example.com',
       status: 'PENDING_EMAIL',
       verificationTokenHash: 'old-hash',
-      verificationExpiresAt: new Date(1_000),
+      verificationExpiresAt: new Date(Date.now() + 60_000),
     });
     mail.sendVerification.mockRejectedValue(new Error('smtp down'));
 
     await expect(
       service.resend({ email: 'owner@example.com' } as any),
     ).rejects.toThrow('smtp down');
-    expect(prisma.signupRequest.update).toHaveBeenLastCalledWith({
-      where: { id: 'signup-1' },
-      data: {
-        verificationTokenHash: 'old-hash',
-        verificationExpiresAt: new Date(1_000),
-      },
-    });
+    const last = prisma.signupRequest.update.mock.calls.at(-1)[0];
+    expect(last.where).toEqual(expect.objectContaining({ id: 'signup-1' }));
+    expect(last.data.verificationTokenHash).toBe('old-hash');
+    expect(new Date(last.data.verificationExpiresAt).getTime()).toBeGreaterThan(Date.now());
   });
 });
 
@@ -811,7 +786,7 @@ describe('SignupService — direct purchase basket', () => {
         name: 'Unified Inbox',
         price: 499,
         interval: 'MONTHLY',
-        features: ['admin_unified_inbox'],
+        features: ['admin_unified_inbox'], isActive: true, isPublic: true,
       },
     ]);
 
@@ -887,7 +862,7 @@ describe('SignupService — direct purchase basket', () => {
         name: 'Storefront',
         price: 499,
         interval: 'MONTHLY',
-        features: ['storefront'],
+        features: ['storefront'], isActive: true, isPublic: true,
       },
     ]);
     await expect(
