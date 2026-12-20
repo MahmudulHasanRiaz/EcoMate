@@ -590,6 +590,17 @@ Disallow: /
 # Staging forward_auth uses the staging edge token for the same
 # reason; empty token = staging tenant page paths fail closed.
 
+# Shopify app server (staging proof, Boss 2026-12-17): exact host, plain
+# automatic TLS (known host, no on-demand ask), upstream is the STAGING
+# stack's shopify-app over ecomate-edge — never a production service.
+# The service is dark (0 replicas) until its stack env is set; until then
+# this host answers 502, which is the honest not-deployed-yet state.
+shopifyapp.commercians.com {
+	import internal_metrics_block
+	import internal_api_block
+	reverse_proxy staging-shopify-app:3000
+}
+
 {$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost} {
 	import compress
 	tls force_automate
@@ -615,6 +626,15 @@ Disallow: /
 	tls force_automate
 	handle {
 		redir https://{$EDGE_STAGING_LANDING_HOST:edge-staging-landing.localhost}{uri} permanent
+	}
+}
+
+# Console alias: console.staging -> canonical saas.staging (308).
+# Production stack sets EDGE_STAGING_ADMIN_ALIAS_HOST=
+# console.staging.em.commercians.com; default .localhost = inert.
+{$EDGE_STAGING_ADMIN_ALIAS_HOST:edge-staging-admin-alias.localhost} {
+	handle {
+		redir https://{$EDGE_STAGING_ADMIN_HOST:edge-staging-admin.localhost}{uri} permanent
 	}
 }
 

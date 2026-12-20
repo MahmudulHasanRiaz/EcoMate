@@ -277,3 +277,76 @@ test('verifyRollout fails when old task keeps serving past timeout', async () =>
     /rollout not live.*old code may still be serving/,
   );
 });
+
+test('generic env-set: --env/--env-file parse, merge preserves, env-only deploy', async () => {
+  const { envUpdates, updates } = parseArgs(['--env', 'DRIZZLE_SHADOW_ENABLED=true', '--env', 'EMPTY=']);
+  assert.equal(updates.size, 0);
+  assert.equal(envUpdates.get('DRIZZLE_SHADOW_ENABLED'), 'true');
+  assert.equal(envUpdates.get('EMPTY'), '');
+  assert.throws(() => parseArgs(['--env', 'NOEQUALS']), /NAME=VALUE/);
+  const merged = mergeStackEnv(
+    [{ name: 'JWT_SECRET', value: 'keep' }, { name: 'DRIZZLE_X', value: 'old' }],
+    new Map(), new Map([['DRIZZLE_X', 'new'], ['DRIZZLE_Y', '1']]));
+  assert.equal(merged.env.find((i) => i.name === 'JWT_SECRET').value, 'keep');
+  assert.deepEqual(merged.envChanges, [
+    { name: 'DRIZZLE_X', previous: 'old', next: 'new' },
+    { name: 'DRIZZLE_Y', previous: null, next: '1' },
+  ]);
+  // env-only deploy: GET stack + PUT redeploy, no rollout poll
+  let calls = 0;
+  const fetchImpl = async (url, init = {}) => {
+    calls += 1;
+    if ((init.method ?? 'GET') === 'GET') return { ok: true, json: async () => ({ Name: 'ecomate-staging', EndpointId: 6, Env: [] }) };
+    const body = JSON.parse(init.body);
+    assert.equal(body.Env.find((i) => i.name === 'DRIZZLE_X').value, 'new');
+    return { ok: true, text: async () => '' };
+  };
+  const r = await deploy({ baseUrl: 'https://p.test', apiKey: 'k', stackId: '51', endpointId: '6',
+    envUpdates: new Map([['DRIZZLE_X', 'new']]), fetchImpl, log: () => {}, sleep: () => Promise.resolve() });
+  assert.equal(calls, 2);
+  assert.equal(r.envChanges.length, 1);
+});
+
+test('digest pinning: --pin and --set tag@digest, strict validation', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const { updates } = parseArgs([
+    '--tag', '2774e17', '--services', 'tenant-api,caddy',
+    '--pin', `tenant-api=${digest}`,
+  ]);
+  assert.equal(updates.get('tenant-api'), `2774e17@${digest}`);
+  assert.equal(updates.get('caddy'), '2774e17'); // unpinned stays tag-only
+  assert.equal(validateTag(`2774e17@${digest}`), `2774e17@${digest}`);
+  const viaSet = parseArgs(['--set', `caddy=2774e17@${digest}`]);
+  assert.equal(viaSet.updates.get('caddy'), `2774e17@${digest}`);
+  assert.throws(() => validateTag('2774e17@sha256:xyz'), /Invalid image tag/);
+  assert.throws(
+    () => parseArgs(['--tag', '2774e17', '--services', 'caddy', '--pin', `tenant-api=${digest}`]),
+    /not being deployed/,
+  );
+  assert.throws(
+    () => parseArgs(['--tag', '2774e17', '--services', 'caddy', '--pin', 'caddy=sha256:xyz']),
+    /invalid digest/,
+  );
+  assert.throws(
+    () => parseArgs(['--set', `caddy=2774e17@${digest}`, '--pin', `caddy=${digest}`]),
+    /already digest-pinned/,
+  );
+});
+
+test('imageHasTag digest-pinned: exact digest required, tag alone fails', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const other = `sha256:${'b'.repeat(64)}`;
+  assert.equal(imageHasTag(`ghcr.io/x/backend:2774e17@${digest}`, `2774e17@${digest}`), true);
+  assert.equal(imageHasTag(`ghcr.io/x/backend@${digest}`, `2774e17@${digest}`), true);
+  assert.equal(imageHasTag(`ghcr.io/x/backend:2774e17@${other}`, `2774e17@${digest}`), false);
+  assert.equal(imageHasTag('ghcr.io/x/backend:2774e17', `2774e17@${digest}`), false);
+});
+
+test('legacy IMAGE_TAG digest is never seeded across services', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const { env } = mergeStackEnv(
+    [{ name: 'IMAGE_TAG', value: `abc1234@${digest}` }],
+    new Map([['tenant-api', '2774e17']]),
+  );
+  assert.equal(env.find((i) => i.name === 'STOREFRONT_IMAGE_TAG').value, 'abc1234');
+});
