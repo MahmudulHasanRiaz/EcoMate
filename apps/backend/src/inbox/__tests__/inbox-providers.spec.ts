@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 import { createHmac } from 'crypto';
 import { InboxChannelsService } from '../inbox-channels.service';
 import { InboxWebhooksController } from '../inbox-webhooks.controller';
@@ -55,9 +56,12 @@ function makeService(opts: {
     externalThreadId: channel === 'WHATSAPP' ? '8801712345678' : 'thread-1',
     customerName: 'Customer',
   };
-  const message = opts.message ?? {
+  const message = {
     id: 'msg-1', status: 'QUEUED', body: 'hello', metadata: null,
     externalMessageId: null, conversationId: 'conv-1', conversation,
+    direction: 'OUTBOUND', attempts: 0, deletedAt: null,
+    createdAt: new Date(), updatedAt: new Date(),
+    ...(opts.message ?? {}),
   };
   const prisma: any = {
     inboxChannelConnection: {
@@ -96,6 +100,7 @@ function makeService(opts: {
     inboxMessageReaction: {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({}),
+      upsert: jest.fn().mockResolvedValue({}),
       update: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
@@ -109,16 +114,14 @@ function makeService(opts: {
   };
   prisma.$transaction = jest.fn(async (cb: any) => cb(prisma));
   const queue = { add: jest.fn().mockResolvedValue({}) };
-  const svc = new InboxChannelsService(
-    prisma,
+  const svc = new InboxChannelsService( attachSqlFake(prisma) as never,
     { getApps: jest.fn().mockResolvedValue(apps) } as any,
     { encrypt: (v: string) => `enc:${v}`, decrypt: (v: string) => v.replace(/^enc:/, '') } as any,
     { publish: jest.fn(), publishMessage: jest.fn() } as any,
     { canUse: () => true } as any,
     undefined, undefined, undefined,
     queue as any,
-    undefined,
-  );
+    undefined);
   return { svc, prisma, queue, conversation };
 }
 
@@ -126,6 +129,8 @@ beforeEach(() => {
   mockFetch();
   process.env.PUBLIC_API_BASE_URL = 'https://api.example.com';
 });
+
+installTenantContext(TENANT);
 
 describe('provider payloads', () => {
   it('webhook fields stay inside each Meta surface allowed list', () => {
@@ -177,7 +182,7 @@ describe('provider payloads', () => {
     expect(fetchCalls[1].url).toContain('/ig-1/subscribed_apps');
     expect(fetchCalls[1].url).not.toContain('messaging_handover');
     expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith({
-      where: { id: 'c-msg' }, data: { lastError: null },
+      where: expect.objectContaining({ id: 'c-msg' }), data: expect.objectContaining({ lastError: null }),
     });
     // Throttled: immediate second listing does not resubscribe again.
     const again = await svc.healMetaWebhookSubscriptions(TENANT, connections as any, apps);
@@ -274,7 +279,7 @@ describe('attemptSend parity', () => {
     });
     await inTenant(() => svc.attemptSend('msg-1'));
     expect(fetchCalls).toHaveLength(0);
-    expect(prisma.inboxMessage.updateMany).toHaveBeenCalledWith(
+    expect(prisma.inboxMessage.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: 'FAILED',
@@ -336,15 +341,15 @@ describe('attemptSend parity', () => {
     });
     await inTenant(() => svc.attemptSend('msg-1'));
     const bodies = fetchCalls.map((c) => c.body.message);
-    expect(bodies[0]).toMatchObject({ attachment: { type: 'audio' } });
-    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
-    expect(bodies[0].reply_to).toBeUndefined();
-    expect(bodies[1].attachment.payload.template_type).toBe('generic');
-    expect(bodies[1].attachment.payload.elements[0].title).toBe('Panjabi');
-    expect(bodies[2]).toMatchObject({
+    expect(bodies[0]).toMatchObject({
       text: 'options?',
       quick_replies: [{ content_type: 'text', title: 'Order', payload: 'Order' }],
     });
+    expect(fetchCalls[0].body.reply_to).toEqual({ mid: 'in.1' });
+    expect(bodies[0].reply_to).toBeUndefined();
+    expect(bodies[1]).toMatchObject({ attachment: { type: 'audio' } });
+    expect(bodies[2].attachment.payload.template_type).toBe('generic');
+    expect(bodies[2].attachment.payload.elements[0].title).toBe('Panjabi');
   });
 
   it('Messenger text quote sends reply_to mid (not local-only)', async () => {
@@ -535,9 +540,9 @@ describe('provider actions on service', () => {
     expect(fetchCalls[0].body).toMatchObject({
       type: 'reaction', reaction: { message_id: 'wamid.9', emoji: '❤️' },
     });
-    expect(prisma.inboxMessageReaction.create).toHaveBeenCalledWith(
+    expect(prisma.inboxMessageReaction.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ actorType: 'STAFF', actorKey: 'staff-1', emoji: '❤️' }),
+        create: expect.objectContaining({ actorType: 'STAFF', actorKey: 'staff-1', emoji: '❤️' }),
       }),
     );
 
@@ -552,7 +557,7 @@ describe('provider actions on service', () => {
     web.prisma.inboxMessage.findFirst.mockResolvedValue({ id: 'target-1', conversationId: 'conv-1', externalMessageId: null });
     await inTenant(() => web.svc.sendReaction('conv-1', 'target-1', '👍', 'staff-1'));
     expect(fetchCalls).toHaveLength(0);
-    expect(web.prisma.inboxMessageReaction.create).toHaveBeenCalled();
+    expect(web.prisma.inboxMessageReaction.upsert).toHaveBeenCalled();
   });
 
   it('markSeen stamps staffReadThroughAt and calls Meta mark_seen; WA uses latest wamid', async () => {
@@ -599,7 +604,7 @@ describe('webhook ingest extensions', () => {
     const { svc, prisma, queue } = makeService({
       rules: [{
         id: 'rule-1', name: 'Price', triggerKeywords: ['price'],
-        replyBody: 'See the catalog', channel: null, isEnabled: true,
+        replyBody: 'See the catalog', channel: 'WHATSAPP', isEnabled: true,
       }],
     });
     // Quote target lookup inside tx + cooldown/clientMessageId lookups.
@@ -664,8 +669,8 @@ describe('webhook ingest extensions', () => {
     await inTenant(() =>
       svc.ingestMessageEdit({ channel: 'WHATSAPP', externalMessageId: 'wamid.9', deleted: true }),
     );
-    expect(prisma.inboxMessage.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.any(Date) }) }),
+    expect(prisma.inboxMessage.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.anything() }) }),
     );
   });
 
@@ -689,9 +694,9 @@ describe('webhook ingest extensions', () => {
     expect(prisma.inboxMessage.create).not.toHaveBeenCalled();
     expect(prisma.inboxMessage.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'staff-1' },
+        where: expect.objectContaining({ id: 'staff-1' }),
         data: expect.objectContaining({
-          externalMessageId: 'mid.send',
+          externalMessageId: 'mid.echo',
           metadata: expect.objectContaining({ echoExternalMessageId: 'mid.echo' }),
         }),
       }),

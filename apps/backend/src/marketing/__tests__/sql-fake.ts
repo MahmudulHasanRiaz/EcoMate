@@ -194,6 +194,21 @@ export function makeSqlDatabase(prisma: any): any {
   /** Fill SQL projection aliases / ::text casts from fixture fields. */
   const projectRow = (sql: string, input: Row, returning = false): Row => {
     const row = { ...input };
+    if (row.id === undefined && /\bJOIN\b/i.test(sql)) {
+      const nestedIdKey = Object.keys(row).find(
+        (k) => k.endsWith('__id') && row[k] !== undefined && row[k] !== null,
+      );
+      if (nestedIdKey) {
+        const prefix = nestedIdKey.slice(0, -4);
+        row.id = row[nestedIdKey];
+        for (const k of Object.keys(row)) {
+          if (k.startsWith(`${prefix}__`)) {
+            const rest = k.slice(prefix.length + 2);
+            if (row[rest] === undefined) row[rest] = row[k];
+          }
+        }
+      }
+    }
     for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
       const alias = m[1];
       if (row[alias] !== undefined) continue;
@@ -269,6 +284,15 @@ export function makeSqlDatabase(prisma: any): any {
     }
     for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
       const alias = m[1];
+      if (row[alias] === undefined && /Id$/.test(alias)) {
+        const prefix = alias.slice(0, -2);
+        const hit = Object.keys(row).find(
+          (k) =>
+            (k.startsWith(`${prefix}`) && /(__id|Id)$/.test(k) && k !== alias) &&
+            row[k] !== undefined,
+        );
+        if (hit) row[alias] = row[hit];
+      }
       if (row[alias] !== undefined || !/Count$/.test(alias)) continue;
       const prefix = alias.slice(0, -5);
       const v = row[`${prefix}s`] ?? row[`_count__${prefix}s`] ?? row[prefix];
@@ -327,6 +351,11 @@ export function makeSqlDatabase(prisma: any): any {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       out.push([col, params[Number(m[2]) - 1]]);
     }
+    const litRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*'([^']*)'/g;
+    while ((m = litRe.exec(wherePart))) {
+      const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
+      if (!out.some(([c]) => c === col)) out.push([col, m[2]]);
+    }
     return out;
   }
 
@@ -356,6 +385,15 @@ export function makeSqlDatabase(prisma: any): any {
         (r) => r[col] === undefined || String(r[col]) === String(value),
       );
     }
+    for (const m of sql.matchAll(/metadata\s*->>\s*'([^']+)'\s*=\s*\$(\d+)/g)) {
+      const key = m[1];
+      const value = params[Number(m[2]) - 1];
+      out = out.filter((r) => {
+        const md = r.metadata;
+        const v = md && typeof md === 'object' ? md[key] : undefined;
+        return v !== undefined && String(v) === String(value);
+      });
+    }
     // col = ANY($n)
     const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
     let m: RegExpExecArray | null;
@@ -373,6 +411,8 @@ export function makeSqlDatabase(prisma: any): any {
   }
 
   async function select(sql: string, params: unknown[]): Promise<Row[]> {
+    if (/^\s*SELECT\s+now\(\)\s+AS\s+"?dbNow"?\s*$/i.test(sql))
+      return [{ dbNow: new Date() }];
     let table = '';
     {
       let depth = 0;
@@ -602,6 +642,10 @@ export function makeSqlDatabase(prisma: any): any {
         }
       }
     }
+    for (const row of rows) {
+      if (row.createdAt === undefined && /createdAt/.test(sql)) row.createdAt = new Date();
+      if (row.updatedAt === undefined && /updatedAt/.test(sql)) row.updatedAt = row.createdAt ?? new Date();
+    }
     if (/\bLIMIT\s+1\b/i.test(sql)) rows = rows.slice(0, 1);
     return rows;
   }
@@ -807,6 +851,7 @@ export function makeSqlDatabase(prisma: any): any {
             /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count)$/i.test(k))
           mirrorData[k] = Number(v);
       const value = await d[method]({ where, data: mirrorData });
+      if (value && typeof value === 'object' && value.count === 0) return [];
       if (value && typeof value === 'object' && !Array.isArray(value) && method === 'update')
         Object.assign(row, flattenRow(value as Row), data);
     }

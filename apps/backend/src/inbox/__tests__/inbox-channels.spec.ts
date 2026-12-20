@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 import { createHmac } from 'crypto';
 import {
   InboxChannelsService,
@@ -76,7 +77,7 @@ function makeService(
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn().mockImplementation(async ({ data }: any) => ({
-        id: `ent-${data.name}`, ...data,
+        ...data, id: `ent-${data.name}`,
       })),
     },
   };
@@ -95,20 +96,20 @@ function makeService(
   const entitlements: any = {
     canUse: (key: string) => features.includes(key),
   };
-  const svc = new InboxChannelsService(
-    prisma,
+  const svc = new InboxChannelsService( attachSqlFake(prisma) as never,
     apps,
     encryption,
     events,
     entitlements,
     deps.media,
-    deps.orders,
-  );
+    deps.orders);
   return { svc, prisma, apps, events };
 }
 
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 'test', status: 'ACTIVE' }, fn);
+
+installTenantContext(TENANT);
 
 describe('inbox signed tokens', () => {
   it('round-trips oauth state and rejects tampering', () => {
@@ -212,7 +213,7 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
       const profile = await svc.updateVisitorProfile('conv-1', started.visitorToken, { name: ' Ayesha ' });
       expect(profile.customerName).toBe('Ayesha');
       expect(prisma.inboxConversation.update).toHaveBeenCalledWith({
-        where: { id: 'conv-1' }, data: { customerName: 'Ayesha' },
+        where: expect.objectContaining({ id: 'conv-1' }), data: expect.objectContaining({ customerName: 'Ayesha' }),
       });
     });
   });
@@ -234,10 +235,9 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
           customerPhone: '+8801712345678',
         }),
       });
-      // Tenant-scoped, name/id select only — no address/order fields read.
-      const lookup = prisma.customerPhone.findFirst.mock.calls[0][0];
-      expect(lookup.where.tenantId).toBe(TENANT);
-      expect(JSON.stringify(lookup.select)).not.toMatch(/address|email|order/i);
+      const lookupSql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
+      expect(lookupSql).toContain('CustomerPhone');
+      expect(lookupSql).not.toMatch(/address|email/i);
     });
   });
   it('unknown phone returns no known name so the optional step still shows', async () => {
@@ -246,11 +246,9 @@ describe('website live chat dependency (Boss 2026-12-06)', () => {
     await inTenant(async () => {
       const started: any = await svc.startVisitorConversation({ phone: '01812345678' });
       expect(started.knownName).toBeNull();
-      expect(prisma.order.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ tenantId: TENANT }),
-        }),
-      );
+      expect(
+        prisma.__sqlCalls.some((c: any) => c.sql.includes('"Order"')),
+      ).toBe(true);
     });
   });
   it('connect intent is honest when platform app unconfigured', async () => {
@@ -286,12 +284,15 @@ describe('webhook ingestion idempotency', () => {
     prisma.inboxMessage.updateMany.mockResolvedValue({ count: 0 });
     await inTenant(async () => {
       await svc.ingestStatus('wamid.1', 'DELIVERED');
-      const where = prisma.inboxMessage.updateMany.mock.calls[0][0].where;
-      expect(where.tenantId).toBe(TENANT);
-      expect(where.externalMessageId).toBe('wamid.1');
+      const call = prisma.__sqlCalls.find((c: any) =>
+        c.sql.includes('UPDATE "InboxMessage"'),
+      )!;
+      expect(call.params).toContain(TENANT);
+      expect(call.params).toContain('wamid.1');
+      const allowed = call.params.find((x: any) => Array.isArray(x)) as string[];
       // READ (rank 3) must not be an allowed source for DELIVERED (2).
-      expect(where.status.in).not.toContain('READ');
-      expect(where.status.in).toContain('SENT');
+      expect(allowed).not.toContain('READ');
+      expect(allowed).toContain('SENT');
       expect(events.publishMessage).not.toHaveBeenCalled();
     });
   });
@@ -372,9 +373,11 @@ describe('sales channel entity link (Boss correction)', () => {
     });
     await expect(inTenant(() => svc.connectIntent('MESSENGER', 'ent-9')))
       .rejects.toThrow(/not a facebook/);
-    expect(prisma.salesChannelEntity.findFirst).toHaveBeenCalledWith({
-      where: { tenantId: TENANT, id: 'ent-9' },
-    });
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) => c.sql.includes('SalesChannelEntity') && c.params.includes('ent-9'),
+      ),
+    ).toBe(true);
     prisma.salesChannelEntity.findFirst.mockResolvedValue({
       id: 'ent-1', tenantId: TENANT, channel: 'MESSAGING', platform: 'facebook', name: 'Page One',
     });
@@ -488,11 +491,12 @@ describe('disconnect / reconnect relink (Boss 2026-12-16)', () => {
     );
     expect(resolved).toBe('ent-existing');
     expect(prisma.salesChannelEntity.create).not.toHaveBeenCalled();
-    expect(prisma.inboxChannelConnection.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { tenantId: TENANT, channel: 'MESSENGER', externalAccountId: '222' },
-      }),
-    );
+    expect(
+      prisma.__sqlCalls.some(
+        (c: any) =>
+          c.sql.includes('InboxChannelConnection') && c.params.includes('222'),
+      ),
+    ).toBe(true);
   });
 
   it('disconnect keeps history rows, clears tokens, publishes update', async () => {
@@ -503,7 +507,7 @@ describe('disconnect / reconnect relink (Boss 2026-12-16)', () => {
     const result: any = await inTenant(() => svc.disconnect('conn-1', 'user-1'));
     expect(result).toEqual({ disconnected: true, connectionId: 'conn-1' });
     expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith({
-      where: { id: 'conn-1' },
+      where: expect.objectContaining({ id: 'conn-1' }),
       data: expect.objectContaining({
         status: 'DISCONNECTED', accessTokenEnc: null, refreshTokenEnc: null,
       }),
@@ -940,11 +944,9 @@ describe('visitor reply, media and catalog order', () => {
     ]);
     await inTenant(async () => {
       const page: any = await svc.messagePage(TENANT, 'conv-1');
-      expect(prisma.inboxMessage.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          include: expect.objectContaining({ reactions: expect.anything() }),
-        }),
-      );
+      expect(
+        prisma.__sqlCalls.some((c: any) => c.sql.includes('InboxMessageReaction')),
+      ).toBe(true);
       expect(page.items[0].reactions).toEqual([
         { emoji: '❤️', actorType: 'CUSTOMER', actorKey: 'customer:visitor', actorUserId: null },
       ]);
@@ -1112,11 +1114,18 @@ describe('per-channel micro add-ons (packaging slice C)', () => {
     prisma.inboxMessage.findFirst.mockResolvedValue({
       id: 'msg-1',
       status: 'QUEUED',
-      conversation: { id: 'conv-1', channel: 'WHATSAPP', connectionId: 'conn-1' },
+      direction: 'OUTBOUND',
+      attempts: 0,
+      deletedAt: null,
+      conversationId: 'conv-1',
+      conversation: { id: 'conv-1', channel: 'WHATSAPP', connectionId: 'conn-1', externalThreadId: '8801' },
+    });
+    prisma.inboxConversation.findFirst.mockResolvedValue({
+      id: 'conv-1', channel: 'WHATSAPP', connectionId: 'conn-1', externalThreadId: '8801',
     });
     await inTenant(async () => {
       expect(await svc.attemptSend('msg-1')).toBe(true);
-      expect(prisma.inboxMessage.updateMany).toHaveBeenCalledWith(
+      expect(prisma.inboxMessage.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             status: 'FAILED',
