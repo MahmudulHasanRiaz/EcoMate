@@ -2104,6 +2104,14 @@ export function makeSqlDatabase(prisma: any): any {
       sql: string,
       params: unknown[] = [],
     ) => query(sql, params),
+    // STEP2 DatabaseService surface: delegate to the Prisma mock's
+    // probe when the spec configured one, else not blocked.
+    isRestoreWriteBlocked: async (...args: unknown[]) =>
+      typeof prisma?.isRestoreWriteBlocked === 'function'
+        ? prisma.isRestoreWriteBlocked(...args)
+        : false,
+    ping: async () => undefined,
+    poolStats: () => ({ total: 0, idle: 0, waiting: 0, max: 20 }),
     __calls: calls,
     __query: query,
     __store: store,
@@ -2137,6 +2145,8 @@ export function attachSqlFake<T extends object>(prisma: T): T {
     withLookup: database.withLookup,
     withSystemLookup: database.withSystemLookup,
     readTenantPipelined: database.readTenantPipelined,
+    ping: database.ping,
+    poolStats: database.poolStats,
     __sqlCalls: database.__calls,
     __sqlQuery: database.__query,
     __sqlStore: database.__store,
@@ -2144,6 +2154,11 @@ export function attachSqlFake<T extends object>(prisma: T): T {
     __sqlClear: database.__clear,
     __sqlAttached: true,
   });
+  // Keep a spec-configured probe mock; default not-blocked so
+  // pinned/lane-d delegation never hits a missing method.
+  if (typeof (prisma as any).isRestoreWriteBlocked !== 'function') {
+    (prisma as any).isRestoreWriteBlocked = async () => false;
+  }
   return prisma;
 }
 
@@ -2159,6 +2174,13 @@ export function withSqlWriteFallback(database: any, prisma: any): any {
   const fake = attachSqlFake(prisma);
   return {
     ...database,
+    isRestoreWriteBlocked:
+      database.isRestoreWriteBlocked ??
+      ((...args: unknown[]) => (fake as any).isRestoreWriteBlocked(...args)),
+    ping: database.ping ?? (async () => undefined),
+    poolStats:
+      database.poolStats ??
+      (() => ({ total: 0, idle: 0, waiting: 0, max: 20 })),
     withTenant: (tenantId: string, fn: (tx: any) => Promise<any>, opts?: unknown) =>
       database.withTenant(
         tenantId,

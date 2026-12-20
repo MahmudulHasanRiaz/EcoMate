@@ -107,6 +107,21 @@ export interface PgClientLike {
 export interface PgPoolLike {
   connect(): Promise<PgClientLike>;
   end(): Promise<void>;
+  /** pg Pool counters (optional: test fakes may omit them). */
+  readonly totalCount?: number;
+  readonly idleCount?: number;
+  readonly waitingCount?: number;
+}
+
+/** Shared-pool saturation snapshot for metrics (STEP2). */
+export interface DatabasePoolStats {
+  /** Clients currently in the pool (idle + checked out). */
+  total: number;
+  idle: number;
+  /** Callers queued waiting for a checkout. */
+  waiting: number;
+  /** Configured pool ceiling (TENANT_DB_POOL_MAX). */
+  max: number;
 }
 
 /** Internal Drizzle handle bound to one checked-out client. Never exported. */
@@ -151,6 +166,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   readonly #drizzleFactory: (client: PgClientLike) => DrizzleLike;
   #pool?: PgPoolLike;
   #ownsPool = false;
+  #restoreProbeMemo: { expiresAt: number; blocked: boolean } = {
+    expiresAt: 0,
+    blocked: false,
+  };
 
   /**
    * Detection-only nesting guard (§3.3): records the active context so a
@@ -497,6 +516,104 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       undefined,
       fn as (tx: TxFacade) => Promise<T>,
     );
+  }
+
+  /**
+   * Connectivity probe for health readiness (STEP2, replaces the
+   * Prisma nil-tenant rawSystemQuery('SELECT 1')). Read-only system
+   * lookup, no tenant GUC. Throws when the pool is disabled /
+   * unconfigured / unreachable — readiness must fail, never fall
+   * back to another client.
+   */
+  async ping(): Promise<void> {
+    await this.withSystemLookup('health-check', async (tx) => {
+      await tx.query('SELECT 1');
+    });
+  }
+
+  /**
+   * Pool saturation snapshot (STEP2, replaces
+   * TenantPrismaManager.getStats()). Never creates the pool: before
+   * first use (or with a counter-less test fake) counts read 0 and
+   * only the configured ceiling is reported.
+   */
+  poolStats(): DatabasePoolStats {
+    return {
+      total: this.#pool?.totalCount ?? 0,
+      idle: this.#pool?.idleCount ?? 0,
+      waiting: this.#pool?.waitingCount ?? 0,
+      max: this.#config.poolMax,
+    };
+  }
+
+  /**
+   * True while a platform restore is running (STEP2: real probe on
+   * the shared pool, replacing PrismaService.isRestoreWriteBlocked
+   * and the pinned clients' `async () => false` stubs).
+   *
+   * Same two authoritative signals as the Prisma probe: a live
+   * `ecomate-backup-restore` session, or a durable
+   * ecomate_control.backup_restore_operation in a blocking phase.
+   * One read-only system-lookup tx, no tenant GUC (pg_stat_activity
+   * + control schema are platform-global; tenant tables stay
+   * fail-closed under RLS).
+   *
+   * Memoised 5s so a sweep of per-tenant background callers costs
+   * one probe. Probe failure fails CLOSED (blocked) for the memo
+   * window: during restore DDL the catalog can be momentarily
+   * unavailable, and deferring a background write is always safe.
+   * That includes a disabled pool and a nested-context call
+   * (system lookup cannot nest inside a tenant tx) — callers must
+   * check before opening their write tx, as they do today.
+   *
+   * `fresh: true` bypasses the memo READ (still updates it) for
+   * the main.ts HTTP maintenance hook, which must check live state
+   * on every write; its own 1s memo gates reads.
+   */
+  async isRestoreWriteBlocked(options?: {
+    fresh?: boolean;
+  }): Promise<boolean> {
+    const now = Date.now();
+    if (!options?.fresh && this.#restoreProbeMemo.expiresAt > now) {
+      return this.#restoreProbeMemo.blocked;
+    }
+    let blocked = false;
+    try {
+      blocked = await this.withSystemLookup('restore-probe', async (tx) => {
+        const rows = await tx.query<{
+          active: boolean;
+          exists: boolean;
+        }>(
+          `SELECT EXISTS (
+              SELECT 1
+              FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND application_name = 'ecomate-backup-restore'
+            ) AS "active",
+            to_regclass('ecomate_control.backup_restore_operation')
+              IS NOT NULL AS "exists"`,
+        );
+        if (rows[0]?.active === true) return true;
+        if (rows[0]?.exists !== true) return false;
+        const restoreRows = await tx.query<{ active: boolean }>(
+          `SELECT EXISTS (
+              SELECT 1
+              FROM "ecomate_control"."backup_restore_operation"
+              WHERE "phase" IN ('preparing','database_committed','failed_after_commit')
+            ) AS "active"`,
+        );
+        return restoreRows[0]?.active === true;
+      });
+    } catch (err) {
+      blocked = true;
+      this.#logger.warn(
+        `Restore probe failed; deferring background writes: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    this.#restoreProbeMemo = { expiresAt: now + 5_000, blocked };
+    return blocked;
   }
 
   /**

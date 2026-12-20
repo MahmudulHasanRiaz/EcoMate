@@ -55,7 +55,8 @@ import {
  *   every production module in lane D imports DatabaseModule
  *   (health/common wiring noted in the lane report), so the
  *   production path is SQL-only. isRestoreWriteBlocked()
- *   mirrors PrismaService: always false.
+ *   delegates to the real DatabaseService restore probe
+ *   (STEP2; it used to be a stub returning always false).
  * - Pre-tenant legs: rawSystemQuery (health SELECT 1) runs in
  *   a read-only system-lookup tx; raw SQL whose first bound
  *   parameter is the target tenant UUID (provisioning
@@ -1523,7 +1524,7 @@ export function laneDPinned(
         raw(text, params, true),
       $queryRaw: tagged(false),
       $executeRaw: tagged(true),
-      isRestoreWriteBlocked: async () => false,
+      isRestoreWriteBlocked: () => database.isRestoreWriteBlocked(),
       rawSystemQuery: async (text: string) => {
         if (boundTx) return boundTx.query(text, []);
         return database.withSystemLookup('tenant-status-check', (tx) =>

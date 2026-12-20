@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import {
   Counter,
@@ -7,7 +7,8 @@ import {
   Registry,
   collectDefaultMetrics,
 } from 'prom-client';
-import { TenantPrismaManager } from '../tenancy/tenant-prisma.manager';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 import {
   OBSERVED_QUEUES,
   getQueueCounts,
@@ -31,13 +32,17 @@ export class MetricsService {
   private readonly httpDuration: Histogram<string>;
   private readonly httpRequests: Counter<string>;
   private readonly queueJobs: Gauge<string>;
-  private readonly tenantClients: Gauge<string>;
+  private readonly poolClients: Gauge<string>;
   private readonly alertsSent: Counter<string>;
   private queueWarned = false;
 
   constructor(
     @Optional() private readonly moduleRef?: ModuleRef,
-    @Optional() private readonly tenantManager?: TenantPrismaManager,
+    // STEP2: shared-pool stats replace the per-tenant Prisma client
+    // cache gauge. ObservabilityModule imports DatabaseModule.
+    @Optional()
+    @Inject(DATABASE_SERVICE)
+    private readonly database?: DatabaseService,
   ) {
     collectDefaultMetrics({ register: this.registry });
     this.httpDuration = new Histogram({
@@ -63,22 +68,18 @@ export class MetricsService {
         await this.collectQueueCounts();
       },
     });
-    this.tenantClients = new Gauge({
-      name: 'tenant_prisma_clients',
-      help: 'Cached per-tenant Prisma clients (pool saturation signal)',
+    this.poolClients = new Gauge({
+      name: 'database_pool_clients',
+      help: 'Shared pg pool clients by state (pool saturation signal)',
       labelNames: ['state'],
       registers: [this.registry],
       collect: () => {
-        if (!this.tenantManager) return;
-        const stats = this.tenantManager.getStats();
-        this.tenantClients.set({ state: 'cached' }, stats.tenants);
-        this.tenantClients.set({ state: 'max' }, stats.maxClients);
-        this.tenantClients.set(
-          { state: 'pending_disconnect' },
-          stats.pendingDisconnect ?? 0,
-        );
-        this.tenantClients.set({ state: 'evictions_total' }, stats.evictions ?? 0);
-        this.tenantClients.set({ state: 'pruned_total' }, stats.pruned ?? 0);
+        if (!this.database) return;
+        const stats = this.database.poolStats();
+        this.poolClients.set({ state: 'total' }, stats.total);
+        this.poolClients.set({ state: 'idle' }, stats.idle);
+        this.poolClients.set({ state: 'waiting' }, stats.waiting);
+        this.poolClients.set({ state: 'max' }, stats.max);
       },
     });
     this.alertsSent = new Counter({

@@ -7,6 +7,7 @@
  */
 export { DatabaseService } from './database.service';
 export type {
+  DatabasePoolStats,
   DatabaseServiceOptions,
   PgClientLike,
   PgPoolLike,

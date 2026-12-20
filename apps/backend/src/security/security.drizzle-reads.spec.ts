@@ -55,7 +55,14 @@ function makeDatabase(rowSets: Record<string, unknown>[][]) {
       _opts?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  return {
+    database: {
+      withTenant,
+      isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
+    },
+    withTenant,
+    query,
+  };
 }
 
 const inTenant = <T,>(fn: () => Promise<T>) =>

@@ -3812,9 +3812,9 @@ export class ProductsPinnedDrizzleRepository {
             };
           }
           if (prop === 'isRestoreWriteBlocked') {
-            // Parity: PrismaService.isRestoreWriteBlocked always
-            // returned false (restore is platform-level).
-            return async () => false;
+            // STEP2: real restore probe on the shared pool
+            // (fail-closed, 5s memo). Was a stub returning false.
+            return () => this.database.isRestoreWriteBlocked();
           }
           if (typeof prop === 'string' && DELEGATES[prop])
             return delegate(DELEGATES[prop]);

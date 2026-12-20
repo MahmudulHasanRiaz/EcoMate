@@ -90,7 +90,14 @@ function makeDatabase(handler: Handler) {
       _options?: unknown,
     ) => fn({ query }),
   );
-  return { database: { withTenant }, withTenant, calls };
+  return {
+    database: {
+      withTenant,
+      isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
+    },
+    withTenant,
+    calls,
+  };
 }
 
 function makePrisma() {

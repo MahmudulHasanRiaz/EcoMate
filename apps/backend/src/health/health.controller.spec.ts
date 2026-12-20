@@ -28,10 +28,11 @@ describe('HealthController', () => {
     redisPing?: boolean;
     queues?: { ok: boolean; queues: { name: string; ok: boolean; failed: number }[] };
   } = {}) {
-    const prisma = {
-      rawSystemQuery: overrides.dbOk === false
-        ? jest.fn().mockRejectedValue(new Error('db down'))
-        : jest.fn().mockResolvedValue([{ '?column?': 1 }]),
+    const database = {
+      ping:
+        overrides.dbOk === false
+          ? jest.fn().mockRejectedValue(new Error('db down'))
+          : jest.fn().mockResolvedValue(undefined),
     };
     const cache = {
       ping: jest.fn().mockResolvedValue(overrides.redisPing ?? true),
@@ -44,22 +45,22 @@ describe('HealthController', () => {
         ),
     };
     return {
-      controller: new HealthController(prisma as any, cache as any, queues as any),
-      prisma,
+      controller: new HealthController(cache as any, queues as any, database as any),
+      database,
       cache,
       queues,
     };
   }
 
   it('live() never touches a dependency', async () => {
-    const { controller, prisma, cache, queues } = makeController({
+    const { controller, database, cache, queues } = makeController({
       dbOk: false,
       redisPing: false,
       queues: { ok: false, queues: [] },
     });
     const body = controller.live();
     expect(body.status).toBe('ok');
-    expect(prisma.rawSystemQuery).not.toHaveBeenCalled();
+    expect(database.ping).not.toHaveBeenCalled();
     expect(cache.ping).not.toHaveBeenCalled();
     expect(queues.check).not.toHaveBeenCalled();
   });
@@ -156,8 +157,8 @@ describe('HealthController', () => {
 describe('HealthController probe coalescing (Round 8)', () => {
   it('concurrent probes share one dependency-check run; later probes re-check live', async () => {
     let releaseDb: (v: unknown) => void = () => {};
-    const prisma = {
-      rawSystemQuery: jest.fn(
+    const database = {
+      ping: jest.fn(
         () => new Promise((resolve) => { releaseDb = resolve; }),
       ),
     };
@@ -166,21 +167,21 @@ describe('HealthController probe coalescing (Round 8)', () => {
       check: jest.fn().mockResolvedValue({ ok: true, queues: [] }),
     };
     const controller = new HealthController(
-      prisma as any,
       cache as any,
       queues as any,
+      database as any,
     );
     const first = controller.check();
     const second = controller.check();
     releaseDb([{ '?column?': 1 }]);
     await Promise.all([first, second]);
-    expect(prisma.rawSystemQuery).toHaveBeenCalledTimes(1);
+    expect(database.ping).toHaveBeenCalledTimes(1);
     expect(queues.check).toHaveBeenCalledTimes(1);
 
     // No result caching: a probe after completion checks again.
     const third = controller.check();
     releaseDb([{ '?column?': 1 }]);
     await third;
-    expect(prisma.rawSystemQuery).toHaveBeenCalledTimes(2);
+    expect(database.ping).toHaveBeenCalledTimes(2);
   });
 });

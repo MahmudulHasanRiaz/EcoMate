@@ -6207,9 +6207,17 @@ export class OrdersService {
     const { CourierTokenService } =
       await import('../courier-manager/courier-token.service.js');
     const { CacheService } = await import('../cache/cache.service.js');
+    // STEP2: thread the wired DatabaseService into the manual
+    // constructions — without it courierManagerPinned throws on the
+    // first pinned leg (bulk dispatch was broken). steadfastSets /
+    // courierAccounts stay undefined as before (both optional and
+    // guarded inside CourierManagerService).
     const mgr = new CourierManagerService(
       this.prisma,
-      new CourierTokenService(this.prisma, new CacheService()),
+      new CourierTokenService(this.prisma, new CacheService(), this.database),
+      undefined,
+      undefined,
+      this.database,
     );
     return mgr.dispatch(courier, ids);
   }

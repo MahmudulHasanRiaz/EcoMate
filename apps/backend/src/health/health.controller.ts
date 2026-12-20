@@ -1,16 +1,11 @@
 import { Controller, Get, Logger, Res, Inject, Optional } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
-import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { Public } from '../common/decorators/public.decorator';
 import { RateLimitPolicy } from '../common/rate-limit/rate-limit-policy.decorator';
 import { SkipTenant } from '../tenancy/skip-tenant.decorator';
 import { SkipSubscription } from '../tenancy/skip-subscription.decorator';
 import { QueueHealthService, type QueueHealth } from './queue-health.service';
-import {
-  laneDPinned,
-  type LaneDPinnedClient,
-} from '../common/lane-d-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 
@@ -68,18 +63,18 @@ export class HealthController {
   // failure detection is not delayed.
   private inFlightChecks: Promise<DependencyChecks> | null = null;
 
-  private readonly db: LaneDPinnedClient;
-
   constructor(
-    private readonly prisma: PrismaService,
     private readonly cache: CacheService,
     private readonly queues: QueueHealthService,
-
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
-
-  ) {
-
-    this.db = laneDPinned(database, prisma);}
+    // STEP2: DB readiness is DatabaseService.ping() on the shared
+    // pool — no Prisma/lane-d fallback. HealthModule imports
+    // DatabaseModule; @Optional only so unit constructions without
+    // it report database=failed instead of crashing DI. A disabled
+    // pool likewise fails readiness (ping throws), never masks.
+    @Optional()
+    @Inject(DATABASE_SERVICE)
+    private readonly database?: DatabaseService,
+  ) {}
 
   @Public()
   @Get('live')
@@ -144,7 +139,12 @@ export class HealthController {
 
   private async runChecksOnce(): Promise<DependencyChecks> {
     const [dbOk, redis, queueResult] = await Promise.all([
-      withTimeout(this.db.rawSystemQuery!('SELECT 1'), CHECK_TIMEOUT_MS)
+      withTimeout(
+        this.database
+          ? this.database.ping()
+          : Promise.reject(new Error('DatabaseService not wired')),
+        CHECK_TIMEOUT_MS,
+      )
         .then(() => true)
         .catch((err) => {
           this.logger.error(`Health check DB ping failed: ${err.message}`);

@@ -115,7 +115,14 @@ function makeDatabase() {
     async (_id: string, fn: (tx: { query: typeof query }) => Promise<unknown>, _o?: unknown) =>
       fn({ query }),
   );
-  return { database: { withTenant }, withTenant, query };
+  return {
+    database: {
+      withTenant,
+      isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
+    },
+    withTenant,
+    query,
+  };
 }
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);

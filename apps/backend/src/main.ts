@@ -22,7 +22,8 @@ import { GlobalExceptionFilter } from './common/filters/global-exception.filter'
 import { initSentry } from './observability/sentry';
 import { registerBullBoard } from './observability/bull-board.setup';
 import { CacheService } from './cache/cache.service';
-import { PrismaService } from './prisma/prisma.service';
+import { DATABASE_SERVICE } from './database/database.module';
+import type { DatabaseService } from './database/database.service';
 import { TenantRegistryService } from './tenancy/tenant-registry.service';
 import {
   resolveUploadsTenantId,
@@ -126,7 +127,14 @@ async function bootstrap() {
   initSentry('backend');
   app.enableShutdownHooks();
   const cacheService = app.get(CacheService);
-  const prismaService = app.get(PrismaService);
+  // STEP2: restore maintenance probe on the shared pool
+  // (DatabaseService.isRestoreWriteBlocked), not PrismaService.
+  // DatabaseModule is imported by AppModule; strict:false searches
+  // the whole module graph for the token. Unresolvable = boot
+  // failure, never a silently unguarded maintenance hook.
+  const databaseService = app.get<DatabaseService>(DATABASE_SERVICE, {
+    strict: false,
+  });
   // For the /uploads cross-tenant guard below. Best-effort: if the
   // registry cannot be resolved, sensitive prefixes still block and
   // legacy public media is preserved (uploads-access.ts).
@@ -248,60 +256,33 @@ async function bootstrap() {
           request.method === 'GET' || request.method === 'HEAD';
         if (!requestIsRead || durableMaintenanceMemo.expiresAt <= Date.now()) {
           try {
-            // Round 8: this durable check runs on EVERY write (and on
-            // reads when the 1s memo expires) whenever the cache lease
-            // is absent, so its latency is on the request path. The
-            // three independent probes now run in parallel instead of
-            // four serial round-trips; only the restore-table probe
-            // still waits, because it may only reference the table
-            // once to_regclass proves it exists. Freshness is
-            // unchanged — every write still checks live state (the
-            // cache lease + active-write marker race design above is
-            // untouched; memoising this would reopen that race).
-            const [tableRows, sessionRows, jobOwner] = await Promise.all([
-              prismaService.rawSystemQuery<{ exists: boolean }>(
-                `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
-              ),
-              prismaService.rawSystemQuery<{ active: boolean }>(
-                `SELECT EXISTS (
-                  SELECT 1
-                  FROM pg_stat_activity
-                  WHERE datname = current_database()
-                    AND application_name = 'ecomate-backup-restore'
-                ) AS "active"`,
-              ),
-              // Online backup: a running full backup must NOT become a
-              // maintenance block (pg_dump is MVCC-consistent; login/order
-              // writes continue). Only a restore blocks traffic.
-              // Tenant-scoped model: without a tenant context this
-              // would fail closed now; the global restore signals
-              // above are authoritative, so treat lookup failure as
-              // no tenant-local restoring job.
-              prismaService.backupJob
-                .findFirst({
-                  where: { status: 'restoring' },
-                  select: { status: true },
-                })
-                .catch(() => null),
-            ]);
-            let durableRestoring = false;
-            if (tableRows[0]?.exists === true) {
-              const restoreRows = await prismaService.rawSystemQuery<{ active: boolean }>(
-                `SELECT EXISTS (
-                  SELECT 1
-                  FROM "ecomate_control"."backup_restore_operation"
-                  WHERE "phase" IN ('preparing','database_committed','failed_after_commit')
-                ) AS "active"`,
-              );
-              durableRestoring = restoreRows[0]?.active === true;
-            }
-            const restoreActive = sessionRows[0]?.active === true || durableRestoring;
-            const durableOwner = restoreActive
-              ? { status: 'restoring' }
-              : jobOwner;
+            // STEP2: one fresh restore probe on the shared pool
+            // (live restore session OR durable control-table phase;
+            // DatabaseService.isRestoreWriteBlocked). `fresh: true`
+            // bypasses its 5s background memo — freshness is
+            // unchanged: every write still checks live state, reads
+            // are gated by the 1s durableMaintenanceMemo above (the
+            // cache lease + active-write marker race design is
+            // untouched; memoising writes would reopen that race).
+            // The probe itself fails closed (returns true) on any
+            // error, e.g. catalog momentarily unavailable during
+            // psql DDL; health reads were excluded above so the
+            // container is not restarted mid-restore.
+            // Online backup: a running full backup must NOT become a
+            // maintenance block (pg_dump is MVCC-consistent;
+            // login/order writes continue). Only a restore blocks
+            // traffic — neither signal above fires for a backup.
+            // The old tenant-scoped backupJob 'restoring' leg is
+            // dropped deliberately: context-less it already failed
+            // closed to null in production (no tenant context), and
+            // under RLS a system lookup cannot see other tenants'
+            // jobs anyway; the global session + control-table
+            // signals are authoritative.
+            const restoreActive =
+              await databaseService.isRestoreWriteBlocked({ fresh: true });
             durableMaintenanceMemo = {
               expiresAt: Date.now() + 1000,
-              value: durableOwner
+              value: restoreActive
                 ? {
                     mode: 'restore' as const,
                   }

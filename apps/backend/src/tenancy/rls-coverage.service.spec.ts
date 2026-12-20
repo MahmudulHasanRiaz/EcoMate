@@ -2,25 +2,32 @@ import { Logger } from '@nestjs/common';
 import { RlsCoverageService } from './rls-coverage.service';
 
 function serviceWith(rows: any[]) {
-  const manager = {
-    getClient: jest.fn(() => ({
-      $queryRawUnsafe: jest.fn().mockResolvedValue(rows),
-    })),
+  // STEP2: fake DatabaseService — one rls-coverage system lookup
+  // whose tx.query answers role rows for pg_roles, coverage rows
+  // otherwise (serviceWith rows serve both, as before).
+  const database = {
+    withSystemLookup: jest.fn(async (purpose: string, fn: any) => {
+      expect(purpose).toBe('rls-coverage');
+      return fn({ query: jest.fn().mockResolvedValue(rows) });
+    }),
   } as any;
-  return new RlsCoverageService(manager);
+  return new RlsCoverageService(database);
 }
 
 function serviceWithRole(roleRow: any, coverageRows: any[]) {
-  const manager = {
-    getClient: jest.fn(() => ({
-      $queryRawUnsafe: jest.fn((sql: string) =>
-        sql.includes('pg_roles')
-          ? Promise.resolve(roleRow ? [roleRow] : [])
-          : Promise.resolve(coverageRows),
-      ),
-    })),
+  const database = {
+    withSystemLookup: jest.fn(async (purpose: string, fn: any) => {
+      expect(purpose).toBe('rls-coverage');
+      return fn({
+        query: jest.fn((sql: string) =>
+          sql.includes('pg_roles')
+            ? Promise.resolve(roleRow ? [roleRow] : [])
+            : Promise.resolve(coverageRows),
+        ),
+      });
+    }),
   } as any;
-  return new RlsCoverageService(manager);
+  return new RlsCoverageService(database);
 }
 
 const covered = {

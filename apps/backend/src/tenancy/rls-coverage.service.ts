@@ -1,5 +1,6 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { TenantPrismaManager } from './tenant-prisma.manager';
+import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../database/database.module';
+import type { DatabaseService } from '../database/database.service';
 
 interface CoverageRow {
   table_name: string;
@@ -16,24 +17,47 @@ interface RoleRow {
   rolbypassrls: boolean;
 }
 
-const FALLBACK_TENANT_ID = '00000000-0000-4000-8000-000000000000';
-
 /**
  * Boot-time fail-closed gate for the tenant isolation boundary.
  *
  * The `rls_coverage` view is created by migration 0002. A tenant-scoped table
  * without FORCE RLS, the tenant_isolation policy, or the tenant_id_guard
  * trigger means a query could cross tenants — refuse to start.
+ *
+ * STEP2: both queries run on the shared Drizzle pool via
+ * withSystemLookup('rls-coverage') instead of a per-tenant Prisma
+ * client. Safe without a tenant GUC: pg_roles and the view are
+ * catalog-only (pg_class / information_schema.columns / pg_policies
+ * / pg_trigger), and the pool role is the same ecomate_app the
+ * tenant Prisma pools used, so column visibility is unchanged.
+ * Fail-closed is preserved: a disabled/unconfigured pool or a
+ * failed query throws out of onModuleInit and boot refuses.
+ * (TenancyModule already imports DatabaseModule.)
  */
 @Injectable()
 export class RlsCoverageService implements OnModuleInit {
   private readonly logger = new Logger(RlsCoverageService.name);
 
-  constructor(private readonly manager: TenantPrismaManager) {}
+  constructor(
+    @Inject(DATABASE_SERVICE) private readonly database: DatabaseService,
+  ) {}
 
   async onModuleInit(): Promise<void> {
-    const client = this.manager.getClient(
-      process.env.DEFAULT_TENANT_ID || FALLBACK_TENANT_ID,
+    const { roleRows, rows } = await this.database.withSystemLookup(
+      'rls-coverage',
+      async (tx) => ({
+        roleRows: await tx.query<RoleRow & Record<string, unknown>>(
+          `SELECT rolname, rolsuper, rolbypassrls
+             FROM pg_roles
+            WHERE rolname = current_user`,
+        ),
+        rows: await tx.query<CoverageRow & Record<string, unknown>>(
+          `SELECT table_name, tenant_scoped, rls_enabled, rls_forced,
+                  has_policy, has_trigger
+             FROM rls_coverage
+            ORDER BY table_name`,
+        ),
+      }),
     );
 
     // A superuser or BYPASSRLS role bypasses RLS entirely — FORCE RLS,
@@ -41,11 +65,6 @@ export class RlsCoverageService implements OnModuleInit {
     // cannot bypass before trusting any of the coverage flags below.
     // Fail closed in production; warn-only in test/dev (the test role
     // ecomate_tenant_app is non-superuser without BYPASSRLS and passes).
-    const roleRows = await client.$queryRawUnsafe<RoleRow[]>(
-      `SELECT rolname, rolsuper, rolbypassrls
-         FROM pg_roles
-        WHERE rolname = current_user`,
-    );
     const role = roleRows[0];
     if (role && (role.rolsuper || role.rolbypassrls)) {
       const detail =
@@ -61,13 +80,6 @@ export class RlsCoverageService implements OnModuleInit {
         `DB role bypass check: ${detail} (warn-only outside production)`,
       );
     }
-
-    const rows = await client.$queryRawUnsafe<CoverageRow[]>(
-      `SELECT table_name, tenant_scoped, rls_enabled, rls_forced,
-              has_policy, has_trigger
-         FROM rls_coverage
-        ORDER BY table_name`,
-    );
 
     if (rows.length === 0) {
       throw new Error(

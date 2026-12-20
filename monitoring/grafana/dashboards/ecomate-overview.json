@@ -330,7 +330,7 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Tenant Prisma clients",
+      "title": "Database pool clients",
       "gridPos": {
         "x": 0,
         "y": 48,
@@ -343,7 +343,7 @@
       },
       "targets": [
         {
-          "expr": "tenant_prisma_clients",
+          "expr": "database_pool_clients",
           "legendFormat": "{{env}} {{service}} {{queue}} {{route}}"
         }
       ],

@@ -27,6 +27,8 @@ function fakeDb(handler: (sql: string, params: unknown[]) => any[]) {
           return handler(sql, params);
         },
       }),
+    // STEP2: real probe lives on DatabaseService; lane-d delegates.
+    isRestoreWriteBlocked: jest.fn().mockResolvedValue(true),
   };
   return { database: database as any, calls };
 }
@@ -159,11 +161,13 @@ describe('laneDPinned', () => {
     expect(laneDPinned(undefined, fallback)).toBe(fallback);
   });
 
-  it('rawSystemQuery + isRestoreWriteBlocked', async () => {
+  it('rawSystemQuery + isRestoreWriteBlocked delegates to DatabaseService', async () => {
     const { database, calls } = fakeDb(() => [{ '?column?': 1 }]);
     const db = laneDPinned(database, null);
     await db.rawSystemQuery('SELECT 1');
     expect(calls[0].sql).toBe('SELECT 1');
-    await expect(db.isRestoreWriteBlocked()).resolves.toBe(false);
+    // Not the old always-false stub: the DatabaseService probe result.
+    await expect(db.isRestoreWriteBlocked()).resolves.toBe(true);
+    expect(database.isRestoreWriteBlocked).toHaveBeenCalledTimes(1);
   });
 });

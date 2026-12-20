@@ -90,7 +90,9 @@ export class DispatchCancelService {
     private readonly prisma: PrismaService,
     // Packet33-B dual-path (flag OFF): trailing optional so manual
     // constructions in tests/other modules stay Prisma.
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional()
+    @Inject(DATABASE_SERVICE)
+    private readonly database?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private readonly flags?: ClosureFlagsService,
@@ -98,8 +100,8 @@ export class DispatchCancelService {
     @Inject(SHADOW_COMPARE)
     private readonly shadow?: ShadowCompareService,
   ) {
-    this.drizzleRepo = database
-      ? new DispatchCancelDrizzleRepository(database)
+    this.drizzleRepo = this.database
+      ? new DispatchCancelDrizzleRepository(this.database)
       : undefined;
   }
 
@@ -270,9 +272,14 @@ export class DispatchCancelService {
     const { CourierTokenService } =
       await import('../courier-manager/courier-token.service.js');
     const { CacheService } = await import('../cache/cache.service.js');
+    // STEP2: thread the wired DatabaseService (see orders
+    // bulkDispatch) — pinned courier legs throw without it.
     const mgr = new CourierManagerService(
       this.prisma,
-      new CourierTokenService(this.prisma, new CacheService()),
+      new CourierTokenService(this.prisma, new CacheService(), this.database),
+      undefined,
+      undefined,
+      this.database,
     );
     if (courier === 'carrybee') {
       return mgr.cancelCarrybeeOrder(reference, reason);

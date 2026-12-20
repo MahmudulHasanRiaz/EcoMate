@@ -381,6 +381,118 @@ describe('DatabaseService.withSystemLookup', () => {
   });
 });
 
+describe('DatabaseService STEP2 probes (ping / poolStats / restore)', () => {
+  /** Route fake-client rows by SQL fragment; BEGIN/GUC/COMMIT pass. */
+  function routeRows(
+    pool: FakePool,
+    handler: (text: string) => Record<string, unknown>[],
+  ): void {
+    const original = pool.client.query.bind(pool.client);
+    pool.client.query = async (...args: never[]) => {
+      const text =
+        typeof args[0] === 'string'
+          ? (args[0] as string)
+          : (args[0] as { text: string }).text;
+      if (
+        text.startsWith('BEGIN') ||
+        text.startsWith('COMMIT') ||
+        text.startsWith('ROLLBACK') ||
+        text.includes('set_config')
+      ) {
+        return (
+          original as (
+            ...a: never[]
+          ) => Promise<{ rows: Record<string, unknown>[] }>
+        )(...args);
+      }
+      pool.client.queries.push({ text });
+      return { rows: handler(text) };
+    };
+  }
+
+  it('ping runs SELECT 1 in a read-only health-check lookup', async () => {
+    const { service, pool } = makeService();
+    await service.ping();
+    const texts = pool.client.queries.map((q) => q.text);
+    expect(texts[0]).toContain('READ ONLY');
+    expect(pool.client.queries[1].params).toContain('health-check');
+    expect(texts).toContain('SELECT 1');
+  });
+
+  it('ping throws when disabled (readiness must fail, no fallback)', async () => {
+    const { service } = makeService({
+      config: { ...enabledConfig, enabled: false },
+    });
+    await expect(service.ping()).rejects.toThrow();
+  });
+
+  it('poolStats reports counters + configured max, 0s when absent', () => {
+    const { service, pool } = makeService();
+    expect(service.poolStats()).toEqual({
+      total: 0,
+      idle: 0,
+      waiting: 0,
+      max: enabledConfig.poolMax,
+    });
+    Object.assign(pool, { totalCount: 9, idleCount: 4, waitingCount: 2 });
+    expect(service.poolStats()).toEqual({
+      total: 9,
+      idle: 4,
+      waiting: 2,
+      max: enabledConfig.poolMax,
+    });
+  });
+
+  it('restore probe: live restore session blocks', async () => {
+    const { service, pool } = makeService();
+    routeRows(pool, () => [{ active: true, exists: true }]);
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(true);
+    expect(pool.client.queries[1].params).toContain('restore-probe');
+  });
+
+  it('restore probe: blocking control-table phase blocks', async () => {
+    const { service, pool } = makeService();
+    routeRows(pool, (text) =>
+      text.includes('backup_restore_operation') &&
+      text.includes('"phase"')
+        ? [{ active: true }]
+        : [{ active: false, exists: true }],
+    );
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(true);
+  });
+
+  it('restore probe: no session + no control table = not blocked', async () => {
+    const { service, pool } = makeService();
+    routeRows(pool, () => [{ active: false, exists: false }]);
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(false);
+  });
+
+  it('restore probe fails closed when the probe throws', async () => {
+    const { service, pool } = makeService();
+    routeRows(pool, () => {
+      throw new Error('catalog unavailable');
+    });
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(true);
+  });
+
+  it('restore probe memoises 5s; fresh:true bypasses the memo read', async () => {
+    const { service, pool } = makeService();
+    let active = false;
+    routeRows(pool, () => [{ active, exists: false }]);
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(false);
+    const probesAfterFirst = pool.connectCount;
+    active = true;
+    // Memoised: still false, no new checkout.
+    await expect(service.isRestoreWriteBlocked()).resolves.toBe(false);
+    expect(pool.connectCount).toBe(probesAfterFirst);
+    // Fresh (main.ts write path): live state.
+    await expect(
+      service.isRestoreWriteBlocked({ fresh: true }),
+    ).resolves.toBe(true);
+    expect(pool.connectCount).toBe(probesAfterFirst + 1);
+  });
+});
+
 describe('export surface (bare-db ban, PLAN-v3 §3.4)', () => {
   it('exports no bare db, pool, or drizzle factory', () => {
     const keys = Object.keys(surface);

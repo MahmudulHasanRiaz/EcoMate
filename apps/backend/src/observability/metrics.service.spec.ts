@@ -68,18 +68,17 @@ describe('MetricsService', () => {
     );
   });
 
-  it('reports tenant client cache stats', async () => {
-    const manager = {
-      getStats: () => ({ tenants: 7, maxClients: 60, idleMs: 600_000 }),
+  it('reports shared pool stats', async () => {
+    const database = {
+      poolStats: () => ({ total: 9, idle: 4, waiting: 2, max: 20 }),
     } as any;
-    const service = new MetricsService(undefined, manager);
+    const service = new MetricsService(undefined, database);
     const text = await service.getMetrics();
-    expect(text).toContain(
-      'tenant_prisma_clients{state="cached"} 7',
-    );
-    expect(text).toContain(
-      'tenant_prisma_clients{state="max"} 60',
-    );
+    expect(text).toContain('database_pool_clients{state="total"} 9');
+    expect(text).toContain('database_pool_clients{state="idle"} 4');
+    expect(text).toContain('database_pool_clients{state="waiting"} 2');
+    expect(text).toContain('database_pool_clients{state="max"} 20');
+    expect(text).not.toContain('tenant_prisma_clients');
   });
 
   it('survives an unresolvable queue registry (empty gauges, no throw)', async () => {

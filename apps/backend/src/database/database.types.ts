@@ -88,6 +88,13 @@ export const SYSTEM_LOOKUP_PURPOSES = [
   'webhook-tenant-resolution',
   'session-tenant-claim',
   'tenant-status-check',
+  // Prisma-removal STEP2: platform-global read-only probes that used
+  // to ride the Prisma nil-tenant client (rawSystemQuery). Catalog /
+  // control-plane reads only — no tenant GUC is set, so tenant tables
+  // stay fail-closed under RLS.
+  'health-check',
+  'restore-probe',
+  'rls-coverage',
 ] as const;
 
 export type SystemLookupPurpose = (typeof SYSTEM_LOOKUP_PURPOSES)[number];
