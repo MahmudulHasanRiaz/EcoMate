@@ -323,3 +323,5 @@ jobs:
 # adapter retry 2 1797733921
 
 # adapter retry 3 1797733977
+
+# adapter retry after 409 wait
