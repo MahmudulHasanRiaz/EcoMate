@@ -461,7 +461,7 @@ export async function fetchCatalog(client: Client): Promise<TenantCatalog> {
     set.add(row.column_name);
     uniqueByTable.set(row.table_name, set);
   }
-  const pkByTable = new Map(pkRes.rows.map((r) => [r.table_name, r.columns]));
+  const pkByTable = new Map<string, string[]>(pkRes.rows.map((r) => [r.table_name, r.columns as string[]]));
 
   const tenantTables: CatalogTable[] = [];
   const unsafe: string[] = [];
