@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PaymentsService } from '../payments.service';
@@ -149,7 +149,7 @@ describe('PaymentsService closure-flag selection', () => {
       totalPages: 1,
     });
     const row = result.data[0];
-    expect(row.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(row.amount).toBeInstanceOf(Decimal);
     expect(row.amount.toString()).toBe('1500.5');
     expect(row.feeAmount.toString()).toBe('15.01');
     expect(row.appliedCreditAmount).toBeNull();

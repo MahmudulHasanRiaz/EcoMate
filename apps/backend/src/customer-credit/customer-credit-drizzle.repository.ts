@@ -3,7 +3,7 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import {
   money,
@@ -92,7 +92,7 @@ function mapRow(row: Row, spec: Col[]): any {
             ? v
             : new Date(v as string)
           : k === 'dec'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;

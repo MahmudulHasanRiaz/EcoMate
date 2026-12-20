@@ -3,7 +3,7 @@ import {
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import { moneyToString, roundMoney } from '../common/finance/money';
 
@@ -57,8 +57,8 @@ export interface OpeningBalanceRow {
   id: string;
   accountId: string;
   periodId: string;
-  debit: Prisma.Decimal;
-  credit: Prisma.Decimal;
+  debit: Decimal;
+  credit: Decimal;
   createdAt: Date;
   updatedAt: Date;
   account: { id: string; name: string; code: string } | null;
@@ -97,7 +97,7 @@ function rethrowMapped(err: unknown): never {
   throw err;
 }
 
-const dec = (v: unknown) => new Prisma.Decimal(v as string);
+const dec = (v: unknown) => new Decimal(v as string);
 const date = (v: unknown) =>
   v instanceof Date ? v : new Date(v as string);
 

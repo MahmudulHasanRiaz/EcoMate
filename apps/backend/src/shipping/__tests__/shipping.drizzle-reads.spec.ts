@@ -6,7 +6,7 @@ import {
   Module,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ShippingModule } from '../shipping.module';
 import { DATABASE_SERVICE } from '../../database/database.module';
@@ -57,7 +57,7 @@ const expectedOptionRow = {
   tenantId: TENANT_ID,
   id: 'option-1',
   name: 'Inside Dhaka',
-  amount: new Prisma.Decimal('60.00'),
+  amount: new Decimal('60.00'),
   isActive: true,
   sortOrder: 1,
   createdAt: new Date('2026-12-01T10:00:00.000Z'),
@@ -82,7 +82,7 @@ const expectedZoneRow = {
   id: 'zone-1',
   label: null,
   type: 'custom_amount',
-  amount: new Prisma.Decimal('120.50'),
+  amount: new Decimal('120.50'),
   districts: ['Dhaka', 'Gazipur'],
   isActive: true,
   createdAt: new Date('2026-12-01T10:00:00.000Z'),
@@ -189,7 +189,7 @@ describe('row mappers', () => {
       'updatedAt',
     ]);
     expect(mapped).toEqual(expectedOptionRow);
-    expect(mapped.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.amount).toBeInstanceOf(Decimal);
     // Exact decimal, scale normalised exactly like Prisma's Decimal:
     // "60.00" on the wire serialises as "60", never a float.
     expect(mapped.amount.toString()).toBe('60');
@@ -213,7 +213,7 @@ describe('row mappers', () => {
     ]);
     expect(mapped).toEqual(expectedZoneRow);
     expect(mapped.label).toBeNull();
-    expect(mapped.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.amount).toBeInstanceOf(Decimal);
     expect(mapped.amount?.toString()).toBe('120.5');
     expect(JSON.stringify(mapped)).toContain('"amount":"120.5"');
     expect(mapped.districts).toEqual(['Dhaka', 'Gazipur']);
@@ -237,7 +237,7 @@ describe('row mappers', () => {
   it('toPrismaDecimal refuses non-string wire values (no float money)', () => {
     expect(() => toPrismaDecimal(60)).toThrow(/non-string/);
     expect(() => toPrismaDecimal(null)).toThrow(/non-string/);
-    const already = new Prisma.Decimal('60.00');
+    const already = new Decimal('60.00');
     expect(toPrismaDecimal(already)).toBe(already);
   });
 });
@@ -289,7 +289,7 @@ describe('ShippingService closure-flag read selection', () => {
       'createdAt',
       'updatedAt',
     ]);
-    expect(result[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(result[0].amount).toBeInstanceOf(Decimal);
     expect(prisma.shippingOption.findMany).not.toHaveBeenCalled();
   });
 

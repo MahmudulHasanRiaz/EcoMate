@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { MarketingDrizzleRepository } from '../../src/marketing/marketing-drizzle.repository';
 import { assertZeroDiff } from './canonical';
 import {
@@ -23,7 +23,7 @@ let h: Packet10Db;
 let marketing: MarketingDrizzleRepository;
 
 const norm = (v: unknown): unknown => {
-  if (v instanceof Prisma.Decimal) return `dec:${v.toString()}`;
+  if (Decimal.isDecimal(v)) return `dec:${v.toString()}`;
   if (Array.isArray(v)) return v.map(norm);
   if (v !== null && typeof v === 'object') {
     return Object.fromEntries(
@@ -60,11 +60,11 @@ async function oldTotals(adAccountId?: string) {
       consumedAmount:
         r.consumedAmount == null
           ? null
-          : new Prisma.Decimal(r.consumedAmount as string),
+          : new Decimal(r.consumedAmount as string),
       calculatedCost:
         r.calculatedCost == null
           ? null
-          : new Prisma.Decimal(r.calculatedCost as string),
+          : new Decimal(r.calculatedCost as string),
     },
   };
 }

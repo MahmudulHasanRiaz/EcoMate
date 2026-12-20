@@ -4,7 +4,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import {
   normalizeEffectiveFrom,
   normalizeEffectiveTo,
@@ -113,7 +113,7 @@ function pgAsPrisma(err: unknown): unknown {
 
 const wall = (d: Date) => d.toISOString().replace('Z', '');
 const dec = (v: unknown) =>
-  v === null || v === undefined ? null : new Prisma.Decimal(v as string);
+  v === null || v === undefined ? null : new Decimal(v as string);
 const date = (v: unknown) =>
   v === null || v === undefined
     ? null

@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SuppliersService } from '../suppliers.service';
@@ -78,7 +78,7 @@ function makePrisma() {
     supplier: {
       findFirst: jest.fn().mockResolvedValue({
         ...rawRow,
-        balance: new Prisma.Decimal(1000),
+        balance: new Decimal(1000),
         _count: { purchases: 0 },
         payments: [],
       }),
@@ -118,7 +118,7 @@ describe('SuppliersService writes closure', () => {
     expect(options).toEqual([
       { accessMode: 'read-write', operationClass: 'write' },
     ]);
-    expect(result.balance).toBeInstanceOf(Prisma.Decimal);
+    expect(result.balance).toBeInstanceOf(Decimal);
     expect(result.balance.toString()).toBe('0');
     const insert = calls.find((c) => c.text.startsWith('INSERT'));
     expect(insert?.text).toContain('INSERT INTO "Supplier" AS s');

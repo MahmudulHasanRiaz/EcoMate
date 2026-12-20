@@ -1,5 +1,5 @@
 import { Client, Pool } from 'pg';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { JobApplicationsDrizzleRepository } from '../../src/job-applications/job-applications-drizzle.repository';
 import { HrSelfServiceDrizzleRepository } from '../../src/hr-self-service/hr-self-service-drizzle.repository';
@@ -400,7 +400,7 @@ describe('hr-self-service golden equivalence', () => {
     expect(read).not.toBeNull();
     const e: any = read!.employee;
     expect(e.id).toBe('emp-a1');
-    expect(e.salary).toBeInstanceOf(Prisma.Decimal);
+    expect(e.salary).toBeInstanceOf(Decimal);
     expect(e.salary.toString()).toBe('50000');
     expect(e.department.name).toBe('Ops');
     expect(e.designation).toMatchObject({ name: 'Manager', level: 3 });

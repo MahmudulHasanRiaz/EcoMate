@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -78,7 +78,7 @@ function mapRow(row: Row, spec: Col[], prefix = ''): any {
             ? v
             : new Date(v as string)
           : k === 'dec' || k === 'dec?'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;
@@ -155,7 +155,7 @@ function range(alias: string, column: string, lo: number): string {
 }
 
 const dec = (v: unknown) =>
-  v == null ? null : new Prisma.Decimal(v as string);
+  v == null ? null : new Decimal(v as string);
 
 export function selectDashboardReads(
   flags: ClosureFlagsService | undefined,

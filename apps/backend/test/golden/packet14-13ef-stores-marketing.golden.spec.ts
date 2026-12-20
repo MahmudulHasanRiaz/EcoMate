@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DeliveryAreasDrizzleRepository } from '../../src/delivery-areas/delivery-areas-drizzle.repository';
 import { MarketingDrizzleRepository } from '../../src/marketing/marketing-drizzle.repository';
 import { StoresDrizzleRepository } from '../../src/stores/stores-drizzle.repository';
@@ -60,7 +60,7 @@ let delivery: DeliveryAreasDrizzleRepository;
 
 /** Decimal -> tagged exact string; Dates stay Dates (canonical ISO). */
 function norm(v: unknown): unknown {
-  if (v instanceof Prisma.Decimal) return `dec:${v.toString()}`;
+  if (Decimal.isDecimal(v)) return `dec:${v.toString()}`;
   if (v instanceof Date) return v;
   if (Array.isArray(v)) return v.map(norm);
   if (v !== null && typeof v === 'object') {
@@ -102,7 +102,7 @@ const conv = (rows: Record<string, unknown>[], specs: readonly Spec[]) =>
     const o: Record<string, unknown> = { ...r };
     for (const [f, k] of specs) {
       if (o[f] == null) o[f] = null;
-      else if (k === 'd') o[f] = new Prisma.Decimal(o[f] as string);
+      else if (k === 'd') o[f] = new Decimal(o[f] as string);
       else if (k === 'do') o[f] = new Date(`${o[f] as string}T00:00:00.000Z`);
     }
     return o;
@@ -744,12 +744,12 @@ describe('packet14 13f stores golden', () => {
     );
     zd('products', oldAll.map((r) => ({
       ...r,
-      basePrice: new Prisma.Decimal(r.basePrice as string),
-      salePrice: r.salePrice == null ? null : new Prisma.Decimal(r.salePrice as string),
+      basePrice: new Decimal(r.basePrice as string),
+      salePrice: r.salePrice == null ? null : new Decimal(r.salePrice as string),
     })), all);
     expect(all).toHaveLength(3); // prod-b-only never surfaces
     const p1 = all.find((p) => p.id === 'prod-1')!;
-    expect(p1.basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(p1.basePrice).toBeInstanceOf(Decimal);
     expect(String(p1.salePrice)).toBe('1200'); // 1200.00 exact, no float
     expect(all.find((p) => p.id === 'prod-2')!.salePrice).toBeNull();
 
@@ -1177,7 +1177,7 @@ describe('packet14 13f marketing golden', () => {
         zd(`spend ${level} ${from}`, oldRows.map((r) => ({
           entityId: r.entityId,
           _sum: {
-            spend: r.spend == null ? null : new Prisma.Decimal(r.spend as string),
+            spend: r.spend == null ? null : new Decimal(r.spend as string),
             impressions: r.impressions == null ? null : Number(r.impressions),
             clicks: r.clicks == null ? null : Number(r.clicks),
             purchases: r.purchases == null ? null : Number(r.purchases),
@@ -1360,12 +1360,12 @@ describe('packet14 13f marketing golden', () => {
          WHERE "adAccountId" = ANY($1::text[])`,
         [oldAccts.map((a) => a.id)]),
       payableLines: oldLines.map((r) => ({
-        credit: new Prisma.Decimal(r.credit as string),
+        credit: new Decimal(r.credit as string),
         entry: { description: r.description },
       })),
       reconciledPayments: oldReconciled.map((r) => ({
         adAccountId: r.adAccountId,
-        actualCost: new Prisma.Decimal(r.actualCost as string),
+        actualCost: new Decimal(r.actualCost as string),
       })),
     }, credit);
     expect(credit.payableLines).toHaveLength(1); // zero + corrupt-join excluded

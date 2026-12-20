@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -109,16 +109,16 @@ function dateOrNull(v: unknown): Date | null {
   return v instanceof Date ? v : new Date(v as string);
 }
 
-function decimalOrNull(v: unknown): Prisma.Decimal | null {
+function decimalOrNull(v: unknown): Decimal | null {
   if (v === null || v === undefined) return null;
-  if (v instanceof Prisma.Decimal) return v;
+  if (Decimal.isDecimal(v)) return v;
   if (typeof v !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof v}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(v);
+  return new Decimal(v);
 }
 
 /** Dispatch scalars in Prisma model order. */
@@ -168,7 +168,7 @@ export interface DispatchRow {
   consignmentId: string | null; trackingCode: string | null;
   trackingUrl: string | null; status: string;
   courierStatus: string | null; courierStatusAt: Date | null;
-  courierAmount: Prisma.Decimal | null;
+  courierAmount: Decimal | null;
   courierCancelRef: string | null; courierCancelAt: Date | null;
   courierCancelResponse: unknown; courierCancelMode: string | null;
   panelCancelConfirmedAt: Date | null;

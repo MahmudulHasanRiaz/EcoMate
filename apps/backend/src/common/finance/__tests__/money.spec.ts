@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../../database/shared-types';
 import {
   addMoney,
   divMoney,
@@ -15,7 +15,7 @@ import {
  * explicitly where Prisma.Decimal itself loses precision or fails
  * silently — bignumber exact/fail-loud is the intended behaviour.
  */
-const D = Prisma.Decimal;
+const D = Decimal;
 
 describe('money (bignumber.js) golden vs Prisma.Decimal', () => {
   const pairs: Array<[string, string]> = [

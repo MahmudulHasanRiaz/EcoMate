@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CompensationExpenseService } from '../compensation-expense.service';
@@ -129,8 +129,8 @@ function makePrisma() {
     expense: {
       findFirst: jest.fn().mockResolvedValue({
         ...EXPENSE_ROW,
-        amount: new Prisma.Decimal('1500.50'),
-        taxAmount: new Prisma.Decimal('75.25'),
+        amount: new Decimal('1500.50'),
+        taxAmount: new Decimal('75.25'),
       }),
     },
     $transaction: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
@@ -188,7 +188,7 @@ describe('expenses.writes dual-path', () => {
     expect(insert.params).toContain('1500.5');
     expect(insert.params).toContain('75.25');
     expect(insert.params).not.toContain(1500.5);
-    expect(res.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(res.amount).toBeInstanceOf(Decimal);
     expect(res.amount.toString()).toBe('1500.5');
     expect(res.category.account).toEqual({
       id: 'a2',
@@ -297,8 +297,8 @@ describe('expenses.writes dual-path', () => {
     const prisma = makePrisma();
     prisma.expense.findFirst.mockResolvedValue({
       ...EXPENSE_ROW,
-      amount: new Prisma.Decimal('1500.50'),
-      taxAmount: new Prisma.Decimal('75.25'),
+      amount: new Decimal('1500.50'),
+      taxAmount: new Decimal('75.25'),
       journalEntryId: 'je-1',
     });
     const { database, calls } = makeDatabase((text) =>

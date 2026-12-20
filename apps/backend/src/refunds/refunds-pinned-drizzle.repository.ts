@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -382,7 +382,7 @@ function selectList(model: string, alias: string, only?: string[]): string {
 
 function mapValue(kind: string, v: unknown): unknown {
   if (v === null || v === undefined) return null;
-  if (kind === 'decimal') return new Prisma.Decimal(String(v));
+  if (kind === 'decimal') return new Decimal(String(v));
   if (kind === 'date') return v instanceof Date ? v : new Date(v as string);
   if (kind === 'dateOnly')
     return v instanceof Date
@@ -700,7 +700,7 @@ export class RefundsPinnedDrizzleRepository {
           typeof value === 'object' &&
           !(value instanceof Date) &&
           !Array.isArray(value) &&
-          !(value instanceof Prisma.Decimal) &&
+          !(Decimal.isDecimal(value)) &&
           ('increment' in value ||
             'decrement' in value ||
             'multiply' in value ||
@@ -854,7 +854,7 @@ export class RefundsPinnedDrizzleRepository {
               ? 0
               : null
             : kind === 'decimal' && bucket !== '_count'
-              ? new Prisma.Decimal(String(v))
+              ? new Decimal(String(v))
               : kind === 'date' || kind === 'dateOnly'
                 ? mapValue(kind, v)
                 : Number(v);

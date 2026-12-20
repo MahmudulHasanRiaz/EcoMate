@@ -5,7 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   COMMISSIONABLE_PURPOSES,
@@ -430,10 +430,10 @@ export class CommissionRulesService {
       name: string | null;
       purpose: string;
       amountType: 'fixed' | 'percent';
-      amount: Prisma.Decimal;
+      amount: Decimal;
       valueBasis: string;
-      minOrderAmount: Prisma.Decimal | null;
-      capPerOrder: Prisma.Decimal | null;
+      minOrderAmount: Decimal | null;
+      capPerOrder: Decimal | null;
       minimumCount: number | null;
       thresholdPeriod: string | null;
       effectiveFrom: Date | null;

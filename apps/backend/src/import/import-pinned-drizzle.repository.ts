@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import { getTenantContext } from '../tenancy/tenant-context';
@@ -128,7 +129,7 @@ function selectList(model: string, alias: string, only?: string[]): string {
 }
 function mapValue(kind: string, v: unknown): unknown {
   if (v === null || v === undefined) return null;
-  if (kind === 'decimal') return new Prisma.Decimal(String(v));
+  if (kind === 'decimal') return new Decimal(String(v));
   if (kind === 'bigint') return BigInt(String(v));
   if (kind === 'date') return v instanceof Date ? v : new Date(v as string);
   if (kind === 'dateOnly')
@@ -196,7 +197,7 @@ function escapeLike(v: string): string {
 const OPS = new Set(['equals','not','in','notIn','lt','lte','gt','gte','contains','startsWith','endsWith','mode','has','hasEvery','hasSome','isEmpty']);
 function isOpObject(v: unknown): v is Row {
   return v !== null && typeof v === 'object' && !Array.isArray(v) &&
-    !(v instanceof Date) && !(v instanceof Prisma.Decimal) &&
+    !(v instanceof Date) && !(Decimal.isDecimal(v)) &&
     Object.keys(v as Row).length > 0 &&
     Object.keys(v as Row).every((k) => OPS.has(k));
 }
@@ -393,7 +394,7 @@ function flattenValue(v: unknown, params: unknown[]): string {
     // Prisma.join: values already carry separators as fragments
     return v.map((item) => flattenValue(item, params)).join('');
   }
-  params.push(v instanceof Prisma.Decimal ? String(v) : v);
+  params.push(Decimal.isDecimal(v) ? String(v) : v);
   return `$${params.length}`;
 }
 
@@ -716,7 +717,7 @@ export class ImportPinnedDrizzleRepository {
     if (v === null || v === undefined) return null;
     const f = field(model, fname);
     if (kind === '_count') return Number(v);
-    if (f[2] === 'decimal') return new Prisma.Decimal(String(v));
+    if (f[2] === 'decimal') return new Decimal(String(v));
     if (f[2] === 'date' || f[2] === 'dateOnly') return mapValue(f[2], v);
     return Number(v);
   }
@@ -895,7 +896,7 @@ export class ImportPinnedDrizzleRepository {
         const target = conflictFields.map((k) => `"${field(model, k)[1]}"`).join(', ');
         const sets = updateEntries.map(([f, v]) => {
           if (v !== null && typeof v === 'object' && !Array.isArray(v) &&
-              !(v instanceof Date) && !(v instanceof Prisma.Decimal) &&
+              !(v instanceof Date) && !(Decimal.isDecimal(v)) &&
               !isDbNull(v) && !isJsonNull(v)) {
             const op = v as Row;
             if ('increment' in op) return `"${f[1]}" = "${spec(model).t}"."${f[1]}" + ${bind(params, f, op.increment)}`;
@@ -930,7 +931,7 @@ export class ImportPinnedDrizzleRepository {
     const params: unknown[] = [];
     const sets = entries.map(([f, v]) => {
       if (v !== null && typeof v === 'object' && !Array.isArray(v) &&
-          !(v instanceof Date) && !(v instanceof Prisma.Decimal) &&
+          !(v instanceof Date) && !(Decimal.isDecimal(v)) &&
           !isDbNull(v) && !isJsonNull(v)) {
         const op = v as Row;
         if ('increment' in op) return `"${f[1]}" = "${f[1]}" + ${bind(params, f, op.increment)}`;

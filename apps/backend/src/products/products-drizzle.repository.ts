@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 
@@ -164,16 +165,16 @@ export interface ProductScalarRow {
   type: string;
   description: string | null;
   shortDesc: string | null;
-  basePrice: Prisma.Decimal;
-  salePrice: Prisma.Decimal | null;
-  effectivePrice: Prisma.Decimal;
+  basePrice: Decimal;
+  salePrice: Decimal | null;
+  effectivePrice: Decimal;
   sku: string | null;
   managedStockQuantity: number;
   lowStockQty: number | null;
   weightGram: number | null;
   customizations: unknown;
   availabilityMode: string;
-  standardCost: Prisma.Decimal | null;
+  standardCost: Decimal | null;
   categoryId: string | null;
   tags: unknown;
   images: unknown;
@@ -245,10 +246,10 @@ export interface ProductVariantScalarRow {
   productId: string;
   sku: string;
   sortOrder: number;
-  price: Prisma.Decimal | null;
-  salePrice: Prisma.Decimal | null;
+  price: Decimal | null;
+  salePrice: Decimal | null;
   managedStockQuantity: number;
-  standardCost: Prisma.Decimal | null;
+  standardCost: Decimal | null;
   image: string | null;
   images: unknown;
   isActive: boolean;
@@ -336,7 +337,7 @@ export type ProductDetailRow = ProductScalarRow & {
     productId: string;
     variantId: string | null;
     quantity: number;
-    price: Prisma.Decimal | null;
+    price: Decimal | null;
     createdAt: Date;
     combo: {
       id: string;
@@ -400,19 +401,19 @@ export function escapeLikePattern(value: string): string {
  * the header). Anything else (number included) is a contract
  * breach and throws rather than routing money through a float.
  */
-export function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+export function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 /** Nullable Decimal column: SQL NULL -> null, never Decimal(0). */
-export function toNullablePrismaDecimal(value: unknown): Prisma.Decimal | null {
+export function toNullablePrismaDecimal(value: unknown): Decimal | null {
   return value === null || value === undefined ? null : toPrismaDecimal(value);
 }
 

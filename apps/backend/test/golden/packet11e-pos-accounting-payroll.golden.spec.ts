@@ -1,5 +1,5 @@
 import { Client, Pool } from 'pg';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { PosDrizzleRepository } from '../../src/pos/pos-drizzle.repository';
 import { AccountingDrizzleRepository } from '../../src/accounting/accounting-drizzle.repository';
@@ -394,7 +394,7 @@ async function oldRows(
   return rows.map((r) => {
     const out: Record<string, unknown> = { ...r };
     for (const f of decFields) {
-      out[f] = r[f] == null ? null : new Prisma.Decimal(r[f] as string);
+      out[f] = r[f] == null ? null : new Decimal(r[f] as string);
     }
     return out;
   });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -67,8 +67,8 @@ export interface CodMismatchAlertRow {
   orderId: string;
   courier: string;
   consignmentId: string;
-  courierAmount: Prisma.Decimal;
-  systemDue: Prisma.Decimal;
+  courierAmount: Decimal;
+  systemDue: Decimal;
   status: string;
   resolvedBy: string | null;
   resolvedAt: Date | null;
@@ -119,7 +119,7 @@ function codedError(code: string, message: string): Error {
   return err;
 }
 
-const dec = (v: unknown) => new Prisma.Decimal(v as string);
+const dec = (v: unknown) => new Decimal(v as string);
 const date = (v: unknown) =>
   v === null || v === undefined
     ? null

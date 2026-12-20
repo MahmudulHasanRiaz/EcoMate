@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
-import { Prisma } from '@prisma/client';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingSettingsService } from './tracking-settings.service';
 import { TrackingNormalizer } from './tracking.normalizer';

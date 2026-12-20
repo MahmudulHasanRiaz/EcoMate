@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -546,7 +546,7 @@ function mapRow(model: string, row: Row, only?: string[]): Row {
     if (only && !only.includes(name)) continue;
     const v = row[name];
     if (v === null || v === undefined) out[name] = null;
-    else if (kind === 'decimal') out[name] = new Prisma.Decimal(String(v));
+    else if (kind === 'decimal') out[name] = new Decimal(String(v));
     else if (kind === 'date')
       out[name] = v instanceof Date ? v : new Date(v as string);
     else if (kind === 'dateOnly')
@@ -699,7 +699,7 @@ export interface PinnedOps {
     model: string,
     sumField: string,
     conds: readonly Cond[],
-  ): Promise<Prisma.Decimal | null>;
+  ): Promise<Decimal | null>;
   query(text: string, params?: unknown[]): Promise<Row[]>;
 }
 
@@ -925,7 +925,7 @@ export class MarketingPinnedDrizzleRepository {
         const total = rows[0]?.total;
         return total === null || total === undefined
           ? null
-          : new Prisma.Decimal(String(total));
+          : new Decimal(String(total));
       },
       query: (text, params) => run(text, params ?? []),
     };
@@ -1015,7 +1015,7 @@ export class MarketingPinnedDrizzleRepository {
     model: string,
     sumField: string,
     conds: readonly Cond[],
-  ): Promise<Prisma.Decimal | null> {
+  ): Promise<Decimal | null> {
     return this.read(tenantId, (ops) =>
       ops.aggregateSum(model, sumField, conds),
     );
@@ -1249,12 +1249,12 @@ export class MarketingPinnedDrizzleRepository {
         campaignId: r.campaignId,
         date: new Date(`${String(r.date).slice(0, 10)}T00:00:00.000Z`),
         _sum: {
-          spend: r.spend === null ? null : new Prisma.Decimal(String(r.spend)),
+          spend: r.spend === null ? null : new Decimal(String(r.spend)),
           purchases: r.purchases === null ? null : Number(r.purchases),
           purchaseValue:
             r.purchaseValue === null
               ? null
-              : new Prisma.Decimal(String(r.purchaseValue)),
+              : new Decimal(String(r.purchaseValue)),
         },
       }));
       const attributions = await ops.many('OrderAttribution', [

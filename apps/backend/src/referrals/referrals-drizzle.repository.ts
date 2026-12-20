@@ -4,7 +4,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -70,7 +70,7 @@ function mapRow(row: Row, spec: Col[], prefix = ''): any {
             ? v
             : new Date(v as string)
           : k === 'dec' || k === 'dec?'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;
@@ -381,7 +381,7 @@ export class ReferralsDrizzleRepository {
                 : {
                     id: r['o__id'] as string,
                     displayId: r['o__displayId'] as string,
-                    total: new Prisma.Decimal(r['o__total'] as string),
+                    total: new Decimal(r['o__total'] as string),
                     statusId: r['o__statusId'] as string,
                     createdAt:
                       r['o__createdAt'] instanceof Date

@@ -4,7 +4,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PurchasesService } from '../purchases.service';
@@ -129,8 +129,8 @@ describe('PurchasesService writes closure (packet20h)', () => {
     expect(upd.text).toContain('pu.tenant_id = $1');
     expect(upd.params).toEqual([TENANT_ID, 'po-1', 'hello']);
     expect(calls.some((c) => c.text.startsWith('INSERT INTO "PurchaseEvent" AS e'))).toBe(true);
-    expect(out.total).toBeInstanceOf(Prisma.Decimal);
-    expect((out.total as Prisma.Decimal).toString()).toBe('100');
+    expect(out.total).toBeInstanceOf(Decimal);
+    expect((out.total as Decimal).toString()).toBe('100');
     expect(out.supplier).toMatchObject({ id: 'sup-1' });
     expect(out.items).toEqual([]);
     expect(out.grns).toEqual([]);

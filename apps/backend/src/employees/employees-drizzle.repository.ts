@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import type { DatabaseService } from '../database/database.service';
@@ -227,18 +227,18 @@ function toDateOrNull(value: unknown): Date | null {
  * anything else (number included) is a contract breach and throws
  * rather than silently routing money through a float.
  */
-export function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+export function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
-function toPrismaDecimalOrNull(value: unknown): Prisma.Decimal | null {
+function toPrismaDecimalOrNull(value: unknown): Decimal | null {
   return value === null || value === undefined
     ? null
     : toPrismaDecimal(value);

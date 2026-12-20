@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import {
   addMoney,
   money,
@@ -263,7 +263,7 @@ function mapRefund(row: Row) {
     tenantId: row.tenantId as string,
     id: row.id as string,
     orderId: row.orderId as string,
-    amount: new Prisma.Decimal(row.amount as string),
+    amount: new Decimal(row.amount as string),
     reason: row.reason as string | null,
     status: row.status as string,
     processedBy: row.processedBy as string | null,

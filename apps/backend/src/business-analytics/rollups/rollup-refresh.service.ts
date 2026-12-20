@@ -55,7 +55,7 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { PaymentStatus } from '../../database/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AnalyticsFulfillmentService } from '../analytics-fulfillment.service';
@@ -492,7 +492,7 @@ export class AnalyticsDailyRollupRefreshService
       if (k === 'date' || k === 'status' || k === 'channel') continue;
       const v = (row as unknown as Record<string, unknown>)[k];
       out[k] = (MONEY_COLUMNS as readonly string[]).includes(k)
-        ? new Prisma.Decimal(Number(v).toFixed(2))
+        ? new Decimal(Number(v).toFixed(2))
         : v;
     }
     return out;

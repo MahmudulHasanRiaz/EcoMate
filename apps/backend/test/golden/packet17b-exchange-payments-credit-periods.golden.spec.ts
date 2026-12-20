@@ -1,5 +1,5 @@
 import { Client, Pool } from 'pg';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { ExchangeDrizzleRepository } from '../../src/exchange/exchange-drizzle.repository';
 import { PaymentsDrizzleRepository } from '../../src/payments/payments-drizzle.repository';
@@ -182,7 +182,7 @@ const config = (connectionString: string): DatabaseConfig => ({
 // Decimal -> toFixed(2): proves exact 2dp money value (Prisma.Decimal
 // JSON would normalise '15.00' to '15', hiding scale); Date -> ISO.
 const json = (v: unknown): any => {
-  if (v instanceof Prisma.Decimal) return v.toFixed(2);
+  if (Decimal.isDecimal(v)) return v.toFixed(2);
   if (v instanceof Date) return v.toISOString();
   if (Array.isArray(v)) return v.map(json);
   if (v !== null && typeof v === 'object') {
@@ -194,7 +194,7 @@ const json = (v: unknown): any => {
   }
   return v;
 };
-const dec = (s: string) => new Prisma.Decimal(s);
+const dec = (s: string) => new Decimal(s);
 const sortBy = <T,>(rows: T[], key: (r: T) => string): T[] =>
   [...rows].sort((x, y) => key(x).localeCompare(key(y)));
 

@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ReturnsService } from '../returns.service';
@@ -55,7 +55,7 @@ describe('returns drizzle reads (packet15-G)', () => {
     expect(total).toBe(1);
     expect(data[0].displayId).toBe('RTN-1');
     const item = (data[0].order as any).items[0];
-    expect(item.price).toBeInstanceOf(Prisma.Decimal);
+    expect(item.price).toBeInstanceOf(Decimal);
     expect(item.price.toString()).toBe('499.5');
     for (const [sql, params] of query.mock.calls) {
       expect(sql).toContain('tenant_id = $1');

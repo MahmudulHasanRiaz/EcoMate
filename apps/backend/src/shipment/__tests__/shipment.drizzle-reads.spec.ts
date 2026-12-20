@@ -1,7 +1,7 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ShipmentService } from '../shipment.service';
@@ -175,7 +175,7 @@ describe('ShipmentService closure-flag selection', () => {
     const shipment = result.data[0] as Record<string, any>;
     expect(shipment.allowedTransitions).toEqual(['shipped', 'cancelled']);
     expect(shipment.order.displayId).toBe('ORD-1');
-    expect(shipment.order.total).toBeInstanceOf(Prisma.Decimal);
+    expect(shipment.order.total).toBeInstanceOf(Decimal);
     expect(shipment.order.total.toString()).toBe('1060');
     expect(shipment.order.createdAt).toBeInstanceOf(Date);
     expect(shipment.order.customer).toEqual({
@@ -185,7 +185,7 @@ describe('ShipmentService closure-flag selection', () => {
       phone: '01700000000',
     });
     expect(shipment.order.items).toHaveLength(1);
-    expect(shipment.order.items[0].price).toBeInstanceOf(Prisma.Decimal);
+    expect(shipment.order.items[0].price).toBeInstanceOf(Decimal);
     expect(shipment.order.items[0].product).toEqual({
       id: 'prod-1',
       name: 'Panjabi',

@@ -1,5 +1,5 @@
 import { Client, Pool } from 'pg';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { AnalyticsDrizzleRepository } from '../../src/analytics/analytics-drizzle.repository';
 import { SecurityDashboardDrizzleRepository } from '../../src/security-dashboard/services/security-dashboard-drizzle.repository';
@@ -447,7 +447,7 @@ describe('analytics.reads golden', () => {
   it('salesAggregates zero-diff vs Prisma-shape aggregates, traps excluded', async () => {
     const got = await analytics.salesAggregates(A, start, end);
     const dec = (v: unknown) =>
-      v == null ? null : new Prisma.Decimal(v as string);
+      v == null ? null : new Decimal(v as string);
     const [o] = await oldQuery(
       A,
       `SELECT COUNT(*)::text AS count, SUM(total)::text AS total FROM "Order" WHERE "trashedAt" IS NULL AND kind = 'SALE' AND "createdAt" >= ($1::timestamptz AT TIME ZONE 'UTC') AND "createdAt" <= ($2::timestamptz AT TIME ZONE 'UTC')`,

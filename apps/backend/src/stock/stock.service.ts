@@ -12,6 +12,7 @@ import type {
 } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { ReferenceEntity } from '../database/shared-types';
 import { CacheService } from '../cache/cache.service';
 import { CostingLotService } from './costing-lot.service';
@@ -642,7 +643,7 @@ export class StockService {
           performedBy: params.performedBy,
           unitCost:
             params.unitCost != null
-              ? new Prisma.Decimal(params.unitCost)
+              ? new Decimal(params.unitCost)
               : null,
         },
       });
@@ -1965,8 +1966,8 @@ export class StockService {
         variantId: params.variantId,
         warehouseId: params.warehouseId,
         lotNumber,
-        unitCost: new Prisma.Decimal(params.unitCost),
-        totalCost: new Prisma.Decimal(params.unitCost * params.quantity),
+        unitCost: new Decimal(params.unitCost),
+        totalCost: new Decimal(params.unitCost * params.quantity),
         quantity: params.quantity,
         remainingQty: params.quantity,
         receivedAt: new Date(),

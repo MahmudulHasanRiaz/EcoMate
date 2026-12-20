@@ -9,7 +9,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+
 import type { InputJsonValue } from '../database/shared-types';
 import { OrdersService } from '../orders/orders.service';
 import {

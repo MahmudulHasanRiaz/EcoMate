@@ -1,5 +1,5 @@
 import { Client, Pool } from 'pg';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { OrdersDrizzleRepository } from '../../src/orders/orders-drizzle.repository';
 import { CustomersDrizzleRepository } from '../../src/customers/customers-drizzle.repository';
@@ -208,7 +208,7 @@ describe('packet14c golden', () => {
   it('orders findOneDetail: deep shape, Decimal exact, displayId fallback tenant-safe', async () => {
     const detail: any = await orders.findOneDetail(A, 'o1');
     expect(detail.displayId).toBe('ORD-1');
-    expect(detail.total).toBeInstanceOf(Prisma.Decimal);
+    expect(detail.total).toBeInstanceOf(Decimal);
     expect(detail.total.toString()).toBe('1060.5');
     expect(JSON.stringify({ total: detail.total })).toBe('{"total":"1060.5"}');
     expect(detail.customer).toEqual({ id: 'cp1', name: 'Cust One', email: 'cust@x', phone: '+8801812345678' });

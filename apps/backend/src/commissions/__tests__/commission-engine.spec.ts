@@ -2,7 +2,7 @@ import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 import { DATABASE_SERVICE } from '../../database/database.module';
 installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { CommissionEngineService } from '../commission-engine.service';
 import { SYSTEM_ACTOR_USER_ID } from '../commission-math';
 import { normalizeEffectiveFrom, normalizeEffectiveTo } from '../commission-dates';
@@ -31,7 +31,7 @@ describe('CommissionEngineService', () => {
     reverseCompensationExpense: jest.Mock;
   };
 
-  const ORDER = { id: 'o1', total: new Prisma.Decimal('1000.00'), subtotal: new Prisma.Decimal('1000.00'), trashedAt: null };
+  const ORDER = { id: 'o1', total: new Decimal('1000.00'), subtotal: new Decimal('1000.00'), trashedAt: null };
 
   function fixedRule(overrides: Record<string, unknown> = {}) {
     return {
@@ -39,7 +39,7 @@ describe('CommissionEngineService', () => {
       employeeId: 'emp-a',
       purpose: 'Confirmed',
       amountType: 'fixed',
-      amount: new Prisma.Decimal('10.00'),
+      amount: new Decimal('10.00'),
       valueBasis: 'order_total',
       minOrderAmount: null,
       capPerOrder: null,

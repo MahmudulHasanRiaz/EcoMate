@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { type CommissionAmountType } from '../database/shared-types';
 import {
   divMoney,
@@ -30,27 +30,27 @@ export type ValueBasis = 'order_total' | 'subtotal';
 export interface RuleLike {
   id: string;
   amountType: CommissionAmountType;
-  amount: Prisma.Decimal | number | string;
+  amount: Decimal | number | string;
   valueBasis: string;
-  minOrderAmount: Prisma.Decimal | number | string | null;
-  capPerOrder: Prisma.Decimal | number | string | null;
+  minOrderAmount: Decimal | number | string | null;
+  capPerOrder: Decimal | number | string | null;
   minimumCount: number | null;
   thresholdPeriod: string | null;
 }
 
 export interface OrderLike {
-  total: Prisma.Decimal | number | string;
-  subtotal: Prisma.Decimal | number | string;
+  total: Decimal | number | string;
+  subtotal: Decimal | number | string;
 }
 
 export interface CalculationResult {
-  amount: Prisma.Decimal;
-  sourceAmount: Prisma.Decimal;
+  amount: Decimal;
+  sourceAmount: Decimal;
   capApplied: boolean;
 }
 
-const dec = (v: Prisma.Decimal | number | string | null | undefined): Prisma.Decimal =>
-  v === null || v === undefined ? new Prisma.Decimal(0) : new Prisma.Decimal(v);
+const dec = (v: Decimal | number | string | null | undefined): Decimal =>
+  v === null || v === undefined ? new Decimal(0) : new Decimal(v);
 
 /**
  * Read the canonical order figure for a rule's value basis.
@@ -61,7 +61,7 @@ const dec = (v: Prisma.Decimal | number | string | null | undefined): Prisma.Dec
  * available for installations that pay on goods only. A rule always names its
  * basis explicitly, so the two can never silently disagree.
  */
-export function resolveBasisAmount(order: OrderLike, valueBasis: string): Prisma.Decimal {
+export function resolveBasisAmount(order: OrderLike, valueBasis: string): Decimal {
   return valueBasis === 'subtotal' ? dec(order.subtotal) : dec(order.total);
 }
 
@@ -104,7 +104,7 @@ export function calculateCommission(
   // stored value is exactly what the arithmetic produced, rather than relying
   // on the database's implicit cast. ROUND_HALF_UP matches the convention used
   // by the reversal path and payroll's Math.round(x*100)/100.
-  amount = amount.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  amount = amount.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
   if (amount.lte(0)) return null;
 
@@ -241,11 +241,11 @@ export function describeRule(rule: {
   employeeName?: string | null;
   purpose: string;
   amountType: CommissionAmountType;
-  amount: Prisma.Decimal | number | string;
+  amount: Decimal | number | string;
   minimumCount: number | null;
   thresholdPeriod: string | null;
-  minOrderAmount?: Prisma.Decimal | number | string | null;
-  capPerOrder?: Prisma.Decimal | number | string | null;
+  minOrderAmount?: Decimal | number | string | null;
+  capPerOrder?: Decimal | number | string | null;
 }): string {
   const who = rule.employeeName ?? 'This employee';
   const value =

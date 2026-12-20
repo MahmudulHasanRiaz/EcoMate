@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CombosService } from '../combos.service';
@@ -117,7 +117,7 @@ describe('combos.reads selection', () => {
       svc.findAll({ search: '50%_off\\', sort: 'basePrice', order: 'asc' }),
     );
     expect(prisma.combo.findMany).not.toHaveBeenCalled();
-    expect(result.data[0].basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(result.data[0].basePrice).toBeInstanceOf(Decimal);
     expect(result.data[0].basePrice.toString()).toBe('1999.99');
     expect(result.data[0].salePrice.toString()).toBe('1499.5');
     expect(result.data[0].category).toEqual({ id: 'cat-1', name: 'Combos' });

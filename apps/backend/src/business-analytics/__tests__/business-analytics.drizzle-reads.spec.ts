@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AnalyticsFilterService } from '../analytics-filter.service';
@@ -200,7 +200,7 @@ describe('BusinessAnalyticsDrizzleRepository shapes', () => {
         dispatches: true,
       },
     );
-    expect(rows[0].total).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].total).toBeInstanceOf(Decimal);
     expect(rows[0].total.toString()).toBe('1000.5');
     expect(rows[0].status).toEqual({ name: 'Delivered' });
     expect(rows[0].items).toHaveLength(2);
@@ -267,7 +267,7 @@ describe('BusinessAnalyticsDrizzleRepository shapes', () => {
     expect(r.total).toBe(2);
     expect(r.totalAgg._sum.calculatedCost?.toString()).toBe('300');
     expect(r.rows[0].campaign).toBeNull();
-    expect(r.rows[0].calculatedCost).toBeInstanceOf(Prisma.Decimal);
+    expect(r.rows[0].calculatedCost).toBeInstanceOf(Decimal);
   });
 
   it('orderWhereSql export is the same translator orders() uses', () => {

@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { PayrollService } from '../payroll.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { CompensationExpenseService } from '../../expenses/compensation-expense.service';
 
 describe('PayrollService', () => {
@@ -66,7 +66,7 @@ describe('PayrollService', () => {
         'netSalary',
       ].map((k) => [
         k,
-        new Prisma.Decimal(
+        new Decimal(
           (mockSalaryStructure as Record<string, unknown>)[k] as string,
         ),
       ]),

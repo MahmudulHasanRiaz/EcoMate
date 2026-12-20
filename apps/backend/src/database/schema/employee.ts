@@ -12,7 +12,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import type { Prisma } from '@prisma/client';
+import { Decimal } from '../shared-types';
 import { department } from './department';
 import { designation } from './designation';
 import { accessPreset } from './gate-a-pilot';
@@ -398,7 +398,7 @@ export const salaryStructure = pgTable(
  * performs that mapping, never a float conversion).
  */
 export type EmployeeRow = Omit<typeof employee.$inferSelect, 'salary'> & {
-  salary: Prisma.Decimal | null;
+  salary: Decimal | null;
 };
 
 /** Identical to the Prisma EmployeeBankAccount row. */
@@ -423,17 +423,17 @@ export type SalaryStructureRow = Omit<
   | 'totalDeductions'
   | 'netSalary'
 > & {
-  basicSalary: Prisma.Decimal;
-  houseAllowance: Prisma.Decimal;
-  medicalAllowance: Prisma.Decimal;
-  transportAllowance: Prisma.Decimal;
-  otherAllowance: Prisma.Decimal;
-  taxDeduction: Prisma.Decimal;
-  insuranceDeduction: Prisma.Decimal;
-  otherDeduction: Prisma.Decimal;
-  totalEarnings: Prisma.Decimal;
-  totalDeductions: Prisma.Decimal;
-  netSalary: Prisma.Decimal;
+  basicSalary: Decimal;
+  houseAllowance: Decimal;
+  medicalAllowance: Decimal;
+  transportAllowance: Decimal;
+  otherAllowance: Decimal;
+  taxDeduction: Decimal;
+  insuranceDeduction: Decimal;
+  otherDeduction: Decimal;
+  totalEarnings: Decimal;
+  totalDeductions: Decimal;
+  netSalary: Decimal;
 };
 
 /** findAll/findOne department include select: { id, name, slug }. */

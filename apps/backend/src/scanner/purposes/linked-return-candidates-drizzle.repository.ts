@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import type { DatabaseService } from '../../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../../database/flags';
 import { getTenantContext } from '../../tenancy/tenant-context';
@@ -63,7 +63,7 @@ function shapeItem(r: Row, attributeValues: Map<string, any[]>): any {
     quantity: r.quantity,
     productId: r.productId,
     variantId: r.variantId,
-    price: new Prisma.Decimal(r.price as string),
+    price: new Decimal(r.price as string),
     product:
       r.p_id === null || r.p_id === undefined
         ? null

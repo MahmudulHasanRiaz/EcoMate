@@ -1,7 +1,7 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CodMismatchService } from '../cod-mismatch.service';
@@ -102,7 +102,7 @@ describe('cod-mismatch.writes dual-path', () => {
     expect(options).toEqual([
       { accessMode: 'read-write', operationClass: 'write' },
     ]);
-    expect(res.courierAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(res.courierAmount).toBeInstanceOf(Decimal);
     expect(res.courierAmount.toString()).toBe('1200.5');
     expect(res.systemDue.toString()).toBe('1000');
     const timelineUpdate = calls.find((c) =>

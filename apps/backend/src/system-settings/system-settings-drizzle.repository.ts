@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -161,15 +161,15 @@ function toDate(value: unknown): Date {
 }
 
 /** Exact decimal string -> Prisma.Decimal, never via float. */
-function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 const READ_OPTIONS = {
@@ -391,7 +391,7 @@ export class SystemSettingsDrizzleRepository {
     {
       id: string;
       name: string;
-      amount: Prisma.Decimal;
+      amount: Decimal;
       sortOrder: number;
     }[]
   > {
@@ -421,7 +421,7 @@ export class SystemSettingsDrizzleRepository {
     {
       id: string;
       type: string;
-      amount: Prisma.Decimal | null;
+      amount: Decimal | null;
       districts: unknown;
       label: string | null;
     }[]

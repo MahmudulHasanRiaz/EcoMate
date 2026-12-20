@@ -1,5 +1,5 @@
 import { Client, Pool } from 'pg';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { DispatchDrizzleRepository } from '../../src/dispatch/dispatch-drizzle.repository';
 import { WarehousesDrizzleRepository } from '../../src/warehouses/warehouses-drizzle.repository';
@@ -180,7 +180,7 @@ const expectedDispatch = (over: Record<string, unknown> = {}) => ({
   consignmentId: 'CONS-1', trackingCode: 'TRK-1', trackingUrl: null,
   status: 'PICKED_UP', courierStatus: 'in-transit',
   courierStatusAt: D('2026-12-02'),
-  courierAmount: new Prisma.Decimal('1250.50'),
+  courierAmount: new Decimal('1250.50'),
   courierCancelRef: null, courierCancelAt: null,
   courierCancelResponse: null, courierCancelMode: null,
   panelCancelConfirmedAt: null, panelCancelConfirmedBy: null,
@@ -294,7 +294,7 @@ describe('packet14e golden', () => {
         ...expectedDispatch(),
         order: {
           id: 'ord-a', displayId: 'ORD-A1',
-          total: new Prisma.Decimal('1500.00'), guestName: 'Guest A',
+          total: new Decimal('1500.00'), guestName: 'Guest A',
           guestPhone: '01822222222', courierStatus: null,
         },
       }],
@@ -315,7 +315,7 @@ describe('packet14e golden', () => {
       ...expectedDispatch(),
       order: {
         id: 'ord-a', displayId: 'ORD-A1',
-        total: new Prisma.Decimal('1500.00'), guestName: 'Guest A',
+        total: new Decimal('1500.00'), guestName: 'Guest A',
         guestPhone: '01822222222', courierStatus: null,
       },
     }), json(one));
@@ -391,7 +391,7 @@ describe('packet14e golden', () => {
     assertZeroDiff('getPayments', json({
       data: [{
         tenantId: TENANT_A, id: 'pay-a', supplierId: 'sup-a',
-        amount: new Prisma.Decimal('500.50'), paidAt: D('2026-12-02'),
+        amount: new Decimal('500.50'), paidAt: D('2026-12-02'),
         paymentMethod: 'bank', accountId: null, reference: null,
         notes: null, journalEntryId: null, reversalJournalEntryId: null,
         createdAt: D('2026-12-02'),

@@ -5,7 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { AccountingService } from '../accounting.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 
 describe('AccountingService', () => {
   let service: AccountingService;
@@ -496,8 +496,8 @@ describe('AccountingService', () => {
           id: 'jel-1',
           entryId: 'je-1',
           accountId: 'acc-cash',
-          debit: new Prisma.Decimal(10000),
-          credit: new Prisma.Decimal(0),
+          debit: new Decimal(10000),
+          credit: new Decimal(0),
           description: null,
           entry: {
             entryNo: 'JE-250701-0001',

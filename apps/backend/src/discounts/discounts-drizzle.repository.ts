@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -55,11 +55,11 @@ import type { DatabaseService } from '../database/database.service';
 type Row = Record<string, unknown>;
 const READ_OPTIONS = { accessMode: 'read-only', operationClass: 'read' } as const;
 
-export function toDecimal(v: unknown): Prisma.Decimal {
-  if (v instanceof Prisma.Decimal) return v;
+export function toDecimal(v: unknown): Decimal {
+  if (Decimal.isDecimal(v)) return v;
   if (typeof v !== 'string')
     throw new Error(`Expected DECIMAL wire string, got ${typeof v}; refusing float money path`);
-  return new Prisma.Decimal(v);
+  return new Decimal(v);
 }
 const toNullableDecimal = (v: unknown) =>
   v === null || v === undefined ? null : toDecimal(v);
@@ -142,7 +142,7 @@ function rethrowMapped(err: unknown): never {
 }
 
 /** Decimal input -> exact decimal text; never float arithmetic. */
-function decParam(value: number | string | Prisma.Decimal): string {
+function decParam(value: number | string | Decimal): string {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new Error('Discount decimal input must be finite');
   }

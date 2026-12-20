@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -111,10 +111,10 @@ function toDate(value: unknown): Date | null {
   return value instanceof Date ? value : new Date(value as string);
 }
 
-function toDecimalOrNull(value: unknown): Prisma.Decimal | null {
+function toDecimalOrNull(value: unknown): Decimal | null {
   return value === null || value === undefined
     ? null
-    : new Prisma.Decimal(value as string);
+    : new Decimal(value as string);
 }
 
 export interface SettlementPreviewRead {
@@ -122,15 +122,15 @@ export interface SettlementPreviewRead {
     id: string;
     displayId: string;
     kind: string;
-    total: Prisma.Decimal;
+    total: Decimal;
     trashedAt: Date | null;
   } | null;
   /** Σ PAID payments on the order; null mirrors Prisma aggregate. */
-  paidSum: Prisma.Decimal | null;
+  paidSum: Decimal | null;
   /** Σ sibling exchangedCreditAmount (non-null rows only). */
-  priorCreditSum: Prisma.Decimal | null;
+  priorCreditSum: Decimal | null;
   /** Σ sibling-exchange refunds pending/approved/completed. */
-  refundedSum: Prisma.Decimal | null;
+  refundedSum: Decimal | null;
 }
 
 export class ExchangeDrizzleRepository {
@@ -182,7 +182,7 @@ export class ExchangeDrizzleRepository {
                 id: o.id as string,
                 displayId: o.displayId as string,
                 kind: o.kind as string,
-                total: new Prisma.Decimal(o.total as string),
+                total: new Decimal(o.total as string),
                 trashedAt: toDate(o.trashedAt),
               }
             : null,

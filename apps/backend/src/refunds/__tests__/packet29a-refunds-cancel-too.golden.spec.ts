@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { Client, Pool } from 'pg';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -193,7 +194,7 @@ const STRIP = new Set([
 function norm(value: any): unknown {
   if (Array.isArray(value)) return value.map(norm);
   if (value instanceof Date) return value.toISOString();
-  if (value instanceof Prisma.Decimal) return String(value);
+  if (Decimal.isDecimal(value)) return String(value);
   if (typeof value === 'string')
     return value.replace(/since [^.]+/, 'since X').replace(/-(a|b)(?=$|[^a-z0-9])/g, '-X');
   if (value !== null && typeof value === 'object') {

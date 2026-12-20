@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CentralAuthClient } from '../../auth/central-auth.client';
@@ -351,15 +351,15 @@ describe('employee schema matches the live tables', () => {
 describe('Decimal mapping (prep-only, golden proof owed)', () => {
   it('salary string becomes the identical Prisma.Decimal, JSON scale-normalised', () => {
     const mapped = mapEmployeeListRow({ ...rawRow });
-    expect(mapped.salary).toBeInstanceOf(Prisma.Decimal);
-    expect(mapped.salary?.equals(new Prisma.Decimal('50000.00'))).toBe(true);
+    expect(mapped.salary).toBeInstanceOf(Decimal);
+    expect(mapped.salary?.equals(new Decimal('50000.00'))).toBe(true);
     // The API-visible form: Prisma serialises Decimal without the
     // stored scale — a raw pg string would have leaked "50000.00".
     expect(JSON.stringify({ salary: mapped.salary })).toBe(
       '{"salary":"50000"}',
     );
     expect(JSON.stringify({ salary: mapped.salary })).toBe(
-      JSON.stringify({ salary: new Prisma.Decimal('50000.00') }),
+      JSON.stringify({ salary: new Decimal('50000.00') }),
     );
   });
 
@@ -394,7 +394,7 @@ describe('Decimal mapping (prep-only, golden proof owed)', () => {
       'totalDeductions',
       'netSalary',
     ] as const) {
-      expect(mapped[key]).toBeInstanceOf(Prisma.Decimal);
+      expect(mapped[key]).toBeInstanceOf(Decimal);
     }
     expect(JSON.stringify(mapped)).toContain('"basicSalary":"40000"');
     expect(JSON.stringify(mapped)).toContain('"houseAllowance":"5000.5"');
@@ -526,7 +526,7 @@ describe('EmployeesService closure-flag read selection', () => {
       totalPages: 3,
     });
     expect(result.data).toHaveLength(1);
-    expect(result.data[0].salary).toBeInstanceOf(Prisma.Decimal);
+    expect(result.data[0].salary).toBeInstanceOf(Decimal);
     expect(JSON.stringify(result.data[0])).toContain('"salary":"50000"');
     // Identity assembly is unchanged on the Drizzle path.
     expect(result.data[0].betterAuthUser).toEqual({
@@ -627,7 +627,7 @@ describe('EmployeesService closure-flag read selection', () => {
     expect(result.bankAccounts[0].accountNumber).toBe('123456');
     expect(result.salaryStructures).toHaveLength(1);
     expect(result.salaryStructures[0].netSalary).toBeInstanceOf(
-      Prisma.Decimal,
+      Decimal,
     );
     expect(JSON.stringify(result)).toContain('"salary":"50000"');
     expect(JSON.stringify(result)).toContain('"netSalary":"44000.5"');

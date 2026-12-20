@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { StoresService } from '../stores.service';
@@ -105,7 +105,7 @@ function assertSafeSql(calls: Array<{ sql: string; params: unknown[] }>) {
 function normalize(value: unknown): unknown {
   return JSON.parse(
     JSON.stringify(value, (_k, v) =>
-      v instanceof Prisma.Decimal ? `dec:${v.toString()}` : v,
+      Decimal.isDecimal(v) ? `dec:${v.toString()}` : v,
     ),
   );
 }
@@ -157,8 +157,8 @@ describe('packet13f stores golden', () => {
       product: {
         findMany: jest.fn().mockResolvedValue([{
           id: 'prod-1', name: 'Panjabi', sku: 'SKU-1', status: 'active',
-          isActive: true, basePrice: new Prisma.Decimal('1500.50'),
-          salePrice: new Prisma.Decimal('1200.00'),
+          isActive: true, basePrice: new Decimal('1500.50'),
+          salePrice: new Decimal('1200.00'),
         }]),
       },
       storeHealthCheck: {
@@ -241,7 +241,7 @@ describe('packet13f stores golden', () => {
     const products: any = await inTenant(() =>
       on.storeProducts('store-1', {}),
     );
-    expect(products.data[0].basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(products.data[0].basePrice).toBeInstanceOf(Decimal);
     expect(products.data[0].salePrice.toString()).toBe('1200');
   });
 
@@ -402,7 +402,7 @@ const campaignRow = {
 };
 const prismaCampaign = {
   ...campaignRow,
-  dailyBudget: new Prisma.Decimal('100.00'),
+  dailyBudget: new Decimal('100.00'),
 };
 
 function connectionsService(prisma: any, database?: any, flags?: any) {
@@ -471,9 +471,9 @@ describe('packet13f marketing golden', () => {
         findMany: jest.fn().mockResolvedValue([{
           tenantId: TENANT_ID, id: 'ins-1', campaignId: 'camp-1',
           date: new Date('2026-12-01T00:00:00.000Z'), impressions: 10,
-          reach: 8, clicks: 2, cpc: new Prisma.Decimal('1.5000'), cpm: null,
-          ctr: null, spend: new Prisma.Decimal('3.0000'), purchases: 1,
-          purchaseValue: new Prisma.Decimal('50.0000'), roas: null,
+          reach: 8, clicks: 2, cpc: new Decimal('1.5000'), cpm: null,
+          ctr: null, spend: new Decimal('3.0000'), purchases: 1,
+          purchaseValue: new Decimal('50.0000'), roas: null,
           frequency: null, syncedAt: CREATED,
           campaign: { id: 'camp-1', name: 'Eid Sale' },
         }]),
@@ -481,7 +481,7 @@ describe('packet13f marketing golden', () => {
         groupBy: jest.fn().mockResolvedValue([{
           campaignId: 'camp-1',
           _sum: {
-            spend: new Prisma.Decimal('3.0000'), impressions: 10,
+            spend: new Decimal('3.0000'), impressions: 10,
             clicks: 2, purchases: 1,
           },
         }]),
@@ -607,7 +607,7 @@ describe('packet13f marketing golden', () => {
     };
     const dec = (o: any, fields: string[]) => ({
       ...o,
-      ...Object.fromEntries(fields.map((f) => [f, o[f] == null ? null : new Prisma.Decimal(o[f])])),
+      ...Object.fromEntries(fields.map((f) => [f, o[f] == null ? null : new Decimal(o[f])])),
     });
     const prisma: any = {
       marketingFundingEntry: {
@@ -626,7 +626,7 @@ describe('packet13f marketing golden', () => {
       marketingPayment: {
         findMany: jest.fn(async (args: any) =>
           args?.select
-            ? [{ adAccountId: 'acc-1', actualCost: new Prisma.Decimal('6000.00') }]
+            ? [{ adAccountId: 'acc-1', actualCost: new Decimal('6000.00') }]
             : [{
                 ...dec(payment, ['platformAmount', 'actualCost', 'effectiveRate', 'feeAmount', 'taxAmount', 'processingFee']),
                 adAccount: adAccountRow, sourceAccount: null, journalEntry: null,
@@ -651,7 +651,7 @@ describe('packet13f marketing golden', () => {
       account: { findFirst: jest.fn().mockResolvedValue({ id: 'acct-payable' }) },
       journalEntryLine: {
         findMany: jest.fn().mockResolvedValue([{
-          credit: new Prisma.Decimal('7000.00'),
+          credit: new Decimal('7000.00'),
           entry: { description: 'Marketing threshold (unfunded) — campaign 11111111-2222-4333-8444-555555555555' },
         }]),
       },

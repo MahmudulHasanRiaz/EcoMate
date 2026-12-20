@@ -3,7 +3,7 @@ import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.reposito
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
-import { Prisma } from '@prisma/client';
+
 import type { PinnedOps } from './stock-pinned-drizzle.repository';
 import {
   fulfillAllocatedInTx,

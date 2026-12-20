@@ -5,7 +5,7 @@ import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
 import { CostingLotService } from './costing-lot.service';
 import { CacheService } from '../cache/cache.service';
-import { Prisma } from '@prisma/client';
+
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
 import { DATABASE_SERVICE } from '../database/database.module';

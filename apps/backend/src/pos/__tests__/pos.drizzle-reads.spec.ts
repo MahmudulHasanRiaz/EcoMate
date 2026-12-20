@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SessionsService } from '../sessions.service';
@@ -96,7 +96,7 @@ describe('pos.reads selection', () => {
     expect(query.mock.calls[0][0]).toContain('s.tenant_id = $1');
     expect(query.mock.calls[0][0]).toContain('w.tenant_id = $1');
     expect(query.mock.calls[0][1]).toEqual([TENANT_ID, 'cash-1', 'wh-1']);
-    expect(result.openingBalance).toBeInstanceOf(Prisma.Decimal);
+    expect(result.openingBalance).toBeInstanceOf(Decimal);
     expect(result.openingBalance.toString()).toBe('1000.5');
     expect(result.closingBalance).toBeNull();
     expect(result.showroom.name).toBe('শোরুম');

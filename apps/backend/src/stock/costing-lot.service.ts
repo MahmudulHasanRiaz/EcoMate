@@ -9,7 +9,7 @@ import type {
   LaneDPinnedClient,
 } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { CostingLotConsumptionType } from '../database/shared-types';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -164,7 +164,7 @@ export class CostingLotService {
     referenceId: string;
     tx?: LaneDPinnedClient;
     allowShortfall?: boolean;
-  }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
+  }): Promise<{ lotId: string; quantity: number; unitCost: Decimal }[]> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
       {
@@ -209,7 +209,7 @@ export class CostingLotService {
     referenceType: string;
     referenceId: string;
     tx?: LaneDPinnedClient;
-  }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
+  }): Promise<{ lotId: string; quantity: number; unitCost: Decimal }[]> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
       {
@@ -277,11 +277,11 @@ export class CostingLotService {
     },
     aggregated: boolean,
   ): Promise<{
-    consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[];
+    consumed: { lotId: string; quantity: number; unitCost: Decimal }[];
     remaining: number;
   }> {
     const client = params.tx as LaneDPinnedClient;
-    const consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[] = [];
+    const consumed: { lotId: string; quantity: number; unitCost: Decimal }[] = [];
     let remaining = params.quantity;
     if (remaining <= 0) return { consumed, remaining: 0 };
 
@@ -385,7 +385,7 @@ export class CostingLotService {
         consumed.push({
           lotId: row.lotId!,
           quantity: row.quantity!,
-          unitCost: new Prisma.Decimal(row.unitCost!),
+          unitCost: new Decimal(row.unitCost!),
         });
         remaining -= row.quantity!;
       }
@@ -535,7 +535,7 @@ export class CostingLotService {
     const restorationBatches: {
       consumptionId: string;
       quantity: number;
-      unitCost: Prisma.Decimal;
+      unitCost: Decimal;
       existingRestorationId?: string;
     }[] = [];
 
@@ -636,9 +636,9 @@ export class CostingLotService {
       productId: string;
       variantId: string | null;
       warehouseId: string;
-      unitCost: Prisma.Decimal;
+      unitCost: Decimal;
       remainingQty: number;
-      totalCost: Prisma.Decimal;
+      totalCost: Decimal;
     }>,
   ) {
     const map = new Map<string, {

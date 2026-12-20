@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import type { ClosureFlagsService } from '../database/flags';
@@ -1160,11 +1160,11 @@ export class StoresDrizzleRepository {
         sku: r.sku ?? null,
         status: r.status,
         isActive: r.isActive,
-        basePrice: new Prisma.Decimal(r.basePrice as string),
+        basePrice: new Decimal(r.basePrice as string),
         salePrice:
           r.salePrice == null
             ? null
-            : new Prisma.Decimal(r.salePrice as string),
+            : new Decimal(r.salePrice as string),
       }));
     });
   }

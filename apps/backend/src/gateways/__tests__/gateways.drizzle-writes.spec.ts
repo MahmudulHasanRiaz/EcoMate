@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -257,7 +257,7 @@ describe('GatewayConfigController writes closure', () => {
         partialFixedAmount: 250,
       }),
     );
-    expect(result.partialFixedAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(result.partialFixedAmount).toBeInstanceOf(Decimal);
     expect(result.partialFixedAmount.toString()).toBe('250');
     expect(calls[0].text).toContain('ON CONFLICT (tenant_id, type) DO NOTHING');
     const insert = calls.find((c) =>

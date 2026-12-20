@@ -1,5 +1,5 @@
 import { attachSqlFake, withSqlWriteFallback } from './__tests__/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { MarketingAttributionService } from './marketing-attribution.service';
@@ -345,8 +345,8 @@ describe('marketing.writes dual-path (packet19-B)', () => {
     const out = (await inTenant(() =>
       svc.updateCampaign('camp-1', { name: 'Renamed', isArchived: true }),
     )) as Record<string, unknown>;
-    expect(out.dailyBudget).toBeInstanceOf(Prisma.Decimal);
-    expect((out.dailyBudget as Prisma.Decimal).toString()).toBe('1500.5');
+    expect(out.dailyBudget).toBeInstanceOf(Decimal);
+    expect((out.dailyBudget as Decimal).toString()).toBe('1500.5');
   });
 
   it('setCampaignAliases: verify + key-pinned upsert + list', async () => {

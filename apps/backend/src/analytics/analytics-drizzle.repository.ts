@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -92,7 +92,7 @@ export class AnalyticsDrizzleRepository {
           [tenantId, start, end],
         );
         const dec = (v: unknown) =>
-          v == null ? null : new Prisma.Decimal(v as string);
+          v == null ? null : new Decimal(v as string);
         return {
           orderAgg: {
             _count: Number(order[0].count),

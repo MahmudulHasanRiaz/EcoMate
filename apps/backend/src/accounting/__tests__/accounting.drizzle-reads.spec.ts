@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AccountingService } from '../accounting.service';
@@ -110,7 +110,7 @@ describe('accounting.reads selection', () => {
       enabled(),
     );
     const entry: any = await inTenant(() => svc.getEntry('je-1'));
-    expect(entry.totalDebit).toBeInstanceOf(Prisma.Decimal);
+    expect(entry.totalDebit).toBeInstanceOf(Decimal);
     expect(entry.totalDebit.toString()).toBe('1234567.89');
     expect(entry.lines[0].debit.toString()).toBe('1234567.89');
     expect(entry.lines[0].account.code).toBe('1000');

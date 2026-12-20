@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { CmsPagesDrizzleRepository } from '../../src/cms-pages/cms-pages-drizzle.repository';
@@ -295,7 +295,7 @@ async function oldTx<T>(tenantId: string, fn: (q: Q) => Promise<T>): Promise<T> 
   }
 }
 
-const dec = (v: unknown) => (v === null || v === undefined ? null : new Prisma.Decimal(v as string));
+const dec = (v: unknown) => (v === null || v === undefined ? null : new Decimal(v as string));
 
 const SUP_COLS =
   `s.tenant_id AS "tenantId", s.id, s.name, s.slug, s."contactPerson", s.email,
@@ -610,7 +610,7 @@ describe('suppliers golden equivalence', () => {
       await oldSuppliersFindOne(TENANT_A, 'sup-a-001'),
       await suppliers.findOne(TENANT_A, 'sup-a-001'),
     ];
-    expect(newRow?.totalPurchases).toBeInstanceOf(Prisma.Decimal);
+    expect(newRow?.totalPurchases).toBeInstanceOf(Decimal);
     // Prisma serialises Decimal 60.00 as "60" (scale normalised).
     expect(JSON.stringify({ v: newRow?.totalPaid })).toBe('{"v":"60"}');
     expect(JSON.stringify({ v: newRow?.totalPurchases })).toBe('{"v":"1250.5"}');
@@ -618,7 +618,7 @@ describe('suppliers golden equivalence', () => {
     expect(JSON.stringify({ v: newRow?.payments[1].amount })).toBe('{"v":"0.1"}');
     const oldPayments = (oldRow as { payments: Array<{ amount: unknown }> }).payments;
     for (const [i, p] of (newRow?.payments ?? []).entries()) {
-      expect(p.amount).toBeInstanceOf(Prisma.Decimal);
+      expect(p.amount).toBeInstanceOf(Decimal);
       expect(JSON.stringify({ v: p.amount })).toBe(JSON.stringify({ v: oldPayments[i].amount }));
     }
     const list = await suppliers.findAll(TENANT_A, false, 1, 20);
@@ -658,7 +658,7 @@ describe('shipping golden equivalence', () => {
   it('options order + Decimal 60.00 JSON; zones districts JSONB shapes', async () => {
     const options = await shipping.findAllOptions(TENANT_A);
     expect(options.map((o) => o.id)).toEqual(['opt-a-003', 'opt-a-001', 'opt-a-002', 'opt-a-004']);
-    expect(options[1].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(options[1].amount).toBeInstanceOf(Decimal);
     expect(JSON.stringify({ v: options[1].amount })).toBe('{"v":"60"}');
     expect(JSON.stringify({ v: options[0].amount })).toBe('{"v":"0"}');
     const zones = await shipping.findAllZoneGroups(TENANT_A);

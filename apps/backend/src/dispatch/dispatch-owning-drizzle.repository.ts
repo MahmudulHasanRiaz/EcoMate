@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -154,7 +154,7 @@ function mapCreatedRow(row: Row): Row {
             total:
               row['order__total'] == null
                 ? null
-                : new Prisma.Decimal(row['order__total'] as string),
+                : new Decimal(row['order__total'] as string),
             guestName: row['order__guestName'],
             guestPhone: row['order__guestPhone'],
           },

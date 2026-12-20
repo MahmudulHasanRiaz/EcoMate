@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ProductsService } from '../products.service';
@@ -309,7 +309,7 @@ describe('Row mapping (exact shape, Decimal exact, no widening)', () => {
       'descriptionSections',
     ]);
     // Prisma serialises Decimal("1500.50") as "1500.5" in JSON.
-    expect(mapped.basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.basePrice).toBeInstanceOf(Decimal);
     expect(JSON.stringify(mapped.basePrice)).toBe('"1500.5"');
     expect(JSON.stringify(mapped.salePrice)).toBe('"1200"');
     expect(mapped.shortDesc).toBeNull();
@@ -523,7 +523,7 @@ describe('findAll Drizzle path', () => {
     expect(params[0]).toBe(TENANT_ID);
     // Staff keeps internal fields.
     expect((result.data as any[])[0].standardCost).toBeInstanceOf(
-      Prisma.Decimal,
+      Decimal,
     );
   });
 
@@ -715,7 +715,7 @@ describe('findBySlug / findOne Drizzle path', () => {
     });
     // Staff payload keeps internal fields + _count (the public
     // strip deletes both, as on the Prisma path).
-    expect(result.standardCost).toBeInstanceOf(Prisma.Decimal);
+    expect(result.standardCost).toBeInstanceOf(Decimal);
     expect(cache.set).toHaveBeenCalledWith(
       'product:slug:panjabi-1:staff',
       result,

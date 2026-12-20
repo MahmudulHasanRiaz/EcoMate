@@ -70,7 +70,7 @@ import {
   UpdateOrderDto,
   UpdateOrderItemDto,
 } from './dto/order.dto';
-import { Prisma } from '@prisma/client';
+
 import { PaymentStatus } from '../database/shared-types';
 import {
   ManagedStockLedgerService,

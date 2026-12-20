@@ -1,6 +1,6 @@
 import { installTenantContext, withSqlWriteFallback } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { SyncOpsController } from '../sync/sync-ops.controller';
@@ -440,9 +440,9 @@ describe('Sync-ops GET cluster Drizzle path', () => {
     );
     const repo = new StoresDrizzleRepository(database as never);
     const products: any = await repo.productsWithVariants(TENANT_ID, ['prod-1']);
-    expect(products[0].basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(products[0].basePrice).toBeInstanceOf(Decimal);
     expect(JSON.stringify(products[0].basePrice)).toBe('"1500.5"');
-    expect(products[0].variants[0].price).toBeInstanceOf(Prisma.Decimal);
+    expect(products[0].variants[0].price).toBeInstanceOf(Decimal);
     expect(products[0].variants[0].salePrice).toBeNull();
   });
 

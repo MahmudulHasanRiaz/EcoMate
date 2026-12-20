@@ -4,7 +4,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import type { ClosureFlagsService } from '../database/flags';
@@ -259,19 +259,19 @@ function toDateOnly(value: unknown): Date {
  * header). Anything else (number included) is a contract breach
  * and throws rather than routing money through a float.
  */
-export function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+export function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 /** Nullable Decimal column/sum: SQL NULL -> null, never Decimal(0). */
-export function toNullablePrismaDecimal(value: unknown): Prisma.Decimal | null {
+export function toNullablePrismaDecimal(value: unknown): Decimal | null {
   return value === null || value === undefined ? null : toPrismaDecimal(value);
 }
 
@@ -347,16 +347,16 @@ export function marketingDrizzleWrite(
 
 /** Insight aggregate shape (Prisma _sum), shared by analysis reads. */
 export interface InsightSum {
-  spend: Prisma.Decimal | null;
+  spend: Decimal | null;
   impressions: number | null;
   clicks: number | null;
   purchases: number | null;
-  purchaseValue: Prisma.Decimal | null;
+  purchaseValue: Decimal | null;
 }
 
 export interface OrderAggregate {
   _count: number;
-  _sum: { total: Prisma.Decimal | null };
+  _sum: { total: Decimal | null };
 }
 
 function mapInsightSum(row: Record<string, unknown>): InsightSum {
@@ -608,7 +608,7 @@ export class MarketingDrizzleRepository {
   ): Promise<{
     spend: { _sum: InsightSum };
     orderAgg: OrderAggregate;
-    allocationStats: { _sum: { allocatedCost: Prisma.Decimal | null } };
+    allocationStats: { _sum: { allocatedCost: Decimal | null } };
   }> {
     return this.database.withTenant(
       tenantId,
@@ -675,8 +675,8 @@ export class MarketingDrizzleRepository {
     insights: { _sum: InsightSum };
     consumptions: {
       _sum: {
-        calculatedCost: Prisma.Decimal | null;
-        consumedAmount: Prisma.Decimal | null;
+        calculatedCost: Decimal | null;
+        consumedAmount: Decimal | null;
       };
     };
     attributions: OrderAggregate;
@@ -764,10 +764,10 @@ export class MarketingDrizzleRepository {
   ): Promise<
     Array<{
       date: Date;
-      spend: Prisma.Decimal;
-      revenue: Prisma.Decimal | null;
-      marketingCost: Prisma.Decimal | null;
-      profit: Prisma.Decimal | null;
+      spend: Decimal;
+      revenue: Decimal | null;
+      marketingCost: Decimal | null;
+      profit: Decimal | null;
       orders: number;
     }>
   > {
@@ -806,12 +806,12 @@ export class MarketingDrizzleRepository {
     to: Date,
   ): Promise<{
     revenueRows: OrderAggregate;
-    marketingCostStat: { _sum: { allocatedCost: Prisma.Decimal | null } };
+    marketingCostStat: { _sum: { allocatedCost: Decimal | null } };
     platformSpend: {
       _sum: {
-        spend: Prisma.Decimal | null;
+        spend: Decimal | null;
         purchases: number | null;
-        purchaseValue: Prisma.Decimal | null;
+        purchaseValue: Decimal | null;
       };
     };
   }> {
@@ -886,7 +886,7 @@ export class MarketingDrizzleRepository {
       entryNo: string;
       entryDate: Date;
       description: string;
-      totalDebit: Prisma.Decimal;
+      totalDebit: Decimal;
     }>
   > {
     return this.database.withTenant(
@@ -932,21 +932,21 @@ export class MarketingDrizzleRepository {
       confidence: number;
       order: {
         createdAt: Date;
-        total: Prisma.Decimal;
+        total: Decimal;
         items: Array<{
           id: string;
           quantity: number;
-          price: Prisma.Decimal;
+          price: Decimal;
           product: { id: string; name: string } | null;
         }>;
       };
     }>;
     allocations: Array<{
       calculatedAt: Date;
-      allocatedCost: Prisma.Decimal;
+      allocatedCost: Decimal;
       productCosts: Array<{
         orderItemId: string;
-        marketingCost: Prisma.Decimal;
+        marketingCost: Decimal;
       }>;
     }>;
     purchases: { _sum: { purchases: number | null } };
@@ -976,7 +976,7 @@ export class MarketingDrizzleRepository {
           Array<{
             id: string;
             quantity: number;
-            price: Prisma.Decimal;
+            price: Decimal;
             product: { id: string; name: string } | null;
           }>
         >();
@@ -1024,7 +1024,7 @@ export class MarketingDrizzleRepository {
         );
         const costsByAllocation = new Map<
           string,
-          Array<{ orderItemId: string; marketingCost: Prisma.Decimal }>
+          Array<{ orderItemId: string; marketingCost: Decimal }>
         >();
         if (allocationRows.length > 0) {
           const costRows = await tx.query(
@@ -1408,10 +1408,10 @@ export class MarketingDrizzleRepository {
   ): Promise<
     Array<{
       productId: string;
-      spend: Prisma.Decimal;
-      revenue: Prisma.Decimal | null;
-      cost: Prisma.Decimal | null;
-      profit: Prisma.Decimal | null;
+      spend: Decimal;
+      revenue: Decimal | null;
+      cost: Decimal | null;
+      profit: Decimal | null;
       orders: number;
       quantity: number;
     }>
@@ -1451,9 +1451,9 @@ export class MarketingDrizzleRepository {
     rows: Array<{
       adAccountId: string;
       _sum: {
-        remainingAmount: Prisma.Decimal | null;
-        receivedAmount: Prisma.Decimal | null;
-        consumedAmount: Prisma.Decimal | null;
+        remainingAmount: Decimal | null;
+        receivedAmount: Decimal | null;
+        consumedAmount: Decimal | null;
       };
     }>;
     accounts: Array<{ id: string; name: string }>;
@@ -2374,8 +2374,8 @@ export class MarketingDrizzleRepository {
     adAccountId?: string,
   ): Promise<{
     _sum: {
-      consumedAmount: Prisma.Decimal | null;
-      calculatedCost: Prisma.Decimal | null;
+      consumedAmount: Decimal | null;
+      calculatedCost: Decimal | null;
     };
   }> {
     return this.read(tenantId, async (tx) => {

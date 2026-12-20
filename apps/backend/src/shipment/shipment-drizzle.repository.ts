@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import { isValidTransition } from './shipment-transitions';
 
@@ -99,15 +99,15 @@ function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
-function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 function colsSql(alias: string, spec: readonly ColSpec[], prefix = ''): string {

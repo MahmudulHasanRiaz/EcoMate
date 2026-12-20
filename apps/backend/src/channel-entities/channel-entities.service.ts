@@ -16,7 +16,7 @@ import {
   selectChannelEntitiesWrites,
 } from './channel-entities-drizzle.repository';
 import { UnknownClosureError } from '../database/flags';
-import { Prisma } from '@prisma/client';
+
 import {
   CentralAuthClient,
   mapOrgRoleToUserRole,

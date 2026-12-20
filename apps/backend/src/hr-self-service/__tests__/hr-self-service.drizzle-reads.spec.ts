@@ -1,7 +1,7 @@
 import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrSelfServiceService } from '../hr-self-service.service';
@@ -94,7 +94,7 @@ const enabled = () =>
 function prismaEmployee() {
   return {
     ...employeeRow,
-    salary: new Prisma.Decimal('50000.00'),
+    salary: new Decimal('50000.00'),
     department: { id: 'dept-1', name: 'Ops' },
     designation: { id: 'desig-1', name: 'Manager' },
     reportingTo: null,
@@ -174,7 +174,7 @@ describe('HrSelfServiceService closure-flag selection', () => {
     const service = makeService(prisma, database, enabled());
     const got: any = await inTenant(() => service.resolveEmployee(user));
     expect(got.id).toBe('emp-1');
-    expect(got.salary).toBeInstanceOf(Prisma.Decimal);
+    expect(got.salary).toBeInstanceOf(Decimal);
     expect(got.salary.toString()).toBe('50000');
     expect(got.department.name).toBe('Ops');
     expect(got.designation.level).toBe(3);

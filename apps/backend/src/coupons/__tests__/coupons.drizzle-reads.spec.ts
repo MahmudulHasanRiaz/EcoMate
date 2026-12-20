@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CouponsModule } from '../coupons.module';
 import { DATABASE_SERVICE } from '../../database/database.module';
@@ -75,8 +75,8 @@ const expectedRow = {
   id: 'coupon-1',
   code: 'EID500',
   type: 'flat',
-  value: new Prisma.Decimal('500.00'),
-  minOrderValue: new Prisma.Decimal('1000.50'),
+  value: new Decimal('500.00'),
+  minOrderValue: new Decimal('1000.50'),
   maxUses: 100,
   usedCount: 7,
   maxUsesPerCustomer: 1,
@@ -109,12 +109,12 @@ const expectedUsageRow = {
   couponId: 'coupon-1',
   orderId: 'order-1',
   userId: 'guest:+8801700000000',
-  discount: new Prisma.Decimal('125.50'),
+  discount: new Decimal('125.50'),
   usedAt: new Date('2026-12-03T09:00:00.000Z'),
   order: {
     id: 'order-1',
     displayId: '1001',
-    total: new Prisma.Decimal('2500.00'),
+    total: new Decimal('2500.00'),
   },
 };
 
@@ -225,8 +225,8 @@ describe('Decimal mapping (money-adjacent, exact)', () => {
       'createdAt',
       'updatedAt',
     ]);
-    expect(mapped.value).toBeInstanceOf(Prisma.Decimal);
-    expect(mapped.minOrderValue).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.value).toBeInstanceOf(Decimal);
+    expect(mapped.minOrderValue).toBeInstanceOf(Decimal);
     // Nullable Decimal/date stay null — never Decimal(0)/epoch.
     expect(mapped.percentageCap).toBeNull();
     expect(mapped.startsAt).toBeNull();
@@ -248,15 +248,15 @@ describe('Decimal mapping (money-adjacent, exact)', () => {
     expect(json.minOrderValue).toBe('0.1');
     expect(json.percentageCap).toBe('25');
     expect(mapped.value.toString()).toBe(
-      new Prisma.Decimal('10.50').toString(),
+      new Decimal('10.50').toString(),
     );
-    expect(mapped.value.equals(new Prisma.Decimal('10.5'))).toBe(true);
+    expect(mapped.value.equals(new Decimal('10.5'))).toBe(true);
   });
 
   it('toPrismaDecimal refuses numbers (no float route for money)', () => {
     expect(() => toPrismaDecimal(10.5)).toThrow(/refusing to map money/);
     expect(() => toPrismaDecimal(null)).toThrow(/refusing to map money/);
-    const passthrough = new Prisma.Decimal('3.25');
+    const passthrough = new Decimal('3.25');
     expect(toPrismaDecimal(passthrough)).toBe(passthrough);
     expect(toNullablePrismaDecimal(null)).toBeNull();
     expect(toNullablePrismaDecimal(undefined)).toBeNull();
@@ -293,7 +293,7 @@ describe('Decimal mapping (money-adjacent, exact)', () => {
       orderTotal: null,
     });
     expect(mapped.order).toBeNull();
-    expect(mapped.discount).toEqual(new Prisma.Decimal('125.50'));
+    expect(mapped.discount).toEqual(new Decimal('125.50'));
   });
 });
 

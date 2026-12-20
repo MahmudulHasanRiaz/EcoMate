@@ -1,6 +1,6 @@
 import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DispatchService } from '../dispatch.service';
@@ -126,7 +126,7 @@ describe('packet14e dispatch reads', () => {
       'lastSyncedAt', 'handedOverAt', 'pickedUpAt', 'deliveredAt',
       'productMapping', 'notes', 'flaggedAt', 'createdAt', 'updatedAt',
     ]);
-    expect(mapped.courierAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.courierAmount).toBeInstanceOf(Decimal);
     expect(JSON.stringify(mapped.courierAmount)).toBe('"1250.5"');
     expect(mapped.createdAt).toBeInstanceOf(Date);
   });
@@ -184,7 +184,7 @@ describe('packet14e warehouses + suppliers expansion', () => {
       attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, enabled('suppliers.reads'));
     const payments = await inTenant(() => svc.getPayments('sup-1', 1, 20));
     expect(payments.meta.total).toBe(1);
-    expect(payments.data[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(payments.data[0].amount).toBeInstanceOf(Decimal);
     expect(payments.data[0].invoices[0].invoiceNo).toBe('PINV-1');
     const one = await inTenant(() => svc.getPayment('p-1'));
     expect(one.supplier).toEqual({ id: 'sup-1', name: 'Sup', slug: 'sup' });

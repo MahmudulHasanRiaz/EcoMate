@@ -27,7 +27,7 @@ import { TrackingCaptureService } from '../tracking/tracking-capture.service';
 import { TrackingSettingsService } from '../tracking/tracking-settings.service';
 
 
-import { Prisma } from '@prisma/client';
+
 import { CommissionsService } from '../commissions/commissions.service';
 import { CustomerAddressService } from '../customers/customer-address.service';
 import { SalesChannelService } from '../sales-channel/sales-channel.service';

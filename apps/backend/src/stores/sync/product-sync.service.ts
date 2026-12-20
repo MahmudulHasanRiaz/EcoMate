@@ -19,7 +19,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { Prisma } from '@prisma/client';
+
 import { ProviderRegistryService } from '../providers/provider-registry.service';
 import { FieldOwnershipService } from '../distribution/field-ownership.service';
 import { DistributionService } from '../distribution/distribution.service';

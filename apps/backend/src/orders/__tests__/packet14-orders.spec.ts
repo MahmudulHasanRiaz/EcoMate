@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { OrdersDrizzleRepository } from '../orders-drizzle.repository';
 const T = '11111111-1111-4111-8111-111111111111';
 describe('packet14 orders reads', () => {
@@ -26,7 +26,7 @@ describe('packet14 orders reads', () => {
     }
   });
   it('Decimal exactness contract: string -> Prisma.Decimal, never float', () => {
-    expect(new Prisma.Decimal('1234.50').toString()).toBe('1234.5');
-    expect(JSON.stringify({ total: new Prisma.Decimal('0.10') })).toBe('{"total":"0.1"}');
+    expect(new Decimal('1234.50').toString()).toBe('1234.5');
+    expect(JSON.stringify({ total: new Decimal('0.10') })).toBe('{"total":"0.1"}');
   });
 });

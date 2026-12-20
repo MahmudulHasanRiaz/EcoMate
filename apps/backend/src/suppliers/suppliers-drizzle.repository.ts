@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -98,9 +98,9 @@ export interface SupplierRow {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
-  totalPurchases: Prisma.Decimal;
-  totalPaid: Prisma.Decimal;
-  balance: Prisma.Decimal;
+  totalPurchases: Decimal;
+  totalPaid: Decimal;
+  balance: Decimal;
 }
 
 /** findAll row: Prisma include { _count: { select: { purchases } } }. */
@@ -121,7 +121,7 @@ export interface SupplierPaymentRow {
   tenantId: string;
   id: string;
   supplierId: string;
-  amount: Prisma.Decimal;
+  amount: Decimal;
   paidAt: Date;
   paymentMethod: string | null;
   accountId: string | null;
@@ -219,15 +219,15 @@ function toDate(value: unknown): Date {
  * anything else (number included) is a contract breach and throws
  * rather than silently routing money through a float.
  */
-export function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+export function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 /** Map one raw tx.query row to the exact Prisma Supplier row shape. */

@@ -25,7 +25,7 @@
 //     returns an outcome instead of throwing.
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+
 import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from './accounting.service';

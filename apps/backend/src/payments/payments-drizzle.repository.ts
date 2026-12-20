@@ -4,7 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import {
   money,
@@ -107,7 +107,7 @@ function mapRow(row: Row, spec: Col[], prefix = ''): any {
             ? v
             : new Date(v as string)
           : k === 'dec' || k === 'dec?'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;
@@ -316,7 +316,7 @@ export class PaymentsDrizzleRepository {
           for (const r of refundRows) {
             byPayment.get(r.sourcePaymentId as string)?.sourceRefunds.push({
               id: r.id as string,
-              amount: new Prisma.Decimal(r.amount as string),
+              amount: new Decimal(r.amount as string),
               status: r.status as string,
             });
           }

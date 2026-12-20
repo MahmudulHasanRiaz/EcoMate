@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -100,13 +100,13 @@ function toDate(value: unknown): Date {
 function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
-function toDecimal(value: unknown): Prisma.Decimal {
-  return new Prisma.Decimal(value as string);
+function toDecimal(value: unknown): Decimal {
+  return new Decimal(value as string);
 }
-function toDecimalOrNull(value: unknown): Prisma.Decimal | null {
+function toDecimalOrNull(value: unknown): Decimal | null {
   return value === null || value === undefined
     ? null
-    : new Prisma.Decimal(value as string);
+    : new Decimal(value as string);
 }
 
 export interface FeedConfigRow {
@@ -116,7 +116,7 @@ export interface FeedConfigRow {
   secureToken: string;
   isActive: boolean;
   excludeOutOfStock: boolean;
-  minPriceFilter: Prisma.Decimal | null;
+  minPriceFilter: Decimal | null;
   googleProductCategory: string | null;
   lastFetchedAt: Date | null;
   createdAt: Date;
@@ -185,8 +185,8 @@ export interface FeedProductRow {
   type: string;
   description: string | null;
   shortDesc: string | null;
-  basePrice: Prisma.Decimal;
-  salePrice: Prisma.Decimal | null;
+  basePrice: Decimal;
+  salePrice: Decimal | null;
   sku: string | null;
   images: unknown;
   availabilityMode: string;
@@ -197,8 +197,8 @@ export interface FeedProductRow {
   variants: {
     id: string;
     sku: string;
-    price: Prisma.Decimal | null;
-    salePrice: Prisma.Decimal | null;
+    price: Decimal | null;
+    salePrice: Decimal | null;
     managedStockQuantity: number;
     reservedStock: number;
     image: string | null;

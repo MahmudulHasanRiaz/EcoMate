@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CouponsService } from '../coupons.service';
@@ -51,9 +51,9 @@ function makeDatabase(handler: Handler) {
 }
 function makePrisma() {
   const couponRow = {
-    ...rawRow, value: new Prisma.Decimal('10.5'),
-    minOrderValue: new Prisma.Decimal('500'),
-    percentageCap: new Prisma.Decimal('200'),
+    ...rawRow, value: new Decimal('10.5'),
+    minOrderValue: new Decimal('500'),
+    percentageCap: new Decimal('200'),
     _count: { usages: 0 },
   };
   return {
@@ -94,7 +94,7 @@ describe('CouponsService writes closure', () => {
         startsAt: '2026-12-20T00:00:00.000Z',
       }),
     );
-    expect(created.value).toBeInstanceOf(Prisma.Decimal);
+    expect(created.value).toBeInstanceOf(Decimal);
     expect(created.value.toString()).toBe('10.5');
     expect(options[0]).toEqual({ accessMode: 'read-write', operationClass: 'write' });
     const insert = calls.find((c) => c.text.startsWith('INSERT'));

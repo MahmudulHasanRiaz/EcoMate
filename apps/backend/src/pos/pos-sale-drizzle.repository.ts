@@ -1,5 +1,5 @@
 import { BadRequestException, Logger, ForbiddenException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { randomUUID } from 'crypto';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
@@ -106,9 +106,9 @@ function mapRow(row: Row, spec: readonly Col[], prefix = ''): Row {
   const out: Row = {};
   for (const [field, , kind] of spec) {
     const v = row[`${prefix}${field}`];
-    if (kind === 'd') out[field] = new Prisma.Decimal(v as string);
+    if (kind === 'd') out[field] = new Decimal(v as string);
     else if (kind === 'D')
-      out[field] = v == null ? null : new Prisma.Decimal(v as string);
+      out[field] = v == null ? null : new Decimal(v as string);
     else if (kind === 't') out[field] = v instanceof Date ? v : new Date(v as string);
     else if (kind === 'T')
       out[field] = v == null ? null : v instanceof Date ? v : new Date(v as string);

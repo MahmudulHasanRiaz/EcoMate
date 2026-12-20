@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { Pool } from 'pg';
 import { AccountsDrizzleRepository } from '../../src/accounts/accounts-drizzle.repository';
 import { CodMismatchDrizzleRepository } from '../../src/cod-mismatch/cod-mismatch-drizzle.repository';
@@ -61,7 +62,7 @@ const TABLES = [
 ];
 const zd = (label: string, a: unknown, b: unknown) =>
   assertZeroDiff(label, a, b);
-const dec2 = (v: unknown) => new Prisma.Decimal(v as string).toFixed(2);
+const dec2 = (v: unknown) => new Decimal(v as string).toFixed(2);
 
 let h: Packet10Db;
 let shipment: ShipmentDrizzleRepository;

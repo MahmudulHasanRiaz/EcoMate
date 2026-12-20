@@ -1,5 +1,6 @@
 import { MarketingDrizzleRepository } from '../../src/marketing/marketing-drizzle.repository';
 import { assertZeroDiff } from './canonical';
+import { Decimal } from '../../src/database/shared-types';
 import {
   bootPacket10,
   expectRlsPosture,
@@ -348,13 +349,12 @@ describe('marketing.reads golden', () => {
     const k = await repo.kpis(TENANT_A, FROM, TO);
     // Old-shape wire text keeps DECIMAL(14,4) scale; compare
     // after Prisma.Decimal normalisation (what Prisma returns).
-    const { Prisma } = await import('@prisma/client');
     assertZeroDiff('kpis insight sum', {
-      spend: String(new Prisma.Decimal(old[0].spend as string)),
+      spend: String(new Decimal(old[0].spend as string)),
       impressions: Number(old[0].impressions),
       clicks: Number(old[0].clicks),
       purchases: Number(old[0].purchases),
-      purchaseValue: String(new Prisma.Decimal(old[0].purchaseValue as string)),
+      purchaseValue: String(new Decimal(old[0].purchaseValue as string)),
     }, {
       spend: dec(k.spend._sum.spend),
       impressions: k.spend._sum.impressions,

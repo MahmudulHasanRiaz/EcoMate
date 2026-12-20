@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { NotificationsDrizzleRepository } from '../../src/notifications/notifications-drizzle.repository';
@@ -236,7 +237,7 @@ async function seed(
 
 /** Strip identity/timestamps; Decimal -> exact text; id remap. */
 function normalized(value: unknown, remap: Record<string, string> = {}): unknown {
-  if (value instanceof Prisma.Decimal) return `dec:${value.toString()}`;
+  if (Decimal.isDecimal(value)) return `dec:${value.toString()}`;
   if (value instanceof Date) return 'DATE';
   if (Array.isArray(value)) return value.map((v) => normalized(v, remap));
   if (value !== null && typeof value === 'object') {

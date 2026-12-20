@@ -9,6 +9,7 @@ import { CostingLotService, CostingLotShortfallError } from '../stock/costing-lo
 import { CacheService } from '../cache/cache.service';
 import { ManagedStockLedgerService } from './managed-stock-ledger.service';
 import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { randomUUID } from 'crypto';
 import { ValuationQueryDto, StockTransferDto } from './dto/valuation.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
@@ -2313,7 +2314,7 @@ export class InventoryService {
     let consumedLots: {
       lotId: string;
       quantity: number;
-      unitCost: Prisma.Decimal;
+      unitCost: Decimal;
     }[];
     try {
       consumedLots = await this.costingLotService.consumeFIFO({

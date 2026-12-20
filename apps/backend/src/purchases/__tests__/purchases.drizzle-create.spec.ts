@@ -5,7 +5,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PurchasesService } from '../purchases.service';
@@ -155,7 +155,7 @@ describe('PurchasesService money closure (packet22E purchases.create)', () => {
     expect(JSON.parse(event.params?.[5] as string)).toEqual({
       items: 2, subtotal: 101.005,
     });
-    expect(out.subtotal).toBeInstanceOf(Prisma.Decimal);
+    expect(out.subtotal).toBeInstanceOf(Decimal);
     expect(out.supplier.id).toBe('sup-1');
     expect(out.items).toHaveLength(2);
   });

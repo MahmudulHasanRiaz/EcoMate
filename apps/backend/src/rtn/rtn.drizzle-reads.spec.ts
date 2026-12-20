@@ -1,7 +1,7 @@
 import { installTenantContext } from '../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { RtnService } from './rtn.service';
@@ -185,7 +185,7 @@ function makeService(prisma: unknown, database: unknown, flags?: unknown) {
 describe('toPrismaDecimal', () => {
   it('builds Prisma.Decimal from the exact string, refuses numbers', () => {
     const value = toPrismaDecimal('1500.50');
-    expect(value).toBeInstanceOf(Prisma.Decimal);
+    expect(value).toBeInstanceOf(Decimal);
     expect(value.toString()).toBe('1500.5');
     expect(() => toPrismaDecimal(1500.5)).toThrow(/non-string/);
   });
@@ -267,7 +267,7 @@ describe('RtnService closure-flag read selection', () => {
     const rtn: any = await inTenant(() => service.findById('rtn-1'));
     expect(rtn.id).toBe('rtn-1');
     expect(rtn.tenantId).toBe(TENANT_ID);
-    expect(rtn.total).toBeInstanceOf(Prisma.Decimal);
+    expect(rtn.total).toBeInstanceOf(Decimal);
     expect(rtn.total.toString()).toBe('1500.5');
     expect(rtn.partialAmount).toBeNull();
     expect(rtn.createdAt).toBeInstanceOf(Date);

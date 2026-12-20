@@ -2,7 +2,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -69,16 +69,16 @@ function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
 }
 
-export function toNullableDecimal(value: unknown): Prisma.Decimal | null {
+export function toNullableDecimal(value: unknown): Decimal | null {
   if (value === null || value === undefined) return null;
-  if (value instanceof Prisma.Decimal) return value;
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 export function escapeLike(value: string): string {

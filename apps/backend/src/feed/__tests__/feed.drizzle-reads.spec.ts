@@ -1,6 +1,6 @@
 import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
@@ -79,7 +79,7 @@ function makePrisma() {
     isRestoreWriteBlocked: jest.fn().mockResolvedValue(false),
     systemSetting: { findFirst: jest.fn().mockResolvedValue({ value: 'Store' }) },
     productFeedConfig: {
-      findFirst: jest.fn().mockResolvedValue({ ...rawConfig, minPriceFilter: new Prisma.Decimal('100.00') }),
+      findFirst: jest.fn().mockResolvedValue({ ...rawConfig, minPriceFilter: new Decimal('100.00') }),
       findMany: jest.fn().mockResolvedValue([{ id: 'prisma-cfg' }]),
       create: jest.fn().mockResolvedValue({ id: 'new' }),
       update: jest.fn().mockResolvedValue({ id: 'cfg-1' }),
@@ -137,16 +137,16 @@ describe('packet13e feed mappers', () => {
       'id','tenantId','platform','secureToken','isActive','excludeOutOfStock',
       'minPriceFilter','googleProductCategory','lastFetchedAt','createdAt','updatedAt',
     ]);
-    expect(m.minPriceFilter).toBeInstanceOf(Prisma.Decimal);
+    expect(m.minPriceFilter).toBeInstanceOf(Decimal);
     expect(String(m.minPriceFilter)).toBe('100');
     expect(m.lastFetchedAt).toBeNull();
     expect(m.createdAt).toBeInstanceOf(Date);
   });
   it('product: Decimal prices incl variant, nested shape preserved', () => {
     const m = mapFeedProductRow({ ...rawProduct });
-    expect(m.basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(m.basePrice).toBeInstanceOf(Decimal);
     expect(`${m.basePrice}`).toBe('1500');
-    expect(m.variants[0].price).toBeInstanceOf(Prisma.Decimal);
+    expect(m.variants[0].price).toBeInstanceOf(Decimal);
     expect(m.variants[0].salePrice).toBeNull();
     expect(m.brand).toEqual({ name: 'BrandX' });
     expect(m.productCategories[0].category.name).toBe('Panjabi');

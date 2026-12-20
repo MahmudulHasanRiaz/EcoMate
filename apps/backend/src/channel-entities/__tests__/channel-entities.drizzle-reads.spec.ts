@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ChannelEntitiesService } from '../channel-entities.service';
@@ -189,7 +189,7 @@ describe('ChannelEntitiesDrizzleRepository SQL shapes', () => {
       staffId: 'u-1',
       payment: 'cash',
     });
-    expect(data.totals._sum.total).toBeInstanceOf(Prisma.Decimal);
+    expect(data.totals._sum.total).toBeInstanceOf(Decimal);
     expect(data.totals._sum.total?.toString()).toBe('99999999.99');
     expect(data.orders[0].total.toString()).toBe('500');
     expect(data.orders[0].posSession).toEqual({ cashierId: 'u-1' });

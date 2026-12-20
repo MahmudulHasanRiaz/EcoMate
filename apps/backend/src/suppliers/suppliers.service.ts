@@ -6,7 +6,7 @@ import {
   BadRequestException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -183,7 +183,7 @@ export class SuppliersService {
         'Supplier payment amount must be a positive amount with at most 2 decimal places',
       );
     }
-    if (new Prisma.Decimal(dto.amount).gt(supplier.balance)) {
+    if (new Decimal(dto.amount).gt(supplier.balance)) {
       throw new ConflictException(
         `Payment amount (${dto.amount}) exceeds outstanding balance (${supplier.balance})`,
       );

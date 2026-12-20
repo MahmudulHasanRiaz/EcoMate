@@ -8,7 +8,7 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { EmployeeStatus, EmploymentType } from '../../database/shared-types';
 import { EmployeesService } from '../employees.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -92,7 +92,7 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
   } = mockEmployee;
   const expectedEmployee = {
     ...mockEmployeeRow,
-    salary: new Prisma.Decimal(mockEmployee.salary),
+    salary: new Decimal(mockEmployee.salary),
     department: {
       id: mockDepartment.id,
       name: mockDepartment.name,
@@ -1671,10 +1671,10 @@ import { dhakaDateParts } from '../../common/utils/dhaka-time';
       expect(result.salaryStructures).toHaveLength(1);
       expect(result.salaryStructures[0]).toMatchObject({
         employeeId: 'emp-1',
-        basicSalary: new Prisma.Decimal('50000'),
-        totalEarnings: new Prisma.Decimal('58000'),
-        totalDeductions: new Prisma.Decimal('3000'),
-        netSalary: new Prisma.Decimal('55000'),
+        basicSalary: new Decimal('50000'),
+        totalEarnings: new Decimal('58000'),
+        totalDeductions: new Decimal('3000'),
+        netSalary: new Decimal('55000'),
         isActive: true,
       });
       expect(result.salaryStructures[0].id).toBeDefined();

@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { installTenantContext, SQL_FAKE_TENANT } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { CostingLotService } from '../costing-lot.service';
 
 /**
@@ -23,7 +23,7 @@ describe('CostingLotService — restoreForReturn', () => {
   let priorRows: any[];
   let consumptionRows: any[];
 
-  const D = (n: number) => new Prisma.Decimal(n);
+  const D = (n: number) => new Decimal(n);
 
   const consumption = (overrides: Record<string, any> = {}) => ({
     id: 'cons-1',

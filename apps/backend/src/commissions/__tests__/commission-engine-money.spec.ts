@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import {
   divMoney,
   moneyToString,
@@ -151,9 +151,9 @@ describe('calculateCommissionMoney vs calculateCommission', () => {
     // (50000000.005000000000) then HALF_UP to 50000000.01.
     const earning = '99999999.99';
     const ratio = '0.50000000010000000001';
-    const old = new Prisma.Decimal(earning)
-      .mul(new Prisma.Decimal(ratio))
-      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+    const old = new Decimal(earning)
+      .mul(new Decimal(ratio))
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       .toString();
     const fresh = moneyToString(roundMoney(mulMoney(earning, ratio)));
     expect(old).toBe('50000000.01');
@@ -167,7 +167,7 @@ describe('calculateCommissionMoney vs calculateCommission', () => {
       ['99999999.99', '7.00'],
     ] as const) {
       expect(moneyToString(divMoney(a, b))).toBe(
-        new Prisma.Decimal(a).div(new Prisma.Decimal(b)).toString(),
+        new Decimal(a).div(new Decimal(b)).toString(),
       );
     }
   });

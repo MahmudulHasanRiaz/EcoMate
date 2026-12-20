@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { RefundsService } from '../refunds.service';
@@ -139,7 +139,7 @@ describe('RefundsService closure-flag selection', () => {
       totalPages: 1,
     });
     const row = list.data[0] as any;
-    expect(row.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(row.amount).toBeInstanceOf(Decimal);
     expect(row.amount.toString()).toBe('1250.5');
     expect(row.order).toEqual({ displayId: 'ORD-1' });
     expect(row.processor).toEqual({

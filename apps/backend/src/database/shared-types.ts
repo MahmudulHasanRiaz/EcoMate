@@ -9,7 +9,12 @@
  * (PaymentStatus.PAID, Object.values, @IsEnum) and type uses.
  * Regenerate/extend by hand from schema.prisma when an enum changes;
  * do not import @prisma/client here (that would defeat the removal).
+ *
+ * STEP4 adds `Decimal` (bottom of file): the bignumber.js replacement
+ * for Prisma.Decimal (DEC-13). It is the only runtime import here.
  */
+
+import BigNumber from 'bignumber.js';
 
 export type JsonValue =
   | string
@@ -810,3 +815,227 @@ export const MarketingChannel = {
   OTHER: 'OTHER',
 } as const;
 export type MarketingChannel = (typeof MarketingChannel)[keyof typeof MarketingChannel];
+
+/**
+ * Decimal — Prisma-removal STEP4, DEC-13 (Boss approved bignumber.js
+ * 2026-12-17). Drop-in replacement for `Prisma.Decimal`
+ * (decimal.js) at every backend call site:
+ *
+ * - add/sub/mul are EXACT (bignumber.js); decimal.js silently
+ *   rounded to 20 significant digits. That divergence is the
+ *   DEC-13-approved one (see common/finance/money.ts golden spec):
+ *   the exact result is the correct one.
+ * - Division is pinned to 20 significant digits ROUND_HALF_UP,
+ *   byte-identical to decimal.js division (precision=20), exactly
+ *   as money.ts `divMoney` does. DECIMAL_PLACES=40 is only the
+ *   internal division headroom before that pin.
+ * - toString/toJSON/exponential thresholds match decimal.js
+ *   defaults (EXPONENTIAL_AT [-7, 21] = toExpNeg/toExpPos), so
+ *   JSON wire shape is unchanged: a JSON string, scale normalised.
+ * - decimal.js alias surface is provided (add/sub/mul/div/equals/
+ *   lessThan/toDecimalPlaces/ROUND_* with identical numeric
+ *   values), and legacy Prisma.Decimal instances are accepted as
+ *   constructor/operator input and by `Decimal.isDecimal`, so
+ *   values still produced by a legacy Prisma leg interop until
+ *   that leg converts. `instanceof Decimal` is true for every
+ *   value this constructor and its operators return.
+ * - NOT safe to hand to the Prisma client as a query input:
+ *   Prisma validates inputs as decimal.js. Call sites that can
+ *   still reach a Prisma delegate (pinned-client fallback when
+ *   DatabaseService is unwired) must bind `String(value)` first;
+ *   the pinned Drizzle clients already do.
+ */
+
+const DecimalBase = BigNumber.clone({
+  DECIMAL_PLACES: 40,
+  ROUNDING_MODE: BigNumber.ROUND_HALF_UP,
+  EXPONENTIAL_AT: [-7, 21],
+});
+
+/** A legacy Prisma.Decimal (decimal.js) instance, structurally. */
+export interface LegacyDecimalLike {
+  toDecimalPlaces(
+    decimalPlaces?: number,
+    roundingMode?: number,
+  ): LegacyDecimalLike;
+  toString(): string;
+}
+
+export type DecimalInput =
+  | string
+  | number
+  | bigint
+  | Decimal
+  | BigNumber
+  | BigNumber.Instance
+  | LegacyDecimalLike;
+
+export interface Decimal extends InstanceType<typeof DecimalBase> {
+  plus(value: DecimalInput): Decimal;
+  add(value: DecimalInput): Decimal;
+  minus(value: DecimalInput): Decimal;
+  sub(value: DecimalInput): Decimal;
+  times(value: DecimalInput): Decimal;
+  mul(value: DecimalInput): Decimal;
+  dividedBy(value: DecimalInput): Decimal;
+  div(value: DecimalInput): Decimal;
+  modulo(value: DecimalInput): Decimal;
+  mod(value: DecimalInput): Decimal;
+  absoluteValue(): Decimal;
+  abs(): Decimal;
+  negated(): Decimal;
+  neg(): Decimal;
+  decimalPlaces(): number;
+  decimalPlaces(
+    decimalPlaces: number,
+    roundingMode?: BigNumber.RoundingMode,
+  ): Decimal;
+  toDecimalPlaces(
+    decimalPlaces?: number,
+    roundingMode?: BigNumber.RoundingMode,
+  ): Decimal;
+  precision(): number;
+  precision(
+    significantDigits: number,
+    roundingMode?: BigNumber.RoundingMode,
+  ): Decimal;
+  floor(): Decimal;
+  ceil(): Decimal;
+  round(): Decimal;
+  comparedTo(value: DecimalInput): 0 | 1 | -1 | null;
+  equals(value: DecimalInput): boolean;
+  lessThan(value: DecimalInput): boolean;
+  lessThanOrEqualTo(value: DecimalInput): boolean;
+  greaterThan(value: DecimalInput): boolean;
+  greaterThanOrEqualTo(value: DecimalInput): boolean;
+  isInteger(): boolean;
+  sign(): number;
+}
+
+export interface DecimalConstructor {
+  new (value: DecimalInput): Decimal;
+  (value: DecimalInput): Decimal;
+  /** True for Decimal and for legacy Prisma.Decimal (decimal.js). */
+  isDecimal(value: unknown): value is Decimal;
+  readonly ROUND_UP: 0;
+  readonly ROUND_DOWN: 1;
+  readonly ROUND_CEIL: 2;
+  readonly ROUND_FLOOR: 3;
+  readonly ROUND_HALF_UP: 4;
+  readonly ROUND_HALF_DOWN: 5;
+  readonly ROUND_HALF_EVEN: 6;
+  readonly ROUND_HALF_CEIL: 7;
+  readonly ROUND_HALF_FLOOR: 8;
+  readonly prototype: Decimal;
+}
+
+function isLegacyDecimal(value: unknown): value is LegacyDecimalLike {
+  if (value === null || typeof value !== 'object') return false;
+  if (BigNumber.isBigNumber(value)) return false;
+  const v = value as Record<string, unknown>;
+  // decimal.js internals are s/e/d; bignumber.js uses s/e/c.
+  return (
+    typeof v.toDecimalPlaces === 'function' &&
+    typeof v.plus === 'function' &&
+    typeof v.dividedBy === 'function' &&
+    's' in v &&
+    'e' in v &&
+    'd' in v
+  );
+}
+
+function normalizeDecimalInput(
+  value: DecimalInput,
+): string | number | bigint | BigNumber | BigNumber.Instance {
+  return isLegacyDecimal(value) ? value.toString() : value;
+}
+
+type DecimalProto = Record<string, (...args: never[]) => unknown>;
+const decimalProto = DecimalBase.prototype as unknown as DecimalProto;
+
+// Operator inputs may still be legacy Prisma.Decimal instances.
+for (const method of [
+  'plus',
+  'minus',
+  'times',
+  'modulo',
+  'comparedTo',
+  'isEqualTo',
+  'isLessThan',
+  'isLessThanOrEqualTo',
+  'isGreaterThan',
+  'isGreaterThanOrEqualTo',
+] as const) {
+  const original = decimalProto[method];
+  decimalProto[method] = function (
+    this: unknown,
+    value: DecimalInput,
+    ...rest: never[]
+  ) {
+    return original.call(
+      this,
+      normalizeDecimalInput(value) as never,
+      ...rest,
+    );
+  } as (...args: never[]) => unknown;
+}
+
+// Division pinned to 20 significant digits: decimal.js parity.
+const originalDividedBy = decimalProto.dividedBy;
+decimalProto.dividedBy = function (
+  this: InstanceType<typeof DecimalBase>,
+  value: DecimalInput,
+) {
+  const quotient = originalDividedBy.call(
+    this,
+    normalizeDecimalInput(value) as never,
+  ) as InstanceType<typeof DecimalBase>;
+  return quotient.precision(20, BigNumber.ROUND_HALF_UP);
+} as (...args: never[]) => unknown;
+
+// decimal.js aliases bignumber.js does not provide.
+decimalProto.add = decimalProto.plus;
+decimalProto.sub = decimalProto.minus;
+decimalProto.mul = decimalProto.times;
+decimalProto.div = decimalProto.dividedBy;
+decimalProto.mod = decimalProto.modulo;
+decimalProto.equals = decimalProto.isEqualTo;
+decimalProto.lessThan = decimalProto.isLessThan;
+decimalProto.lessThanOrEqualTo = decimalProto.isLessThanOrEqualTo;
+decimalProto.greaterThan = decimalProto.isGreaterThan;
+decimalProto.greaterThanOrEqualTo = decimalProto.isGreaterThanOrEqualTo;
+decimalProto.neg = decimalProto.negated;
+decimalProto.toDecimalPlaces = decimalProto.decimalPlaces;
+decimalProto.floor = function (this: InstanceType<typeof DecimalBase>) {
+  return this.integerValue(BigNumber.ROUND_FLOOR);
+} as (...args: never[]) => unknown;
+decimalProto.ceil = function (this: InstanceType<typeof DecimalBase>) {
+  return this.integerValue(BigNumber.ROUND_CEIL);
+} as (...args: never[]) => unknown;
+decimalProto.round = function (this: InstanceType<typeof DecimalBase>) {
+  return this.integerValue(BigNumber.ROUND_HALF_UP);
+} as (...args: never[]) => unknown;
+decimalProto.sign = function (this: InstanceType<typeof DecimalBase>) {
+  const compared = this.comparedTo(0);
+  return compared === null ? Number.NaN : compared;
+} as (...args: never[]) => unknown;
+
+function DecimalImpl(value: DecimalInput): Decimal {
+  return new DecimalBase(normalizeDecimalInput(value)) as Decimal;
+}
+DecimalImpl.prototype = DecimalBase.prototype;
+
+export const Decimal = Object.assign(DecimalImpl, {
+  isDecimal(value: unknown): value is Decimal {
+    return value instanceof DecimalBase || isLegacyDecimal(value);
+  },
+  ROUND_UP: BigNumber.ROUND_UP,
+  ROUND_DOWN: BigNumber.ROUND_DOWN,
+  ROUND_CEIL: BigNumber.ROUND_CEIL,
+  ROUND_FLOOR: BigNumber.ROUND_FLOOR,
+  ROUND_HALF_UP: BigNumber.ROUND_HALF_UP,
+  ROUND_HALF_DOWN: BigNumber.ROUND_HALF_DOWN,
+  ROUND_HALF_EVEN: BigNumber.ROUND_HALF_EVEN,
+  ROUND_HALF_CEIL: BigNumber.ROUND_HALF_CEIL,
+  ROUND_HALF_FLOOR: BigNumber.ROUND_HALF_FLOOR,
+}) as unknown as DecimalConstructor;

@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
@@ -78,13 +78,13 @@ type Row = Record<string, unknown>;
 
 export interface CustomerOrderAggregation {
   _count: number;
-  _sum: { total: Prisma.Decimal | null };
+  _sum: { total: Decimal | null };
 }
 
 export interface CustomerRecentOrder {
   id: string;
   displayId: string;
-  total: Prisma.Decimal;
+  total: Decimal;
   statusId: string;
   createdAt: Date;
   secondaryPhone?: string | null;
@@ -97,14 +97,14 @@ export interface CustomerOrderMoneySummary {
   recentOrders: CustomerRecentOrder[];
 }
 
-function dec(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+function dec(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `customers.order-money-summary: expected decimal text, got ${typeof value}`,
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 export function selectCustomersOrderMoneySummary(

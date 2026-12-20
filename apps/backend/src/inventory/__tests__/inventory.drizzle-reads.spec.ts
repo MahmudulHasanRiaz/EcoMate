@@ -1,6 +1,6 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { InventoryService } from '../inventory.service';
@@ -53,8 +53,8 @@ describe('inventory drizzle reads (packet15-G)', () => {
     const repo = new InventoryDrizzleRepository(database as never);
     const { data, total } = await repo.logs(TENANT, 1, 20, 'adjustment');
     expect(total).toBe(1);
-    expect(data[0].unitCost).toBeInstanceOf(Prisma.Decimal);
-    expect((data[0].unitCost as Prisma.Decimal).toString()).toBe('120.5');
+    expect(data[0].unitCost).toBeInstanceOf(Decimal);
+    expect((data[0].unitCost as Decimal).toString()).toBe('120.5');
     expect((data[0].product as any).name).toBe('Panjabi');
     for (const [sql, params] of query.mock.calls) {
       expect(sql).toContain('tenant_id = $1');

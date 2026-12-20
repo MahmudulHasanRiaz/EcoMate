@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { OrdersService } from '../orders.service';
@@ -357,7 +357,7 @@ describe('Row mapping (exact shape, Decimal exact, no widening)', () => {
       'storeMetadata',
     ]);
     // Prisma serialises Decimal("1560.50") as "1560.5" in JSON.
-    expect(mapped.total).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.total).toBeInstanceOf(Decimal);
     expect(JSON.stringify(mapped.total)).toBe('"1560.5"');
     expect(JSON.stringify(mapped.subtotal)).toBe('"1500.5"');
     expect(mapped.partialAmount).toBeNull();

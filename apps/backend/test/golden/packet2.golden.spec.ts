@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { AttributesDrizzleRepository } from '../../src/attributes/attributes-drizzle.repository';
@@ -265,7 +265,7 @@ async function oldTx<T>(tenantId: string, fn: (q: Q) => Promise<T>): Promise<T> 
   }
 }
 
-const dec = (v: unknown) => (v === null || v === undefined ? null : new Prisma.Decimal(v as string));
+const dec = (v: unknown) => (v === null || v === undefined ? null : new Decimal(v as string));
 
 async function oldBrandsFindAll(tenantId: string, activeOnly = false) {
   return oldTx(tenantId, async (q) => {
@@ -710,7 +710,7 @@ describe('employees golden equivalence', () => {
       await oldEmployeesFindOne(TENANT_A, 'emp-a-001'),
       await employees.findOne(TENANT_A, 'emp-a-001'),
     ];
-    expect(newRow?.salary).toBeInstanceOf(Prisma.Decimal);
+    expect(newRow?.salary).toBeInstanceOf(Decimal);
     // Prisma serialises Decimal 50000.00 as "50000" (scale normalised).
     expect(JSON.stringify({ salary: newRow?.salary })).toBe('{"salary":"50000"}');
     expect(JSON.stringify({ salary: newRow?.salary })).toBe(
@@ -726,7 +726,7 @@ describe('employees golden equivalence', () => {
     const oldSals = (oldRow as { salaryStructures: Array<Record<string, unknown>> }).salaryStructures;
     for (const [i, salRow] of (newRow?.salaryStructures ?? []).entries()) {
       for (const col of SALARY_DECIMALS) {
-        expect(salRow[col]).toBeInstanceOf(Prisma.Decimal);
+        expect(salRow[col]).toBeInstanceOf(Decimal);
         expect(JSON.stringify({ v: salRow[col] })).toBe(JSON.stringify({ v: oldSals[i][col] }));
       }
     }

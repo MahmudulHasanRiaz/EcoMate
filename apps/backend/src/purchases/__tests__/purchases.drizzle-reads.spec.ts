@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PurchasesService } from '../purchases.service';
@@ -67,8 +67,8 @@ describe('purchases drizzle reads (packet15-G)', () => {
     const repo = new PurchasesDrizzleRepository(database as never);
     const { data, total } = await repo.findAll(TENANT, 1, 10, undefined, undefined, 'a%b');
     expect(total).toBe(1);
-    expect(data[0].total).toBeInstanceOf(Prisma.Decimal);
-    expect((data[0].total as Prisma.Decimal).toString()).toBe('1000');
+    expect(data[0].total).toBeInstanceOf(Decimal);
+    expect((data[0].total as Decimal).toString()).toBe('1000');
     expect(JSON.stringify(data[0].paidAmount)).toBe('"250.5"');
     expect((data[0].supplier as any).balance.toString()).toBe('749.5');
     for (const [sql, params] of query.mock.calls) {

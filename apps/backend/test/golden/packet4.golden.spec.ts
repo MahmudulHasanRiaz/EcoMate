@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { CouponsDrizzleRepository } from '../../src/coupons/coupons-drizzle.repository';
@@ -235,7 +235,7 @@ async function oldTx<T>(tenantId: string, fn: (q: Q) => Promise<T>): Promise<T> 
   }
 }
 
-const dec = (v: unknown) => (v === null || v === undefined ? null : new Prisma.Decimal(v as string));
+const dec = (v: unknown) => (v === null || v === undefined ? null : new Decimal(v as string));
 
 const SC_COLS =
   `s.tenant_id AS "tenantId", s.id, s.name, s.description, s.image,
@@ -639,7 +639,7 @@ describe('coupons golden equivalence', () => {
       await oldCouponsFindOne(TENANT_A, 'cp-a-001'),
       await coupons.findOne(TENANT_A, 'cp-a-001'),
     ];
-    expect(newRow?.value).toBeInstanceOf(Prisma.Decimal);
+    expect(newRow?.value).toBeInstanceOf(Decimal);
     // Prisma serialises Decimal 10.50 as "10.5", 1000.00 as "1000".
     expect(JSON.stringify({ v: newRow?.value })).toBe('{"v":"10.5"}');
     expect(JSON.stringify({ v: newRow?.minOrderValue })).toBe('{"v":"1000"}');
@@ -695,7 +695,7 @@ describe('coupons golden equivalence', () => {
     expect(page.data[1].userId).toBeNull();
     expect(page.data[2].order).toMatchObject({ id: 'ord-a-001', displayId: 'ORD-1001' });
     expect(JSON.stringify({ v: page.data[2].order?.total })).toBe('{"v":"1250.5"}');
-    expect(page.data[2].discount).toBeInstanceOf(Prisma.Decimal);
+    expect(page.data[2].discount).toBeInstanceOf(Decimal);
     expect(JSON.stringify({ v: page.data[2].discount })).toBe('{"v":"100.5"}');
     expect(JSON.stringify({ v: page.data[0].discount })).toBe('{"v":"10.1"}');
     expect(JSON.stringify({ v: page.data[3].discount })).toBe('{"v":"0"}');

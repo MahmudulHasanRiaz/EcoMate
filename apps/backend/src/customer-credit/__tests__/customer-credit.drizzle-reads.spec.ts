@@ -1,5 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CustomerCreditService } from '../customer-credit.service';
@@ -43,7 +43,7 @@ function makePrisma() {
     customerCreditEntry: {
       aggregate: jest
         .fn()
-        .mockResolvedValue({ _sum: { amount: new Prisma.Decimal('42.50') } }),
+        .mockResolvedValue({ _sum: { amount: new Decimal('42.50') } }),
       findMany: jest.fn().mockResolvedValue([{ id: 'e-1' }]),
     },
     $transaction: jest.fn(),
@@ -145,7 +145,7 @@ describe('CustomerCreditService closure-flag selection', () => {
       'createdBy',
       'createdAt',
     ]);
-    expect(result.entries[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(result.entries[0].amount).toBeInstanceOf(Decimal);
     expect(result.entries[0].amount.toString()).toBe('-50.25');
     expect(result.entries[0].createdAt).toBeInstanceOf(Date);
     expect(prisma.customerCreditEntry.findMany).not.toHaveBeenCalled();

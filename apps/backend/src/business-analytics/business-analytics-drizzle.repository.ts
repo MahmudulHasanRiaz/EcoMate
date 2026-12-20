@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -86,14 +86,14 @@ function mapRow(row: Row, spec: Col[], prefix = ''): any {
             ? v
             : new Date(v as string)
           : k === 'dec' || k === 'dec?'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;
 }
 
 const dec = (v: unknown) =>
-  v == null ? null : new Prisma.Decimal(v as string);
+  v == null ? null : new Decimal(v as string);
 
 const READ_OPTIONS = {
   accessMode: 'read-only',
@@ -2089,7 +2089,7 @@ export class BusinessAnalyticsDrizzleRepository {
                 } else if (ROLLUP_MONEY_COLUMNS.has(col)) {
                   cells.push(
                     `$${params.push(
-                      v instanceof Prisma.Decimal ? v.toFixed(2) : String(v),
+                      Decimal.isDecimal(v) ? v.toFixed(2) : String(v),
                     )}::numeric`,
                   );
                 } else {

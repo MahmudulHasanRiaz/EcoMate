@@ -4,7 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { randomUUID } from 'crypto';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -488,7 +488,7 @@ export interface FifoParams {
 export interface FifoConsumed {
   lotId: string;
   quantity: number;
-  unitCost: Prisma.Decimal;
+  unitCost: Decimal;
 }
 
 /**
@@ -597,7 +597,7 @@ export async function claimFifoInTx(
       consumed.push({
         lotId: row.lotId as string,
         quantity: Number(row.quantity),
-        unitCost: new Prisma.Decimal(row.unitCost as string),
+        unitCost: new Decimal(row.unitCost as string),
       });
       remaining -= Number(row.quantity);
     }

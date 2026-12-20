@@ -3,7 +3,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import {
   addMoney,
   divMoney,
@@ -233,11 +233,11 @@ type Tx = { query: (sql: string, params?: unknown[]) => Promise<Row[]> };
 function toDate(v: unknown): Date {
   return v instanceof Date ? v : new Date(v as string);
 }
-function dec(v: unknown): Prisma.Decimal {
-  if (v instanceof Prisma.Decimal) return v;
+function dec(v: unknown): Decimal {
+  if (Decimal.isDecimal(v)) return v;
   if (typeof v !== 'string')
     throw new Error(`Expected DECIMAL wire string, got ${typeof v}`);
-  return new Prisma.Decimal(v);
+  return new Decimal(v);
 }
 export function escapeLike(v: string): string {
   return v.replace(/[\\%_]/g, (c) => `\\${c}`);

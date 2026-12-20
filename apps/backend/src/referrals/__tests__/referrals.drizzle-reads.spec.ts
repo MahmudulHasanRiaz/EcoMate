@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ReferralsService } from '../referrals.service';
@@ -119,7 +119,7 @@ describe('ReferralsDrizzleRepository SQL shapes', () => {
     const repo = new ReferralsDrizzleRepository(database as never);
     const { data, total } = await repo.listReferrals(TENANT_ID, 0, 20);
     expect(total).toBe(1);
-    expect(data[0].totalReward).toBeInstanceOf(Prisma.Decimal);
+    expect(data[0].totalReward).toBeInstanceOf(Decimal);
     expect(String(data[0].totalReward)).toBe('1234.5');
     expect(data[0].referrer.firstName).toBe('A');
     expect(data[0]._count).toEqual({ leads: 3 });

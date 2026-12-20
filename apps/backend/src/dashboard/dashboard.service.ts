@@ -49,7 +49,7 @@ import {
   DashboardDrizzleRepository,
   selectDashboardReads,
 } from './dashboard-drizzle.repository';
-import type { Prisma } from '@prisma/client';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { CacheService } from '../cache/cache.service';
 import { analyticsCacheTtlMs } from '../business-analytics/analytics-envelope.util';

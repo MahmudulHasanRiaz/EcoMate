@@ -1,6 +1,6 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ExpensesService } from '../expenses.service';
@@ -72,7 +72,7 @@ describe('expenses.reads dual-path', () => {
     const res: any = await run(() => service.findAll(1, 10, undefined, '2026-12-01'));
     expect(prisma.expense.findMany).not.toHaveBeenCalled();
     expect(res.meta).toEqual({ total: 1, page: 1, perPage: 10, totalPages: 1 });
-    expect(res.data[0].amount).toBeInstanceOf(Prisma.Decimal);
+    expect(res.data[0].amount).toBeInstanceOf(Decimal);
     expect(res.data[0].amount.toString()).toBe('1500.5');
     expect(res.data[0].category.account).toEqual({ id: 'a2', code: '5001', name: 'Rent Expense' });
     expect(res.data[0].paymentAccount).toEqual({ id: 'a1', code: '1001', name: 'Cash' });

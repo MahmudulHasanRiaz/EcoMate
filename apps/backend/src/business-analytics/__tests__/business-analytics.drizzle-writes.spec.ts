@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { BusinessAnalyticsDrizzleRepository } from '../business-analytics-drizzle.repository';
 import { AnalyticsDailyRollupRefreshService } from '../rollups/rollup-refresh.service';
@@ -41,7 +41,7 @@ function rollupRow(over: Record<string, unknown> = {}) {
     channel: 'WEBSITE',
   };
   for (const k of INTS) row[k] = 1;
-  for (const k of MONEY) row[k] = new Prisma.Decimal('100.50');
+  for (const k of MONEY) row[k] = new Decimal('100.50');
   return { ...row, ...over };
 }
 
@@ -114,7 +114,7 @@ describe('replaceRollupDay SQL', () => {
     const repo = new BusinessAnalyticsDrizzleRepository(database as never);
     const n = await repo.replaceRollupDay(TENANT, '2026-09-10', [
       rollupRow(),
-      rollupRow({ channel: 'POS', grossSales: new Prisma.Decimal('0.10') }),
+      rollupRow({ channel: 'POS', grossSales: new Decimal('0.10') }),
     ]);
     expect(n).toBe(2);
     expect(query).toHaveBeenCalledTimes(2);

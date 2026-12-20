@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { runWithTenant } from '../tenancy/tenant-context';
 import {
   MarketingPinnedDrizzleRepository,
@@ -77,7 +77,7 @@ describe('MarketingPinnedDrizzleRepository', () => {
     ]);
     expect(calls[0].sql).toContain('a.tenant_id = $1');
     expect(calls[0].params[0]).toBe(TENANT_ID);
-    expect(row?.baseAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(row?.baseAmount).toBeInstanceOf(Decimal);
     expect(row?.baseAmount.toString()).toBe('12345.67');
     expect(row?.feeAmount).toBeNull();
     expect(row?.fundingDate).toBeInstanceOf(Date);

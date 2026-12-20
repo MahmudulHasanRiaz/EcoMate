@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Delete, Body, Param, Query, NotFoundException, BadRequestException, UseGuards, Optional, Inject } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+
 import { StockService } from '../stock/stock.service';
 // Value import: Nest needs the runtime token for DI. Acyclic: the
 // stock-status module never imports the inventory module.

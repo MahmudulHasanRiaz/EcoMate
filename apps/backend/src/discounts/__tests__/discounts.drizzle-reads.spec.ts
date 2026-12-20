@@ -1,6 +1,6 @@
 import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DiscountsService } from '../discounts.service';
@@ -69,7 +69,7 @@ describe('discounts.reads dual-path', () => {
     const { service, prisma } = make(true);
     const res: any = await run(() => service.findAll());
     expect(prisma.discount.findMany).not.toHaveBeenCalled();
-    expect(res[0].value).toBeInstanceOf(Prisma.Decimal);
+    expect(res[0].value).toBeInstanceOf(Decimal);
     expect(res[0].value.toString()).toBe('10.5');
     expect(res[0]._count).toEqual({ applications: 3 });
     expect(res[0].scopeNames).toEqual(['Panjabi', 'ghost']);
@@ -81,7 +81,7 @@ describe('discounts.reads dual-path', () => {
     expect(res[0].amount.toString()).toBe('105.25');
     expect(res[0].order).toEqual({
       displayId: 'ORD-1',
-      total: new Prisma.Decimal('1000.00'),
+      total: new Decimal('1000.00'),
     });
     expect(Object.keys(res[0].order)).toEqual(['displayId', 'total']);
   });

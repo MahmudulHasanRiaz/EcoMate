@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../src/database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../src/database';
 import { InventoryDrizzleRepository } from '../../src/inventory/inventory-drizzle.repository';
@@ -29,7 +29,7 @@ const TENANT_B = '22222222-2222-4222-8222-222222222222';
 const TENANT_C = '33333333-3333-4333-8333-333333333333';
 const W = (d: string) => `${d} 10:00:00`;
 const D = (d: string) => new Date(`${d}T10:00:00.000Z`);
-const dec = (s: string) => new Prisma.Decimal(s);
+const dec = (s: string) => new Decimal(s);
 const json = (v: unknown) => JSON.parse(JSON.stringify(v));
 const T = 'TEXT';
 const I = 'INTEGER';
@@ -734,8 +734,8 @@ describe('packet16b inventory golden', () => {
       }),
     ]), json(page2.data));
     // Exact money scale, not float: Decimal instances with 2dp wire value.
-    expect((page1.data[0].unitCost as Prisma.Decimal).toFixed(2)).toBe('950.25');
-    expect((page2.data[1].unitCost as Prisma.Decimal).toFixed(2)).toBe('9999999999.99');
+    expect((page1.data[0].unitCost as Decimal).toFixed(2)).toBe('950.25');
+    expect((page2.data[1].unitCost as Decimal).toFixed(2)).toBe('9999999999.99');
     expect(JSON.stringify(page1)).not.toContain('B-SECRET');
     expect(await inventory.logs(TENANT_C, 1, 20)).toEqual({ data: [], total: 0 });
   });
@@ -845,12 +845,12 @@ describe('packet16b purchases golden', () => {
         grns: [],
       },
     ]), json(res.data));
-    expect((res.data[0].total as Prisma.Decimal).toFixed(2)).toBe('9999.90');
-    expect(((res.data[0].supplier as any).balance as Prisma.Decimal).toFixed(2)).toBe('-123.45');
+    expect((res.data[0].total as Decimal).toFixed(2)).toBe('9999.90');
+    expect(((res.data[0].supplier as any).balance as Decimal).toFixed(2)).toBe('-123.45');
     expect(JSON.stringify(res)).not.toContain('B-SECRET');
     const page2 = await purchases.findAll(TENANT_A, 2, 2);
     expect(page2.data.map((r) => r.id)).toEqual(['pur-a3']);
-    expect((page2.data[0].total as Prisma.Decimal).toFixed(2)).toBe('9999999999.99');
+    expect((page2.data[0].total as Decimal).toFixed(2)).toBe('9999999999.99');
     expect(await purchases.findAll(TENANT_C, 1, 20)).toEqual({ data: [], total: 0 });
   });
 
@@ -900,7 +900,7 @@ describe('packet16b purchases golden', () => {
     expect(res.events[0].id).toBe('ev-x105');
     expect(res.events[99].id).toBe('ev-x006');
     expect(res.items[0].variant.price).toBeNull();
-    expect((res.items[0].variant.salePrice as Prisma.Decimal).toFixed(2)).toBe('0.00');
+    expect((res.items[0].variant.salePrice as Decimal).toFixed(2)).toBe('0.00');
   });
 
   it('getGrns zero-diff + missing/B purchase null; getGrn zero-diff + isolation', async () => {
@@ -1009,7 +1009,7 @@ describe('packet16b returns golden', () => {
         createdAt: D('2026-12-05'), updatedAt: D('2026-12-05'),
       },
     }), json(res));
-    expect(((res as any).refund.amount as Prisma.Decimal).toFixed(2)).toBe('3200.00');
+    expect(((res as any).refund.amount as Decimal).toFixed(2)).toBe('3200.00');
 
     const cross = await returns.get(TENANT_A, 'ret-a1') as any;
     expect(cross.receivedBy).toBeNull();

@@ -5,7 +5,7 @@ import {
   Optional,
   Inject,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { OrderStockDeductService } from './order-stock-deduct.service';
 import { CancelReturnStockService } from './cancel-return-stock.service';

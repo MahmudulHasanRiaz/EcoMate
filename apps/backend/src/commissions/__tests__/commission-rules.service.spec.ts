@@ -7,7 +7,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { CommissionRulesService } from '../commission-rules.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { normalizeEffectiveFrom, normalizeEffectiveTo } from '../commission-dates';
@@ -38,7 +38,7 @@ describe('CommissionRulesService', () => {
       name: null,
       purpose: 'Confirmed',
       amountType: 'fixed',
-      amount: new Prisma.Decimal('50.00'),
+      amount: new Decimal('50.00'),
       valueBasis: 'order_total',
       minOrderAmount: null,
       capPerOrder: null,

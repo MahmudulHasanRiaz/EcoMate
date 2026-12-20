@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { AnalyticsService } from './analytics.service';
@@ -132,7 +132,7 @@ describe('AnalyticsDrizzleRepository SQL shapes', () => {
     const repo = new AnalyticsDrizzleRepository(database as never);
     const r = await repo.salesAggregates(TENANT_ID, null, null);
     expect(r.orderAgg._sum.total).toBeNull();
-    expect(r.revenueAgg._sum.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(r.revenueAgg._sum.amount).toBeInstanceOf(Decimal);
     expect(r.revenueAgg._sum.amount!.toString()).toBe('0.1');
   });
 });

@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { Client, Pool } from 'pg';
 import { loadProfileDisplay } from '../../common/identity/profile-display';
 import { DatabaseService, type DatabaseConfig } from '../../database';
@@ -476,10 +477,10 @@ describeGolden('packet20f payroll+commissions writes golden', () => {
         name: null,
         purpose: 'Confirmed',
         amountType: 'percent',
-        amount: new Prisma.Decimal(5),
+        amount: new Decimal(5),
         valueBasis: 'order_total',
         minOrderAmount: null,
-        capPerOrder: new Prisma.Decimal(100),
+        capPerOrder: new Decimal(100),
         minimumCount: null,
         thresholdPeriod: null,
         effectiveFrom: null,
@@ -505,7 +506,7 @@ describeGolden('packet20f payroll+commissions writes golden', () => {
     // on both paths — parity quirk, asserted below).
     await prismaA.commissionRuleV2.update({
       where: { id: 'r2-seed-a' },
-      data: { amount: new Prisma.Decimal(15), name: 'seed2' },
+      data: { amount: new Decimal(15), name: 'seed2' },
     });
     const newUpdated = await commissions.updateRuleV2(TENANT_B, 'r2-seed-b', {
       amount: 15,

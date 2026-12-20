@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -105,12 +105,12 @@ export interface CouponRow {
   id: string;
   code: string;
   type: string;
-  value: Prisma.Decimal;
-  minOrderValue: Prisma.Decimal | null;
+  value: Decimal;
+  minOrderValue: Decimal | null;
   maxUses: number | null;
   usedCount: number;
   maxUsesPerCustomer: number | null;
-  percentageCap: Prisma.Decimal | null;
+  percentageCap: Decimal | null;
   startsAt: Date | null;
   expiresAt: Date | null;
   isActive: boolean;
@@ -130,9 +130,9 @@ export interface CouponUsageRow {
   couponId: string;
   orderId: string;
   userId: string | null;
-  discount: Prisma.Decimal;
+  discount: Decimal;
   usedAt: Date;
-  order: { id: string; displayId: string; total: Prisma.Decimal } | null;
+  order: { id: string; displayId: string; total: Decimal } | null;
 }
 
 /**
@@ -189,19 +189,19 @@ function toNullableDate(value: unknown): Date | null {
  * anything else (number included) is a contract breach and throws
  * rather than silently routing money through a float.
  */
-export function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+export function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 /** Nullable Decimal column: SQL NULL -> null, never Decimal(0). */
-export function toNullablePrismaDecimal(value: unknown): Prisma.Decimal | null {
+export function toNullablePrismaDecimal(value: unknown): Decimal | null {
   return value === null || value === undefined ? null : toPrismaDecimal(value);
 }
 
@@ -291,7 +291,7 @@ function rethrowMapped(err: unknown): never {
  * Prisma.Decimal/string passes its exact text. Anything else is a
  * contract breach — never bind money through a float operation.
  */
-function decParam(value: number | string | Prisma.Decimal): string {
+function decParam(value: number | string | Decimal): string {
   if (typeof value === 'number' && !Number.isFinite(value)) {
     throw new Error('Coupon decimal input must be finite');
   }
@@ -631,9 +631,9 @@ export class CouponsDrizzleRepository {
         coupon: {
           code: string;
           type: string;
-          value: Prisma.Decimal;
-          minOrderValue: Prisma.Decimal | null;
-          percentageCap: Prisma.Decimal | null;
+          value: Decimal;
+          minOrderValue: Decimal | null;
+          percentageCap: Decimal | null;
         };
       }
   > {

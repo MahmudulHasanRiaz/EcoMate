@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext } from '../tenancy/tenant-context';
@@ -236,7 +236,7 @@ export class OrderOthersDrizzleRepository {
               ? {
                   displayId: lastRows[0].displayId,
                   createdAt: date(lastRows[0].createdAt),
-                  total: new Prisma.Decimal(lastRows[0].total as string),
+                  total: new Decimal(lastRows[0].total as string),
                 }
               : null;
           }

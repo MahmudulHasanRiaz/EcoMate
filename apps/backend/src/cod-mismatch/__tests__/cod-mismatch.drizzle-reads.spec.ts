@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CodMismatchService } from '../cod-mismatch.service';
@@ -128,7 +128,7 @@ describe('CodMismatchService closure-flag selection', () => {
       'createdAt',
       'updatedAt',
     ]);
-    expect(rows[0].courierAmount).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].courierAmount).toBeInstanceOf(Decimal);
     expect(rows[0].courierAmount.toString()).toBe('1370');
     expect(rows[0].systemDue.toString()).toBe('120.5');
     expect(rows[1].systemDue.toString()).toBe('99999999.99');

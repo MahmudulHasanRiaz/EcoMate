@@ -1,5 +1,5 @@
 import { installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -121,13 +121,13 @@ describe('packet49-B order-money-summary SQL + money shape', () => {
     ]);
     expect(calls).toHaveLength(2);
     expect(out.aggregation._count).toBe(2);
-    expect(out.aggregation._sum.total).toBeInstanceOf(Prisma.Decimal);
+    expect(out.aggregation._sum.total).toBeInstanceOf(Decimal);
     expect(out.aggregation._sum.total?.toString()).toBe('250.01');
     expect(out.recentOrders[0].total.toString()).toBe('0.01');
     expect(out.recentOrders[0]).toEqual({
       id: 'o2',
       displayId: 'ORD-2',
-      total: new Prisma.Decimal('0.01'),
+      total: new Decimal('0.01'),
       statusId: 's1',
       createdAt: new Date('2026-12-02T00:00:00.000Z'),
       secondaryPhone: '+8801000000000',

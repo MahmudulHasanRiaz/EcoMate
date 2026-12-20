@@ -14,7 +14,7 @@ import { UpdatePurchaseDto } from './dto/update-purchase.dto';
 import { ShortClosePurchaseDto } from './dto/short-close-purchase.dto';
 import { CancelPurchaseDto } from './dto/cancel-purchase.dto';
 import { Prisma } from '@prisma/client';
-import { PurchaseStatus } from '../database/shared-types';
+import { Decimal, PurchaseStatus } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import { Inject, Optional } from '@nestjs/common';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -374,9 +374,9 @@ export class PurchasesService {
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity,
-          unitPrice: new Prisma.Decimal(item.totalBill / item.quantity),
-          totalPrice: new Prisma.Decimal(item.totalBill),
-          totalBill: new Prisma.Decimal(item.totalBill),
+          unitPrice: new Decimal(item.totalBill / item.quantity),
+          totalPrice: new Decimal(item.totalBill),
+          totalBill: new Decimal(item.totalBill),
           receivedQty: 0,
         }));
 
@@ -386,8 +386,8 @@ export class PurchasesService {
           (sum, item) => sum + item.totalBill,
           0,
         );
-        data.subtotal = new Prisma.Decimal(subtotal);
-        data.total = new Prisma.Decimal(subtotal);
+        data.subtotal = new Decimal(subtotal);
+        data.total = new Decimal(subtotal);
         // Replacement items start with zero received/short-closed; a stale
         // partially_received (from a pre-edit short-close) would be a lie.
         data.status = PurchaseStatus.ordered;

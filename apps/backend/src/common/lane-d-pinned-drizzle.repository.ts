@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
@@ -225,7 +225,7 @@ function selectList(name: string, alias: string, only?: string[]): string {
 function mapValue(spec: LaneDField, v: unknown): unknown {
   const kind = spec[2];
   if (v === null || v === undefined) return null;
-  if (kind === 'decimal') return new Prisma.Decimal(String(v));
+  if (kind === 'decimal') return new Decimal(String(v));
   if (kind === 'date') return v instanceof Date ? v : new Date(v as string);
   if (kind === 'dateOnly')
     return v instanceof Date
@@ -236,7 +236,7 @@ function mapValue(spec: LaneDField, v: unknown): unknown {
   if (kind === 'list:enum')
     return (v as unknown[]).map((x) => enumClientValue(spec[3], x));
   if (kind === 'list:decimal')
-    return (v as unknown[]).map((x) => new Prisma.Decimal(String(x)));
+    return (v as unknown[]).map((x) => new Decimal(String(x)));
   return v;
 }
 
@@ -405,7 +405,7 @@ function fieldWhereSql(
     typeof value === 'object' &&
     !Array.isArray(value) &&
     !(value instanceof Date) &&
-    !(value instanceof Prisma.Decimal);
+    !(Decimal.isDecimal(value));
   if (!isOpObject) {
     if (kind.startsWith('list:')) {
       // Scalar-list equality / has handled below; plain array = equals.
@@ -921,7 +921,7 @@ function updateSets(
       typeof value === 'object' &&
       !Array.isArray(value) &&
       !(value instanceof Date) &&
-      !(value instanceof Prisma.Decimal)
+      !(Decimal.isDecimal(value))
     ) {
       const v = value as Row;
       if ('set' in v) {

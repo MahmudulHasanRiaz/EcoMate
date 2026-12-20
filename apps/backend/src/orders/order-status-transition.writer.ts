@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+
 import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 
 /**

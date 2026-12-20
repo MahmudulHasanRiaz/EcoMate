@@ -1,7 +1,7 @@
 import { installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { StockService } from '../stock.service';
@@ -215,7 +215,7 @@ describe('Row mapping (exact shape, Decimal exact)', () => {
 
   it('mapVariantRow: Decimal JSON, nullable stays null', () => {
     const mapped = mapVariantRow({ ...rawVariantRow });
-    expect(mapped.price).toBeInstanceOf(Prisma.Decimal);
+    expect(mapped.price).toBeInstanceOf(Decimal);
     expect(JSON.stringify(mapped.price)).toBe('"1100"');
     expect(mapped.salePrice).toBeNull();
   });
@@ -579,7 +579,7 @@ describe('CostingLotService Drizzle path', () => {
       svc.getConsumptionHistory({ productId: 'prod-1', variantId: null }),
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0].unitCost).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].unitCost).toBeInstanceOf(Decimal);
     expect(JSON.stringify(rows[0].unitCost)).toBe('"80.25"');
     expect(rows[0].costingLot).toEqual({
       productId: 'prod-1',

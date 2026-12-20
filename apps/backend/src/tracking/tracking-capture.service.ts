@@ -2,7 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import type {
   LaneDPinnedClient,
 } from '../common/lane-d-pinned-drizzle.repository';
-import { Prisma } from '@prisma/client';
+
 import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { SCHEMA_VERSION } from './tracking.constants';

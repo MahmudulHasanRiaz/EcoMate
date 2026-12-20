@@ -1,7 +1,7 @@
 import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
 import { ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CombosService } from '../combos.service';
@@ -153,7 +153,7 @@ describe('combos.writes selection', () => {
     const { database, calls, options } = makeDb(happy);
     const s = svc(prisma, database, writesOn());
     const result: any = await inTenant(() => s.create(dto as never));
-    expect(result.basePrice).toBeInstanceOf(Prisma.Decimal);
+    expect(result.basePrice).toBeInstanceOf(Decimal);
     expect(result.basePrice.toString()).toBe('1500');
     expect(result.category).toBeNull();
     expect(result.items).toEqual([]);

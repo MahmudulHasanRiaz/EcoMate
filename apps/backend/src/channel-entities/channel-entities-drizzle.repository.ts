@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService, ClosureKey } from '../database/flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
@@ -85,7 +85,7 @@ function mapRow(row: Row, spec: Col[], prefix = ''): any {
             ? v
             : new Date(v as string)
           : k === 'dec' || k === 'dec?'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;
@@ -682,7 +682,7 @@ export class ChannelEntitiesDrizzleRepository {
         const dec = (v: unknown) =>
           v === null || v === undefined
             ? null
-            : new Prisma.Decimal(v as string);
+            : new Decimal(v as string);
         return {
           totals: {
             _count: totalsRows[0]._count as number,
@@ -705,7 +705,7 @@ export class ChannelEntitiesDrizzleRepository {
           orders: orderRows.map((r) => ({
             id: r.id as string,
             displayId: r.displayId as string,
-            total: new Prisma.Decimal(r.total as string),
+            total: new Decimal(r.total as string),
             createdAt:
               r.createdAt instanceof Date
                 ? r.createdAt
@@ -718,7 +718,7 @@ export class ChannelEntitiesDrizzleRepository {
               .filter((p) => p.orderId === r.id)
               .map((p) => ({
                 gatewayCode: p.gatewayCode as string,
-                amount: new Prisma.Decimal(p.amount as string),
+                amount: new Decimal(p.amount as string),
               })),
           })),
           sessions: sessionRows.map((r) => ({
@@ -793,7 +793,7 @@ export class ChannelEntitiesDrizzleRepository {
         const dec = (v: unknown) =>
           v === null || v === undefined
             ? null
-            : new Prisma.Decimal(v as string);
+            : new Decimal(v as string);
         const date = (v: unknown) =>
           v === null || v === undefined
             ? null
@@ -806,19 +806,19 @@ export class ChannelEntitiesDrizzleRepository {
             cashierId: r.cashierId as string,
             terminalId: (r.terminalId as string | null) ?? null,
             status: r.status as string,
-            openingBalance: new Prisma.Decimal(r.openingBalance as string),
+            openingBalance: new Decimal(r.openingBalance as string),
             closingBalance: dec(r.closingBalance),
             expectedBalance: dec(r.expectedBalance),
             openedAt: date(r.openedAt) as Date,
             closedAt: date(r.closedAt),
           })),
           orders: orderRows.map((r) => ({
-            total: new Prisma.Decimal(r.total as string),
+            total: new Decimal(r.total as string),
             payments: paymentRows
               .filter((p) => p.orderId === r.id)
               .map((p) => ({
                 gatewayCode: p.gatewayCode as string,
-                amount: new Prisma.Decimal(p.amount as string),
+                amount: new Decimal(p.amount as string),
               })),
           })),
           refundAgg: {
@@ -933,7 +933,7 @@ export class ChannelEntitiesDrizzleRepository {
               total:
                 r._sumTotal == null
                   ? null
-                  : new Prisma.Decimal(r._sumTotal as string),
+                  : new Decimal(r._sumTotal as string),
             },
           })),
           terminals: terminalRows.map((r) => ({

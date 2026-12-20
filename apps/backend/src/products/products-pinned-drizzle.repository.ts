@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
 import { getTenantContext } from '../tenancy/tenant-context';
@@ -2553,7 +2553,7 @@ function selectList(model: string, alias: string, only?: string[]): string {
 }
 function mapValue(f: FieldSpec, v: unknown): unknown {
   if (v === null || v === undefined) return null;
-  if (f[2] === 'decimal') return new Prisma.Decimal(String(v));
+  if (f[2] === 'decimal') return new Decimal(String(v));
   if (f[2] === 'bigint') return BigInt(String(v));
   if (f[2] === 'date') return v instanceof Date ? v : new Date(v as string);
   if (f[2] === 'dateOnly')
@@ -2712,7 +2712,7 @@ class Ops {
     if (
       typeof value !== 'object' ||
       value instanceof Date ||
-      value instanceof Prisma.Decimal ||
+      Decimal.isDecimal(value) ||
       typeof value === 'bigint' ||
       Array.isArray(value)
     ) {
@@ -3161,7 +3161,7 @@ class Ops {
         value &&
         typeof value === 'object' &&
         !(value instanceof Date) &&
-        !(value instanceof Prisma.Decimal) &&
+        !(Decimal.isDecimal(value)) &&
         !Array.isArray(value) &&
         ('increment' in value ||
           'decrement' in value ||
@@ -3376,7 +3376,7 @@ class Ops {
     if (v === null || v === undefined) return null;
     if (kind === '_count') return Number(v);
     const f = field(model, name);
-    if (f[2] === 'decimal') return new Prisma.Decimal(String(v));
+    if (f[2] === 'decimal') return new Decimal(String(v));
     if (f[2] === 'date') return v instanceof Date ? v : new Date(v as string);
     if (f[2] === 'int' || f[2] === 'float' || f[2] === 'bigint')
       return kind === '_sum' || kind === '_avg' ? Number(v) : mapValue(f, v);

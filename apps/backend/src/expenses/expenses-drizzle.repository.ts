@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -118,13 +118,13 @@ export type UpdateExpenseInput = Partial<CreateExpenseInput>;
 export type CreateExpenseResult =
   { kind: 'created'; expense: unknown } | { kind: 'journal-pinned' };
 
-export function toDecimal(v: unknown): Prisma.Decimal {
-  if (v instanceof Prisma.Decimal) return v;
+export function toDecimal(v: unknown): Decimal {
+  if (Decimal.isDecimal(v)) return v;
   if (typeof v !== 'string')
     throw new Error(
       `Expected DECIMAL wire string, got ${typeof v}; refusing float money path`,
     );
-  return new Prisma.Decimal(v);
+  return new Decimal(v);
 }
 const toDate = (v: unknown): Date =>
   v instanceof Date ? v : new Date(v as string);

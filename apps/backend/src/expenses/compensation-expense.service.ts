@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
@@ -100,7 +101,7 @@ export class CompensationExpenseService {
         data: {
           description: input.description,
           categoryId,
-          amount: new Prisma.Decimal(round2(input.amount)),
+          amount: new Decimal(round2(input.amount)),
           expenseDate: input.expenseDate,
           sourceType: input.sourceType,
           sourceId: input.sourceId,
@@ -137,7 +138,7 @@ export class CompensationExpenseService {
         data: {
           description: input.description,
           categoryId,
-          amount: new Prisma.Decimal(round2(-Math.abs(Number(original.amount)))),
+          amount: new Decimal(round2(-Math.abs(Number(original.amount)))),
           expenseDate: input.expenseDate,
           sourceType: `${input.sourceType}_reversal`,
           sourceId: input.sourceId,

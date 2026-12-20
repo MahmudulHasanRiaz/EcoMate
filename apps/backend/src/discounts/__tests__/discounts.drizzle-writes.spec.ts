@@ -1,7 +1,7 @@
 import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DiscountsService } from '../discounts.service';
@@ -55,8 +55,8 @@ function makeDatabase(handler: Handler) {
 }
 function makePrisma() {
   const row = {
-    ...rawRow, value: new Prisma.Decimal('15'),
-    maxDiscountAmount: new Prisma.Decimal('300'),
+    ...rawRow, value: new Decimal('15'),
+    maxDiscountAmount: new Decimal('300'),
     _count: { applications: 0 },
   };
   return {
@@ -106,7 +106,7 @@ describe('DiscountsService writes closure', () => {
         maxDiscountAmount: 300,
       }),
     );
-    expect(created.value).toBeInstanceOf(Prisma.Decimal);
+    expect(created.value).toBeInstanceOf(Decimal);
     expect(created).not.toHaveProperty('_count');
     expect(options[0]).toEqual({ accessMode: 'read-write', operationClass: 'write' });
     const insert = calls.find((c) => c.text.startsWith('INSERT'));

@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
@@ -248,7 +249,7 @@ const STRIP = new Set([
 function norm(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(norm);
   if (value instanceof Date) return value.toISOString();
-  if (value instanceof Prisma.Decimal) {
+  if (Decimal.isDecimal(value)) {
     const s = String(value);
     // Pinned exact-vs-float 1.005-class (asserted raw separately).
     if (s === '1.87' || s === '1.88') return 'PINNED-TOTALCOST';

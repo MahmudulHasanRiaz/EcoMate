@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { ClosureFlagsService } from '../database/flags';
 import {
@@ -120,7 +120,7 @@ function mapRow(row: Row, spec: Col[], prefix = ''): any {
             ? v
             : new Date(v as string)
           : k === 'dec' || k === 'dec?'
-            ? new Prisma.Decimal(v as string)
+            ? new Decimal(v as string)
             : v;
   }
   return out;
@@ -686,16 +686,16 @@ export class PayrollDrizzleRepository {
           recentPayslips: recent.map((r) => ({
             id: r.id as string,
             periodKey: r.periodKey as string | null,
-            netPay: new Prisma.Decimal(r.netPay as string),
+            netPay: new Decimal(r.netPay as string),
             status: r.status as string,
           })),
           settledPayslips: settled.map((r) => ({
             id: r.id as string,
-            netPay: new Prisma.Decimal(r.netPay as string),
+            netPay: new Decimal(r.netPay as string),
             payments: payRows
               .filter((pay) => pay.payslipId === r.id)
               .map((pay) => ({
-                amount: new Prisma.Decimal(pay.amount as string),
+                amount: new Decimal(pay.amount as string),
               })),
           })),
           paidAmount: (paidAgg[0]?.amount as string) ?? null,
@@ -1113,7 +1113,7 @@ export class PayrollDrizzleRepository {
           payslipId,
           type: item.type,
           label: item.label,
-          amount: new Prisma.Decimal(dec(item.amount)),
+          amount: new Decimal(dec(item.amount)),
         }));
         if (itemRows.length > 0) {
           const params: unknown[] = [tenantId];

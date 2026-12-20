@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { PayrollService } from '../payroll.service';
@@ -98,7 +98,7 @@ describe('payroll.reads selection', () => {
       enabled(),
     );
     const r: any = await inTenant(() => svc.findAllPayslips(1, 20, '2026-12'));
-    expect(r.data[0].netPay).toBeInstanceOf(Prisma.Decimal);
+    expect(r.data[0].netPay).toBeInstanceOf(Decimal);
     expect(r.data[0].netPay.toString()).toBe('49999.9');
     expect(r.meta.total).toBe(1);
     expect(r.meta.summary).toEqual({

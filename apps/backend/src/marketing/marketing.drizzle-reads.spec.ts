@@ -1,6 +1,6 @@
 import { attachSqlFake, withSqlWriteFallback } from './__tests__/sql-fake';
 import { NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
 import { MarketingAnalysisService } from './marketing-analysis.service';
@@ -93,23 +93,23 @@ function makeAnalysisPrisma() {
     marketingCampaignInsight: {
       aggregate: jest.fn().mockResolvedValue({
         _sum: {
-          spend: new Prisma.Decimal('100'),
+          spend: new Decimal('100'),
           impressions: 10,
           clicks: 2,
           purchases: 1,
-          purchaseValue: new Prisma.Decimal('500'),
+          purchaseValue: new Decimal('500'),
         },
       }),
     },
     order: {
       aggregate: jest.fn().mockResolvedValue({
         _count: 3,
-        _sum: { total: new Prisma.Decimal('900') },
+        _sum: { total: new Decimal('900') },
       }),
     },
     marketingCostAllocation: {
       aggregate: jest.fn().mockResolvedValue({
-        _sum: { allocatedCost: new Prisma.Decimal('250') },
+        _sum: { allocatedCost: new Decimal('250') },
       }),
     },
   };
@@ -537,11 +537,11 @@ describe('Attribution lists (Drizzle path)', () => {
     const row = result.data[0] as {
       method: string;
       campaign: unknown;
-      order: { total: Prisma.Decimal };
+      order: { total: Decimal };
     };
     expect(row.method).toBe('utm');
     expect(row.campaign).toBeNull();
-    expect(row.order.total).toBeInstanceOf(Prisma.Decimal);
+    expect(row.order.total).toBeInstanceOf(Decimal);
     expect(JSON.stringify(row.order.total)).toBe('"900"');
   });
 });
@@ -742,8 +742,8 @@ describe('Packet15 consumption totals (Drizzle path)', () => {
       marketingConsumption: {
         aggregate: jest.fn().mockResolvedValue({
           _sum: {
-            consumedAmount: new Prisma.Decimal('1'),
-            calculatedCost: new Prisma.Decimal('2'),
+            consumedAmount: new Decimal('1'),
+            calculatedCost: new Decimal('2'),
           },
         }),
       },

@@ -7,7 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingNormalizer } from './tracking.normalizer';
 import { SCHEMA_VERSION } from './tracking.constants';

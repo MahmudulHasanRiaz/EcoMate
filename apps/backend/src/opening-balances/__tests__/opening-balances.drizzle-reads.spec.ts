@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { OpeningBalancesService } from '../opening-balances.service';
@@ -130,7 +130,7 @@ describe('OpeningBalancesService closure-flag selection', () => {
       'updatedAt',
       'account',
     ]);
-    expect(rows[0].debit).toBeInstanceOf(Prisma.Decimal);
+    expect(rows[0].debit).toBeInstanceOf(Decimal);
     expect(rows[0].debit.toString()).toBe('100000');
     expect(rows[0].credit.toString()).toBe('0');
     expect(rows[1].credit.toString()).toBe('123456789012.34');

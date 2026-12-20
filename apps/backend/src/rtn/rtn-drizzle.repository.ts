@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 
 /**
@@ -99,19 +99,19 @@ function toDate(value: unknown): Date {
  * (number included) is a contract breach and throws rather
  * than routing money through a float.
  */
-export function toPrismaDecimal(value: unknown): Prisma.Decimal {
-  if (value instanceof Prisma.Decimal) return value;
+export function toPrismaDecimal(value: unknown): Decimal {
+  if (Decimal.isDecimal(value)) return value;
   if (typeof value !== 'string') {
     throw new Error(
       `Expected DECIMAL wire value as string, got ${typeof value}; ` +
         'refusing to map money through a non-string value',
     );
   }
-  return new Prisma.Decimal(value);
+  return new Decimal(value);
 }
 
 /** Nullable Decimal column: SQL NULL -> null, never Decimal(0). */
-export function toNullablePrismaDecimal(value: unknown): Prisma.Decimal | null {
+export function toNullablePrismaDecimal(value: unknown): Decimal | null {
   return value === null || value === undefined ? null : toPrismaDecimal(value);
 }
 

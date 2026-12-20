@@ -1,6 +1,6 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CommissionReportsService } from '../commission-reports.service';
@@ -65,13 +65,13 @@ describe('commissions.reads dual-path', () => {
         groupBy: jest
           .fn()
           .mockResolvedValueOnce([
-            { employeeId: 'emp-1', _sum: { amount: new Prisma.Decimal('150.00') }, _count: { _all: 3 } },
+            { employeeId: 'emp-1', _sum: { amount: new Decimal('150.00') }, _count: { _all: 3 } },
           ])
           .mockResolvedValueOnce([
-            { employeeId: 'emp-1', purpose: 'Delivered', _sum: { amount: new Prisma.Decimal('150.00') }, _count: { _all: 3 } },
+            { employeeId: 'emp-1', purpose: 'Delivered', _sum: { amount: new Decimal('150.00') }, _count: { _all: 3 } },
           ])
           .mockResolvedValueOnce([
-            { employeeId: 'emp-1', _sum: { amount: new Prisma.Decimal('50.00') } },
+            { employeeId: 'emp-1', _sum: { amount: new Decimal('50.00') } },
           ]),
         aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
       },

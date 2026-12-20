@@ -1,5 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { CourierSettlementActivityService } from '../activity.service';
@@ -97,7 +97,7 @@ describe('courier-settlement.reads dual-path', () => {
       {} as never, undefined, database as never, enabled() as never,
     );
     const out = await inTenant(() => svc.list('inv-1'));
-    expect(out[0].difference).toBeInstanceOf(Prisma.Decimal);
+    expect(out[0].difference).toBeInstanceOf(Decimal);
     expect(out[0].difference.toString()).toBe('-9.5');
     expect(query.mock.calls[0][0]).toContain('"difference"::text');
   });

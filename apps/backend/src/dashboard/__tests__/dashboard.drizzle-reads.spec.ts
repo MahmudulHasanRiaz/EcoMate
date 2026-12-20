@@ -1,5 +1,5 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-import { Prisma } from '@prisma/client';
+import { Decimal } from '../../database/shared-types';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DashboardService } from '../dashboard.service';
@@ -157,7 +157,7 @@ describe('DashboardDrizzleRepository raw-site tenant predicates', () => {
     const end = new Date('2026-12-02T00:00:00.000Z');
     const r = await repo.operationalKpis(TENANT_ID, start, end);
     expect(r.newOrders).toBe(4);
-    expect(r.revenueAgg._sum.amount).toBeInstanceOf(Prisma.Decimal);
+    expect(r.revenueAgg._sum.amount).toBeInstanceOf(Decimal);
     expect(r.revenueAgg._sum.amount?.toString()).toBe('99.99');
     const lifecycleSql = query.mock.calls[4][0];
     expect(lifecycleSql).toContain('o.tenant_id = $1');
