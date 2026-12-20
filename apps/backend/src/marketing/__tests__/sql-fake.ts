@@ -95,8 +95,10 @@ function flattenRow(input: Row): Row {
       if (Array.isArray(value)) continue;
       // Prisma.Decimal / BigNumber-like: keep as-is.
       if (typeof (value as any).toFixed === 'function') continue;
+      if ((value as Row).id !== undefined && out[`${key}Id`] === undefined)
+        out[`${key}Id`] = (value as Row).id;
       for (const [k2, v2] of Object.entries(value as Row)) {
-        if (out[k2] === undefined) out[k2] = v2;
+        if (k2 !== 'id' && out[k2] === undefined) out[k2] = v2;
         out[`${key}__${k2}`] = v2;
         out[`${key}_${k2}`] = v2;
       }
@@ -115,8 +117,23 @@ export function makeSqlDatabase(prisma: any): any {
   let txDelegates: any = undefined;
   let seq = 0;
 
-  const delegate = (table: string): any =>
-    txDelegates?.[delegateName(table)] ?? prisma?.[delegateName(table)];
+  const delegate = (table: string): any => {
+    const base = prisma?.[delegateName(table)];
+    const txd = txDelegates?.[delegateName(table)];
+    if (!txd) return base;
+    if (!base) return txd;
+    // $transaction fixtures often stub only the write delegates;
+    // reads must still fall back to the prisma fixture delegate.
+    return new Proxy(txd, {
+      get: (target, prop) => {
+        const txFn = target[prop as string];
+        const baseFn = base[prop as string];
+        if (isMock(txFn) && (txFn.getMockImplementation?.() || !isMock(baseFn)))
+          return txFn;
+        return baseFn ?? txFn;
+      },
+    });
+  };
 
   const storeRows = (table: string): Row[] => {
     if (!store.has(table)) store.set(table, []);
@@ -127,10 +144,11 @@ export function makeSqlDatabase(prisma: any): any {
   // child-table SELECTs whose rows only exist nested in a fixture
   // (e.g. OrderItem rows inside orderAttribution.order.items).
   const pool: Row[] = [];
-  const addToPool = (value: unknown, parent?: Row): void => {
+  const poolSeen = new Set<string>();
+  const addToPool = (value: unknown, parent?: Row, key?: string): void => {
     if (!value || typeof value !== 'object' || value instanceof Date) return;
     if (Array.isArray(value)) {
-      for (const item of value) addToPool(item, parent);
+      for (const item of value) addToPool(item, parent, key);
       return;
     }
     const row = flattenRow(value as Row);
@@ -138,8 +156,10 @@ export function makeSqlDatabase(prisma: any): any {
       if (row.orderId === undefined && parent.orderId !== undefined)
         row.orderId = parent.orderId;
     }
-    pool.push(row);
-    for (const v of Object.values(value as Row)) {
+    if (key) row.__poolKey = key;
+    const seenKey = `${key ?? ''}|${JSON.stringify(row)}`;
+    if (!poolSeen.has(seenKey)) { poolSeen.add(seenKey); pool.push(row); }
+    for (const [k, v] of Object.entries(value as Row)) {
       if (v && typeof v === 'object' && !(v instanceof Date)) {
         if (Array.isArray(v)) {
           for (const item of v) {
@@ -149,11 +169,13 @@ export function makeSqlDatabase(prisma: any): any {
                 child.orderId = row.id;
               if (child.conversationId === undefined && row.conversationId !== undefined)
                 child.conversationId = row.conversationId;
-              pool.push(child);
-              addToPool(item, child);
+              child.__poolKey = k;
+              const childKey = `${k}|${JSON.stringify(child)}`;
+              if (!poolSeen.has(childKey)) { poolSeen.add(childKey); pool.push(child); }
+              addToPool(item, child, k);
             }
           }
-        } else addToPool(v, row);
+        } else addToPool(v, row, k);
       }
     }
   };
@@ -197,6 +219,19 @@ export function makeSqlDatabase(prisma: any): any {
       if (row[m[2]] === undefined && row[m[1]] !== undefined)
         row[m[2]] = String(row[m[1]]);
     }
+    // Camel-joined aliases: orderCreatedAt <- order__createdAt,
+    // entityName <- entity__name, etc.
+    for (const m of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      const alias = m[1];
+      if (row[alias] !== undefined) continue;
+      for (let i = 1; i < alias.length; i++) {
+        if (!/[A-Z]/.test(alias[i])) continue;
+        const prefix = alias.slice(0, i);
+        const rest = alias.charAt(i).toLowerCase() + alias.slice(i + 1);
+        const v = row[`${prefix}__${rest}`] ?? row[`${prefix}_${rest}`];
+        if (v !== undefined) { row[alias] = v; break; }
+      }
+    }
     return row;
   };
 
@@ -208,8 +243,11 @@ export function makeSqlDatabase(prisma: any): any {
     const d = delegate(table);
     if (!d) return undefined;
     const where = whereObject(sql, params);
+    const limitParam = sql.match(/\bLIMIT\s+\$(\d+)/i);
     const single =
-      /\bLIMIT\s+1\b/i.test(sql) || /"?id"?\s*=\s*\$\d+/.test(sql);
+      /\bLIMIT\s+1\b/i.test(sql) ||
+      (limitParam !== null && Number(params[Number(limitParam[1]) - 1]) === 1) ||
+      /(?<![A-Za-z_])"?id"?\s*=\s*\$\d+/.test(sql.split(/\bWHERE\b/i)[1] ?? '');
     const methods = single
       ? ['findFirst', 'findUnique', 'findMany']
       : ['findMany', 'findFirst', 'findUnique'];
@@ -295,7 +333,10 @@ export function makeSqlDatabase(prisma: any): any {
         if (value && typeof value === 'object') {
           handled = true;
           for (const [k, v] of Object.entries(value as Row)) {
-            if (v && typeof v === 'object') Object.assign(row, v);
+            if (k === '_count' && typeof v === 'number') {
+              row.count = v;
+              row._count = v;
+            } else if (v && typeof v === 'object') Object.assign(row, v);
             else row[k] = v;
           }
         }
@@ -338,7 +379,8 @@ export function makeSqlDatabase(prisma: any): any {
       for (const alias of aliases) {
         if (row[alias] === undefined) {
           row[alias] =
-            row.count !== undefined && /count|total/i.test(alias)
+            row.count !== undefined &&
+            /count|orders|qty|quantity/i.test(alias)
               ? row.count
               : null;
         }
@@ -367,8 +409,53 @@ export function makeSqlDatabase(prisma: any): any {
         rows = pool.filter((r) =>
           eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)),
         );
+      const hasDefinedEq = equalities(sql, params).some(
+        ([col, v]) => col !== 'tenantId' && v !== undefined && v !== null && typeof v !== 'object',
+      );
+      if (!rows.length && !hasDefinedEq) {
+        // Relation row that only exists nested in a fixture and whose
+        // FK was absent there (id param undefined): match by the
+        // relation key it was nested under.
+        const stripped = table.replace(/^(Marketing|Inbox)/, '');
+        const keys = new Set([
+          delegateName(table),
+          stripped.charAt(0).toLowerCase() + stripped.slice(1),
+        ]);
+        const byKey = pool.filter((r) => keys.has(r.__poolKey));
+        if (byKey.length) rows = byKey.slice(0, 1);
+        else {
+          // Child rows nested in a fixture (productCosts, items):
+          // score pool rows by projected columns present.
+          const projected = [
+            ...sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(?:::text)?\s*(?:,|FROM\b)/gi),
+          ].map((x) => x[1]).filter((c) => !/^(SELECT|FROM)$/i.test(c));
+          let best = 0;
+          const scored = pool.map((r) => {
+            const score = projected.filter((c) => r[c] !== undefined).length;
+            if (score > best) best = score;
+            return { r, score };
+          });
+          if (best >= 2) {
+            const seenTuples = new Set<string>();
+            rows = scored
+              .filter((s) => s.score === best)
+              .map((s) => s.r)
+              .filter((r) => {
+                const tuple = projected.map((c) => String(r[c])).join('|');
+                if (seenTuples.has(tuple)) return false;
+                seenTuples.add(tuple);
+                return true;
+              });
+          }
+        }
+      }
     }
     rows = rows.map((r) => projectRow(sql, r));
+    for (const m of sql.matchAll(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)/g)) {
+      const values = params[Number(m[2]) - 1];
+      if (Array.isArray(values) && values.length === 1)
+        for (const r of rows) if (r[m[1]] === undefined) r[m[1]] = values[0];
+    }
     rows = applyWhere(rows, sql, params);
     // Presence booleans: AS "hasAccessToken" etc.
     for (const alias of aliases) {
@@ -475,21 +562,41 @@ export function makeSqlDatabase(prisma: any): any {
         for (const col of numericCols)
           if (typeof mirrorData[col] === 'string')
             mirrorData[col] = Number(mirrorData[col]);
-        const where: Row = { id: row.id, ...mirrorData };
-        if (conflictCols.length > 1)
-          where[conflictCols.join('_')] = Object.fromEntries(
-            conflictCols.map((c) => [c, mirrorData[c]]),
-          );
+        for (const [k, v] of Object.entries(mirrorData))
+          if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+              (k === 'date' || /(Date|At)$/.test(k)))
+            mirrorData[k] = new Date(`${v}T00:00:00Z`);
+        const where: Row =
+          conflictCols.length > 1
+            ? {
+                [conflictCols.join('_')]: Object.fromEntries(
+                  conflictCols.map((c) => [c, mirrorData[c]]),
+                ),
+              }
+            : conflictCols.length === 1
+              ? { [conflictCols[0]]: mirrorData[conflictCols[0]] }
+              : { id: row.id };
         const args =
           method === 'upsert'
             ? { where, create: mirrorData, update: mirrorData }
             : method === 'createMany'
-              ? { data: rows }
+              ? {
+                  data: rows.map((r) => {
+                    const copy: Row = { ...r };
+                    for (const col of numericCols)
+                      if (typeof copy[col] === 'string') copy[col] = Number(copy[col]);
+                    for (const [k, v] of Object.entries(copy))
+                      if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) &&
+                          (k === 'date' || /(Date|At)$/.test(k)))
+                        copy[k] = new Date(v.length === 10 ? `${v}T00:00:00Z` : v);
+                    return copy;
+                  }),
+                }
               : { data: mirrorData };
         if (method !== 'createMany' || out.length === 0) {
           const value = await d[method](args);
           if (value && typeof value === 'object' && !Array.isArray(value))
-            Object.assign(row, flattenRow(value as Row), data.id ? { id: data.id } : {});
+            Object.assign(row, flattenRow(value as Row));
         }
       }
       const existing = storeRows(table).findIndex((r) => r.id === row.id);
@@ -505,7 +612,20 @@ export function makeSqlDatabase(prisma: any): any {
     const table = m?.[1] ?? '';
     const setPart = sql.match(/\bSET\b(.+?)(?:\bWHERE\b|\bRETURNING\b|$)/is)?.[1] ?? '';
     const data: Row = {};
-    for (const assign of setPart.split(/,(?![^()]*\))(?![^']*')/)) {
+    const assigns: string[] = [];
+    {
+      let depth = 0; let start = 0; let quote: string | null = null;
+      for (let i = 0; i < setPart.length; i++) {
+        const c = setPart[i];
+        if (quote) { if (c === quote) quote = null; }
+        else if (c === "'" || c === '"') quote = c;
+        else if (c === '(') depth++;
+        else if (c === ')') depth--;
+        else if (c === ',' && depth === 0) { assigns.push(setPart.slice(start, i)); start = i + 1; }
+      }
+      assigns.push(setPart.slice(start));
+    }
+    for (const assign of assigns) {
       const am = assign.match(/"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.+)$/s);
       if (!am) continue;
       const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
@@ -524,7 +644,7 @@ export function makeSqlDatabase(prisma: any): any {
       else if (/^'.*'$/.test(expr)) data[col] = expr.slice(1, -1);
       else if (/^(true|false)$/i.test(expr)) data[col] = /^true$/i.test(expr);
       else if (/^-?\d+(\.\d+)?$/.test(expr)) data[col] = Number(expr);
-      else if (/now\(\)|CURRENT_TIMESTAMP/i.test(expr)) data[col] = new Date();
+      else if (/now\(\)|CURRENT_TIMESTAMP/i.test(expr)) { if (col !== 'updatedAt') data[col] = new Date(); }
     }
     const where = whereObject(sql, params);
     const base =

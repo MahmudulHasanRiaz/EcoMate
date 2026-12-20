@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketingSyncService } from '../marketing-sync.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -97,6 +99,8 @@ const mockAdAccount = {
   },
 };
 
+installTenantContext();
+
 describe('Provider Abstraction (Tests A-D)', () => {
   describe('Test A — Sync service uses adapter interface, not MetaGraphService', () => {
     it('syncs using a mocked provider-neutral AD_PROVIDER_ADAPTER', async () => {
@@ -113,7 +117,7 @@ describe('Provider Abstraction (Tests A-D)', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           MarketingSyncService,
-          { provide: PrismaService, useValue: mockPrisma() },
+          ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           { provide: MarketingConnectionsService, useValue: { getDecryptedToken: jest.fn().mockReturnValue({ token: 'x' }), refreshLongLivedToken: jest.fn() } },
           { provide: AD_PROVIDER_ADAPTER, useValue: fakeProvider },
           { provide: MarketingConsumptionService, useValue: { consumeInsightSpend: jest.fn().mockResolvedValue(undefined) } },
@@ -288,7 +292,7 @@ describe('Provider Abstraction (Tests A-D)', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           MarketingSyncService,
-          { provide: PrismaService, useValue: mockPrisma() },
+          ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           { provide: MarketingConnectionsService, useValue: { getDecryptedToken: jest.fn(), refreshLongLivedToken: jest.fn() } },
           MetaGraphService,
           MetaProviderAdapter,
@@ -325,7 +329,7 @@ describe('Provider Abstraction (Tests A-D)', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           MarketingSyncService,
-          { provide: PrismaService, useValue: mockPrisma() },
+          ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           { provide: MarketingConnectionsService, useValue: { getDecryptedToken: jest.fn().mockReturnValue({ token: 'x' }), refreshLongLivedToken: jest.fn() } },
           { provide: AD_PROVIDER_ADAPTER, useValue: fakeProvider },
           { provide: MarketingConsumptionService, useValue: { consumeInsightSpend: jest.fn().mockResolvedValue(undefined) } },

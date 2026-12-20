@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext } from './sql-fake';
 import {
   assertAttributionFeature,
   attributionFeatureFor,
@@ -12,6 +13,8 @@ import { MarketingSyncService } from '../marketing-sync.service';
  * attribution_google, tiktok → attribution_tiktok. Connect + sync
  * are gated per provider; reads/disconnect/history are not.
  */
+installTenantContext();
+
 describe('attribution provider feature mapping', () => {
   it('maps every provider slug and alias to its micro key', () => {
     expect(attributionFeatureFor('facebook')).toBe('attribution_meta');
@@ -48,14 +51,12 @@ describe('manual connect gate', () => {
       marketingConnection: { create: jest.fn() },
       marketingAuditLog: { create: jest.fn() },
     };
-    const svc = new MarketingConnectionsService(
-      prisma,
+    const svc = new MarketingConnectionsService( attachSqlFake(prisma) as never,
       { encrypt: (v: string) => `enc:${v}` } as any,
       { ensureDefaults: jest.fn().mockResolvedValue(undefined) } as any,
       { hasAdapter: () => true, getAdapter: jest.fn() } as any,
       undefined,
-      { canUse: (k: string) => features.includes(k) } as any,
-    );
+      { canUse: (k: string) => features.includes(k) } as any, attachSqlFake(prisma) as never);
     return { svc, prisma };
   }
 
@@ -83,16 +84,14 @@ describe('sync gate', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
     };
-    const svc = new MarketingSyncService(
-      prisma,
+    const svc = new MarketingSyncService( attachSqlFake(prisma) as never,
       {} as any,
       { providerSlug: 'facebook' } as any,
       {} as any,
       {} as any,
       undefined,
       undefined,
-      { canUse: (k: string) => features.includes(k) } as any,
-    );
+      { canUse: (k: string) => features.includes(k) } as any, attachSqlFake(prisma) as never);
     return svc;
   }
 

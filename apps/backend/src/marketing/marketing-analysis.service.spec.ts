@@ -1,8 +1,12 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { MarketingAnalysisService } from './marketing-analysis.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MarketingAllocationService } from './marketing-allocation.service';
+
+installTenantContext();
 
 describe('MarketingAnalysisService', () => {
   let service: MarketingAnalysisService;
@@ -34,7 +38,7 @@ describe('MarketingAnalysisService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingAnalysisService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: MarketingAllocationService, useValue: { rebuildFromInsights: jest.fn() } },
       ],
     }).compile();
@@ -291,9 +295,8 @@ describe('MarketingAnalysisService', () => {
       const res = await service.fundingPnL();
       expect(res.entries).toHaveLength(2);
       expect(res.total).toBe(15000);
-      expect(prisma.journalEntry.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ referenceNo: { startsWith: 'FUND-' } }) }),
-      );
+      const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string; params: unknown[] }>;
+      expect(sqlCalls.some((c) => c.sql.includes('"JournalEntry"') && c.params.includes('FUND-'))).toBe(true);
     });
   });
 
@@ -308,9 +311,9 @@ describe('MarketingAnalysisService', () => {
         { campaignId: 'camp-1', date: new Date('2026-08-03T00:00:00Z'), _sum: { spend: 100, purchases: 2, purchaseValue: 400 } },
       ]);
       (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
-        { order: { total: 800, createdAt: new Date('2026-08-01T10:00:00Z') } },
-        { order: { total: 800, createdAt: new Date('2026-08-02T10:00:00Z') } },
-        { order: { total: 800, createdAt: new Date('2026-08-03T10:00:00Z') } },
+        { id: 'attr-1', orderId: 'ord-r1', order: { id: 'ord-r1', total: 800, createdAt: new Date('2026-08-01T10:00:00Z') } },
+        { id: 'attr-2', orderId: 'ord-r2', order: { id: 'ord-r2', total: 800, createdAt: new Date('2026-08-02T10:00:00Z') } },
+        { id: 'attr-3', orderId: 'ord-r3', order: { id: 'ord-r3', total: 800, createdAt: new Date('2026-08-03T10:00:00Z') } },
       ]);
       (prisma.marketingCostAllocation.findMany as jest.Mock).mockResolvedValue([
         { campaignId: 'camp-1', allocatedCost: 400, calculatedAt: new Date('2026-08-01T10:00:00Z') },
@@ -326,9 +329,12 @@ describe('MarketingAnalysisService', () => {
       const res = await service.recalculateSummaries('2026-08-01', '2026-08-03');
       expect(res.rebuilt).toBe(3);
       // One batched read per source for the whole window, not per day.
-      expect(prisma.marketingCampaignInsight.groupBy).toHaveBeenCalledTimes(1);
-      expect(prisma.orderAttribution.findMany).toHaveBeenCalledTimes(1);
-      expect(prisma.marketingCostAllocation.findMany).toHaveBeenCalledTimes(1);
+      const sqlCalls = (prisma as any).__sqlCalls as Array<{ sql: string }>;
+      const readsFrom = (table: string) =>
+        sqlCalls.filter((c) => c.sql.includes(`FROM "${table}"`)).length;
+      expect(readsFrom('MarketingCampaignInsight')).toBe(1);
+      expect(readsFrom('OrderAttribution')).toBe(1);
+      expect(readsFrom('MarketingCostAllocation')).toBe(1);
       expect(txDeleteMany).toHaveBeenCalledTimes(1);
       const rows = txCreateMany.mock.calls[0][0].data;
       expect(rows).toHaveLength(3);
@@ -349,6 +355,7 @@ describe('MarketingAnalysisService', () => {
       method: 'TOUCHPOINT',
       confidence: 80,
       order: {
+        id: 'ord-1',
         createdAt: new Date('2026-08-02T00:00:00Z'),
         total: 6000,
         items: [{ id: 'it-1', quantity: 1, price: 6000, product: { id: 'p-1', name: 'Tee' } }],
@@ -384,6 +391,7 @@ describe('MarketingAnalysisService', () => {
         attribution({
           confidence: 60,
           order: {
+            id: 'ord-2',
             createdAt: new Date('2026-08-02T00:00:00Z'),
             total: 4000,
             items: [{ id: 'it-2', quantity: 2, price: 2000, product: { id: 'p-1', name: 'Tee' } }],
@@ -392,6 +400,7 @@ describe('MarketingAnalysisService', () => {
       ]);
       (prisma.marketingCostAllocation.findMany as jest.Mock).mockResolvedValue([
         {
+          id: 'alloc-1',
           calculatedAt: new Date('2026-08-02T00:00:00Z'),
           allocatedCost: 500,
           productCosts: [
@@ -446,6 +455,7 @@ describe('MarketingAnalysisService', () => {
       (prisma.orderAttribution.findMany as jest.Mock).mockResolvedValue([
         attribution({
           order: {
+            id: 'ord-low',
             createdAt: new Date('2026-08-02T00:00:00Z'),
             total: 1000,
             items: [{ id: 'it-3', quantity: 1, price: 1000, product: { id: 'p-low', name: 'Low' } }],
@@ -453,6 +463,7 @@ describe('MarketingAnalysisService', () => {
         }),
         attribution({
           order: {
+            id: 'ord-high',
             createdAt: new Date('2026-08-02T00:00:00Z'),
             total: 9000,
             items: [{ id: 'it-4', quantity: 1, price: 9000, product: { id: 'p-high', name: 'High' } }],
@@ -461,6 +472,7 @@ describe('MarketingAnalysisService', () => {
       ]);
       (prisma.marketingCostAllocation.findMany as jest.Mock).mockResolvedValue([
         {
+          id: 'alloc-2',
           calculatedAt: new Date('2026-08-02T00:00:00Z'),
           allocatedCost: 300,
           productCosts: [

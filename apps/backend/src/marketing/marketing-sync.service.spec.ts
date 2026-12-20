@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from './__tests__/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TenantEntitlementsService } from '../tenancy/tenant-entitlements.service';
 import { NotFoundException } from '@nestjs/common';
@@ -12,6 +14,8 @@ import {
   ProviderError,
   ProviderErrorCategory,
 } from './ad-provider.adapter';
+
+installTenantContext();
 
 describe('MarketingSyncService', () => {
   let service: MarketingSyncService;
@@ -52,7 +56,7 @@ describe('MarketingSyncService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MarketingSyncService,
-        { provide: PrismaService, useValue: mockPrisma() },
+        ...(() => { const __p = attachSqlFake(mockPrisma()); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: MarketingConnectionsService, useValue: { getDecryptedToken: jest.fn(), refreshLongLivedToken: jest.fn() } },
         { provide: AD_PROVIDER_ADAPTER, useValue: {
             providerSlug: 'facebook',
@@ -129,7 +133,7 @@ describe('MarketingSyncService', () => {
     setupHappyPath();
     await service.syncAdAccount('acct-1');
     expect(prisma.marketingCampaign.update).toHaveBeenCalledWith({
-      where: { id: 'camp-old' },
+      where: { id: 'camp-old', tenantId: '11111111-1111-4111-8111-111111111111' },
       data: expect.objectContaining({ deletedFromProvider: true, isArchived: true }),
     });
   });
@@ -180,7 +184,7 @@ describe('MarketingSyncService', () => {
     expect(errorMark).toBeDefined();
     expect((errorMark.update?.lastError ?? errorMark.create?.lastError)).toContain('Session has expired');
     expect(prisma.adAccount.update).toHaveBeenCalledWith({
-      where: { id: 'acct-1' },
+      where: { id: 'acct-1', tenantId: '11111111-1111-4111-8111-111111111111' },
       data: expect.objectContaining({ lastError: expect.stringContaining('Session has expired') }),
     });
   });
