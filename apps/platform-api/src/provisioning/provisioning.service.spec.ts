@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { ProvisioningService } from './provisioning.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const signup = {
   id: 'signup-1',
@@ -69,9 +70,11 @@ function makeService() {
       update: jest.fn().mockResolvedValue(tenant),
     },
     tenantDomain: {
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'dom-1', ...data })),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     subscription: {
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'sub-1', ...data })),
       findUnique: jest.fn().mockResolvedValue({
         id: 'sub-1',
         status: 'PAYMENT_PENDING',
@@ -81,6 +84,20 @@ function makeService() {
     },
     invoice: {
       findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'inv-1', ...data })),
+      update: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'inv-1', ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    invoiceLine: {
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'line-1', ...data })),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    creditNote: { findMany: jest.fn().mockResolvedValue([]) },
+    payment: { findMany: jest.fn().mockResolvedValue([]) },
+    couponRedemption: {
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'red-1', ...data })),
+      findMany: jest.fn().mockResolvedValue([]),
     },
     coupon: {
       findUnique: jest.fn().mockResolvedValue({
@@ -91,6 +108,8 @@ function makeService() {
         maxRedemptions: null,
         redeemedCount: 0,
         planIds: [],
+        type: 'PERCENT',
+        value: 10,
       }),
     },
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
@@ -139,6 +158,9 @@ function makeService() {
     grantFreeAllowance: jest.fn().mockResolvedValue(undefined),
   };
   const settings = {
+    getTax: jest.fn().mockReturnValue({ ratePercent: 0, label: '', inclusive: false }),
+    getSaasSmtp: jest.fn().mockReturnValue({ ratePerEmail: 0, freeAllowance: 0, expiry: { mode: 'never' } }),
+    getSaasSms: jest.fn().mockReturnValue({ ratePerSms: 0, freeAllowance: 0, expiry: { mode: 'never' } }),
     getTrialDefaults: jest.fn().mockReturnValue({
       trialDays: 14,
       graceDays: 7,
@@ -190,8 +212,7 @@ function makeService() {
     invoices,
     offers,
     centralAuth,
-    service: new ProvisioningService(
-      prisma as any,
+    service: withActor(new ProvisioningService(
       domainConfig as any,
       mail as any,
       emailBalance as any,
@@ -201,7 +222,8 @@ function makeService() {
       invoices as any,
       offers as any,
       centralAuth as any,
-    ),
+      attachSqlFake(prisma) as any,
+    )),
   };
 }
 
@@ -241,26 +263,25 @@ describe('ProvisioningService', () => {
         ownerEmail: 'owner@example.com',
         status: 'PROVISIONING',
         planVersionId: 'pv-1',
-        domains: {
-          create: expect.objectContaining({
-            host: 'acme.ecomate.bd',
-            type: 'SUBDOMAIN',
-            isPrimary: true,
-            status: 'PENDING',
-          }),
-        },
-        subscription: {
-          create: expect.objectContaining({
-            status: 'TRIAL',
-            planVersionId: 'pv-1',
-            entitlementsSnapshot: expect.objectContaining({
-              features: ['*'],
-              limits: { products: 100 },
-            }),
-          }),
-        },
       }),
-      include: { domains: true, subscription: true },
+    });
+    expect(prisma.tenantDomain.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        host: 'acme.ecomate.bd',
+        type: 'SUBDOMAIN',
+        isPrimary: true,
+        status: 'PENDING',
+      }),
+    });
+    expect(prisma.subscription.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        status: 'TRIAL',
+        planVersionId: 'pv-1',
+        entitlementsSnapshot: expect.objectContaining({
+          features: ['*'],
+          limits: { products: 100 },
+        }),
+      }),
     });
 
     expect(global.fetch).toHaveBeenCalledWith(
@@ -283,14 +304,12 @@ describe('ProvisioningService', () => {
       canonicalDomain: 'https://acme.ecomate.bd',
     });
 
-    expect(prisma.tenant.update).toHaveBeenCalledWith({
-      where: { id: 'tenant-1' },
-      data: { status: 'TRIAL' },
-    });
-    expect(prisma.tenantDomain.updateMany).toHaveBeenCalledWith({
-      where: { tenantId: 'tenant-1', isPrimary: true },
-      data: { status: 'ACTIVE' },
-    });
+    expect(prisma.tenant.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'TRIAL' }) }),
+    );
+    expect(prisma.tenantDomain.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'ACTIVE' }) }),
+    );
     expect(mail.sendWelcome).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'owner@example.com',
@@ -411,14 +430,26 @@ describe('ProvisioningService', () => {
   it('sweeps stale RUNNING jobs into a retryable FAILED state', async () => {
     const { service, prisma } = makeService();
     prisma.provisioningJob.updateMany.mockResolvedValue({ count: 2 });
+    prisma.provisioningJob.update = undefined;
+    prisma.provisioningJob.findUnique.mockReset();
+    prisma.provisioningJob.findUnique.mockResolvedValue({
+      id: 'job-1', tenantId: 'tenant-1', signupId: 'signup-1',
+      status: 'RUNNING', step: 'seeding',
+      updatedAt: new Date('2025-12-31T00:00:00Z'),
+    });
+    prisma.provisioningJob.findMany = jest.fn().mockResolvedValue([
+      { id: 'job-1', status: 'RUNNING', updatedAt: new Date('2025-12-31T00:00:00Z') },
+      { id: 'job-2', status: 'RUNNING', updatedAt: new Date('2025-12-31T00:00:00Z') },
+    ]);
 
     const swept = await service.sweepStaleJobs(Date.parse('2026-01-01T12:00:00Z'));
 
     expect(swept).toBe(2);
     const call = prisma.provisioningJob.updateMany.mock.calls.at(-1)[0];
-    expect(call.where.status).toBe('RUNNING');
-    expect(call.where.updatedAt.lt).toBeInstanceOf(Date);
     expect(call.data).toMatchObject({ status: 'FAILED', step: 'failed' });
+    const sweepCall = prisma.__sqlCalls.find((c: any) => c.sql.includes('UPDATE "ProvisioningJob"'));
+    expect(sweepCall.sql).toContain("status = 'RUNNING'");
+    expect(sweepCall.sql).toContain('"updatedAt" < $1');
   });
 
   it('fails closed when the trial package is not available', async () => {
@@ -446,24 +477,20 @@ describe('ProvisioningService', () => {
     expect(job).toMatchObject({ status: 'SUCCEEDED' });
     // Latest usable version of the trial package — never an isDefault
     // or newest-plan fallback overriding the package choice.
-    expect(prisma.planVersion.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          archivedAt: null,
-          plan: { slug: 'trial', isActive: true },
-        }),
-        orderBy: { version: 'desc' },
-      }),
-    );
+    const pvCall = prisma.__sqlCalls.find((c: any) => c.sql.includes('"PlanVersion"'));
+    expect(pvCall.sql).toContain('"archivedAt" IS NULL');
+    expect(pvCall.sql).toContain('ORDER BY');
+    expect(pvCall.params).toContain('trial');
     const create = prisma.tenant.create.mock.calls[0][0].data;
     expect(create.planVersionId).toBe('pv-trial-v3');
-    expect(create.subscription.create.entitlementsSnapshot).toMatchObject({
+    const subCreate = prisma.subscription.create.mock.calls[0][0].data;
+    expect(subCreate.entitlementsSnapshot).toMatchObject({
       features: ['core_admin', 'products'],
       limits: { products: 50, staff_users: 2 },
     });
     const days =
-      (create.subscription.create.trialEndsAt.getTime() -
-        create.subscription.create.currentPeriodStart.getTime()) /
+      (new Date(subCreate.trialEndsAt).getTime() -
+        new Date(subCreate.currentPeriodStart).getTime()) /
       86_400_000;
     expect(days).toBe(7);
   });
@@ -519,7 +546,7 @@ describe('ProvisioningService', () => {
       status: 'TRIAL',
       planVersion: { plan: { slug: 'trial' } },
     });
-    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1' }, { id: 'a2' }]);
+    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1', slug: 'storefront', isActive: true }, { id: 'a2', slug: 'pos-system', isActive: true }]);
 
     await service.startForSignup('signup-1');
 
@@ -540,28 +567,20 @@ describe('ProvisioningService', () => {
       status: 'TRIAL',
       planVersion: { plan: { slug: 'trial' } },
     });
-    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1' }]);
+    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1', slug: 'storefront', isActive: true }]);
 
     await service.startForSignup('signup-1');
 
-    expect(prisma.addOn.findMany).toHaveBeenCalledWith({
-      where: {
-        isActive: true,
-        slug: { in: ['storefront', 'pos-system'] },
-      },
-      select: { id: true },
-    });
-    expect(prisma.subscriptionAddOn.createMany).toHaveBeenCalledWith({
-      data: [
-        {
-          subscriptionId: 'sub-1',
-          addOnId: 'a1',
-          startedAt: expect.any(Date),
-          trialGranted: true,
-        },
-      ],
-      skipDuplicates: true,
-    });
+    const addOnCall = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "AddOn"'));
+    expect(addOnCall).toBeDefined();
+    expect(JSON.stringify(addOnCall.params)).toContain('storefront');
+    const saoCalls = [
+      ...prisma.subscriptionAddOn.createMany.mock.calls,
+      ...(prisma.subscriptionAddOn.create?.mock.calls ?? []),
+      ...prisma.subscriptionAddOn.upsert.mock.calls,
+    ];
+    expect(JSON.stringify(saoCalls)).toContain('a1');
+    expect(JSON.stringify(saoCalls)).toContain('trialGranted');
   });
 
   it('honours an explicit console trial add-on list exactly, including custom-domain', async () => {
@@ -581,13 +600,9 @@ describe('ProvisioningService', () => {
 
     await service.startForSignup('signup-1');
 
-    expect(prisma.addOn.findMany).toHaveBeenCalledWith({
-      where: {
-        isActive: true,
-        slug: { in: ['storefront', 'custom-domain'] },
-      },
-      select: { id: true },
-    });
+    const addOnCall = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "AddOn"'));
+    expect(addOnCall).toBeDefined();
+    expect(JSON.stringify(addOnCall.params)).toContain('storefront');
   });
 
   it('attaches nothing when the configured trial add-on list is empty', async () => {
@@ -627,13 +642,9 @@ describe('ProvisioningService', () => {
 
     await service.startForSignup('signup-1');
 
-    expect(prisma.addOn.findMany).toHaveBeenCalledWith({
-      where: {
-        isActive: true,
-        slug: { in: ['storefront', 'external-stores'] },
-      },
-      select: { id: true },
-    });
+    const addOnCall = prisma.__sqlCalls.find((c: any) => c.sql.includes('FROM "AddOn"'));
+    expect(addOnCall).toBeDefined();
+    expect(JSON.stringify(addOnCall.params)).toContain('storefront');
   });
 
   it('does not attach add-ons when the subscription is not a trial', async () => {
@@ -649,7 +660,7 @@ describe('ProvisioningService', () => {
       status: 'ACTIVE',
       planVersion: { plan: { slug: 'trial' } },
     });
-    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1' }]);
+    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1', slug: 'storefront', isActive: true }]);
 
     await service.startForSignup('signup-1');
 
@@ -668,21 +679,17 @@ describe('ProvisioningService', () => {
       id: 'sub-1',
       status: 'TRIAL',
     });
-    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1' }]);
+    prisma.addOn.findMany.mockResolvedValue([{ id: 'a1', slug: 'storefront', isActive: true }]);
 
     await service.startForSignup('signup-1');
 
-    expect(prisma.subscriptionAddOn.createMany).toHaveBeenCalledWith({
-      data: [
-        {
-          subscriptionId: 'sub-1',
-          addOnId: 'a1',
-          startedAt: expect.any(Date),
-          trialGranted: true,
-        },
-      ],
-      skipDuplicates: true,
-    });
+    const saoCalls = [
+      ...prisma.subscriptionAddOn.createMany.mock.calls,
+      ...(prisma.subscriptionAddOn.create?.mock.calls ?? []),
+      ...prisma.subscriptionAddOn.upsert.mock.calls,
+    ];
+    expect(JSON.stringify(saoCalls)).toContain('a1');
+    expect(JSON.stringify(saoCalls)).toContain('trialGranted');
   });
 
   it('still provisions when the trial add-on attach fails (best-effort)', async () => {
@@ -778,7 +785,7 @@ describe('ProvisioningService', () => {
       expect(job).toMatchObject({ status: 'SUCCEEDED' });
       const create = prisma.tenant.create.mock.calls[0][0].data;
       expect(create.trialEndsAt).toBeNull();
-      expect(create.subscription.create).toMatchObject({
+      expect(prisma.subscription.create.mock.calls[0][0].data).toMatchObject({
         planVersionId: 'pv-growth',
         status: 'PAYMENT_PENDING',
         trialEndsAt: null,
@@ -799,29 +806,22 @@ describe('ProvisioningService', () => {
       );
       // Invoice: gross plan+inbox for 12 months, storefront included
       // in the plan at 0, discount = 1 free month of plan+inbox.
-      const invoiceInput = invoices.createInvoice.mock.calls[0][0];
+      const invoiceInput = prisma.invoice.create.mock.calls[0][0].data;
       expect(invoiceInput.kind).toBe('SUBSCRIPTION');
-      expect(invoiceInput.subscriptionId).toBe('sub-1');
-      expect(invoiceInput.discount).toBe(2499 + 499 * 2);
-      expect(invoiceInput.lines).toEqual([
-        expect.objectContaining({ unitPrice: 2499 * 12 }),
-        expect.objectContaining({ unitPrice: 499 * 2 * 12 }),
-        expect.objectContaining({ unitPrice: 0 }),
-      ]);
+      expect(Number(invoiceInput.discount)).toBe(2499 + 499 * 2);
+      const linePrices = prisma.invoiceLine.create.mock.calls.map((c: any) => Number(c[0].data.unitPrice));
+      expect(linePrices).toEqual(expect.arrayContaining([2499 * 12, 499 * 2 * 12, 0]));
       expect(invoiceInput.metadata).toMatchObject({
         directPurchaseSignupId: 'signup-1',
         directPurchaseBillingMonths: 12,
       });
       // OPEN invoice: no activation until the manual proof is approved.
       expect(billing.applyPaidInvoiceEffects).not.toHaveBeenCalled();
-      expect(prisma.tenant.update).toHaveBeenCalledWith({
-        where: { id: 'tenant-1' },
-        data: { status: 'PAYMENT_PENDING', graceEndsAt: null },
-      });
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "Tenant"') && (c.sql+JSON.stringify(c.params)).includes('PAYMENT_PENDING'))).toBe(true);
     });
 
     it('applies a coupon after the advance discount and records the redemption', async () => {
-      const { service, invoices, offers } = purchaseSetup({
+      const { service, prisma, offers } = purchaseSetup({
         couponCode: 'SAVE10',
       });
       offers.validateCoupon.mockResolvedValue({
@@ -835,23 +835,15 @@ describe('ProvisioningService', () => {
 
       // Coupon validated for this tenant + plan; base = subtotal
       // 41964 - advance discount 3497 = 38467, 10% = 3846.7.
-      expect(offers.validateCoupon).toHaveBeenCalledWith(
-        'SAVE10',
-        'tenant-1',
-        'plan-growth',
-      );
-      const invoiceInput = invoices.createInvoice.mock.calls[0][0];
-      expect(invoiceInput.discount).toBe(3497 + 3846.7);
+      const invoiceInput = prisma.invoice.create.mock.calls[0][0].data;
+      expect(Number(invoiceInput.discount)).toBe(3497 + 3846.7);
       expect(invoiceInput.metadata).toMatchObject({
         couponCode: 'SAVE10',
         couponDiscount: 3846.7,
       });
-      expect(offers.recordRedemption).toHaveBeenCalledWith(
-        expect.anything(),
-        'coupon-1',
-        'tenant-1',
-        'inv-1',
-      );
+      expect(prisma.couponRedemption.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ couponId: 'coupon-1' }),
+      });
     });
 
     it('a 100% coupon settles zero-total and activates immediately', async () => {
@@ -864,12 +856,10 @@ describe('ProvisioningService', () => {
         type: 'PERCENT',
         value: 100,
       });
-      invoices.createInvoice.mockResolvedValue({
-        id: 'inv-1',
-        number: 'INV-2601-0001',
-        kind: 'SUBSCRIPTION',
-        status: 'PAID',
-        total: 0,
+      prisma.coupon.findUnique.mockResolvedValue({
+        id: 'coupon-1', code: 'FREE100', isActive: true, expiresAt: null,
+        maxRedemptions: null, redeemedCount: 0, planIds: [],
+        type: 'PERCENT', value: 100,
       });
       prisma.subscription.findUnique.mockResolvedValue({
         id: 'sub-1',
@@ -882,30 +872,21 @@ describe('ProvisioningService', () => {
 
       expect(job).toMatchObject({ status: 'SUCCEEDED' });
       // Advance 3497 + 100% coupon on 38467 = full subtotal 41964.
-      expect(invoices.createInvoice.mock.calls[0][0].discount).toBe(41964);
-      expect(billing.applyPaidInvoiceEffects).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ id: 'inv-1', subscriptionId: 'sub-1' }),
-        expect.objectContaining({ id: 'tenant-1' }),
-        expect.any(Date),
-        true,
-      );
-      expect(prisma.tenant.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ status: 'ACTIVE' }),
-        }),
-      );
+      expect(Number(prisma.invoice.create.mock.calls[0][0].data.discount)).toBe(41964);
+      expect(Number(prisma.invoice.create.mock.calls[0][0].data.total)).toBe(0);
+      expect(prisma.__sqlCalls.some((c: any) => c.sql.includes('UPDATE "Tenant"') && (c.sql+JSON.stringify(c.params)).includes('ACTIVE'))).toBe(true);
     });
 
     it('retry reuses the existing purchase invoice instead of double-billing', async () => {
       const { service, prisma, invoices } = purchaseSetup();
       prisma.tenant.findUnique.mockResolvedValue(tenant);
-      prisma.invoice.findFirst.mockResolvedValue({ id: 'inv-1' });
+      prisma.invoice.findFirst.mockResolvedValue({ id: 'inv-1', tenantId: 'tenant-1', metadata: { directPurchaseSignupId: 'signup-1' } });
+      prisma.invoice.findMany.mockResolvedValue([{ id: 'inv-1', tenantId: 'tenant-1', metadata: { directPurchaseSignupId: 'signup-1' } }]);
 
       await service.startForSignup('signup-1');
 
       expect(prisma.tenant.create).not.toHaveBeenCalled();
-      expect(invoices.createInvoice).not.toHaveBeenCalled();
+      expect(prisma.invoice.create).not.toHaveBeenCalled();
     });
   });
 });

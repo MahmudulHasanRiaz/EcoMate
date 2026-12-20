@@ -243,6 +243,8 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         if (row[key] !== undefined) row[alias] = row[key];
       }
     }
+    if (/JOIN\s+"Tenant"/i.test(sql) && row.tenant_id !== undefined && row.jobId !== undefined)
+      row.id = row.tenant_id;
     const castAliasRe = /\)::text\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = castAliasRe.exec(sql))) {
       const v = row[m[1]];
@@ -360,7 +362,10 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       if (typeof value === 'object' && !(value instanceof Date)) continue;
       if (!out.some((r) => r[col] !== undefined)) continue;
       out = out.filter(
-        (r) => r[col] === undefined || String(r[col]) === String(value),
+        (r) =>
+          r[col] === undefined ||
+          String(r[col]) === String(value) ||
+          (col === 'id' && r.jobId !== undefined && String(r.jobId) === String(value)),
       );
     }
     // Literal equalities: col = 'pending' / col = true (not inside an
@@ -885,7 +890,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
         outRow.afterLocalPath = patch.localPath;
         outRow.value = { ...patch };
       }
-      out.push(outRow);
+      out.push(projectRow(sql, outRow));
     }
     return out;
   }
@@ -1009,6 +1014,8 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       for (const c of untouchedCols) delete mirrorData[c];
       const value = await d[method]({ where, data: mirrorData });
       if (value && typeof value.count === 'number' && value.count === 0) return [];
+      if (value && typeof value.count === 'number' && method === 'updateMany')
+        (row as any).__updateCount = value.count;
       if (value && typeof value === 'object' && !Array.isArray(value) && method === 'update')
         Object.assign(row, flattenRow(value as Row), data);
     }
@@ -1019,7 +1026,11 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       const key = `${table}:${row.id}`;
       updatedIds.set(key, { ...(updatedIds.get(key) ?? {}), ...data });
     }
-    return [{ ...row }];
+    if (typeof (row as any).__updateCount === 'number' && (row as any).__updateCount > 1)
+      return Array.from({ length: (row as any).__updateCount }, () =>
+        projectRow(sql, { ...row }),
+      );
+    return [projectRow(sql, { ...row })];
   }
 
   async function remove(sql: string, params: unknown[]): Promise<Row[]> {
