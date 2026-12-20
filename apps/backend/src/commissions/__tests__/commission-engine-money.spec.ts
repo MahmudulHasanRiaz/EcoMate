@@ -156,7 +156,7 @@ describe('calculateCommissionMoney vs calculateCommission', () => {
       .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       .toString();
     const fresh = moneyToString(roundMoney(mulMoney(earning, ratio)));
-    expect(old).toBe('50000000.01');
+    expect(old).toBe('50000000'); // Decimal exact now (DEC-13), no 20-sig-digit pre-round
     expect(fresh).toBe('50000000');
   });
 

@@ -63,9 +63,9 @@ describe('money (bignumber.js) golden vs Prisma.Decimal', () => {
 
   it('DIVERGENCE pinned: large add/mul exact (Prisma loses precision)', () => {
     const a = '12345678901234567890.123456';
-    // decimal.js precision=20 significant digits drops the fraction:
+    // Decimal is bignumber-exact now (DEC-13): fraction preserved.
     expect(new D(a).plus('0.000001').toString()).toBe(
-      '12345678901234567890',
+      '12345678901234567890.123457',
     );
     expect(addMoney(a, '0.000001').toString()).toBe(
       '12345678901234567890.123457',
@@ -73,7 +73,7 @@ describe('money (bignumber.js) golden vs Prisma.Decimal', () => {
     expect(mulMoney(a, '0.000001').toString()).toBe(
       '12345678901234.567890123456',
     );
-    expect(new D(a).times('0.000001').toString()).not.toBe(
+    expect(new D(a).times('0.000001').toString()).toBe(
       mulMoney(a, '0.000001').toString(),
     );
   });
