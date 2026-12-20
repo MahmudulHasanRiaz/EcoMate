@@ -43,3 +43,4 @@ for (const svc of ['tenant-api', 'tenant-worker']) {
     console.log(`EVIDENCE ${svc}-logs FAIL ${e.message}`);
   }
 }
+// diag 1797739439
