@@ -323,7 +323,7 @@ export class ReplayService {
     if (outboxes.length === 0) return [];
 
     const snapshotIds = outboxes.map((o) => o.snapshotId);
-    const [snapshots, archives] = deadReads
+    const [snapshots, archives]: [any[], any[]] = deadReads
       ? [deadReads.snapshots, deadReads.archives]
       : await Promise.all([
           this.pinnedDb().trackingSnapshot.findMany({

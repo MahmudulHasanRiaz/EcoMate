@@ -57,7 +57,7 @@ export class RetentionCleanupService implements OnModuleInit {
   private async runCleanup() {
     this.logger.log('Starting periodic retention cleanup...');
     try {
-      if (await this.db.isRestoreWriteBlocked()) {
+      if (await this.db.isRestoreWriteBlocked!()) {
         this.logger.debug(
           'Retention cleanup deferred while a restore owns the database',
         );

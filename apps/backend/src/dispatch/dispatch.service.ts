@@ -756,7 +756,7 @@ export class DispatchService {
       throw new BadRequestException('No dispatch ids provided');
     }
 
-    const dispatches = await this.pinnedDb().dispatch.findMany({
+    const dispatches: any[] = await this.pinnedDb().dispatch.findMany({
       where: { id: { in: uniqueIds } },
       include: {
         order: {

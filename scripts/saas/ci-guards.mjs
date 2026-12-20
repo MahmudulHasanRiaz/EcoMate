@@ -74,6 +74,18 @@ const RAW_SQL_RECEIVERS = ['this.prisma', 'tx', 'client', 'prisma', 'legacyTx'];
 const RAW_SQL_EXECUTOR_FILES = new Set([
   'apps/backend/src/inbox/response-time-stats.ts',
 ]);
+// Lane-D pinned receivers, per file only (never a blanket receiver name):
+// - orders: `delegateTx` is the LaneDPinnedClient tx handed to the
+//   delegateClient().$transaction callback — bound to ONE withTenant
+//   transaction (RLS FORCE + explicit tenant_id predicates in the SQL).
+// - tenant-data: `this.db` is the LaneDPinnedClient; export/purge queries
+//   bind the target tenant as $1 (lane-D raw() routes them through
+//   withTenant(that tenant)) and the catalog-discovery SELECTs carry no
+//   tenant rows (system-lookup tx).
+const RAW_SQL_PINNED_RECEIVERS = new Map([
+  ['apps/backend/src/orders/orders.service.ts', new Set(['delegateTx'])],
+  ['apps/backend/src/provisioning/tenant-data.service.ts', new Set(['this.db'])],
+]);
 
 // --- Check 3 allowlist -------------------------------------------------
 // Global reference tables: intentionally RLS-exempt, no tenant_id column
@@ -163,7 +175,8 @@ function checkRawSql() {
       // Only actual call sites: skip type members / comments mentioning
       // $queryRawUnsafe without a receiver-dot + call paren.
       const isCall =
-        text[idx - 1] === '.' && /^\$queryRawUnsafe\s*\(/.test(text.slice(idx));
+        text[idx - 1] === '.' &&
+        /^\$queryRawUnsafe\s*(<[^;]*?>)?\s*\(/.test(text.slice(idx));
       if (!isCall) {
         idx = text.indexOf('$queryRawUnsafe', idx + 1);
         continue;
@@ -177,7 +190,9 @@ function checkRawSql() {
         : (before.trimEnd().split(/\s+/).pop() ?? '');
       const ok =
         RAW_SQL_RECEIVERS.some((r) => receiver.endsWith(`${r}.`)) ||
-        (receiver === 'executor.' && RAW_SQL_EXECUTOR_FILES.has(path));
+        (receiver === 'executor.' && RAW_SQL_EXECUTOR_FILES.has(path)) ||
+        (RAW_SQL_PINNED_RECEIVERS.get(path)?.has(receiver.slice(0, -1)) ??
+          false);
       if (!ok) {
         const line = text.slice(0, idx).split('\n').length;
         fail(

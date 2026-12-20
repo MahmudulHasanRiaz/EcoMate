@@ -603,9 +603,10 @@ export function makeSqlDatabase(prisma: any): any {
       (/\bLIMIT\s+1\b/i.test(sql) ||
         /(?<![A-Za-z0-9_])"?id"?\s*=\s*\$\d+/.test(sql) ||
         /"?(?:email|betterAuthUserId)"?\s*=\s*\$\d+/.test(sql) ||
-        (limitParam && Number(params[Number(limitParam[1]) - 1]) === 1)) &&
+        (limitParam !== null &&
+          Number(params[Number(limitParam[1]) - 1]) === 1)) &&
       !/\bOFFSET\b/i.test(sql) &&
-      !(limitParam && Number(params[Number(limitParam[1]) - 1]) > 1)
+      !(limitParam !== null && Number(params[Number(limitParam[1]) - 1]) > 1)
     );
   };
 

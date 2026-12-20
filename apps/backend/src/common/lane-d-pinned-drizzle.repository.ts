@@ -1370,6 +1370,30 @@ function resolveTenantId(explicit?: string): string {
 
 export interface LaneDPinnedClient {
   [delegate: string]: any;
+  // Explicit members: an index signature alone does not satisfy
+  // named-property interfaces (ProfileReader, PermissionsLoaderClient,
+  // ResponseTimeStatsExecutor), and untyped (any) members reject
+  // explicit type arguments ($queryRawUnsafe<T> in tenant-data).
+  $queryRawUnsafe<T = any>(sql: string, ...params: unknown[]): Promise<T>;
+  $executeRawUnsafe(sql: string, ...params: unknown[]): Promise<number>;
+  $queryRaw<T = any>(sql: unknown, ...values: unknown[]): Promise<T>;
+  $executeRaw(sql: unknown, ...values: unknown[]): Promise<number>;
+  $transaction<T>(
+    fn: (tx: any) => Promise<T>,
+    options?: unknown,
+  ): Promise<T>;
+  $transaction<T>(operations: Promise<T>[]): Promise<T[]>;
+  // Optional: a Prisma TransactionClient is also passed where a
+  // LaneDPinnedClient is expected (tx legs), and it lacks these.
+  isRestoreWriteBlocked?(): Promise<boolean>;
+  rawSystemQuery?(text: string): Promise<any>;
+  rawQuery?(text: string): Promise<any>;
+  // Delegate-shaped (any): named so structural readers
+  // (ProfileReader/PermissionsLoaderClient) are satisfied, without
+  // narrowing the delegate surface callers already use.
+  userProfile: any;
+  userPermissionOverride: any;
+  employee: any;
 }
 
 /**

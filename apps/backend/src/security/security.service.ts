@@ -398,7 +398,7 @@ export class SecurityService implements OnModuleInit, OnModuleDestroy {
 
   private async cleanup() {
     try {
-      if (await this.db.isRestoreWriteBlocked()) return;
+      if (await this.db.isRestoreWriteBlocked!()) return;
 
       const settings = await this.blockSettings.getSettings();
       const now = Date.now();

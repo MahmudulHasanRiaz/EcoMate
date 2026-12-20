@@ -86,7 +86,7 @@ export class EventAggregatorService {
    * Uses batched DELETE with SKIP LOCKED to avoid long table locks.
    */
   async cleanExpiredEvents(): Promise<{ deleted: number }> {
-    if (await this.db.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked!()) {
       return { deleted: 0 };
     }
 
@@ -177,7 +177,7 @@ export class EventAggregatorService {
       // Batch delete non-override events
       let batch: number;
       do {
-        if (await this.db.isRestoreWriteBlocked()) {
+        if (await this.db.isRestoreWriteBlocked!()) {
           return { deleted: totalDeleted };
         }
 
@@ -200,7 +200,7 @@ export class EventAggregatorService {
           Date.now() - policy.criticalDays * 86400000,
         );
         do {
-          if (await this.db.isRestoreWriteBlocked()) {
+          if (await this.db.isRestoreWriteBlocked!()) {
             return { deleted: totalDeleted };
           }
 
@@ -220,7 +220,7 @@ export class EventAggregatorService {
     }
 
     // Clean stale aggregates older than 365 days
-    if (await this.db.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked!()) {
       return { deleted: totalDeleted };
     }
 
@@ -233,7 +233,7 @@ export class EventAggregatorService {
       );
     }
 
-    if (await this.db.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked!()) {
       return { deleted: totalDeleted };
     }
 
@@ -245,7 +245,7 @@ export class EventAggregatorService {
       );
     }
 
-    if (await this.db.isRestoreWriteBlocked()) {
+    if (await this.db.isRestoreWriteBlocked!()) {
       return { deleted: totalDeleted };
     }
 

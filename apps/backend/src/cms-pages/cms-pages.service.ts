@@ -183,10 +183,11 @@ export class CmsPagesService implements OnModuleInit {
     if (!keyMap) return config;
     const keys = Object.keys(keyMap);
     if (keys.length === 0) return config;
-    const rows = await this.db.systemSetting.findMany({
-      where: { key: { in: keys } },
-      select: { key: true, value: true },
-    });
+    const rows: Array<{ key: string; value: string }> =
+      await this.db.systemSetting.findMany({
+        where: { key: { in: keys } },
+        select: { key: true, value: true },
+      });
     const map = new Map(rows.map((r) => [r.key, r.value]));
     for (const [configField, settingKeys] of Object.entries(keyMap)) {
       for (const sk of settingKeys) {

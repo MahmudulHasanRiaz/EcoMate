@@ -63,8 +63,8 @@ export class SecurityEventProcessor extends TenantWorkerHost<EventJobData> {
     private flags?: ClosureFlagsService,
   ) {
 
-    this.db = laneDPinned(database, prisma);
     super(tenantRegistry);
+    this.db = laneDPinned(database, prisma);
     this.drizzleWrites = database
       ? new SecurityDashboardDrizzleRepository(database)
       : undefined;

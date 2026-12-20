@@ -26,6 +26,7 @@ import { TrackingDrizzleRepository } from './tracking-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import { getTenantContext } from '../tenancy/tenant-context';
 import { selectTrackingReads } from './tracking-drizzle-selection';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 
 export interface VolumeByEventTypeRow {
   eventType: string;
@@ -330,8 +331,8 @@ export class MonitoringService {
   private readonly pinnedRepo?: TrackingPinnedDrizzleRepository;
 
   /** Pinned legs on parameterized SQL (wave-3 Prisma removal). */
-  private pinnedDb(): any {
-    return trackingPinned(this.pinnedRepo);
+  private pinnedDb(): LaneDPinnedClient {
+    return trackingPinned(this.pinnedRepo) as LaneDPinnedClient;
   }
 
   private readonly logger = new Logger(MonitoringService.name);

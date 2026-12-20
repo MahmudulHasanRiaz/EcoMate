@@ -92,8 +92,8 @@ export class OrderSmsProcessor extends TenantWorkerHost<OrderSmsJob> {
     private flags?: ClosureFlagsService,
   ) {
 
-    this.db = laneDPinned(database, prisma);
     super(tenantRegistry);
+    this.db = laneDPinned(database, prisma);
     this.drizzleExactlyOnce = database
       ? new OrderSmsExactlyOnceDrizzleRepository(database)
       : undefined;

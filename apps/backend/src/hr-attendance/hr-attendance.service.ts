@@ -454,6 +454,12 @@ export class HrAttendanceService {
             include: DAY_INCLUDE,
           });
         }
+        if (!day) {
+          throw new BadRequestException(
+            opts.missingDayMessage ??
+              'Check In করার আগে Break শুরু করা যাবে না।',
+          );
+        }
         return fn(tx, day);
       });
     } catch (err) {

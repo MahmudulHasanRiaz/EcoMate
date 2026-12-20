@@ -453,7 +453,7 @@ export class FeedService {
     await Promise.all([
       this.logAccess(tenantId, platform, durationMs, ipAddress, userAgent),
       (async () => {
-        if (!(await this.db.isRestoreWriteBlocked())) {
+        if (!(await this.db.isRestoreWriteBlocked!())) {
           const drizzle = selectFeedWrites(
             this.flags,
             this.drizzleReads,
@@ -753,7 +753,7 @@ export class FeedService {
     ipAddress: string,
     userAgent: string,
   ) {
-    if (await this.db.isRestoreWriteBlocked()) return;
+    if (await this.db.isRestoreWriteBlocked!()) return;
 
     const drizzle = selectFeedWrites(this.flags, this.drizzleReads, tenantId);
     {

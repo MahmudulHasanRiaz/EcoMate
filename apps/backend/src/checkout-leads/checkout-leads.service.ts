@@ -407,7 +407,7 @@ export class CheckoutLeadsService {
     // `productId` instead — accept both so content resolution never misses.
     const itemIdOf = (i: (typeof leadItems)[number]) => i?.id ?? i?.productId;
     const itemIds = [...new Set(leadItems.map((i) => itemIdOf(i)).filter(Boolean))] as string[];
-    const products =
+    const products: any[] =
       drizzleProducts ??
       (itemIds.length
         ? await this.db.product.findMany({
@@ -416,7 +416,7 @@ export class CheckoutLeadsService {
           })
         : []);
     const skuById = new Map(products.map((p) => [p.id, p.sku]));
-    const contentIds = leadItems
+    const contentIds: string[] = leadItems
       .map((i) => {
         const rawId = itemIdOf(i);
         return i?.comboId || (rawId ? skuById.get(rawId) || rawId : '') || '';

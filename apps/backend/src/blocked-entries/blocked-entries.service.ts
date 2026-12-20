@@ -458,7 +458,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
 
   async lazyExpire() {
     await runPerTenant(this.tenantRegistry, async () => {
-      if (await this.db.isRestoreWriteBlocked()) return;
+      if (await this.db.isRestoreWriteBlocked!()) return;
 
       const now = new Date();
       // Selection per tenant, inside runPerTenant's context; the
@@ -469,7 +469,7 @@ export class BlockedEntriesService implements OnModuleInit, OnModuleDestroy {
         await drizzle.repository.expireIps(drizzle.tenantId, now);
       }
 
-      if (await this.db.isRestoreWriteBlocked()) return;
+      if (await this.db.isRestoreWriteBlocked!()) return;
 
       {
         await drizzle.repository.expirePhones(drizzle.tenantId, now);

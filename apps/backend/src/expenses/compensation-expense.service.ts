@@ -153,7 +153,7 @@ export class CompensationExpenseService {
 
   private async resolveCategory(
     slug: CompensationCategorySlug,
-    db: Prisma.TransactionClient | PrismaService,
+    db: Prisma.TransactionClient | LaneDPinnedClient,
   ): Promise<string> {
     const existing = await db.expenseCategory.findFirst({
       where: { slug },

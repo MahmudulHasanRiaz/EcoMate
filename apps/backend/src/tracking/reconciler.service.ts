@@ -145,9 +145,12 @@ export class ReconcilerService implements OnModuleInit, OnModuleDestroy {
       const releaseable = stuck.filter((r) => !liveSnapshotIds.has(r.snapshotId));
 
       if (releaseable.length) {
-        const snapshots = await this.pinnedDb().trackingSnapshot.findMany({
-          where: { id: { in: [...new Set(releaseable.map((r) => r.snapshotId))] } },
-        });
+        const snapshots: any[] =
+          await this.pinnedDb().trackingSnapshot.findMany({
+            where: {
+              id: { in: [...new Set(releaseable.map((r) => r.snapshotId))] },
+            },
+          });
         const snapshotById = new Map(snapshots.map((s) => [s.id, s]));
 
         // Bulk release: only cross-checked rows still inside the stale window are

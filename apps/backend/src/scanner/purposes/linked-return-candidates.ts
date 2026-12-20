@@ -1,4 +1,4 @@
-import { Prisma } from '@db/client';
+import { Prisma } from '@prisma/client';
 import type { LaneDPinnedClient } from '../../common/lane-d-pinned-drizzle.repository';
 import { ITEM_PREVIEW_CAP, orderItemPreview } from '../scanner-resolver';
 import { ScanItemPreview, ScanLinkedCandidate } from '../scanner.types';
