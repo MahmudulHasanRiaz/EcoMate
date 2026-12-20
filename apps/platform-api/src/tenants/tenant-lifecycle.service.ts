@@ -455,7 +455,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
           for (const row of chunk.rows) {
             await appendFile(
               tmpPath,
-              `${("")}${JSON.stringify(row)}`,
+              `${firstRow ? "" : ","}${JSON.stringify(row)}`,
               "utf8",
             );
             firstRow = false;

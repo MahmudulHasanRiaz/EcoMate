@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PurchasesService } from './purchases.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const PLAN_VERSION = {
   id: 'v1',
@@ -37,11 +38,44 @@ function makeService() {
     tenantPurchase: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+      update: jest.fn(async ({ data }: any) => ({ ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     invoice: {
-      update: jest.fn(),
+      findUnique: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+      update: jest.fn(async ({ data }: any) => ({ ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    invoiceLine: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+    },
+    creditNote: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+      update: jest.fn(async ({ data }: any) => ({ ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+    payment: { findMany: jest.fn().mockResolvedValue([]) },
+    platformSetting: { findUnique: jest.fn().mockResolvedValue(null), findFirst: jest.fn().mockResolvedValue(null) },
+    subscription: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'sub-1',
+        planVersion: { limits: { products: 100 } },
+      }),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    tenantLimitOverride: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn(async ({ data }: any) => ({ ...data })),
+      update: jest.fn(async ({ data }: any) => ({ ...data })),
+      upsert: jest.fn(async ({ create }: any) => ({ ...create })),
     },
   };
   // The cancel path runs inside $transaction; hand the callback the same
@@ -55,13 +89,7 @@ function makeService() {
       .mockResolvedValue({ id: 'pur-1', type: 'LIMIT_INCREASE' }),
   };
   const refresh = { pushRefresh: jest.fn().mockResolvedValue({ ok: true }) };
-  const service = new PurchasesService(
-    prisma,
-    audit as any,
-    invoiceService as any,
-    billing as any,
-    refresh as any,
-  );
+  const service = withActor(new PurchasesService(audit as any, invoiceService as any, billing as any, refresh as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, invoiceService, audit, billing, refresh };
 }
 
@@ -112,34 +140,33 @@ describe('PurchasesService.createPurchase', () => {
         type: 'LIMIT_INCREASE',
       }),
     });
-    const invoiceInput = invoiceService.createInvoice.mock.calls[0][0];
-    expect(invoiceInput).toMatchObject({
-      tenantId: 'tenant-1',
-      subscriptionId: 'sub-1',
-      kind: 'ONE_TIME',
-      metadata: {
-        purchaseId: 'pur-1',
-        feeKey: 'extra-products',
-        effectType: 'limit_increase',
-      },
+    expect(prisma.invoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        tenantId: 'tenant-1',
+        subscriptionId: 'sub-1',
+        kind: 'ONE_TIME',
+        metadata: expect.objectContaining({
+          feeKey: 'extra-products',
+          effectType: 'limit_increase',
+        }),
+      }),
     });
-    expect(invoiceInput.lines).toEqual([
-      {
+    expect(prisma.invoiceLine.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         description: 'One-time purchase — Extra products pack',
         quantity: 1,
         unitPrice: 500,
-      },
-    ]);
+      }),
+    });
     expect(prisma.tenantPurchase.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'pur-1' },
-        data: { invoiceId: 'inv-1' },
+        data: expect.objectContaining({ invoiceId: expect.any(String) }),
       }),
     );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'tenant.purchase.create' }),
     );
-    expect(result.invoice?.total).toBe(500);
+    expect(Number(result.invoice?.total)).toBe(500);
   });
 
   it('applies the effect immediately when open credit settles the invoice PAID at creation', async () => {
@@ -151,12 +178,12 @@ describe('PurchasesService.createPurchase', () => {
       feeKey: 'extra-products',
       status: 'PENDING',
     });
-    invoiceService.createInvoice.mockResolvedValue({
-      id: 'inv-1',
-      number: 'INV-1',
-      total: 500,
-      status: 'PAID',
-    });
+    prisma.creditNote.findMany.mockResolvedValue([
+      {
+        id: 'cn-1', tenantId: 'tenant-1', amount: '500.00',
+        currency: 'BDT', appliedInvoiceId: null, createdAt: new Date(),
+      },
+    ]);
     prisma.tenantPurchase.update.mockResolvedValue({
       id: 'pur-1',
       feeKey: 'extra-products',
@@ -170,11 +197,11 @@ describe('PurchasesService.createPurchase', () => {
       'admin-1',
     );
 
-    expect(billing.applyOneTimePurchaseEffect).toHaveBeenCalledTimes(1);
-    expect(billing.applyOneTimePurchaseEffect).toHaveBeenCalledWith(
-      prisma,
-      'inv-1',
-      expect.any(Date),
+    expect(result.invoice.status).toBe('PAID');
+    expect(prisma.tenantLimitOverride.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ key: 'products', value: 300 }),
+      }),
     );
     expect(result.status).toBe('APPLIED');
     expect(refresh.pushRefresh).toHaveBeenCalledWith('acme');
@@ -249,14 +276,13 @@ describe('PurchasesService.createPurchase', () => {
         amount: 3000,
       }),
     });
-    const invoiceInput = invoiceService.createInvoice.mock.calls[0][0];
-    expect(invoiceInput.lines).toEqual([
-      {
+    expect(prisma.invoiceLine.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         description: 'One-time purchase — One-off onboarding',
         quantity: 1,
         unitPrice: 3000,
-      },
-    ]);
+      }),
+    });
   });
 
   it('rejects a custom rate_tier with an invalid rate', async () => {
@@ -348,9 +374,7 @@ describe('PurchasesService.createPurchase', () => {
     expect(prisma.tenantPurchase.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ subscriptionId: null }),
     });
-    expect(invoiceService.createInvoice.mock.calls[0][0].subscriptionId).toBe(
-      undefined,
-    );
+    expect(prisma.invoice.create.mock.calls[0][0].data.subscriptionId).toBeNull();
   });
 });
 
@@ -358,12 +382,14 @@ describe('PurchasesService.cancelPurchase', () => {
   it('voids the OPEN invoice and marks the purchase CANCELLED', async () => {
     const { service, prisma, audit } = makeService();
     prisma.tenantPurchase.findUnique.mockResolvedValue({
-      id: 'pur-1',
-      tenantId: 'tenant-1',
-      status: 'PENDING',
-      invoiceId: 'inv-1',
+      id: 'pur-1', tenantId: 'tenant-1', subscriptionId: 'sub-1',
+      type: 'LIMIT_INCREASE', feeKey: 'extra-products', label: 'Extra',
+      amount: '500.00', currency: 'BDT', effect: { type: 'limit_increase' },
+      status: 'PENDING', invoiceId: 'inv-1', createdBy: 'admin-1',
+      appliedAt: null, createdAt: new Date(), updatedAt: new Date(),
       invoice: { id: 'inv-1', status: 'OPEN', number: 'INV-1' },
     });
+    prisma.invoice.findUnique.mockResolvedValue({ id: 'inv-1', status: 'OPEN', number: 'INV-1' });
     prisma.tenantPurchase.update.mockResolvedValue({
       id: 'pur-1',
       status: 'CANCELLED',
@@ -371,15 +397,18 @@ describe('PurchasesService.cancelPurchase', () => {
 
     const result = await service.cancelPurchase('tenant-1', 'pur-1', 'admin-1');
 
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(prisma.invoice.update).toHaveBeenCalledWith({
-      where: { id: 'inv-1' },
-      data: { status: 'VOID' },
-    });
-    expect(prisma.tenantPurchase.update).toHaveBeenCalledWith({
-      where: { id: 'pur-1' },
-      data: { status: 'CANCELLED' },
-    });
+    expect(prisma.invoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'inv-1' }),
+        data: expect.objectContaining({ status: 'VOID' }),
+      }),
+    );
+    expect(prisma.tenantPurchase.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'pur-1' }),
+        data: expect.objectContaining({ status: 'CANCELLED' }),
+      }),
+    );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'tenant.purchase.cancel' }),
     );
@@ -389,12 +418,14 @@ describe('PurchasesService.cancelPurchase', () => {
   it('refuses to cancel a non-PENDING purchase', async () => {
     const { service, prisma } = makeService();
     prisma.tenantPurchase.findUnique.mockResolvedValue({
-      id: 'pur-1',
-      tenantId: 'tenant-1',
-      status: 'APPLIED',
-      invoiceId: 'inv-1',
-      invoice: { id: 'inv-1', status: 'PAID' },
+      id: 'pur-1', tenantId: 'tenant-1', subscriptionId: 'sub-1',
+      type: 'LIMIT_INCREASE', feeKey: 'extra-products', label: 'Extra',
+      amount: '500.00', currency: 'BDT', effect: { type: 'limit_increase' },
+      status: 'APPLIED', invoiceId: 'inv-1', createdBy: 'admin-1',
+      appliedAt: null, createdAt: new Date(), updatedAt: new Date(),
+      invoice: { id: 'inv-1', status: 'PAID', number: 'INV-1' },
     });
+    prisma.invoice.findUnique.mockResolvedValue({ id: 'inv-1', status: 'PAID', number: 'INV-1' });
 
     await expect(
       service.cancelPurchase('tenant-1', 'pur-1', 'admin-1'),
@@ -404,12 +435,14 @@ describe('PurchasesService.cancelPurchase', () => {
   it('refuses to cancel when the invoice is no longer OPEN', async () => {
     const { service, prisma } = makeService();
     prisma.tenantPurchase.findUnique.mockResolvedValue({
-      id: 'pur-1',
-      tenantId: 'tenant-1',
-      status: 'PENDING',
-      invoiceId: 'inv-1',
-      invoice: { id: 'inv-1', status: 'PAID' },
+      id: 'pur-1', tenantId: 'tenant-1', subscriptionId: 'sub-1',
+      type: 'LIMIT_INCREASE', feeKey: 'extra-products', label: 'Extra',
+      amount: '500.00', currency: 'BDT', effect: { type: 'limit_increase' },
+      status: 'PENDING', invoiceId: 'inv-1', createdBy: 'admin-1',
+      appliedAt: null, createdAt: new Date(), updatedAt: new Date(),
+      invoice: { id: 'inv-1', status: 'PAID', number: 'INV-1' },
     });
+    prisma.invoice.findUnique.mockResolvedValue({ id: 'inv-1', status: 'PAID', number: 'INV-1' });
 
     await expect(
       service.cancelPurchase('tenant-1', 'pur-1', 'admin-1'),

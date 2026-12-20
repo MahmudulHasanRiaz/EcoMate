@@ -17,6 +17,7 @@ import {
 import { EncryptionService } from '../common/encryption.service';
 import { TenantLifecycleService } from './tenant-lifecycle.service';
 import { ExportProgressRegistry } from './export-progress.registry';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 jest.mock('fs/promises', () => ({
   appendFile: jest.fn().mockResolvedValue(undefined),
@@ -32,8 +33,9 @@ jest.mock('fs/promises', () => ({
 }));
 
 const DAY = 86_400_000;
+const TENANT_ID = '33333333-3333-4333-8333-333333333333';
 const tenant = {
-  id: 'tenant-1',
+  id: TENANT_ID,
   slug: 'acme',
   name: 'Acme',
   status: 'ACTIVE',
@@ -79,12 +81,7 @@ function makeService() {
     prisma,
     audit,
     registry,
-    service: new TenantLifecycleService(
-      prisma as any,
-      audit as any,
-      undefined,
-      registry,
-    ),
+    service: withActor(new TenantLifecycleService(audit as any, undefined, registry, undefined, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -159,14 +156,14 @@ describe('TenantLifecycleService', () => {
       json: async () => ({ sent: true }),
     });
 
-    const result = await service.resetOwnerPassword('tenant-1', 'admin-1');
+    const result = await service.resetOwnerPassword(TENANT_ID, 'admin-1');
 
     expect(global.fetch).toHaveBeenCalledWith(
       'http://tenant-api:4000/api/internal/provisioning/owner-password-reset',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({
-          tenantId: 'tenant-1',
+          tenantId: TENANT_ID,
           slug: 'acme',
           email: 'owner@example.com',
         }),
@@ -186,7 +183,7 @@ describe('TenantLifecycleService', () => {
       text: async () => 'down',
     });
 
-    await expect(service.resetOwnerPassword('tenant-1')).rejects.toBeInstanceOf(
+    await expect(service.resetOwnerPassword(TENANT_ID)).rejects.toBeInstanceOf(
       BadGatewayException,
     );
   });
@@ -194,10 +191,10 @@ describe('TenantLifecycleService', () => {
   it('soft-deletes with a 30-day purge deadline', async () => {
     const { service, prisma, audit } = makeService();
 
-    const result = await service.softDelete('tenant-1', 'admin-1');
+    const result = await service.softDelete(TENANT_ID, 'admin-1');
 
     expect(prisma.tenant.update).toHaveBeenCalledWith({
-      where: { id: 'tenant-1' },
+      where: { id: TENANT_ID },
       data: expect.objectContaining({
         status: 'DELETED',
         deletedAt: expect.any(Date),
@@ -222,15 +219,16 @@ describe('TenantLifecycleService', () => {
       deletedAt: new Date(Date.now() - 2 * DAY),
     });
 
-    const restored = await service.restore('tenant-1', 'admin-1');
+    const restored = await service.restore(TENANT_ID, 'admin-1');
     expect(restored.status).toBe('TRIAL');
 
-    prisma.tenant.findUnique.mockResolvedValue({
+    const late = makeService();
+    late.prisma.tenant.findUnique.mockResolvedValue({
       ...tenant,
       status: 'DELETED',
       deletedAt: new Date(Date.now() - 31 * DAY),
     });
-    await expect(service.restore('tenant-1')).rejects.toBeInstanceOf(
+    await expect(late.service.restore(TENANT_ID)).rejects.toBeInstanceOf(
       GoneException,
     );
   });
@@ -241,7 +239,7 @@ describe('TenantLifecycleService', () => {
       .mockResolvedValueOnce(manifestResponse())
       .mockResolvedValueOnce(chunkResponse([{ id: 'p1' }]));
 
-    const result = await service.exportToFile('tenant-1', 'admin-1');
+    const result = await service.exportToFile(TENANT_ID, 'admin-1');
 
     expect(global.fetch).toHaveBeenCalledWith(
       'http://tenant-api:4000/api/internal/provisioning/export/manifest',
@@ -259,7 +257,7 @@ describe('TenantLifecycleService', () => {
         body: expect.stringContaining('"table":"Product"'),
       }),
     );
-    expect(prisma.tenant.findUnique).toHaveBeenCalled();
+    expect(prisma.__sqlCalls.some((c: any) => /FROM "Tenant"/.test(c.sql))).toBe(true);
     expect(mkdir).toHaveBeenCalled();
     expect(writeFile).toHaveBeenCalled();
     expect(rename).toHaveBeenCalled();
@@ -270,7 +268,7 @@ describe('TenantLifecycleService', () => {
     expect(payload.platform.slug).toBe('acme');
     expect(payload.tenant.tableOrder).toEqual(['Product']);
     expect(payload.tenant.tables.Product).toEqual([{ id: 'p1' }]);
-    const job = registry.runningFor('tenant-1');
+    const job = registry.runningFor(TENANT_ID);
     expect(job).toBeUndefined();
   });
 
@@ -290,7 +288,7 @@ describe('TenantLifecycleService', () => {
       })
       .mockResolvedValueOnce(chunkResponse([{ id: 'p2' }]));
 
-    await service.exportToFile('tenant-1');
+    await service.exportToFile(TENANT_ID);
 
     const chunkCalls = (global.fetch as jest.Mock).mock.calls.filter(
       (call: any[]) => call[0].endsWith('/export/chunk'),
@@ -314,7 +312,7 @@ describe('TenantLifecycleService', () => {
         text: async () => 'boom',
       });
 
-    await expect(service.exportToFile('tenant-1')).rejects.toBeInstanceOf(
+    await expect(service.exportToFile(TENANT_ID)).rejects.toBeInstanceOf(
       BadGatewayException,
     );
     expect(unlink).toHaveBeenCalled();
@@ -330,8 +328,8 @@ describe('TenantLifecycleService', () => {
     (global.fetch as jest.Mock)
       .mockReturnValueOnce(manifestPromise)
       .mockResolvedValueOnce(chunkResponse([{ id: 'p1' }]));
-    const first = service.exportToFile('tenant-1');
-    const second = service.exportToFile('tenant-1');
+    const first = service.exportToFile(TENANT_ID);
+    const second = service.exportToFile(TENANT_ID);
     resolveManifest(manifestResponse());
     const [a, b] = await Promise.all([first, second]);
     expect(a.filename).toBe(b.filename);
@@ -349,13 +347,13 @@ describe('TenantLifecycleService', () => {
     });
     (global.fetch as jest.Mock).mockReturnValueOnce(manifestPromise);
 
-    const { jobId } = service.startExport('tenant-1', 'admin-1');
-    expect(service.getExportProgress('tenant-1', jobId).status).toBe(
+    const { jobId } = service.startExport(TENANT_ID, 'admin-1');
+    expect(service.getExportProgress(TENANT_ID, jobId).status).toBe(
       'running',
     );
     // A second start while running returns the same job.
-    expect(service.startExport('tenant-1')).toEqual({ jobId });
-    expect(() => service.getExportPath('tenant-1', jobId)).toThrow(
+    expect(service.startExport(TENANT_ID)).toEqual({ jobId });
+    expect(() => service.getExportPath(TENANT_ID, jobId)).toThrow(
       BadRequestException,
     );
     expect(() => service.getExportProgress('other-tenant', jobId)).toThrow(
@@ -363,10 +361,10 @@ describe('TenantLifecycleService', () => {
     );
     resolveManifest(manifestResponse([]));
     await registry.waitFor(jobId);
-    const progress = service.getExportProgress('tenant-1', jobId);
+    const progress = service.getExportProgress(TENANT_ID, jobId);
     expect(progress.status).toBe('done');
     expect(progress.tablesTotal).toBe(0);
-    const file = service.getExportPath('tenant-1', jobId);
+    const file = service.getExportPath(TENANT_ID, jobId);
     expect(file.filename).toContain('acme-');
   });
 
@@ -374,18 +372,12 @@ describe('TenantLifecycleService', () => {
     const { prisma, audit, registry } = makeService();
     const key = 'ab'.repeat(32);
     process.env.APP_ENCRYPTION_KEY = key;
-    const service = new TenantLifecycleService(
-      prisma as any,
-      audit as any,
-      undefined,
-      registry,
-      new EncryptionService(),
-    );
+    const service = withActor(new TenantLifecycleService(audit as any, undefined, registry, new EncryptionService(), attachSqlFake(prisma, audit) as any));
     (global.fetch as jest.Mock)
       .mockResolvedValueOnce(manifestResponse())
       .mockResolvedValueOnce(chunkResponse([{ id: 'p1' }]));
 
-    const result = await service.exportToFile('tenant-1', 'admin-1');
+    const result = await service.exportToFile(TENANT_ID, 'admin-1');
 
     expect(result.encrypted).toBe(true);
     expect(result.filename.endsWith('.json.enc')).toBe(true);
@@ -452,7 +444,7 @@ describe('TenantLifecycleService', () => {
       text: async () => 'boom',
     });
 
-    await expect(service.purgeNow('tenant-1')).rejects.toBeInstanceOf(
+    await expect(service.purgeNow(TENANT_ID)).rejects.toBeInstanceOf(
       BadGatewayException,
     );
     expect(prisma.tenant.delete).not.toHaveBeenCalled();
@@ -479,7 +471,7 @@ describe('TenantLifecycleService', () => {
       })
       .mockResolvedValueOnce({ ok: true, status: 200 });
 
-    const result = await service.purgeNow('tenant-1', 'admin-1');
+    const result = await service.purgeNow(TENANT_ID, 'admin-1');
 
     expect(global.fetch).toHaveBeenCalledTimes(3);
     expect((global.fetch as jest.Mock).mock.calls[1][0]).toBe(
@@ -497,7 +489,7 @@ describe('TenantLifecycleService', () => {
       }),
     ]);
     expect(prisma.tenant.delete).toHaveBeenCalledWith({
-      where: { id: 'tenant-1' },
+      where: { id: TENANT_ID },
     });
     expect(result.deletedRows).toBe(7);
     expect(result.mediaDeletedFiles).toBe(3);
@@ -525,7 +517,7 @@ describe('TenantLifecycleService', () => {
         }),
       });
 
-    const result = await service.purgeNow('tenant-1', 'admin-1');
+    const result = await service.purgeNow(TENANT_ID, 'admin-1');
 
     // The request has no FK to the tenant and stays VERIFIED forever; a
     // leftover request blocks re-signup for the same email/slug.
@@ -555,11 +547,11 @@ describe('TenantLifecycleService', () => {
         }),
       });
 
-    const result = await service.purgeNow('tenant-1', 'admin-1');
+    const result = await service.purgeNow(TENANT_ID, 'admin-1');
 
     expect(
       prisma.tenantExternalStoreBinding.deleteMany,
-    ).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1' } });
+    ).toHaveBeenCalledWith({ where: { tenantId: TENANT_ID } });
     expect(result.externalStoreBindingsDeleted).toBe(2);
   });
 
@@ -584,10 +576,10 @@ describe('TenantLifecycleService', () => {
       })
       .mockRejectedValueOnce(new Error('backend unreachable'));
 
-    const result = await service.purgeNow('tenant-1', 'admin-1');
+    const result = await service.purgeNow(TENANT_ID, 'admin-1');
 
     expect(prisma.tenant.delete).toHaveBeenCalledWith({
-      where: { id: 'tenant-1' },
+      where: { id: TENANT_ID },
     });
     expect(result.deletedRows).toBe(7);
   });
@@ -600,7 +592,7 @@ describe('TenantLifecycleService', () => {
       deletedAt: new Date(Date.now() - 2 * DAY),
     });
 
-    await expect(service.purgeNow('tenant-1')).rejects.toThrow(
+    await expect(service.purgeNow(TENANT_ID)).rejects.toThrow(
       'Retention window',
     );
     expect(global.fetch).not.toHaveBeenCalled();
@@ -613,15 +605,10 @@ describe('TenantLifecycleService', () => {
     const result = await service.runPurgeSweep(Date.now());
 
     expect(result).toEqual({ purged: 0, failed: 0, exportsPruned: 0 });
-    expect(prisma.tenant.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          status: 'DELETED',
-          isSystem: false,
-          deletedAt: { lte: expect.any(Date) },
-        },
-      }),
-    );
+    const sweepSql = prisma.__sqlCalls.map((c: any) => c.sql).join('\n');
+    expect(sweepSql).toMatch(/status = 'DELETED'/);
+    expect(sweepSql).toMatch(/"isSystem" = false/);
+    expect(sweepSql).toMatch(/"deletedAt" <= \$1/);
   });
 
   it('alerts ops once per sweep when purges fail (Phase 8 item 20)', async () => {
@@ -629,11 +616,7 @@ describe('TenantLifecycleService', () => {
     const alerts = {
       sendAlert: jest.fn().mockResolvedValue({ sent: true }),
     } as any;
-    const service = new TenantLifecycleService(
-      prisma as any,
-      audit as any,
-      alerts,
-    );
+    const service = withActor(new TenantLifecycleService(audit as any, alerts, undefined, undefined, attachSqlFake(prisma, audit) as any));
     prisma.tenant.findMany.mockResolvedValue([
       { ...tenant, status: 'DELETED', deletedAt: new Date(Date.now() - 31 * DAY) },
     ]);
@@ -659,11 +642,7 @@ describe('TenantLifecycleService', () => {
     const alerts = {
       sendAlert: jest.fn().mockResolvedValue({ sent: true }),
     } as any;
-    const service = new TenantLifecycleService(
-      prisma as any,
-      audit as any,
-      alerts,
-    );
+    const service = withActor(new TenantLifecycleService(audit as any, alerts, undefined, undefined, attachSqlFake(prisma, audit) as any));
     prisma.tenant.findMany.mockResolvedValue([]);
     const result = await service.runPurgeSweep(Date.now());
     expect(result).toEqual({ purged: 0, failed: 0, exportsPruned: 0 });
