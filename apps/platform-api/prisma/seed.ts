@@ -1,11 +1,11 @@
 import 'dotenv/config';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import * as bcrypt from 'bcryptjs';
 import { EXAMPLE_PLAN_STORE_LIMITS, FEATURES } from '@ecomate/shared-types';
-import { PrismaClient } from '../src/generated/prisma';
+import { createPgDelegateClient } from './pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from './pg-delegate-metadata.js';
 import {
   ADD_ON_SEED_ROWS,
   FEATURE_CONTENT,
@@ -25,7 +25,8 @@ if (!connectionString) {
 }
 
 const pool = new Pool({ connectionString, max: 5 });
-const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+// Chunk F: delegate-to-SQL over pg (was generated PrismaClient + adapter).
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 /**
  * Catalogue features NEVER in a fresh trial plan v1 (see seedTrialPlan):
@@ -368,7 +369,7 @@ async function seedLandingContentFromJson(): Promise<void> {
     return;
   }
   // P11-C dual-path: pure-SQL seed on this script's own pg Pool
-  // only when landing.writes resolves ON; default OFF = Prisma.
+  // only when landing.writes resolves ON; default OFF = delegate client.
   const { created, skipped } = landingSeedSqlEnabled(process.env)
     ? await seedLandingContentSql(pool, rows)
     : await seedLandingContent(prisma, rows);

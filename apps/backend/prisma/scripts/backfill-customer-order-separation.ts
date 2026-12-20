@@ -21,9 +21,9 @@
  *   npx tsx prisma/scripts/backfill-customer-order-separation.ts --apply
  *   npx tsx prisma/scripts/backfill-customer-order-separation.ts --apply --seed-addresses
  */
-import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPgDelegateClient } from '../pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../pg-delegate-metadata.js';
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -31,8 +31,7 @@ import * as path from 'path';
 const connectionString =
   process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/ecomate_web';
 const pool = new Pool({ connectionString });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 const argv = process.argv.slice(2);
 const APPLY = argv.includes('--apply');

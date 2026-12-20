@@ -19,9 +19,9 @@
  * The script NEVER deletes or modifies a LandingContent row.
  */
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
-import { PrismaClient } from '../../src/generated/prisma';
+import { createPgDelegateClient } from '../pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../pg-delegate-metadata.js';
 import {
   groupTestimonialRows,
   mapTestimonialPairToReview,
@@ -35,7 +35,7 @@ if (!connectionString) {
 }
 
 const pool = new Pool({ connectionString, max: 5 });
-const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 async function main(): Promise<void> {
   const rows = await prisma.landingContent.findMany({

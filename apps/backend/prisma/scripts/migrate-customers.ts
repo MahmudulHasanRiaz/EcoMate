@@ -1,11 +1,10 @@
-import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPgDelegateClient } from '../pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../pg-delegate-metadata.js';
 
 const connectionString = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/ecomate_web';
 const pool = new Pool({ connectionString });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 async function main() {
   console.log('[Migration] Starting customer migration...');

@@ -10,9 +10,9 @@
  * Run: ALLOW_E2E_INVENTORY_TEST=1 npx tsx apps/backend/prisma/scripts/e2e-inventory-test.ts
  * (guarded: destructive — test/e2e-named databases only; see SAFETY GUARD below)
  */
-import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPgDelegateClient } from '../pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../pg-delegate-metadata.js';
 
 const BASE_URL = 'http://localhost:4000/api';
 const connectionString = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/ecomate_web';
@@ -51,8 +51,7 @@ if (
 }
 
 const pool = new Pool({ connectionString });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 let authToken = '';
 let STATUS_CONFIRMED = '';
 let STATUS_CANCELLED = '';

@@ -2,7 +2,6 @@ import * as dotenv from 'dotenv';
 import * as path from 'path';
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
-import { PrismaClient } from '@prisma/client';
 import { PaymentOptionType, PaymentStatus } from '../src/database/shared-types';
 import { ORDER_TRANSITIONS } from '../src/orders/order-transitions';
 import { writeFile, mkdir } from 'fs/promises';
@@ -11,12 +10,13 @@ import { join, extname } from 'path';
 import { v4 as uuid } from 'uuid';
 import { createHash, randomBytes } from 'crypto';
 import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPgDelegateClient } from './pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from './pg-delegate-metadata.js';
 
 const connectionString = process.env.DATABASE_URL;
 const pool = new Pool({ connectionString });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+// Chunk F: delegate-to-SQL over pg (was PrismaClient + PrismaPg adapter).
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 const MIME_EXT_MAP: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -1082,7 +1082,9 @@ async function main() {
     if (!existing) {
       await prisma.productFeedConfig.create({
         data: {
-          tenantId: 'default',
+          // tenantId omitted: dbgenerated default + tenant_id_guard
+          // trigger fill it from app.tenant_id. (Was tenantId: 'default',
+          // which is not a uuid and failed the insert on any client.)
           platform,
           secureToken: randomBytes(32).toString('hex'),
           isActive: true,

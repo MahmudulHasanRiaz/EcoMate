@@ -48,8 +48,11 @@
  * Safety: refuses to seed twice (existing scale-seed products) unless
  * --force is passed. Cleanup only ever touches scale-seed artefacts.
  */
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import {
+  createPgDelegateClient,
+  type PgDelegateClient,
+} from '../pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../pg-delegate-metadata.js';
 import { Queue } from 'bullmq';
 import { Pool } from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
@@ -191,7 +194,7 @@ async function makeSourceImage(
   return { buffer, ext: '.jpg', mimeType: 'image/jpeg', width, height };
 }
 
-async function cleanup(prisma: PrismaClient): Promise<void> {
+async function cleanup(prisma: PgDelegateClient): Promise<void> {
   const media = await prisma.media.findMany({
     where: { alt: ALT_TAG },
     select: { id: true, filename: true },
@@ -219,17 +222,15 @@ async function cleanup(prisma: PrismaClient): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  // Prisma 7 requires a driver adapter: a bare `new PrismaClient()` throws
-  // PrismaClientInitializationError ("A driver adapter is required"). Build
-  // the client exactly like src/prisma/prisma.service.ts and
-  // src/better-auth/prisma.ts do. (2026-11-04: the first auto-seed run died
-  // here — invisible until the launcher streamed output to docker logs.)
+  // Chunk F: delegate-to-SQL over pg (was PrismaClient + PrismaPg adapter;
+  // 2026-11-04 the first auto-seed run died on the then-missing adapter —
+  // invisible until the launcher streamed output to docker logs).
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error('[seed-scale] DATABASE_URL is not set — refusing to seed');
   }
   const pool = new Pool({ connectionString, max: 4 });
-  const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+  const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
   try {
     if (CLEANUP) {
       assertNotProduction();

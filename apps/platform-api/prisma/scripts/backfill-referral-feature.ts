@@ -27,9 +27,9 @@
  *   npx tsx prisma/scripts/backfill-referral-feature.ts --apply   # write
  */
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
-import { PrismaClient } from '../../src/generated/prisma';
+import { createPgDelegateClient } from '../pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../pg-delegate-metadata.js';
 import {
   activeAddOnWhere,
   addOnFeaturesOf,
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const pool = new Pool({ connectionString, max: 5 });
-  const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+  const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
   try {
     const now = new Date();
     const tenants = await prisma.tenant.findMany({
