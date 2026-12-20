@@ -171,7 +171,7 @@ export class InboxService {
     // appended database param below is the same provider in
     // production and wins when both are supplied (unit harnesses
     // that still pass it positionally keep working).
-    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst: DatabaseService | undefined,
     @Optional() private readonly channels?: InboxChannelsService,
     @Optional() private readonly events?: InboxEventsService,
     @Optional()

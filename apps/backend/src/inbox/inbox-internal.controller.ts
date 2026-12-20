@@ -158,7 +158,7 @@ export class InboxInternalController {
     // Former legacy-ORM slot: the tenant DatabaseService. The
     // appended database param below is the same provider in
     // production and wins when both are supplied.
-    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst: DatabaseService | undefined,
     // Packet62-C presence probe (flag OFF, fail-to-Prisma);
     // InboxModule already imports both modules, construction
     // never connects (lazy pool).

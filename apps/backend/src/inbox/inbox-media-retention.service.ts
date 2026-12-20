@@ -109,7 +109,7 @@ export class InboxMediaRetentionService
     // Former legacy-ORM slot: the tenant DatabaseService. The
     // appended database param below is the same provider in
     // production and wins when both are supplied.
-    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst: DatabaseService | undefined,
     config: ConfigService,
     @Optional()
     private readonly tenantRegistry?: TenantRegistryService,

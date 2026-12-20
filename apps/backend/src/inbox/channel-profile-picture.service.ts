@@ -71,7 +71,7 @@ export class ChannelProfilePictureService {
     // Former legacy-ORM slot: the tenant DatabaseService. The
     // appended database param below is the same provider in
     // production and wins when both are supplied.
-    @Optional() @Inject(DATABASE_SERVICE) databaseFirst?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) databaseFirst: DatabaseService | undefined,
     private readonly apps: ChannelAppsClient,
     private readonly encryption: EncryptionService,
     // Packet35-C dual-path writes ('inbox.thread-mutate').
