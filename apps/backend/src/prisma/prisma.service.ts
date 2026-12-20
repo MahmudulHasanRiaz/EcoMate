@@ -41,19 +41,9 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   }
 
   private effectiveTenantId(): string {
-    // Fail closed in production: compose defaults DEFAULT_TENANT_ID to
-    // the placeholder fallback UUID, so honouring it there silently
-    // targets an empty tenant instead of surfacing a missing context.
-    // An explicitly configured REAL tenant id stays an operator bridge.
-    const configuredDefault = process.env.DEFAULT_TENANT_ID;
-    const defaultTenantId =
-      process.env.NODE_ENV === 'production' &&
-      configuredDefault === FALLBACK_TENANT_ID
-        ? undefined
-        : configuredDefault;
     const tenantId =
       getTenantContext()?.tenantId ||
-      defaultTenantId ||
+      process.env.DEFAULT_TENANT_ID ||
       (process.env.NODE_ENV === 'test' ? FALLBACK_TENANT_ID : undefined);
     if (!tenantId) {
       throw new Error(
@@ -79,69 +69,18 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Context-free raw SQL for platform-level probes (pg_stat_activity,
-   * ecomate_control.*) that must run before/without a tenant context —
-   * e.g. the restore-maintenance hook in main.ts. The fallback tenant
-   * client is only a connection here; callers must not read tenant rows
-   * through it (RLS would scope them to the fallback tenant).
+   * Context-free connection probe (health only). Uses the nil-tenant
+   * client: RLS denies every tenant row under that GUC, so this can
+   * only prove connectivity (SELECT 1), never read tenant data.
+   * Never use for real queries.
    */
   async rawSystemQuery<T = any>(sql: string): Promise<T> {
-    return this.manager
-      .getClient(FALLBACK_TENANT_ID)
-      .$queryRawUnsafe<T>(sql);
+    return this.manager.getClient(FALLBACK_TENANT_ID).$queryRawUnsafe<T>(sql);
   }
 
-  private restoreMemo: { expiresAt: number; blocked: boolean } = {
-    expiresAt: 0,
-    blocked: false,
-  };
-
-  /**
-   * True while a platform restore is running, so background jobs defer
-   * writes exactly like HTTP writes do in main.ts. Same global signals
-   * as the HTTP hook: the restore session in pg_stat_activity and the
-   * durable backup_restore_operation phases. Memoised 5s (sweeps call
-   * this per tenant). Probe failure fails CLOSED (blocked) — writing
-   * into a DB being restored is worse than deferring one sweep.
-   */
+  /** Restore is a platform-level operation; the tenant runtime never blocks on it. */
   async isRestoreWriteBlocked(): Promise<boolean> {
-    if (this.restoreMemo.expiresAt > Date.now()) {
-      return this.restoreMemo.blocked;
-    }
-    let blocked: boolean;
-    try {
-      const [tableRows, sessionRows] = await Promise.all([
-        this.rawSystemQuery<{ exists: boolean }[]>(
-          `SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
-        ),
-        this.rawSystemQuery<{ active: boolean }[]>(
-          `SELECT EXISTS (
-            SELECT 1 FROM pg_stat_activity
-            WHERE datname = current_database()
-              AND application_name = 'ecomate-backup-restore'
-          ) AS "active"`,
-        ),
-      ]);
-      blocked = sessionRows[0]?.active === true;
-      if (!blocked && tableRows[0]?.exists === true) {
-        const restoreRows = await this.rawSystemQuery<{ active: boolean }[]>(
-          `SELECT EXISTS (
-            SELECT 1 FROM "ecomate_control"."backup_restore_operation"
-            WHERE "phase" IN ('preparing','database_committed','failed_after_commit')
-          ) AS "active"`,
-        );
-        blocked = restoreRows[0]?.active === true;
-      }
-    } catch (err) {
-      this.logger.warn(
-        `isRestoreWriteBlocked probe failed, deferring writes: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-      blocked = true;
-    }
-    this.restoreMemo = { expiresAt: Date.now() + 5_000, blocked };
-    return blocked;
+    return false;
   }
 }
 
