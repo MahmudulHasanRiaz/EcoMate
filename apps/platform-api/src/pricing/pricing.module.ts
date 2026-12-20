@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { BillingModule } from '../billing/billing.module';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { PlansModule } from '../plans/plans.module';
@@ -28,8 +27,7 @@ import { RateCardService } from './rate-card.service';
     // pricing.reads dual-path (flag OFF = Prisma; construction never
     // connects — the pool is lazy and closure flags fail to Prisma).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [PricingController, AddOnsController, CommercialConfigController, RateCardController, MarginController, BasketController],
   providers: [
     PricingService,

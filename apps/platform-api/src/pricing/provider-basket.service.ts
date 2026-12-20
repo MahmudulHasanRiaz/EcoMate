@@ -1,27 +1,16 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
 import { PlatformMailService } from '../common/platform-mail.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import {
   parseDigitalOceanSizes,
   parseHetznerPricing,
   parseVultrPlans,
 } from './provider-basket.parsers';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
 import { PricingReads, type PricingActor } from './pricing-reads';
 import { activeSuperadminEmails, providerPriceRows } from './pricing.drizzle';
-import {
-  PRICING_CONFIG_WRITES_CLOSURE,
-  PRICING_CONFIG_WRITE_PURPOSE,
-  insertProviderPrice,
-  pricingWritesEnabled,
-  runPricingWrite,
-} from './pricing.writes.drizzle';
+import { PRICING_CONFIG_WRITE_PURPOSE, insertProviderPrice, runPricingWrite } from './pricing.writes.drizzle';
 
 /**
  * Provider basket + drift monitoring (design add.2 §4.3 / V2-T3, task A1/A2).
@@ -196,7 +185,7 @@ function toNumber(value: unknown): number {
 @Injectable()
 export class ProviderBasketService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     /**
      * Optional so the 2A unit tests (which construct the service with
@@ -206,24 +195,17 @@ export class ProviderBasketService {
      */
     @Optional() private readonly mail?: PlatformMailService,
     // pricing-config.writes dual-path (flag OFF = Prisma).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private reads(): PricingReads {
-    return new PricingReads(this.platformDb, this.closureFlags);
+    return new PricingReads(this.platformDb);
   }
 
-  private writesEnabled(): boolean {
-    return pricingWritesEnabled(
-      { platformDb: this.platformDb, closureFlags: this.closureFlags },
-      PRICING_CONFIG_WRITES_CLOSURE,
-    );
-  }
+  
 
   /**
    * Basket overview for the console (B2): latest prices, the median
@@ -265,12 +247,7 @@ export class ProviderBasketService {
     }
     // pricing.reads dual-path (P9-D): actor-conditional, mail legs
     // stay outside the read tx; no actor = Prisma (mixed callers).
-    const admins = this.reads().useSql(actor)
-      ? await this.reads().read(actor, (tx) => activeSuperadminEmails(tx))
-      : await this.prisma.platformUser.findMany({
-          where: { role: 'SUPERADMIN', status: 'ACTIVE' },
-          select: { email: true },
-        });
+    const admins = (await this.reads().read(actor, (tx) => activeSuperadminEmails(tx)));
     const emailedTo: string[] = [];
     const failures: string[] = [];
     for (const admin of admins as any[]) {
@@ -317,70 +294,38 @@ export class ProviderBasketService {
       );
     }
     // pricing-config.writes: append-only insert + audit, one tx.
-    if (this.writesEnabled()) {
-      return runPricingWrite(
-        { platformDb: this.platformDb, closureFlags: this.closureFlags },
-        PRICING_CONFIG_WRITE_PURPOSE,
-        actor,
-        (row) => ({
-          action: 'pricing.provider_price_recorded',
-          entity: 'ProviderPrice',
-          entityId: row.id,
-          after: {
-            provider: row.provider,
-            specKey: row.specKey,
-            amountBdt: toNumber(row.amountBdt),
-            currency: row.currency,
-            source: row.source,
-          },
+    return runPricingWrite(
+      { platformDb: this.platformDb,  },
+      PRICING_CONFIG_WRITE_PURPOSE,
+      actor,
+      (row) => ({
+        action: 'pricing.provider_price_recorded',
+        entity: 'ProviderPrice',
+        entityId: row.id,
+        after: {
+          provider: row.provider,
+          specKey: row.specKey,
+          amountBdt: toNumber(row.amountBdt),
+          currency: row.currency,
+          source: row.source,
+        },
+      }),
+      (tx) =>
+        insertProviderPrice(tx, {
+          provider: input.provider.trim(),
+          specKey: input.specKey.trim(),
+          amountBdt: input.amountBdt,
+          currency: input.currency ?? 'BDT',
+          source: input.source,
+          notes: input.notes ?? null,
+          createdById: actorId ?? null,
         }),
-        (tx) =>
-          insertProviderPrice(tx, {
-            provider: input.provider.trim(),
-            specKey: input.specKey.trim(),
-            amountBdt: input.amountBdt,
-            currency: input.currency ?? 'BDT',
-            source: input.source,
-            notes: input.notes ?? null,
-            createdById: actorId ?? null,
-          }),
-      );
-    }
-    const row = await this.prisma.providerPrice.create({
-      data: {
-        provider: input.provider.trim(),
-        specKey: input.specKey.trim(),
-        amountBdt: input.amountBdt,
-        currency: input.currency ?? 'BDT',
-        source: input.source,
-        isRenewalPrice: true,
-        notes: input.notes ?? null,
-        createdById: actorId ?? null,
-      },
-    });
-    await this.audit.record({
-      actorId: actorId ?? null,
-      action: 'pricing.provider_price_recorded',
-      entity: 'ProviderPrice',
-      entityId: row.id,
-      after: {
-        provider: row.provider,
-        specKey: row.specKey,
-        amountBdt: toNumber(row.amountBdt),
-        currency: row.currency,
-        source: row.source,
-      },
-    });
-    return row;
+    );
   }
 
   /** Latest price per (provider, specKey), newest first. */
   async getLatestPrices(actor?: PricingActor): Promise<BasketPriceRow[]> {
-    const rows = this.reads().useSql(actor)
-      ? await this.reads().read(actor, (tx) => providerPriceRows(tx))
-      : await this.prisma.providerPrice.findMany({
-          orderBy: { fetchedAt: 'desc' },
-        });
+    const rows = (await this.reads().read(actor, (tx) => providerPriceRows(tx)));
     const seen = new Set<string>();
     const latest: BasketPriceRow[] = [];
     for (const row of rows as any[]) {

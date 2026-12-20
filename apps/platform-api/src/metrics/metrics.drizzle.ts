@@ -1,5 +1,5 @@
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
 
 /**
  * Drizzle/SQL-first read path for platform metrics
@@ -17,7 +17,7 @@ import { Prisma } from '../generated/prisma/client';
  *
  * Shapes: exact select/groupBy shapes MetricsService consumes.
  * Decimal money (plan price, payment/invoice sums, series
- * sums) is selected ::text and mapped to Prisma.Decimal, so
+ * sums) is selected ::text and mapped to BigNumber, so
  * value/toString/JSON are byte-identical and the JS cent
  * rounding in metrics.compute is untouched. Dates are
  * AT TIME ZONE 'UTC'; window cutoffs bind as wall-time text
@@ -43,7 +43,7 @@ export interface MetricsSubscriptionSql {
   canceledAt: Date | null;
   planVersion: {
     version: number;
-    price: Prisma.Decimal;
+    price: BigNumber;
     currency: string;
     interval: string;
     intervalDays: number | null;
@@ -54,13 +54,13 @@ export interface MetricsSubscriptionSql {
 
 export interface MetricsGroupSql {
   currency: string;
-  _sum: { amount: Prisma.Decimal | null };
+  _sum: { amount: BigNumber | null };
   _count: { _all: number };
 }
 
 export interface MetricsInvoiceGroupSql {
   currency: string;
-  _sum: { total: Prisma.Decimal | null };
+  _sum: { total: BigNumber | null };
   _count: { _all: number };
 }
 
@@ -71,7 +71,7 @@ export interface MetricsOverviewSql {
   seriesRows: Array<{
     month: string;
     currency: string;
-    amount: Prisma.Decimal;
+    amount: BigNumber;
   }>;
   openGroups: MetricsInvoiceGroupSql[];
   overdueGroups: MetricsInvoiceGroupSql[];
@@ -91,10 +91,10 @@ function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
 
-function toDecimalOrNull(value: unknown): Prisma.Decimal | null {
+function toDecimalOrNull(value: unknown): BigNumber | null {
   return value === null || value === undefined
     ? null
-    : new Prisma.Decimal(String(value));
+    : new BigNumber(String(value));
 }
 
 /** Wall-time text for timestamp(3) comparisons (see header). */
@@ -183,7 +183,7 @@ export async function metricsOverviewData(
           ? null
           : {
               version: row.pv_version as number,
-              price: new Prisma.Decimal(String(row.pv_price)),
+              price: new BigNumber(String(row.pv_price)),
               currency: row.pv_currency as string,
               interval: row.pv_interval as string,
               intervalDays: row.pv_intervalDays as number | null,
@@ -213,7 +213,7 @@ export async function metricsOverviewData(
     seriesRows: seriesRows.map((row) => ({
       month: row.month as string,
       currency: row.currency as string,
-      amount: new Prisma.Decimal(String(row.amount)),
+      amount: new BigNumber(String(row.amount)),
     })),
     openGroups: openRows.map((row) => ({
       currency: row.currency as string,

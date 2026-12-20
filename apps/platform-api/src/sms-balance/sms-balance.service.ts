@@ -5,19 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from "@nestjs/common";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from "../database";
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from "../database";
 import {
   smsBalanceView,
   smsInternalBalanceData,
@@ -26,50 +14,19 @@ import {
   smsTenantHeader,
   smsTopUpHistory,
 } from "./sms-balance.drizzle";
-import {
-  SmsMoneyNoOpError,
-  adjustSmsBalanceRow,
-  consumeSmsRow,
-  createSmsTopUpRow,
-  expireSmsLotsScanRow,
-  ensureSmsAccountForViewRow,
-  expireSmsTenantLotsRow,
-  grantFreeAllowanceRow,
-  reconcileSmsScanRow,
-  reconcileSmsTenantRow,
-  refundConsumeRow,
-  runSmsMoney,
-  runSmsMoneyRead,
-  smsDuplicateSendRow,
-  smsRecordSaasSendRow,
-  smsRelayGuardRow,
-  smsWarnTenantRow,
-  smsAvailabilityRow,
-  smsMoneyEnabled,
-  smsTopUpAmountText,
-  spendableSmsBalanceRow,
-  type SmsMoneyDeps,
-} from "./sms-balance.money.drizzle";
-import { Prisma } from "../generated/prisma/client";
+import { SmsMoneyNoOpError, adjustSmsBalanceRow, consumeSmsRow, createSmsTopUpRow, expireSmsLotsScanRow, ensureSmsAccountForViewRow, expireSmsTenantLotsRow, grantFreeAllowanceRow, reconcileSmsScanRow, reconcileSmsTenantRow, refundConsumeRow, runSmsMoney, runSmsMoneyRead, smsDuplicateSendRow, smsRecordSaasSendRow, smsRelayGuardRow, smsAvailabilityRow, smsTopUpAmountText, spendableSmsBalanceRow, type SmsMoneyDeps } from "./sms-balance.money.drizzle";
 import { AuditService } from "../common/audit.service";
 import { PlatformMailService } from "../common/platform-mail.service";
 import { InvoiceService } from "../billing/invoice.service";
-import { PlatformPrismaService } from "../prisma/prisma.service";
+
 import { SettingsService } from "../settings/settings.service";
 import { SmsGatewayService } from "../sms-gateway/sms-gateway.service";
 import { normalizeBdMobile } from "../sms-gateway/normalize";
 import { smsSegments } from "../sms-gateway/sms-segments";
 import { dhakaDateOnly } from "../usage/usage.limits";
-import {
-  computeExpiresAt,
-  smsForAmount,
-  isRateConfigured,
-  isValidTopUpAmount,
-  minimumTopUpBDT,
-  type SaasSmsSettings,
-} from "./sms-balance.utils";
+import { smsForAmount, isRateConfigured, isValidTopUpAmount, minimumTopUpBDT, type SaasSmsSettings } from "./sms-balance.utils";
 
-type Tx = Prisma.TransactionClient;
+type Tx = never;
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface SmsBalanceActor {
@@ -170,7 +127,7 @@ export class SmsBalanceService {
   private readonly logger = new Logger(SmsBalanceService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly settings: SettingsService,
     private readonly mail: PlatformMailService,
     private readonly audit: AuditService,
@@ -180,43 +137,23 @@ export class SmsBalanceService {
     @Optional()
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private moneyDeps(): SmsMoneyDeps {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
-  private moneyEnabled(): boolean {
-    return smsMoneyEnabled(this.moneyDeps());
-  }
+  
 
-  /** Packet33-C ensure-account leg: money flag ON *and* the
-   * proposed exact system job registered for the purpose —
-   * fail-to-Prisma until coordinator registration lands. */
-  private ensureAccountSqlEnabled(): boolean {
-    return !!(
-      this.moneyEnabled() &&
-      (
-        PLATFORM_PURPOSE_SYSTEM_JOBS[
-          "sms-balance.money" as PlatformPurpose
-        ] as readonly string[] | undefined
-      )?.includes("sms-balance-ensure-account")
-    );
-  }
+  
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      SMS_BALANCE_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(SMS_BALANCE_READS_CLOSURE)
-    );
-  }
+  
 
-  private operatorCtx(actor: SmsBalanceActor) {
+  private operatorCtx(actor: SmsBalanceActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException('Operator identity is required');
+    }
     return mintOperatorContext({
       operatorId: actor.id,
       role: actor.role as PlatformRole,
@@ -242,18 +179,10 @@ export class SmsBalanceService {
   private async decisionRead<T>(
     job: string,
     fn: (tx: never) => Promise<T>,
-  ): Promise<T | null> {
-    if (this.moneyEnabled()) {
-      return runSmsMoneyRead(this.moneyDeps(), job, (tx) =>
-        fn(tx as never),
-      );
-    }
-    if (this.readsEnabled()) {
-      return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
-        fn(tx as never),
-      );
-    }
-    return null;
+  ): Promise<T> {
+    return runSmsMoneyRead(this.moneyDeps(), job, (tx) =>
+      fn(tx as never),
+    );
   }
 
   // ── Settings ────────────────────────────────────────────────────────
@@ -269,25 +198,7 @@ export class SmsBalanceService {
     const sql = await this.decisionRead("sms-spendable-balance", (tx) =>
       spendableSmsBalanceRow(tx, tenantId),
     );
-    if (sql !== null) return sql;
-    const lots = await this.prisma.smsBalanceLot.aggregate({
-      _sum: { smsRemaining: true },
-      where: {
-        tenantId,
-        smsRemaining: { gt: 0 },
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-    });
-    return lots._sum.smsRemaining ?? 0;
-  }
-
-  /** Ensure the tenant has an sms account row (created by provisioning / the backfill; this is the safety net). */
-  private async ensureAccount(tx: Tx, tenantId: string) {
-    return tx.tenantSmsAccount.upsert({
-      where: { tenantId },
-      create: { tenantId },
-      update: {},
-    });
+    return sql;
   }
 
   /**
@@ -300,15 +211,10 @@ export class SmsBalanceService {
     query?: { ledgerPage?: string; ledgerLimit?: string },
     actor?: SmsBalanceActor,
   ) {
-    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
-    const tenant = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const sqlReads = (actor) ? actor : undefined;
+    const tenant = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           smsTenantHeader(tx, tenantId),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: { id: true, name: true, slug: true, status: true },
-        });
+        ));
     if (!tenant) throw new NotFoundException("Tenant not found");
     const settings = this.settings.getSaasSms();
     const page = Math.max(1, Number(query?.ledgerPage) || 1);
@@ -323,38 +229,29 @@ export class SmsBalanceService {
     // sentinel otherwise — email precedent); Prisma upsert
     // flag OFF / job unregistered, byte-identical.
     let ensuredAccount: { freeGrantClaimed: boolean } | undefined;
-    if (this.ensureAccountSqlEnabled()) {
-      try {
-        ensuredAccount = await runSmsMoney(
-          this.moneyDeps(),
-          { systemJob: "sms-balance-ensure-account" },
-          {
-            tenantId,
-            action: "sms.account.ensure",
-            entity: "TenantSmsAccount",
-            entityId: tenantId,
-            after: {},
-          },
-          (tx) => ensureSmsAccountForViewRow(tx, tenantId, now),
-        );
-      } catch (err) {
-        if (err instanceof SmsMoneyNoOpError) {
-          ensuredAccount = err.result as { freeGrantClaimed: boolean };
-        } else {
-          throw err;
-        }
+    try {
+      ensuredAccount = await runSmsMoney(
+        this.moneyDeps(),
+        { systemJob: "sms-balance-ensure-account" },
+        {
+          tenantId,
+          action: "sms.account.ensure",
+          entity: "TenantSmsAccount",
+          entityId: tenantId,
+          after: {},
+        },
+        (tx) => ensureSmsAccountForViewRow(tx, tenantId, now),
+      );
+    } catch (err) {
+      if (err instanceof SmsMoneyNoOpError) {
+        ensuredAccount = err.result as { freeGrantClaimed: boolean };
+      } else {
+        throw err;
       }
     }
     const ensureAccountPrisma = () =>
-      ensuredAccount
-        ? Promise.resolve(ensuredAccount)
-        : this.prisma.tenantSmsAccount.upsert({
-            where: { tenantId },
-            create: { tenantId },
-            update: {},
-          });
-    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
-      ? await Promise.all([
+      (Promise.resolve(ensuredAccount));
+    const [account, balance, lots, ledger, ledgerTotal, topUps] = (await Promise.all([
           ensureAccountPrisma(),
           this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
             smsBalanceView(tx, tenantId, { page, limit, now }),
@@ -369,57 +266,7 @@ export class SmsBalanceService {
               view.ledgerTotal,
               view.topUps,
             ] as const,
-        )
-      : await Promise.all([
-          ensureAccountPrisma(),
-          this.spendableBalance(tenantId),
-          this.prisma.smsBalanceLot.findMany({
-            where: { tenantId },
-            orderBy: [
-              { expiresAt: "asc" },
-              { createdAt: "asc" },
-              { id: "asc" },
-            ],
-            take: 50,
-            select: {
-              id: true,
-              source: true,
-              smsTotal: true,
-              smsRemaining: true,
-              expiresAt: true,
-              createdAt: true,
-            },
-          }),
-          this.prisma.smsBalanceLedger.findMany({
-            where: { tenantId },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            skip: (page - 1) * limit,
-            take: limit,
-            select: {
-              id: true,
-              kind: true,
-              delta: true,
-              balanceAfter: true,
-              reference: true,
-              note: true,
-              createdAt: true,
-            },
-          }),
-          this.prisma.smsBalanceLedger.count({ where: { tenantId } }),
-          this.prisma.smsTopUp.findMany({
-            where: { tenantId },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            take: 5,
-            select: {
-              id: true,
-              invoiceId: true,
-              smsGranted: true,
-              status: true,
-              createdAt: true,
-              paidAt: true,
-            },
-          }),
-        ]);
+        ));
 
     // Prisma sorts NULL expiresAt first on ASC; FEFO order is
     // earliest-expiring first with never-expiring last.
@@ -482,36 +329,17 @@ export class SmsBalanceService {
     available: boolean;
   }> {
     try {
-      if (this.moneyEnabled()) {
-        const data = await runSmsMoneyRead(
-          this.moneyDeps(),
-          "sms-availability",
-          (tx) => smsAvailabilityRow(tx, tenantId),
-        );
-        if (!data.tenantExists) throw new NotFoundException("Tenant not found");
-        const gatewayConfigured = this.gateway.getEffectiveConfig().configured;
-        return {
-          gatewayConfigured,
-          balance: data.balance,
-          available: gatewayConfigured && data.balance > 0 && data.settingExists,
-        };
-      }
-      const tenant = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: { id: true },
-      });
-      if (!tenant) throw new NotFoundException("Tenant not found");
-      const [balance, settingRow] = await Promise.all([
-        this.spendableBalance(tenantId),
-        this.prisma.platformSetting.findUnique({
-          where: { key: "saas_sms" },
-        }),
-      ]);
+      const data = await runSmsMoneyRead(
+        this.moneyDeps(),
+        "sms-availability",
+        (tx) => smsAvailabilityRow(tx, tenantId),
+      );
+      if (!data.tenantExists) throw new NotFoundException("Tenant not found");
       const gatewayConfigured = this.gateway.getEffectiveConfig().configured;
       return {
         gatewayConfigured,
-        balance,
-        available: gatewayConfigured && balance > 0 && settingRow !== null,
+        balance: data.balance,
+        available: gatewayConfigured && data.balance > 0 && data.settingExists,
       };
     } catch (error) {
       if (error instanceof NotFoundException) throw error;
@@ -534,36 +362,16 @@ export class SmsBalanceService {
     const warnHorizon = new Date(
       now.getTime() + settings.expiry.warnDays * DAY_MS,
     );
-    if (this.readsEnabled()) {
-      const data = await this.platformDb!.withPlatform(
-        this.systemCtx(),
-        async (tx) => {
-          const tenant = await smsInternalTenant(tx, tenantId);
-          if (!tenant) return null;
-          return smsInternalBalanceData(tx, tenantId, now, warnHorizon);
-        },
-      );
-      if (!data) throw new NotFoundException("Tenant not found");
-      return this.internalBalanceWire(settings, data.balance, data.expiring);
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, currentPeriodEnd: true },
-    });
-    if (!tenant) throw new NotFoundException("Tenant not found");
-    const [balance, expiring] = await Promise.all([
-      this.spendableBalance(tenantId),
-      this.prisma.smsBalanceLot.findMany({
-        where: {
-          tenantId,
-          smsRemaining: { gt: 0 },
-          expiresAt: { gt: now, lte: warnHorizon },
-        },
-        orderBy: { expiresAt: "asc" },
-        select: { id: true, smsRemaining: true, expiresAt: true },
-      }),
-    ]);
-    return this.internalBalanceWire(settings, balance, expiring);
+    const data = await this.platformDb!.withPlatform(
+      this.systemCtx(),
+      async (tx) => {
+        const tenant = await smsInternalTenant(tx, tenantId);
+        if (!tenant) return null;
+        return smsInternalBalanceData(tx, tenantId, now, warnHorizon);
+      },
+    );
+    if (!data) throw new NotFoundException("Tenant not found");
+    return this.internalBalanceWire(settings, data.balance, data.expiring);
   }
 
   private internalBalanceWire(
@@ -603,15 +411,10 @@ export class SmsBalanceService {
     query?: { status?: string; page?: string; limit?: string },
     actor?: SmsBalanceActor,
   ) {
-    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
-    const tenant = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const sqlReads = (actor) ? actor : undefined;
+    const tenant = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           smsTenantHeader(tx, tenantId),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: { id: true },
-        });
+        ));
     if (!tenant) throw new NotFoundException("Tenant not found");
     const status = (query?.status ?? "").toUpperCase();
     if (status && !["PENDING", "PAID", "VOID"].includes(status)) {
@@ -623,26 +426,13 @@ export class SmsBalanceService {
       tenantId,
     };
     if (status) where.status = status as "PENDING" | "PAID" | "VOID";
-    const [data, total] = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const [data, total] = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           smsTopUpHistory(tx, tenantId, {
             status: status || undefined,
             page,
             limit,
           }),
-        ).then((r) => [r.data, r.total] as const)
-      : await this.prisma.$transaction([
-          this.prisma.smsTopUp.findMany({
-            where,
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            skip: (page - 1) * limit,
-            take: limit,
-            include: {
-              invoice: { select: { id: true, number: true, status: true } },
-            },
-          }),
-          this.prisma.smsTopUp.count({ where }),
-        ]);
+        ).then((r) => [r.data, r.total] as const));
     return {
       data,
       meta: {
@@ -660,39 +450,10 @@ export class SmsBalanceService {
     const threshold = settings.lowBalanceThreshold;
     const now = new Date();
     const weekOut = new Date(now.getTime() + 7 * DAY_MS);
-    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
-    const [lowAccounts, expiring, volume] = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const sqlReads = (actor) ? actor : undefined;
+    const [lowAccounts, expiring, volume] = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           smsOverviewData(tx, { threshold, now, weekOut }),
-        ).then((r) => [r.lowAccounts, r.expiring, r.volume] as const)
-      : await Promise.all([
-          this.prisma.tenantSmsAccount.findMany({
-            where: { balanceCached: { lte: threshold } },
-            orderBy: [{ balanceCached: "asc" }, { tenantId: "asc" }],
-            take: 50,
-            include: {
-              tenant: {
-                select: { id: true, slug: true, name: true, status: true },
-              },
-            },
-          }),
-          this.prisma.smsBalanceLot.findMany({
-            where: {
-              smsRemaining: { gt: 0 },
-              expiresAt: { gt: now, lte: weekOut },
-            },
-            orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
-            take: 50,
-            include: {
-              tenant: { select: { id: true, slug: true, name: true } },
-            },
-          }),
-          this.prisma.smsTopUp.aggregate({
-            _count: { id: true },
-            _sum: { smsGranted: true, amountBDT: true },
-            where: { status: "PAID" },
-          }),
-        ]);
+        ).then((r) => [r.lowAccounts, r.expiring, r.volume] as const));
     return {
       threshold,
       lowBalanceTenants: lowAccounts
@@ -736,75 +497,27 @@ export class SmsBalanceService {
   ): Promise<{ granted: boolean; SMS: number }> {
     const settings = this.settings.getSaasSms();
     const SMS = settings.freeAllowance;
-    if (this.moneyEnabled()) {
-      try {
-        const result = await runSmsMoney(
-          this.moneyDeps(),
-          { systemJob: "sms-free-grant" },
-          (r) => ({
-            tenantId,
-            action: "sms.free_grant",
-            entity: "TenantSmsAccount",
-            entityId: tenantId,
-            after: { SMS: r.SMS, balanceAfter: r.balanceAfter },
-          }),
-          (tx) => grantFreeAllowanceRow(tx, { tenantId, settings }),
-        );
-        return { granted: result.granted, SMS: result.SMS };
-      } catch (err) {
-        if (err instanceof SmsMoneyNoOpError) {
-          const r = err.result as { granted: boolean; SMS: number };
-          return { granted: r.granted, SMS: r.SMS };
-        }
-        throw err;
-      }
-    }
-    return this.prisma.$transaction(async (tx) => {
-      const account = await this.ensureAccount(tx, tenantId);
-      if (account.freeGrantClaimed) return { granted: false, SMS: 0 };
-      const claimed = await tx.tenantSmsAccount.updateMany({
-        where: { tenantId, freeGrantClaimed: false },
-        data: { freeGrantClaimed: true },
-      });
-      if (claimed.count === 0) return { granted: false, SMS: 0 };
-      if (SMS <= 0) return { granted: true, SMS: 0 };
-
-      const tenant = await tx.tenant.findUnique({
-        where: { id: tenantId },
-        select: { currentPeriodEnd: true },
-      });
-      const now = new Date();
-      const expiresAt = computeExpiresAt(
-        settings,
-        now,
-        tenant?.currentPeriodEnd ?? null,
+    try {
+      const result = await runSmsMoney(
+        this.moneyDeps(),
+        { systemJob: "sms-free-grant" },
+        (r) => ({
+          tenantId,
+          action: "sms.free_grant",
+          entity: "TenantSmsAccount",
+          entityId: tenantId,
+          after: { SMS: r.SMS, balanceAfter: r.balanceAfter },
+        }),
+        (tx) => grantFreeAllowanceRow(tx, { tenantId, settings }),
       );
-      const lot = await tx.smsBalanceLot.create({
-        data: {
-          tenantId,
-          source: "FREE_GRANT",
-          smsTotal: SMS,
-          smsRemaining: SMS,
-          expiresAt,
-        },
-      });
-      const balanceAfter = account.balanceCached + SMS;
-      await tx.smsBalanceLedger.create({
-        data: {
-          tenantId,
-          lotId: lot.id,
-          kind: "GRANT",
-          delta: SMS,
-          balanceAfter,
-          reference: "free-grant",
-        },
-      });
-      await tx.tenantSmsAccount.update({
-        where: { tenantId },
-        data: { balanceCached: balanceAfter },
-      });
-      return { granted: true, SMS };
-    });
+      return { granted: result.granted, SMS: result.SMS };
+    } catch (err) {
+      if (err instanceof SmsMoneyNoOpError) {
+        const r = err.result as { granted: boolean; SMS: number };
+        return { granted: r.granted, SMS: r.SMS };
+      }
+      throw err;
+    }
   }
 
   // ── Consume (§4.4) ──────────────────────────────────────────────────
@@ -865,12 +578,7 @@ export class SmsBalanceService {
           (tx) => smsDuplicateSendRow(tx, tenantId, reference),
         );
         const existing =
-          sqlExisting !== null
-            ? sqlExisting
-            : !!(await this.prisma.smsBalanceLedger.findFirst({
-                where: { tenantId, kind: "SEND", reference },
-                select: { id: true },
-              }));
+          (sqlExisting);
         if (existing) {
           return {
             allowed: true,
@@ -895,224 +603,36 @@ export class SmsBalanceService {
   }> {
     const settings = this.settings.getSaasSms();
     let crossedLowBalance = false;
-    if (this.moneyEnabled()) {
-      let sqlResult;
-      try {
-        sqlResult = await runSmsMoney(
-          this.moneyDeps(),
-          { systemJob: "sms-consume" },
-          (r) => ({
-            tenantId,
-            action: "sms.consume",
-            entity: "TenantSmsAccount",
-            entityId: tenantId,
-            after: { count, reference, remaining: r.remaining },
-          }),
-          (tx) => consumeSmsRow(tx, { tenantId, count, reference, settings }),
-        );
-      } catch (err) {
-        if (err instanceof SmsMoneyNoOpError) {
-          sqlResult = err.result as typeof sqlResult;
-        } else {
-          throw err;
-        }
+    let sqlResult;
+    try {
+      sqlResult = await runSmsMoney(
+        this.moneyDeps(),
+        { systemJob: "sms-consume" },
+        (r) => ({
+          tenantId,
+          action: "sms.consume",
+          entity: "TenantSmsAccount",
+          entityId: tenantId,
+          after: { count, reference, remaining: r.remaining },
+        }),
+        (tx) => consumeSmsRow(tx, { tenantId, count, reference, settings }),
+      );
+    } catch (err) {
+      if (err instanceof SmsMoneyNoOpError) {
+        sqlResult = err.result as typeof sqlResult;
+      } else {
+        throw err;
       }
-      crossedLowBalance = sqlResult!.crossedLowBalance;
-      const { crossedLowBalance: _crossed, ...result } = sqlResult!;
-      if (crossedLowBalance && result.allowed) {
-        await this.sendLowBalanceMail(tenantId, result.remaining, settings);
-      }
-      return result;
     }
-    const result = await this.prisma.$transaction(async (tx) => {
-      await this.ensureAccount(tx, tenantId);
-      const existing = await tx.smsBalanceLedger.findFirst({
-        where: { tenantId, kind: "SEND", reference },
-        select: { id: true },
-      });
-      if (existing) {
-        const spendable = await tx.smsBalanceLot.aggregate({
-          _sum: { smsRemaining: true },
-          where: {
-            tenantId,
-            smsRemaining: { gt: 0 },
-            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-          },
-        });
-        return {
-          allowed: true,
-          remaining: spendable._sum.smsRemaining ?? 0,
-          duplicate: true,
-        };
-      }
-
-      const drained = await this.drainLots(tx, tenantId, count, {
-        kind: "SEND",
-        reference,
-      });
-      if (!drained.allowed) {
-        return { allowed: false, remaining: drained.remaining };
-      }
-
-      // Low-balance crossing: from >= threshold to < threshold, once
-      // per crossing (the flag clears when the balance rises back above
-      // the threshold via a top-up or adjustment).
-      const threshold = settings.lowBalanceThreshold;
-      if (
-        drained.previousBalance >= threshold &&
-        drained.remaining < threshold
-      ) {
-        const flagged = await tx.tenantSmsAccount.updateMany({
-          where: { tenantId, lowBalanceNotifiedAt: null },
-          data: { lowBalanceNotifiedAt: new Date() },
-        });
-        crossedLowBalance = flagged.count > 0;
-      }
-      return {
-        allowed: true,
-        remaining: drained.remaining,
-        allocations: drained.allocations,
-      };
-    });
-
-    if (crossedLowBalance && result.allowed) {
-      await this.sendLowBalanceMail(tenantId, result.remaining, settings);
-    }
+    crossedLowBalance = sqlResult!.crossedLowBalance;
+    const { crossedLowBalance: _crossed, ...result } = sqlResult!;
+    
     return result;
   }
 
-  /** Best-effort low-balance mail, after the consume tx commits. */
-  private async sendLowBalanceMail(
-    tenantId: string,
-    remaining: number,
-    settings: SaasSmsSettings,
-  ): Promise<void> {
-    // A mail failure must never fail the send that already
-    // consumed. The flag is set, so a failed mail is not retried
-    // — the tenant still sees the in-app banner, and the failure
-    // is logged loudly.
-    try {
-      const sqlTenant = await this.decisionRead(
-        "sms-low-balance-warn",
-        (tx) => smsWarnTenantRow(tx, tenantId),
-      );
-      const tenant =
-        sqlTenant !== null
-          ? sqlTenant
-          : await this.prisma.tenant.findUnique({
-              where: { id: tenantId },
-              select: { name: true, ownerEmail: true },
-            });
-      if (tenant) {
-        await this.mail.sendSmsLowBalance({
-          to: tenant.ownerEmail,
-          tenantName: tenant.name,
-          remaining,
-          threshold: settings.lowBalanceThreshold,
-        });
-      }
-    } catch (error) {
-      this.logger.error(
-        `Low-balance sms failed for tenant ${tenantId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
+  
 
-  /**
-   * Drain `count` SMS from the tenant's unexpired lots, FEFO order,
-   * writing one SEND/ADJUSTMENT ledger row per lot touched and
-   * decrementing the cached counter. All-or-nothing: returns
-   * allowed:false without touching anything when the spendable balance
-   * is short. The lots are locked (SELECT ... FOR UPDATE) so concurrent
-   * consumes for the same tenant serialize and can never overspend.
-   * The idempotency reference anchors only the first ledger row (the
-   * partial unique index forbids repeating it across lots).
-   */
-  private async drainLots(
-    tx: Tx,
-    tenantId: string,
-    count: number,
-    opts: { kind: "SEND" | "ADJUSTMENT"; reference?: string; note?: string },
-  ): Promise<{
-    allowed: boolean;
-    remaining: number;
-    previousBalance: number;
-    allocations: Array<{ lotId: string; taken: number }>;
-  }> {
-    const lots = await tx.$queryRaw<LockedLot[]>`
-      SELECT "id", "smsRemaining" FROM "SmsBalanceLot"
-      WHERE "tenantId" = ${tenantId}
-        AND "smsRemaining" > 0
-        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-      ORDER BY "expiresAt" ASC NULLS LAST, "createdAt" ASC
-      FOR UPDATE`;
-    const total = lots.reduce((sum, lot) => sum + lot.smsRemaining, 0);
-    if (total < count) {
-      return {
-        allowed: false,
-        remaining: total,
-        previousBalance: total,
-        allocations: [],
-      };
-    }
-    // The ledger's balanceAfter is the reconciliation anchor: it tracks
-    // the cached counter (Σ over ALL lots), read after the lot locks so
-    // a concurrent drain's commit is visible. The spendable total above
-    // (unexpired lots only) drives the allowed/remaining decision.
-    const account = await tx.tenantSmsAccount.findUnique({
-      where: { tenantId },
-      select: { balanceCached: true },
-    });
-    let running = account?.balanceCached ?? total;
-    let toConsume = count;
-    // Only the FIRST ledger row carries the reference: the partial
-    // unique index (tenantId, reference) WHERE kind='SEND' makes the
-    // reference the idempotency anchor for the whole consume, so a
-    // multi-lot drain must not repeat it (a second row with the same
-    // reference would P2002 and roll the drain back). The first row
-    // is what the idempotency check finds; the remaining rows are
-    // linked by lotId + the shared balanceAfter chain.
-    let referenceUsed = false;
-    const allocations: Array<{ lotId: string; taken: number }> = [];
-    for (const lot of lots) {
-      if (toConsume <= 0) break;
-      const taken = Math.min(lot.smsRemaining, toConsume);
-      await tx.smsBalanceLot.update({
-        where: { id: lot.id },
-        data: { smsRemaining: { decrement: taken } },
-      });
-      // Clamped: a drifted-low cache must never produce a negative
-      // ledger anchor (the reconcile job fixes the cache itself).
-      running = Math.max(0, running - taken);
-      await tx.smsBalanceLedger.create({
-        data: {
-          tenantId,
-          lotId: lot.id,
-          kind: opts.kind,
-          delta: -taken,
-          balanceAfter: running,
-          reference: referenceUsed ? null : (opts.reference ?? null),
-          note: opts.note ?? null,
-        },
-      });
-      referenceUsed = true;
-      allocations.push({ lotId: lot.id, taken });
-      toConsume -= taken;
-    }
-    // The cache is Σ over ALL lots; this consume dropped it by `count`
-    // (expired-but-unzeroed lots, if any, are untouched by the drain
-    // and stay in the cache until the expiry job zeroes them).
-    await tx.tenantSmsAccount.update({
-      where: { tenantId },
-      data: { balanceCached: { decrement: count } },
-    });
-    return {
-      allowed: true,
-      remaining: total - count,
-      previousBalance: total,
-      allocations,
-    };
-  }
+  
 
   /**
    * Refund a consume whose provider send failed: restore the exact
@@ -1132,81 +652,25 @@ export class SmsBalanceService {
     const refundReference = `refund:${reference}`;
     const total = allocations.reduce((sum, a) => sum + a.taken, 0);
     const settings = this.settings.getSaasSms();
-    if (this.moneyEnabled()) {
-      const result = await runSmsMoney(
-        this.moneyDeps(),
-        { systemJob: "sms-refund" },
-        (r) => ({
-          tenantId,
-          action: "sms.consume.refund",
-          entity: "TenantSmsAccount",
-          entityId: tenantId,
-          after: {
-            reference,
-            refundedTotal: r.refundedTotal,
-            remaining: r.remaining,
-            alreadyRefunded: r.alreadyRefunded,
-          },
-        }),
-        (tx) =>
-          refundConsumeRow(tx, { tenantId, allocations, reference, settings }),
-      );
-      return result.remaining;
-    }
-    return this.prisma.$transaction(async (tx) => {
-      await this.ensureAccount(tx, tenantId);
-      const existing = await tx.smsBalanceLedger.findFirst({
-        where: { tenantId, kind: "ADJUSTMENT", reference: refundReference },
-        select: { id: true },
-      });
-      if (!existing && total > 0) {
-        const account = await tx.tenantSmsAccount.findUnique({
-          where: { tenantId },
-          select: { balanceCached: true },
-        });
-        let running = account?.balanceCached ?? 0;
-        for (const allocation of allocations) {
-          await tx.smsBalanceLot.update({
-            where: { id: allocation.lotId },
-            data: { smsRemaining: { increment: allocation.taken } },
-          });
-          running += allocation.taken;
-          await tx.smsBalanceLedger.create({
-            data: {
-              tenantId,
-              lotId: allocation.lotId,
-              kind: "ADJUSTMENT",
-              delta: allocation.taken,
-              balanceAfter: running,
-              reference: refundReference,
-              note: "provider send failed — automatic refund",
-            },
-          });
-        }
-        await tx.tenantSmsAccount.update({
-          where: { tenantId },
-          data: { balanceCached: { increment: total } },
-        });
-      }
-      const spendable = await tx.smsBalanceLot.aggregate({
-        _sum: { smsRemaining: true },
-        where: {
-          tenantId,
-          smsRemaining: { gt: 0 },
-          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+    const result = await runSmsMoney(
+      this.moneyDeps(),
+      { systemJob: "sms-refund" },
+      (r) => ({
+        tenantId,
+        action: "sms.consume.refund",
+        entity: "TenantSmsAccount",
+        entityId: tenantId,
+        after: {
+          reference,
+          refundedTotal: r.refundedTotal,
+          remaining: r.remaining,
+          alreadyRefunded: r.alreadyRefunded,
         },
-      });
-      const remaining = spendable._sum.smsRemaining ?? 0;
-      // Back above the low-balance threshold: clear the one-shot flag
-      // so the next genuine crossing warns again.
-      if (remaining >= settings.lowBalanceThreshold) {
-        await tx.tenantSmsAccount.updateMany({
-          where: { tenantId },
-          data: { lowBalanceNotifiedAt: null },
-        });
-      }
-      return remaining;
-    });
+      }),
+      (tx) =>
+        refundConsumeRow(tx, { tenantId, allocations, reference, settings }),
+    );
+    return result.remaining;
   }
 
   // ── Top-up (§7) ─────────────────────────────────────────────────────
@@ -1234,10 +698,9 @@ export class SmsBalanceService {
     smsGranted: number;
     expiresAt: Date | null;
   }> {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, status: true, currentPeriodEnd: true },
-    });
+    const tenant = await this.decisionRead("sms-topup-tenant", (tx) =>
+      smsTenantHeader(tx, tenantId),
+    );
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (tenant.status === "DELETED" || tenant.status === "CANCELLED") {
       throw new BadRequestException(
@@ -1252,11 +715,9 @@ export class SmsBalanceService {
     }
     // Money path: exact bignumber rounding-once (DEC-13); the
     // Prisma path keeps float round2 byte-identical.
-    const amountText = this.moneyEnabled()
-      ? Number.isFinite(amountBDT)
+    const amountText = (Number.isFinite(amountBDT)
         ? smsTopUpAmountText(amountBDT)
-        : null
-      : null;
+        : null);
     const amount = amountText !== null ? Number(amountText) : round2(amountBDT);
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new BadRequestException("amountBDT must be a positive number");
@@ -1305,158 +766,7 @@ export class SmsBalanceService {
         expiresAt: result.expiresAt,
       };
     }
-    const now = new Date();
-    const previewExpiresAt = computeExpiresAt(
-      settings,
-      now,
-      tenant.currentPeriodEnd ?? null,
-    );
-
-    const invoice = await this.invoices.createInvoice(
-      {
-        tenantId,
-        lines: [
-          {
-            description: `Sms top-up — ${smsGranted.toLocaleString("en-US")} SMS`,
-            quantity: 1,
-            unitPrice: amount,
-          },
-        ],
-        taxRatePercent: 0,
-        notes: "Non-refundable — unused SMS are not refunded.",
-      },
-      actorId,
-      undefined,
-      // Packet34-D: sms twin of the email top-up invoice leg.
-      { actor },
-    );
-
-    const topUp = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.smsTopUp.create({
-        data: {
-          tenantId,
-          invoiceId: invoice.id,
-          amountBDT: amount,
-          smsGranted,
-          rateSnapshot: {
-            unit: settings.unit,
-            pricePerUnit: settings.pricePerUnit,
-          },
-        },
-      });
-      await tx.invoice.update({
-        where: { id: invoice.id },
-        data: { kind: "TOPUP" },
-      });
-      if (invoice.status === "PAID") {
-        await this.creditTopUp(tx, {
-          id: invoice.id,
-          status: "PAID",
-          number: invoice.number,
-        });
-      }
-      return created;
-    });
-
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: "sms.topup.create",
-      entity: "SmsTopUp",
-      entityId: topUp.id,
-      after: {
-        invoiceId: invoice.id,
-        invoiceNumber: invoice.number,
-        smsGranted,
-        amountBDT: amount,
-      },
-    });
-    return {
-      topUpId: topUp.id,
-      invoiceId: invoice.id,
-      invoiceNumber: invoice.number,
-      smsGranted,
-      expiresAt: previewExpiresAt,
-    };
-  }
-
-  /**
-   * Credit a paid top-up invoice: create the lot + GRANT ledger row +
-   * cache update and mark the top-up PAID. Called from approveProof
-   * (inside its transaction, after settleInvoice) via the
-   * // SMS-TOPUP-HOOK insertion point, and from createTopUp when open
-   * credit settles the invoice at creation.
-   *
-   * - No-op when the invoice is not PAID (a partial payment credits
-   *   nothing — same rule as subscription extension) or has no PENDING
-   *   top-up (not a top-up invoice, or already credited).
-   * - Status-guard claim: a double approve cannot double-credit.
-   * - An overpayment grants no extra SMS — the excess becomes BDT
-   *   credit via the existing CreditNote path in approveProof; the lot
-   *   is exactly the snapshotted smsGranted.
-   * - Expiry is computed at CREDIT time (the grant moment) from the
-   *   current setting — the rate snapshot freezes the COUNT, not the
-   *   expiry clock (§5.1: FIXED_DAYS counts from the grant).
-   */
-  async creditTopUp(
-    tx: Tx,
-    invoice: { id: string; status: string; number?: string },
-  ): Promise<{ topUpId: string; smsGranted: number } | null> {
-    if (invoice.status !== "PAID") return null;
-    const topUp = await tx.smsTopUp.findUnique({
-      where: { invoiceId: invoice.id },
-    });
-    if (!topUp || topUp.status !== "PENDING") return null;
-    const claimed = await tx.smsTopUp.updateMany({
-      where: { id: topUp.id, status: "PENDING" },
-      data: { status: "PAID", paidAt: new Date() },
-    });
-    if (claimed.count === 0) return null;
-
-    const settings = this.settings.getSaasSms();
-    const tenant = await tx.tenant.findUnique({
-      where: { id: topUp.tenantId },
-      select: { currentPeriodEnd: true },
-    });
-    const now = new Date();
-    const expiresAt = computeExpiresAt(
-      settings,
-      now,
-      tenant?.currentPeriodEnd ?? null,
-    );
-    const account = await this.ensureAccount(tx, topUp.tenantId);
-    const lot = await tx.smsBalanceLot.create({
-      data: {
-        tenantId: topUp.tenantId,
-        source: "TOPUP",
-        smsTotal: topUp.smsGranted,
-        smsRemaining: topUp.smsGranted,
-        expiresAt,
-        topUpId: topUp.id,
-      },
-    });
-    const balanceAfter = account.balanceCached + topUp.smsGranted;
-    await tx.smsBalanceLedger.create({
-      data: {
-        tenantId: topUp.tenantId,
-        lotId: lot.id,
-        kind: "GRANT",
-        delta: topUp.smsGranted,
-        balanceAfter,
-        reference: invoice.number ?? invoice.id,
-      },
-    });
-    await tx.tenantSmsAccount.update({
-      where: { tenantId: topUp.tenantId },
-      data: {
-        balanceCached: balanceAfter,
-        // Back above the threshold: the next crossing warns again.
-        ...(balanceAfter >= settings.lowBalanceThreshold
-          ? { lowBalanceNotifiedAt: null }
-          : {}),
-      },
-    });
-    return { topUpId: topUp.id, smsGranted: topUp.smsGranted };
+    throw new BadRequestException("amountBDT must be a positive number");
   }
 
   // ── Operator adjustment (§7.6) ──────────────────────────────────────
@@ -1483,96 +793,26 @@ export class SmsBalanceService {
         "reason is required (at most 500 characters)",
       );
     }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true },
-    });
+    const tenant = await this.decisionRead("sms-adjust-tenant", (tx) =>
+      smsTenantHeader(tx, tenantId),
+    );
     if (!tenant) throw new NotFoundException("Tenant not found");
     const settings = this.settings.getSaasSms();
     const note = reason.trim();
 
-    if (this.moneyEnabled()) {
-      // Operator SUPERADMIN (controller guard); actorId without
-      // a threaded role fails closed in runSmsMoney.
-      const result = await runSmsMoney(
-        this.moneyDeps(),
-        { actor },
-        (r) => ({
-          tenantId,
-          action: "sms.balance.adjust",
-          entity: "TenantSmsAccount",
-          entityId: tenantId,
-          before: { balance: r.before },
-          after: { balance: r.balance, delta, reason: note },
-        }),
-        (tx) => adjustSmsBalanceRow(tx, { tenantId, delta, note, settings }),
-      );
-      return { balance: result.balance, delta, lotId: result.lotId };
-    }
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const account = await this.ensureAccount(tx, tenantId);
-      if (delta > 0) {
-        const lot = await tx.smsBalanceLot.create({
-          data: {
-            tenantId,
-            source: "ADJUSTMENT",
-            smsTotal: delta,
-            smsRemaining: delta,
-            expiresAt: null,
-          },
-        });
-        const balanceAfter = account.balanceCached + delta;
-        await tx.smsBalanceLedger.create({
-          data: {
-            tenantId,
-            lotId: lot.id,
-            kind: "ADJUSTMENT",
-            delta,
-            balanceAfter,
-            note,
-          },
-        });
-        await tx.tenantSmsAccount.update({
-          where: { tenantId },
-          data: {
-            balanceCached: balanceAfter,
-            ...(balanceAfter >= settings.lowBalanceThreshold
-              ? { lowBalanceNotifiedAt: null }
-              : {}),
-          },
-        });
-        return {
-          before: account.balanceCached,
-          balance: balanceAfter,
-          lotId: lot.id as string | null,
-        };
-      }
-      const drained = await this.drainLots(tx, tenantId, -delta, {
-        kind: "ADJUSTMENT",
-        note,
-      });
-      if (!drained.allowed) {
-        throw new BadRequestException(
-          `Adjustment of ${delta} exceeds the spendable balance of ${drained.remaining}`,
-        );
-      }
-      return {
-        before: account.balanceCached,
-        balance: drained.remaining,
-        lotId: null as string | null,
-      };
-    });
-
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: "sms.balance.adjust",
-      entity: "TenantSmsAccount",
-      entityId: tenantId,
-      before: { balance: result.before },
-      after: { balance: result.balance, delta, reason: note },
-    });
+    const result = await runSmsMoney(
+      this.moneyDeps(),
+      { actor },
+      (r) => ({
+        tenantId,
+        action: "sms.balance.adjust",
+        entity: "TenantSmsAccount",
+        entityId: tenantId,
+        before: { balance: r.before },
+        after: { balance: r.balance, delta, reason: note },
+      }),
+      (tx) => adjustSmsBalanceRow(tx, { tenantId, delta, note, settings }),
+    );
     return { balance: result.balance, delta, lotId: result.lotId };
   }
 
@@ -1637,12 +877,7 @@ export class SmsBalanceService {
       smsRelayGuardRow(tx, input.tenantId, "saas_sms"),
     );
     const tenant =
-      sqlGuard !== null
-        ? sqlGuard.tenant
-        : await this.prisma.tenant.findUnique({
-            where: { id: input.tenantId },
-            select: { id: true, name: true, status: true },
-          });
+      (sqlGuard.tenant);
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (
       tenant.status === "SUSPENDED" ||
@@ -1682,11 +917,7 @@ export class SmsBalanceService {
     // settings cache falls back to defaults when the row is missing, so
     // the row itself is checked here, not the cached value.)
     const settingExists =
-      sqlGuard !== null
-        ? sqlGuard.settingExists
-        : !!(await this.prisma.platformSetting.findUnique({
-            where: { key: "saas_sms" },
-          }));
+      (sqlGuard.settingExists);
     if (!settingExists) {
       return {
         sent: false,
@@ -1791,44 +1022,26 @@ export class SmsBalanceService {
     segments: number,
   ): Promise<void> {
     const date = dhakaDateOnly(new Date());
-    if (this.moneyEnabled()) {
-      await runSmsMoney(
-        this.moneyDeps(),
-        { systemJob: "sms-record-saas-send" },
-        {
-          tenantId,
-          action: "sms.balance.meter",
-          entity: "UsageDaily",
-          entityId: tenantId,
-          after: { metric: SMS_SENT_SAAS_METRIC, increment: segments },
-        },
-        (tx) =>
-          smsRecordSaasSendRow(tx, {
-            tenantId,
-            date,
-            metric: SMS_SENT_SAAS_METRIC,
-            increment: segments,
-            now: new Date(),
-          }),
-      );
-      return;
-    }
-    await this.prisma.usageDaily.upsert({
-      where: {
-        tenantId_date_metric: {
+    await runSmsMoney(
+      this.moneyDeps(),
+      { systemJob: "sms-record-saas-send" },
+      {
+        tenantId,
+        action: "sms.balance.meter",
+        entity: "UsageDaily",
+        entityId: tenantId,
+        after: { metric: SMS_SENT_SAAS_METRIC, increment: segments },
+      },
+      (tx) =>
+        smsRecordSaasSendRow(tx, {
           tenantId,
           date,
           metric: SMS_SENT_SAAS_METRIC,
-        },
-      },
-      create: {
-        tenantId,
-        date,
-        metric: SMS_SENT_SAAS_METRIC,
-        value: segments,
-      },
-      update: { value: { increment: segments } },
-    });
+          increment: segments,
+          now: new Date(),
+        }),
+    );
+    return;
   }
 
   // ── Jobs (§14) ──────────────────────────────────────────────────────
@@ -1848,127 +1061,43 @@ export class SmsBalanceService {
     smsExpired: number;
     tenantsAffected: number;
   }> {
-    if (this.moneyEnabled()) {
-      const lots = await runSmsMoneyRead(
-        this.moneyDeps(),
-        "sms-expire-lots-scan",
-        (tx) => expireSmsLotsScanRow(tx, { now, batchSize }),
-      );
-      const byTenant = new Map<string, typeof lots>();
-      for (const lot of lots) {
-        const list = byTenant.get(lot.tenantId) ?? [];
-        list.push(lot);
-        byTenant.set(lot.tenantId, list);
-      }
-      let lotsExpired = 0;
-      let smsExpired = 0;
-      let tenantsAffected = 0;
-      for (const [tenantId, tenantLots] of byTenant) {
-        try {
-          const expired = await runSmsMoney(
-            this.moneyDeps(),
-            { systemJob: "sms-expire-lots" },
-            (r) => ({
-              tenantId,
-              action: "sms.balance.expire",
-              entity: "TenantSmsAccount",
-              entityId: tenantId,
-              after: {
-                lotsExpired: r.lotsExpired,
-                smsExpired: r.smsExpired,
-              },
-            }),
-            (tx) =>
-              expireSmsTenantLotsRow(tx, { tenantId, lots: tenantLots }),
-          );
-          lotsExpired += expired.lotsExpired;
-          smsExpired += expired.smsExpired;
-          tenantsAffected += 1;
-        } catch (err) {
-          if (!(err instanceof SmsMoneyNoOpError)) throw err;
-        }
-      }
-      return { lotsExpired, smsExpired, tenantsAffected };
-    }
-    const lots = await this.prisma.smsBalanceLot.findMany({
-      where: { expiresAt: { lte: now }, smsRemaining: { gt: 0 } },
-      orderBy: { expiresAt: "asc" },
-      take: batchSize,
-      select: { id: true, tenantId: true, smsRemaining: true },
-    });
+    const lots = await runSmsMoneyRead(
+      this.moneyDeps(),
+      "sms-expire-lots-scan",
+      (tx) => expireSmsLotsScanRow(tx, { now, batchSize }),
+    );
     const byTenant = new Map<string, typeof lots>();
     for (const lot of lots) {
       const list = byTenant.get(lot.tenantId) ?? [];
       list.push(lot);
       byTenant.set(lot.tenantId, list);
     }
-
     let lotsExpired = 0;
     let smsExpired = 0;
     let tenantsAffected = 0;
     for (const [tenantId, tenantLots] of byTenant) {
-      const expired = await this.prisma.$transaction(async (tx) => {
-        const account = await tx.tenantSmsAccount.findUnique({
-          where: { tenantId },
-          select: { balanceCached: true },
-        });
-        let running = account?.balanceCached ?? 0;
-        let lotsCount = 0;
-        let smsCount = 0;
-        for (const lot of tenantLots) {
-          // Re-read inside the transaction: a consume may have drained
-          // part of the lot since the scan.
-          const fresh = await tx.smsBalanceLot.findUnique({
-            where: { id: lot.id },
-            select: { smsRemaining: true },
-          });
-          if (!fresh || fresh.smsRemaining <= 0) continue;
-          // Optimistic lock: zero only if nothing changed since the
-          // re-read; a raced consume leaves the rest for the next tick.
-          const zeroed = await tx.smsBalanceLot.updateMany({
-            where: {
-              id: lot.id,
-              smsRemaining: fresh.smsRemaining,
+      try {
+        const expired = await runSmsMoney(
+          this.moneyDeps(),
+          { systemJob: "sms-expire-lots" },
+          (r) => ({
+            tenantId,
+            action: "sms.balance.expire",
+            entity: "TenantSmsAccount",
+            entityId: tenantId,
+            after: {
+              lotsExpired: r.lotsExpired,
+              smsExpired: r.smsExpired,
             },
-            data: { smsRemaining: 0 },
-          });
-          if (zeroed.count === 0) continue;
-          running = Math.max(0, running - fresh.smsRemaining);
-          await tx.smsBalanceLedger.create({
-            data: {
-              tenantId,
-              lotId: lot.id,
-              kind: "EXPIRE",
-              delta: -fresh.smsRemaining,
-              balanceAfter: running,
-              reference: lot.id,
-            },
-          });
-          lotsCount += 1;
-          smsCount += fresh.smsRemaining;
-        }
-        if (lotsCount > 0) {
-          await tx.tenantSmsAccount.update({
-            where: { tenantId },
-            data: { balanceCached: running },
-          });
-        }
-        return { lotsCount, smsCount };
-      });
-      if (expired.lotsCount > 0) {
-        lotsExpired += expired.lotsCount;
-        smsExpired += expired.smsCount;
+          }),
+          (tx) =>
+            expireSmsTenantLotsRow(tx, { tenantId, lots: tenantLots }),
+        );
+        lotsExpired += expired.lotsExpired;
+        smsExpired += expired.smsExpired;
         tenantsAffected += 1;
-        await this.audit.record({
-          tenantId,
-          action: "sms.balance.expire",
-          entity: "TenantSmsAccount",
-          entityId: tenantId,
-          after: {
-            lotsExpired: expired.lotsCount,
-            smsExpired: expired.smsCount,
-          },
-        });
+      } catch (err) {
+        if (!(err instanceof SmsMoneyNoOpError)) throw err;
       }
     }
     return { lotsExpired, smsExpired, tenantsAffected };
@@ -1983,70 +1112,34 @@ export class SmsBalanceService {
   async reconcile(
     batchSize = 500,
   ): Promise<{ checked: number; drifted: number }> {
-    if (this.moneyEnabled()) {
-      const accounts = await runSmsMoneyRead(
-        this.moneyDeps(),
-        "sms-reconcile-scan",
-        (tx) => reconcileSmsScanRow(tx, batchSize),
-      );
-      let drifted = 0;
-      for (const account of accounts) {
-        if (account.actual === account.balanceCached) continue;
-        try {
-          const fixed = await runSmsMoney(
-            this.moneyDeps(),
-            { systemJob: "sms-reconcile" },
-            (r) => ({
-              tenantId: account.tenantId,
-              action: "sms.balance.reconcile",
-              entity: "TenantSmsAccount",
-              entityId: account.tenantId,
-              after: { cached: r.cached, actual: r.actual, delta: r.delta },
-            }),
-            (tx) => reconcileSmsTenantRow(tx, account.tenantId),
-          );
-          drifted += 1;
-          this.logger.error(
-            `Sms balance drift for tenant ${fixed.tenantId}: cached ${fixed.cached}, actual ${fixed.actual} (delta ${fixed.delta}); fixing the cache`,
-          );
-        } catch (err) {
-          if (!(err instanceof SmsMoneyNoOpError)) throw err;
-        }
-      }
-      return { checked: accounts.length, drifted };
-    }
-    const accounts = await this.prisma.tenantSmsAccount.findMany({
-      take: batchSize,
-      orderBy: { tenantId: "asc" },
-    });
+    const accounts = await runSmsMoneyRead(
+      this.moneyDeps(),
+      "sms-reconcile-scan",
+      (tx) => reconcileSmsScanRow(tx, batchSize),
+    );
     let drifted = 0;
     for (const account of accounts) {
-      const lots = await this.prisma.smsBalanceLot.aggregate({
-        _sum: { smsRemaining: true },
-        where: { tenantId: account.tenantId, smsRemaining: { gt: 0 } },
-      });
-      const actual = lots._sum.smsRemaining ?? 0;
-      if (actual === account.balanceCached) continue;
-      drifted += 1;
-      const delta = actual - account.balanceCached;
-      this.logger.error(
-        `Sms balance drift for tenant ${account.tenantId}: cached ${account.balanceCached}, actual ${actual} (delta ${delta}); fixing the cache`,
-      );
-      await this.prisma.$transaction(async (tx) => {
-        await tx.tenantSmsAccount.update({
-          where: { tenantId: account.tenantId },
-          data: { balanceCached: actual },
-        });
-        await tx.smsBalanceLedger.create({
-          data: {
+      if (account.actual === account.balanceCached) continue;
+      try {
+        const fixed = await runSmsMoney(
+          this.moneyDeps(),
+          { systemJob: "sms-reconcile" },
+          (r) => ({
             tenantId: account.tenantId,
-            kind: "ADJUSTMENT",
-            delta,
-            balanceAfter: actual,
-            note: "reconcile: cache drift correction",
-          },
-        });
-      });
+            action: "sms.balance.reconcile",
+            entity: "TenantSmsAccount",
+            entityId: account.tenantId,
+            after: { cached: r.cached, actual: r.actual, delta: r.delta },
+          }),
+          (tx) => reconcileSmsTenantRow(tx, account.tenantId),
+        );
+        drifted += 1;
+        this.logger.error(
+          `Sms balance drift for tenant ${fixed.tenantId}: cached ${fixed.cached}, actual ${fixed.actual} (delta ${fixed.delta}); fixing the cache`,
+        );
+      } catch (err) {
+        if (!(err instanceof SmsMoneyNoOpError)) throw err;
+      }
     }
     return { checked: accounts.length, drifted };
   }

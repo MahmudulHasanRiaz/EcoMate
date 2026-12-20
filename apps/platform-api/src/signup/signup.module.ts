@@ -6,7 +6,6 @@ import { SignupController } from './signup.controller';
 import { SignupRateLimitService } from './signup-rate-limit.service';
 import { SignupService } from './signup.service';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 
@@ -19,8 +18,7 @@ import {
     // unregistered = Prisma; construction never connects — lazy
     // pool).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [SignupController],
   providers: [
     SignupService,

@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AdDispatchModule } from '../ad-dispatch/ad-dispatch.module';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { SignupModule } from '../signup/signup.module';
@@ -20,8 +19,7 @@ import { PublicLeadsController } from './public-leads.controller';
     // leads.reads + leads.public-capture dual-path (flag OFF =
     // Prisma; construction never connects — lazy pool).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [LeadsController, PublicLeadsController],
   providers: [LeadsService],
   exports: [LeadsService],

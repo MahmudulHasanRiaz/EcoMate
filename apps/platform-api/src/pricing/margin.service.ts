@@ -1,24 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
 import { effectiveCommercialConfig } from './commercial-config.drizzle';
 import { effectiveRateCard } from './rate-card.drizzle';
-import {
-  PRICING_MONEY_CLOSURE,
-  marginTenantRows,
-  maxHeldForBillingRow,
-  pricingMoneyEnabled,
-  runPricingMoneySystem,
-  usageDailyWindowRows,
-  usageTrendRows,
-} from './pricing.money.drizzle';
+import { marginTenantRows, maxHeldForBillingRow, runPricingMoneySystem, usageDailyWindowRows, usageTrendRows } from './pricing.money.drizzle';
 import PDFDocument from 'pdfkit';
 import { csvCell } from '../common/csv-cell';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { CommercialConfigService, NoEffectiveCommercialConfigError } from './commercial-config.service';
 import {
   isThinHeadroom,
@@ -209,27 +196,23 @@ function meteredBill(orders: number, metering: NonNullable<PricingDoc['metering'
 @Injectable()
 export class MarginService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly configs: CommercialConfigService,
     private readonly rateCards: RateCardService,
     private readonly maxHeld: MaxHeldService,
     // pricing.money P8-C dual-path (flag OFF = Prisma
     // byte-identical). Optional for direct-construction specs.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private moneyDeps() {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
-  private moneyEnabled(): boolean {
-    return pricingMoneyEnabled(this.moneyDeps(), PRICING_MONEY_CLOSURE);
-  }
+  
 
   // ── Dashboard (B3) ────────────────────────────────────────────
 
@@ -467,8 +450,7 @@ export class MarginService {
     // + tenants + usage + held limits; the compute loop below is
     // shared verbatim. floorCheck stays on the config/card
     // services (batch-B legs, pinned).
-    const sqlInputs = this.moneyEnabled()
-      ? await runPricingMoneySystem(
+    const sqlInputs = (await runPricingMoneySystem(
           this.moneyDeps(),
           'margin-fleet-read',
           null,
@@ -560,8 +542,7 @@ export class MarginService {
               held,
             };
           },
-        )
-      : null;
+        ));
     const config =
       sqlInputs?.config ??
       (await this.configs.getEffectiveConfig().catch((err) => {
@@ -577,40 +558,9 @@ export class MarginService {
     );
     let pricedLimitMissing = 0;
 
-    const tenants =
-      sqlInputs?.tenants ??
-      (await this.prisma.tenant.findMany({
-      // System tenant (console inbox) carries no margin.
-      where: onlyTenantId
-        ? { id: onlyTenantId, status: { not: 'DELETED' }, isSystem: false }
-        : { status: { not: 'DELETED' }, isSystem: false },
-      orderBy: { name: 'asc' },
-      select: {
-        id: true,
-        slug: true,
-        name: true,
-        status: true,
-        planVersion: {
-          select: { id: true, price: true, pricing: true, plan: { select: { name: true } } },
-        },
-        subscription: {
-          select: {
-            status: true,
-            planVersion: {
-              select: { id: true, price: true, pricing: true, plan: { select: { name: true } } },
-            },
-          },
-        },
-      }}));
+    const tenants = sqlInputs!.tenants;
     const ids = tenants.map((t) => t.id);
-    const usageRows =
-      sqlInputs?.usageRows ??
-      (ids.length === 0
-        ? []
-        : await this.prisma.usageDaily.findMany({
-            where: { tenantId: { in: ids }, date: { gte: windowStart } },
-            orderBy: { date: 'asc' },
-          }));
+    const usageRows = sqlInputs!.usageRows;
 
     // Latest snapshot per (tenant, meter) — month-to-date semantics.
     // `emails_sent_saas` is the legacy UsageDaily metric written by the
@@ -698,7 +648,7 @@ export class MarginService {
         meters.push({ meterKey, used: usedValue, unitCostBdt: unitCost, costBdt: meterCost, priced: true });
         cost = (cost ?? 0) + meterCost;
       }
-      if (!costKnown) cost = null;
+      
 
       let revenue: number | null = null;
       if (baseFee !== null && baseFee !== undefined) {
@@ -875,8 +825,7 @@ export class MarginService {
   ): Promise<TenantCostView['trend']> {
     const windowStart = new Date(Date.now() - days * 86_400_000);
     // pricing.money P8-C read leg (sentinel rollback, no audit).
-    const rows = this.moneyEnabled()
-      ? (
+    const rows = ((
           await runPricingMoneySystem(
             this.moneyDeps(),
             'margin-trend-read',
@@ -886,11 +835,7 @@ export class MarginService {
         ).map((row) => ({
           date: new Date(`${row.date}T00:00:00.000Z`),
           value: row.valueText,
-        }))
-      : await this.prisma.usageDaily.findMany({
-          where: { tenantId, metric: 'orders_per_month', date: { gte: windowStart } },
-          orderBy: { date: 'asc' },
-        });
+        })));
     return (rows as any[]).map((row) => {
       const orders = toNumber(row.value);
       return {

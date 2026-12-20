@@ -1,18 +1,5 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES,
-  PLATFORM_CLOSURE_REGISTRY,
-  PLATFORM_PURPOSES,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectPlatformDatabase, PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES, PlatformDatabaseService, mintSystemContext, type PlatformClosureKey, type PlatformPurpose } from '../database';
 
 export interface AuditRecordInput {
   actorId?: string | null;
@@ -80,81 +67,45 @@ export class AuditService {
   private readonly logger = new Logger(AuditService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
-    @Optional()
+    
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private sqlEnabled(input: AuditRecordInput): boolean {
-    if (input.actorId != null && !ACTOR_UUID_RE.test(input.actorId)) {
-      return false;
-    }
-    const overridePurposes = PLATFORM_AUDIT_ACTOR_OVERRIDE_PURPOSES;
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      AUDIT_WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(AUDIT_WRITES_CLOSURE) &&
-      (PLATFORM_PURPOSES as readonly string[]).includes(AUDIT_WRITE_PURPOSE) &&
-      (
-        PLATFORM_PURPOSE_SYSTEM_JOBS[AUDIT_WRITE_PURPOSE] as
-          | readonly string[]
-          | undefined
-      )?.includes(AUDIT_RECORD_JOB) &&
-      overridePurposes?.has(AUDIT_WRITE_PURPOSE)
-    );
-  }
+  
 
   async record(input: AuditRecordInput): Promise<void> {
     try {
-      if (this.sqlEnabled(input)) {
-        await this.platformDb!.withPlatform(
-          mintSystemContext({
-            job: AUDIT_RECORD_JOB,
-            purpose: AUDIT_WRITE_PURPOSE,
-            operationClass: 'write',
-            tenantIds: input.tenantId ? [input.tenantId] : undefined,
-            // Packet36-C: facade binds ctx ip/userAgent in-tx.
-            ip: input.ip ?? undefined,
-            userAgent: input.userAgent ?? undefined,
-          }),
-          async () => undefined,
-          {
-            audit: {
-              // Gated override (see header): PLATFORM + actorId
-              // parity with the Prisma writer.
-              ...(input.actorId ? { actorId: input.actorId } : {}),
-              action: input.action,
-              entity: input.entity,
-              entityId: input.entityId ?? null,
-              tenantId: input.tenantId ?? null,
-              // null -> undefined so the column stays SQL NULL
-              // (Prisma Json null), not jsonb 'null'.
-              before: input.before ?? undefined,
-              after: input.after ?? undefined,
-            },
+      await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: AUDIT_RECORD_JOB,
+          purpose: AUDIT_WRITE_PURPOSE,
+          operationClass: 'write',
+          tenantIds: input.tenantId ? [input.tenantId] : undefined,
+          // Packet36-C: facade binds ctx ip/userAgent in-tx.
+          ip: input.ip ?? undefined,
+          userAgent: input.userAgent ?? undefined,
+        }),
+        async () => undefined,
+        {
+          audit: {
+            // Gated override (see header): PLATFORM + actorId
+            // parity with the Prisma writer.
+            ...(input.actorId ? { actorId: input.actorId } : {}),
+            action: input.action,
+            entity: input.entity,
+            entityId: input.entityId ?? null,
+            tenantId: input.tenantId ?? null,
+            // null -> undefined so the column stays SQL NULL
+            // (Prisma Json null), not jsonb 'null'.
+            before: input.before ?? undefined,
+            after: input.after ?? undefined,
           },
-        );
-        return;
-      }
-      await this.prisma.auditLog.create({
-        data: {
-          actorType: 'PLATFORM',
-          actorId: input.actorId ?? null,
-          tenantId: input.tenantId ?? null,
-          action: input.action,
-          entity: input.entity,
-          entityId: input.entityId ?? null,
-          before: (input.before ?? undefined) as any,
-          after: (input.after ?? undefined) as any,
-          ip: input.ip ?? null,
-          userAgent: input.userAgent ?? null,
         },
-      });
+      );
+      return;
     } catch (err) {
       // Auditing must never hide the primary operation's result. The
       // mutation itself already succeeded. Log name/code only —

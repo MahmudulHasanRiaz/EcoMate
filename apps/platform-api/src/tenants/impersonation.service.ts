@@ -8,15 +8,8 @@ import {
 } from "@nestjs/common";
 import { AuditService } from "../common/audit.service";
 import { CentralAuthClient } from "../auth/central-auth.client";
-import { PlatformPrismaService } from "../prisma/prisma.service";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  type PlatformRole,
-} from "../database";
+
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, type PlatformRole } from "../database";
 import { tenantSummaryById } from "./tenants.drizzle";
 import type { TenantActor } from "./tenants.service";
 
@@ -67,19 +60,17 @@ export class ImpersonationService {
   private readonly logger = new Logger(ImpersonationService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly centralAuth: CentralAuthClient,
     private readonly audit: AuditService,
     // Platform P2-A dual-path (tenants.reads; flag OFF = Prisma
     // byte-identical). Optional deps — see TenantsService note.
     // Only the {id,slug,status} guard read converts; the handoff
     // issue itself is untouched.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   async create(
@@ -92,23 +83,15 @@ export class ImpersonationService {
       throw new UnauthorizedException("Platform actor is required");
     }
     const tenant =
-      actor?.id &&
-      actor?.role &&
-      this.platformDb &&
-      this.closureFlags?.isEnabled("tenants.reads")
-        ? await this.platformDb.withPlatform(
+      (await this.platformDb!.withPlatform(
             mintOperatorContext({
-              operatorId: actor.id,
-              role: actor.role as PlatformRole,
+              operatorId: actor!.id,
+              role: actor!.role as PlatformRole,
               purpose: "tenants.read",
               operationClass: "read",
             }),
             (tx) => tenantSummaryById(tx, tenantId),
-          )
-        : await this.prisma.tenant.findUnique({
-            where: { id: tenantId },
-            select: { id: true, slug: true, status: true },
-          });
+          ));
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (tenant.status === "DELETED") {
       throw new BadRequestException(

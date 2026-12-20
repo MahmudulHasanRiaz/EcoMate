@@ -1,5 +1,5 @@
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from "../database";
-import { Prisma } from "../generated/prisma/client";
 
 /**
  * Drizzle/SQL-first read path for platform tenants (tenants.reads,
@@ -43,7 +43,7 @@ import { Prisma } from "../generated/prisma/client";
  * a driver/fake returns UTC text.
  *
  * Decimals: pg returns numeric as text ("1500.00"); Prisma returns
- * a Decimal. The mapper wraps the exact DB text in Prisma.Decimal
+ * a Decimal. The mapper wraps the exact DB text in BigNumber
  * (billing.reads precedent), so value, toString() and JSON form
  * ("1500") are byte-identical on both legs — a plain string here
  * serialised the same over HTTP but diverged in-process (run94
@@ -89,10 +89,10 @@ function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
 
-/** Exact DB numeric text -> Prisma.Decimal (see header). */
-function toDecimal(value: unknown): Prisma.Decimal | null {
+/** Exact DB numeric text -> BigNumber (see header). */
+function toDecimal(value: unknown): BigNumber | null {
   if (value === null || value === undefined) return null;
-  return new Prisma.Decimal(String(value));
+  return new BigNumber(String(value));
 }
 
 /**
@@ -730,4 +730,162 @@ export async function purgeDueTenantsRow(
           ? row.deletedAt
           : new Date(row.deletedAt as string),
   }));
+}
+
+/** Status counts for the overview summary (isSystem=false). */
+export async function tenantStatusCounts(
+  tx: PlatformTx,
+): Promise<Array<{ status: string; count: number }>> {
+  const rows = await tx.query(
+    `SELECT status, count(*)::text AS count FROM "Tenant" WHERE "isSystem" = false GROUP BY status`,
+  );
+  return rows.map((row) => ({
+    status: row.status as string,
+    count: Number(row.count ?? 0),
+  }));
+}
+
+/** Prepare-leg pre-reads for a plan change (tenant + target plan
+ * version with plan name + current subscription with its plan
+ * version and plan name), Prisma include shapes. */
+export async function changePlanPrepareRows(
+  tx: PlatformTx,
+  tenantId: string,
+  planVersionId: string,
+): Promise<{
+  tenant: TenantRow | null;
+  planVersion: Record<string, unknown> | null;
+  subscription: Record<string, unknown> | null;
+}> {
+  const tenant = await tenantById(tx, tenantId);
+  const pvRows = await tx.query(
+    `SELECT ${PLAN_VERSION_COLUMNS}, p.name AS "planName" FROM "PlanVersion" pv ` +
+      `JOIN "Plan" p ON p.id = pv."planId" WHERE pv.id = $1 LIMIT 1`,
+    [planVersionId],
+  );
+  const planVersion =
+    pvRows.length > 0
+      ? { ...mapPlanVersion(pvRows[0]), plan: { name: pvRows[0].planName } }
+      : null;
+  const sub = await subscriptionByTenantId(tx, tenantId);
+  let subscription: Record<string, unknown> | null = null;
+  if (sub) {
+    const curRows = await tx.query(
+      `SELECT ${PLAN_VERSION_COLUMNS}, p.name AS "planName" FROM "PlanVersion" pv ` +
+        `JOIN "Plan" p ON p.id = pv."planId" WHERE pv.id = $1 LIMIT 1`,
+      [sub.planVersionId],
+    );
+    subscription = {
+      ...sub,
+      planVersion:
+        curRows.length > 0
+          ? {
+              ...mapPlanVersion(curRows[0]),
+              plan: { name: curRows[0].planName },
+            }
+          : null,
+    };
+  }
+  return { tenant, planVersion, subscription };
+}
+
+/**
+ * Full platform-side tenant export blob (Prisma include shape):
+ * tenant row + domains, planVersion, subscription (+planVersion,
+ * addOns), invoices (+lines/proofs/payments/creditNotes/
+ * couponRedemptions), paymentProofs, payments, creditNotes,
+ * couponRedemptions, usage, impersonations, provisioningJobs,
+ * auditLogs. Raw rows (snake_case-free column names as stored).
+ */
+export async function tenantExportRows(
+  tx: PlatformTx,
+  tenantId: string,
+): Promise<Record<string, unknown> | null> {
+  const byTenant = async (table: string) =>
+    tx.query(`SELECT * FROM "${table}" WHERE "tenantId" = $1`, [tenantId]);
+  const tenantRows = await tx.query(
+    `SELECT * FROM "Tenant" WHERE id = $1 LIMIT 1`,
+    [tenantId],
+  );
+  if (tenantRows.length === 0) return null;
+  const tenant = tenantRows[0] as Record<string, unknown>;
+  const planVersionRows = tenant.planVersionId
+    ? await tx.query(`SELECT * FROM "PlanVersion" WHERE id = $1 LIMIT 1`, [
+        tenant.planVersionId,
+      ])
+    : [];
+  const subscriptionRows = await byTenant('Subscription');
+  const subscription = subscriptionRows[0] as
+    | Record<string, unknown>
+    | undefined;
+  let subscriptionOut: Record<string, unknown> | null = null;
+  if (subscription) {
+    const subPv = subscription.planVersionId
+      ? await tx.query(`SELECT * FROM "PlanVersion" WHERE id = $1 LIMIT 1`, [
+          subscription.planVersionId,
+        ])
+      : [];
+    const addOns = await tx.query(
+      `SELECT * FROM "SubscriptionAddOn" WHERE "subscriptionId" = $1`,
+      [subscription.id],
+    );
+    subscriptionOut = {
+      ...subscription,
+      planVersion: subPv[0] ?? null,
+      addOns,
+    };
+  }
+  const invoices = (await byTenant('Invoice')) as Array<
+    Record<string, unknown>
+  >;
+  const invoiceIds = invoices.map((row) => row.id as string);
+  const byInvoices = async (table: string) =>
+    invoiceIds.length === 0
+      ? []
+      : tx.query(
+          `SELECT * FROM "${table}" WHERE "invoiceId" IN (${placeholders(invoiceIds.length)})`,
+          invoiceIds,
+        );
+  const [lines, proofs, invPayments, invCreditNotes, invRedemptions] = [
+    await byInvoices('InvoiceLine'),
+    await byInvoices('PaymentProof'),
+    await byInvoices('Payment'),
+    await byInvoices('CreditNote'),
+    await byInvoices('CouponRedemption'),
+  ];
+  const group = (rows: unknown[]) => {
+    const map = new Map<string, unknown[]>();
+    for (const row of rows as Array<Record<string, unknown>>) {
+      const key = row.invoiceId as string;
+      map.set(key, [...(map.get(key) ?? []), row]);
+    }
+    return map;
+  };
+  const linesBy = group(lines);
+  const proofsBy = group(proofs);
+  const paymentsBy = group(invPayments);
+  const creditNotesBy = group(invCreditNotes);
+  const redemptionsBy = group(invRedemptions);
+  return {
+    ...tenant,
+    domains: await byTenant('TenantDomain'),
+    planVersion: planVersionRows[0] ?? null,
+    subscription: subscriptionOut,
+    invoices: invoices.map((invoice) => ({
+      ...invoice,
+      lines: linesBy.get(invoice.id as string) ?? [],
+      proofs: proofsBy.get(invoice.id as string) ?? [],
+      payments: paymentsBy.get(invoice.id as string) ?? [],
+      creditNotes: creditNotesBy.get(invoice.id as string) ?? [],
+      couponRedemptions: redemptionsBy.get(invoice.id as string) ?? [],
+    })),
+    paymentProofs: await byTenant('PaymentProof'),
+    payments: await byTenant('Payment'),
+    creditNotes: await byTenant('CreditNote'),
+    couponRedemptions: await byTenant('CouponRedemption'),
+    usage: await byTenant('UsageDaily'),
+    impersonations: await byTenant('ImpersonationSession'),
+    provisioningJobs: await byTenant('ProvisioningJob'),
+    auditLogs: await byTenant('AuditLog'),
+  };
 }

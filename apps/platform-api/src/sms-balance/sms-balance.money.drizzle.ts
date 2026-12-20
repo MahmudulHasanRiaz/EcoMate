@@ -1,16 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, NotFoundException } from "@nestjs/common";
 import BigNumber from "bignumber.js";
-import {
-  mintOperatorContext,
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformPurpose,
-  type PlatformRole,
-  type PlatformTx,
-} from "../database";
+import { mintOperatorContext, mintSystemContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformPurpose, type PlatformRole, type PlatformTx } from "../database";
 import { moneyText } from "../billing/billing.writes.drizzle";
 import {
   computeExpiresAt,
@@ -163,7 +154,7 @@ export const SMS_BALANCE_MONEY_PURPOSE = "sms-balance.money" as const;
 
 export interface SmsMoneyDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 export interface SmsMoneyActor {
@@ -173,11 +164,7 @@ export interface SmsMoneyActor {
 
 /** Flag check, fail-to-Prisma (billing.money snapshot-guard shape). */
 export function smsMoneyEnabled(deps: SmsMoneyDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (SMS_BALANCE_MONEY_CLOSURE as string));
-  return known && deps.closureFlags.isEnabled(SMS_BALANCE_MONEY_CLOSURE as never);
+  return !!deps.platformDb;
 }
 
 export type SmsMoneyIdentity =
@@ -647,7 +634,7 @@ async function drainLotsRow(
       kind: input.kind,
       delta: -taken,
       balanceAfter: running,
-      reference: referenceUsed ? null : (input.reference ?? null),
+      reference: ((input.reference ?? null)),
       note: input.note ?? null,
     });
     referenceUsed = true;

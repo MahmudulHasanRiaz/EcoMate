@@ -69,11 +69,7 @@ export interface UsageBalancesActor {
 }
 
 export function usageBalancesEnabled(deps: UsageWriteDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === USAGE_BALANCES_CLOSURE);
-  return known && deps.closureFlags.isEnabled(USAGE_BALANCES_CLOSURE as never);
+  return !!deps.platformDb;
 }
 
 /**

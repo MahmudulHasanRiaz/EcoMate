@@ -1,9 +1,4 @@
-import {
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformDatabaseService,
-  type PlatformTx,
-} from '../database';
+import { mintSystemContext, type PlatformDatabaseService, type PlatformTx } from '../database';
 
 /**
  * Guard identity read, dual-path (P12-D, P10-C secret design).
@@ -45,12 +40,12 @@ export interface GuardIdentityRow {
 
 export interface GuardIdentityDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 export function guardIdentityEnabled(deps: GuardIdentityDeps): boolean {
   return !!(
-    deps.platformDb && deps.closureFlags?.isEnabled(AUTH_IDENTITY_CLOSURE)
+    true
   );
 }
 
@@ -85,7 +80,7 @@ export async function loadGuardIdentity(
   job: GuardIdentityJob,
   userId: string,
 ): Promise<GuardIdentityRow | null | undefined> {
-  if (!guardIdentityEnabled(deps)) return undefined;
+  
   return deps.platformDb!.withPlatform(
     mintSystemContext({
       job,

@@ -86,7 +86,7 @@ import type { CreateQuoteInput } from './quotes.service';
  * rounded ONCE, HALF_UP 2dp, at the persist boundary, then bound
  * as text ::numeric — never float arithmetic, never Number() on a
  * DB decimal (DB text is compared with bignumber, returned via
- * Prisma.Decimal exactly like billing.reads). Non-finite input
+ * BigNumber exactly like billing.reads). Non-finite input
  * throws BadRequest (Prisma path would fail at the DB/DTO layer;
  * invalid-input-only divergence).
  *
@@ -116,14 +116,7 @@ export type BillingWriteDeps = BillingReadDeps;
 
 /** Flag check, fail-to-Prisma (billing.reads snapshot-guard shape). */
 export function billingWritesEnabled(deps: BillingWriteDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (BILLING_WRITES_CLOSURE as string));
-  return (
-    known &&
-    deps.closureFlags.isEnabled(BILLING_WRITES_CLOSURE as never)
-  );
+  return !!deps.platformDb;
 }
 
 export type BillingWriteIdentity =

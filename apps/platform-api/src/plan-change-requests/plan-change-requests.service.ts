@@ -7,34 +7,13 @@ import {
 } from "@nestjs/common";
 import { OffersService } from "../billing/offers.service";
 import { AuditService } from "../common/audit.service";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from "../database";
-import { PlatformPrismaService } from "../prisma/prisma.service";
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from "../database";
+
 import { TRIAL_PLAN_SLUG } from "../provisioning/provisioning.service";
 import { TenantsService } from "../tenants/tenants.service";
 import { randomUUID } from "node:crypto";
 import { resolveChangePlanRow } from "../billing/change-plan-row";
-import {
-  applyPlanChangeRequestRow,
-  approvePlanChangePaymentRow,
-  consolePlanChangeRequest,
-  createPlanChangeRequestRow,
-  insertPlanChangeRequest,
-  listConsolePlanChangeRequests,
-  listPlanChangeRequestsForTenant,
-  planChangeRequestForTenant,
-  rejectPlanChangeRequest,
-  trialReviewRows,
-} from "./plan-change-requests.drizzle";
+import { applyPlanChangeRequestRow, approvePlanChangePaymentRow, consolePlanChangeRequest, createPlanChangeRequestRow, listConsolePlanChangeRequests, listPlanChangeRequestsForTenant, planChangeRequestForTenant, rejectPlanChangeRequest, trialReviewRows } from "./plan-change-requests.drizzle";
 
 /**
  * Coordinator registration pending (shared files, P3 integration):
@@ -307,7 +286,7 @@ const CONSOLE_INCLUDE = {
 @Injectable()
 export class PlanChangeRequestsService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly tenants: TenantsService,
     private readonly audit: AuditService,
     // @Optional: older specs construct without offers; a couponCode
@@ -319,32 +298,17 @@ export class PlanChangeRequestsService {
     // and registers the 'plan-change-requests.reads' closure /
     // 'plan-change-requests.read' purpose (registry + purpose tables
     // + env pass-throughs).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(this.platformDb && this.closureFlags?.isEnabled(READS_CLOSURE));
-  }
+  
 
-  private writesEnabled(): boolean {
-    return !!(
-      this.platformDb && this.closureFlags?.isEnabled(WRITES_CLOSURE)
-    );
-  }
+  
 
-  /** Money legs fail to Prisma while the closure is unregistered. */
-  private moneyEnabled(): boolean {
-    if (!this.platformDb || !this.closureFlags) return false;
-    const known = this.closureFlags
-      .snapshot()
-      .some((state) => state.key === (MONEY_CLOSURE as string));
-    return known && this.closureFlags.isEnabled(MONEY_CLOSURE);
-  }
+  
 
   private operatorMoneyCtx(actor: PlanChangeRequestsActor | undefined) {
     if (!actor?.id || !actor?.role) {
@@ -383,16 +347,7 @@ export class PlanChangeRequestsService {
     });
   }
 
-  /** Internal tenant-backend create: system identity, never a fake
-   * operator (D2); the audit row lands SYSTEM/null-actor in-tx. */
-  private internalWriteCtx(tenantId: string) {
-    return mintSystemContext({
-      job: "internal-plan-change-requests",
-      purpose: WRITE_PURPOSE,
-      operationClass: "write",
-      tenantIds: [tenantId],
-    });
-  }
+  
 
   private operatorCtx(actor: PlanChangeRequestsActor | undefined) {
     if (!actor?.id || !actor?.role) {
@@ -431,255 +386,43 @@ export class PlanChangeRequestsService {
     // pending + trial add-on checks and the INSERT; D1 audit in-tx
     // (SYSTEM actor, as the writes insert). Flag OFF falls through
     // to the writes/Prisma paths below byte-identical.
-    if (this.moneyEnabled()) {
-      const result = await this.platformDb!.withPlatform(
-        this.internalMoneyCtx(tenantId),
-        (tx) =>
-          createPlanChangeRequestRow(tx, {
-            id: randomUUID(),
-            tenantId,
-            targetPlanId: input.targetPlanId,
-            note: input.note ?? null,
+    const result = await this.platformDb!.withPlatform(
+      this.internalMoneyCtx(tenantId),
+      (tx) =>
+        createPlanChangeRequestRow(tx, {
+          id: randomUUID(),
+          tenantId,
+          targetPlanId: input.targetPlanId,
+          note: input.note ?? null,
+          requestedBy: input.requestedBy ?? null,
+          addOnIds: input.addOnIds,
+          payment: input.payment,
+          couponCode: input.couponCode,
+          couponsAvailable: !!this.offers,
+        }),
+      {
+        audit: (created) => ({
+          action: "plan-change-request.created",
+          entity: "PlanChangeRequest",
+          entityId: created.row.id,
+          tenantId,
+          after: {
+            status: "PENDING",
+            targetPlanId: created.row.targetPlanId,
+            targetPlanVersionId: created.row.targetPlanVersionId,
+            paymentStatus: created.paymentStatus,
+            couponCode: created.couponCode,
             requestedBy: input.requestedBy ?? null,
-            addOnIds: input.addOnIds,
-            payment: input.payment,
-            couponCode: input.couponCode,
-            couponsAvailable: !!this.offers,
-          }),
-        {
-          audit: (created) => ({
-            action: "plan-change-request.created",
-            entity: "PlanChangeRequest",
-            entityId: created.row.id,
-            tenantId,
-            after: {
-              status: "PENDING",
-              targetPlanId: created.row.targetPlanId,
-              targetPlanVersionId: created.row.targetPlanVersionId,
-              paymentStatus: created.paymentStatus,
-              couponCode: created.couponCode,
-              requestedBy: input.requestedBy ?? null,
-            },
-          }),
-        },
-      );
-      return {
-        ...this.toView(result.row as unknown as RequestRow),
-        couponDiscount:
-          result.couponDiscountText === null
-            ? null
-            : Number(result.couponDiscountText),
-      };
-    }
-
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: {
-        id: true,
-        planVersionId: true,
-        planVersion: { select: { price: true } },
-      },
-    });
-    if (!tenant) throw new NotFoundException("Tenant not found");
-
-    const plan = await this.prisma.plan.findUnique({
-      where: { id: input.targetPlanId },
-      select: { id: true, name: true, isActive: true, isPublic: true },
-    });
-    if (!plan) {
-      throw new BadRequestException("Plan not found");
-    }
-    // Private plans are admin-assign only — a tenant must never be able
-    // to request one (Q: private plans are ADMIN-ASSIGN ONLY).
-    if (!plan.isActive || !plan.isPublic) {
-      throw new BadRequestException(
-        "This plan is not available for plan change requests",
-      );
-    }
-
-    // Requests target a plan id (the public catalogue exposes no
-    // version id); the server pins the latest non-archived version so
-    // apply() changes the tenant to exactly the version the operator
-    // sees in the console.
-    const version = await this.prisma.planVersion.findFirst({
-      where: { planId: plan.id, archivedAt: null },
-      orderBy: { version: "desc" },
-      select: { id: true, price: true },
-    });
-    if (!version) {
-      throw new BadRequestException("This plan has no active version");
-    }
-
-    if (tenant.planVersionId && tenant.planVersionId === version.id) {
-      throw new BadRequestException("This tenant is already on this plan");
-    }
-
-    // C3 payment split: the amount due is the price step-up (target
-    // minus current; a downgrade or equal price needs no payment).
-    // A verified (automatic-gateway) payment is FUTURE — rejected
-    // here, never silently treated as paid.
-    const amountDue =
-      Math.round(
-        (Number(version.price) - Number(tenant.planVersion?.price ?? 0)) * 100,
-      ) / 100;
-    let paymentStatus: PlanChangePaymentStatus = "NOT_REQUIRED";
-    let paymentProofId: string | null = null;
-    if (amountDue > 0) {
-      if (input.payment?.method === "verified") {
-        throw new BadRequestException(
-          "Automatic payment verification is not available yet — submit a manual payment proof instead",
-        );
-      }
-      paymentStatus = "PENDING_APPROVAL";
-      if (input.payment?.proofId) {
-        const proof = await this.prisma.paymentProof.findUnique({
-          where: { id: input.payment.proofId },
-          select: { id: true, tenantId: true, status: true },
-        });
-        if (!proof || proof.tenantId !== tenantId) {
-          throw new BadRequestException(
-            "Payment proof not found for this tenant",
-          );
-        }
-        paymentProofId = proof.id;
-        // A proof the operator already approved IS the payment
-        // approval — the request can be applied without waiting.
-        if (proof.status === "APPROVED") paymentStatus = "APPROVED";
-      }
-    }
-
-    // Plan-checkout coupon: validate against the TARGET plan now
-    // (fail fast at checkout, not at apply time), compute the
-    // discount on the target price, and treat a fully covered
-    // amount due as payment-approved — a 100% coupon needs no
-    // payment proof (zero-total rule). Redemption itself happens
-    // when the plan invoice is created (changePlan / trial-end
-    // job), re-validated there.
-    let couponCode: string | null = null;
-    let couponDiscount: number | null = null;
-    if (input.couponCode?.trim()) {
-      if (!this.offers) {
-        throw new BadRequestException("Coupons are not available right now");
-      }
-      const coupon = await this.offers.validateCoupon(
-        input.couponCode,
-        tenantId,
-        plan.id,
-      );
-      couponCode = coupon.code;
-      couponDiscount = this.offers.discountFor(coupon, Number(version.price));
-      if (amountDue > 0 && couponDiscount >= amountDue) {
-        paymentStatus = "APPROVED";
-      }
-    }
-
-    const pending = await this.prisma.planChangeRequest.findFirst({
-      where: { tenantId, status: "PENDING" },
-      select: { id: true },
-    });
-    if (pending) {
-      throw new ConflictException(
-        "This tenant already has a pending plan change request",
-      );
-    }
-
-    // Trial conversion: the tenant may only choose among their attached
-    // trial add-ons. Anything else is rejected here (fail fast) rather
-    // than silently ignored at apply time.
-    let requestedAddOnIds: string[] | null = null;
-    if (input.addOnIds !== undefined) {
-      const subscription = await this.prisma.subscription.findUnique({
-        where: { tenantId },
-        select: {
-          addOns: {
-            where: { trialGranted: true, endedAt: null },
-            select: { addOnId: true },
           },
-        },
-      });
-      const attachable = new Set(
-        (subscription?.addOns ?? []).map((row) => row.addOnId),
-      );
-      const unknown = input.addOnIds.filter((id) => !attachable.has(id));
-      if (unknown.length > 0) {
-        throw new BadRequestException(
-          "One or more selected add-ons are not part of this trial",
-        );
-      }
-      requestedAddOnIds = [...new Set(input.addOnIds)];
-    }
-
-    // plan-change-requests.writes (money OFF): ONLY the INSERT
-    // converts; the decision reads above stay Prisma on this path
-    // (the .money closure converts them in-tx). D1: audit row
-    // in-tx fail-closed (the Prisma path records none today; the
-    // SYSTEM audit row is the deliberate D1 divergence at flag-on).
-    if (this.writesEnabled()) {
-      const created = await this.platformDb!.withPlatform(
-        this.internalWriteCtx(tenantId),
-        (tx) =>
-          insertPlanChangeRequest(tx, {
-            id: randomUUID(),
-            tenantId,
-            targetPlanId: plan.id,
-            targetPlanVersionId: version.id,
-            note: input.note ?? null,
-            paymentStatus,
-            paymentProofId,
-            couponCode,
-            requestedAddOnIds: requestedAddOnIds ?? [],
-            addOnChoiceMade: requestedAddOnIds !== null,
-            requestedBy: input.requestedBy ?? null,
-          }),
-        {
-          audit: (row) => ({
-            action: "plan-change-request.created",
-            entity: "PlanChangeRequest",
-            entityId: row.id,
-            tenantId,
-            after: {
-              status: "PENDING",
-              targetPlanId: plan.id,
-              targetPlanVersionId: version.id,
-              paymentStatus,
-              couponCode,
-              requestedBy: input.requestedBy ?? null,
-            },
-          }),
-        },
-      );
-      return {
-        ...this.toView(created as unknown as RequestRow),
-        couponDiscount,
-      };
-    }
-
-    const created = await this.prisma.planChangeRequest.create({
-      data: {
-        tenantId,
-        targetPlanId: plan.id,
-        targetPlanVersionId: version.id,
-        note: input.note ?? null,
-        paymentStatus,
-        paymentProofId,
-        couponCode,
-        // Prisma has no nullable list: the no-choice state is carried
-        // by addOnChoiceMade, not by omitting the field. A choice
-        // (possibly "keep none") stores the list + true; no choice
-        // stores [] + false — and apply() then leaves trial add-ons
-        // untouched. Omitting the list here would store [] with the
-        // flag at its false default, which is the same no-choice
-        // state, but both fields are written explicitly so the
-        // intent is visible at the call site.
-        requestedAddOnIds: requestedAddOnIds ?? [],
-        addOnChoiceMade: requestedAddOnIds !== null,
-        requestedBy: input.requestedBy ?? null,
+        }),
       },
-      include: VIEW_INCLUDE,
-    });
+    );
     return {
-      ...this.toView(created as unknown as RequestRow),
-      couponDiscount,
+      ...this.toView(result.row as unknown as RequestRow),
+      couponDiscount:
+        result.couponDiscountText === null
+          ? null
+          : Number(result.couponDiscountText),
     };
   }
 
@@ -692,52 +435,12 @@ export class PlanChangeRequestsService {
    * until they choose or the subscription is cancelled.
    */
   async getTrialReview(tenantId: string): Promise<TrialReviewView> {
-    if (this.readsEnabled()) {
-      const { tenant, hasPendingRequest } = await this.platformDb!.withPlatform(
-        this.internalCtx(tenantId),
-        (tx) => trialReviewRows(tx, tenantId),
-      );
-      if (!tenant) throw new NotFoundException("Tenant not found");
-      return this.toTrialReviewView(tenant, hasPendingRequest);
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: {
-        id: true,
-        name: true,
-        graceEndsAt: true,
-        subscription: {
-          select: {
-            status: true,
-            trialEndsAt: true,
-            addOns: {
-              where: { trialGranted: true, endedAt: null },
-              include: {
-                addOn: {
-                  select: {
-                    id: true,
-                    slug: true,
-                    name: true,
-                    price: true,
-                    currency: true,
-                  },
-                },
-              },
-              orderBy: { addOn: { sortOrder: "asc" } },
-            },
-          },
-        },
-        planVersion: {
-          select: { plan: { select: { name: true, slug: true } } },
-        },
-      },
-    });
+    const { tenant, hasPendingRequest } = await this.platformDb!.withPlatform(
+      this.internalCtx(tenantId),
+      (tx) => trialReviewRows(tx, tenantId),
+    );
     if (!tenant) throw new NotFoundException("Tenant not found");
-    const pending = await this.prisma.planChangeRequest.findFirst({
-      where: { tenantId, status: "PENDING" },
-      select: { id: true },
-    });
-    return this.toTrialReviewView(tenant, !!pending);
+    return this.toTrialReviewView(tenant, hasPendingRequest);
   }
 
   /** Shared trial-review mapping for both read paths (exact shape). */
@@ -768,41 +471,22 @@ export class PlanChangeRequestsService {
   }
 
   async listMine(tenantId: string): Promise<PlanChangeRequestView[]> {
-    if (this.readsEnabled()) {
-      const rows = await this.platformDb!.withPlatform(
-        this.internalCtx(tenantId),
-        (tx) => listPlanChangeRequestsForTenant(tx, tenantId),
-      );
-      return rows.map((row) => this.toView(row as unknown as RequestRow));
-    }
-    const rows = await this.prisma.planChangeRequest.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      include: VIEW_INCLUDE,
-    });
-    return rows.map((row) => this.toView(row as RequestRow));
+    const rows = await this.platformDb!.withPlatform(
+      this.internalCtx(tenantId),
+      (tx) => listPlanChangeRequestsForTenant(tx, tenantId),
+    );
+    return rows.map((row) => this.toView(row as unknown as RequestRow));
   }
 
   async getOne(tenantId: string, id: string): Promise<PlanChangeRequestView> {
-    if (this.readsEnabled()) {
-      const row = await this.platformDb!.withPlatform(
-        this.internalCtx(tenantId),
-        (tx) => planChangeRequestForTenant(tx, tenantId, id),
-      );
-      if (!row) {
-        throw new NotFoundException("Plan change request not found");
-      }
-      return this.toView(row as unknown as RequestRow);
-    }
-    const row = await this.prisma.planChangeRequest.findFirst({
-      where: { id, tenantId },
-      include: VIEW_INCLUDE,
-    });
+    const row = await this.platformDb!.withPlatform(
+      this.internalCtx(tenantId),
+      (tx) => planChangeRequestForTenant(tx, tenantId, id),
+    );
     if (!row) {
       throw new NotFoundException("Plan change request not found");
     }
-    return this.toView(row as RequestRow);
+    return this.toView(row as unknown as RequestRow);
   }
 
   async listForConsole(
@@ -818,42 +502,17 @@ export class PlanChangeRequestsService {
     ) {
       throw new BadRequestException("Unknown plan change request status");
     }
-    if (this.readsEnabled()) {
-      const { rows, addOnRows } = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) => listConsolePlanChangeRequests(tx, query.status),
-      );
-      const addOnsById = this.addOnViewMap(addOnRows);
-      return rows.map((row) =>
-        this.toConsoleView(row as unknown as RequestRow, addOnsById),
-      );
-    }
-    const rows = await this.prisma.planChangeRequest.findMany({
-      where: query.status ? { status: query.status } : {},
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      include: CONSOLE_INCLUDE,
-    });
-    const addOnsById = await this.resolveRequestedAddOns(
-      rows.flatMap((row) => (row.addOnChoiceMade ? row.requestedAddOnIds : [])),
+    const { rows, addOnRows } = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => listConsolePlanChangeRequests(tx, query.status),
     );
-    return rows.map((row) => this.toConsoleView(row as RequestRow, addOnsById));
+    const addOnsById = this.addOnViewMap(addOnRows);
+    return rows.map((row) =>
+      this.toConsoleView(row as unknown as RequestRow, addOnsById),
+    );
   }
 
-  /** Resolve requested add-on ids to name/price rows (one query for a
-   * whole list; ids of deleted add-ons resolve to nothing and are
-   * dropped from the view). */
-  private async resolveRequestedAddOns(
-    ids: string[],
-  ): Promise<Map<string, RequestedAddOnView>> {
-    const unique = [...new Set(ids)];
-    if (unique.length === 0) return new Map();
-    const rows = await this.prisma.addOn.findMany({
-      where: { id: { in: unique } },
-      select: { id: true, name: true, price: true, currency: true },
-    });
-    return this.addOnViewMap(rows);
-  }
+  
 
   /** Shared add-on view mapping (Prisma Decimal and SQL ::text
    * Decimal both go through the same Number(...) display rule). */
@@ -889,175 +548,74 @@ export class PlanChangeRequestsService {
     // audit.record below). A changePlanRow throw rolls the claim
     // back with the tx — no claim-rollback write, no stranded
     // claimed-but-PENDING row. Flag OFF = Prisma path unchanged.
-    if (this.moneyEnabled()) {
-      const provider = resolveChangePlanRow(this.tenants);
-      const effectiveActorId = actorId ?? actor?.id;
-      // External prepare leg (metered usage fetch) runs pre-tx;
-      // it needs the request's tenant/target, so a read-only
-      // pre-read feeds it and the tx re-guards FOR UPDATE (a row
-      // changed in between 409s in-tx; changePlanRow's snapshot
-      // lock catches a plan changed under the prepare).
-      let prepared: unknown;
-      if (provider.prepareChangePlanRow) {
-        const pre = await this.prisma.planChangeRequest.findUnique({
-          where: { id },
-        });
-        if (!pre) {
-          throw new NotFoundException("Plan change request not found");
-        }
-        if (pre.status !== "PENDING") {
-          throw new ConflictException(
-            "This plan change request has already been decided",
-          );
-        }
-        if (pre.paymentStatus === "PENDING_APPROVAL") {
-          throw new ConflictException(
-            "Payment not yet approved — the operator must approve the payment first",
-          );
-        }
-        prepared = await provider.prepareChangePlanRow(
-          pre.tenantId,
-          {
-            planVersionId: pre.targetPlanVersionId,
-            effectiveAt: dto.effectiveAt,
-            keepAddOnIds: pre.addOnChoiceMade
-              ? pre.requestedAddOnIds
-              : undefined,
-            couponCode: pre.couponCode ?? undefined,
-          },
-          effectiveActorId,
+    const provider = resolveChangePlanRow(this.tenants);
+    const effectiveActorId = actorId ?? actor?.id;
+    let prepared: unknown;
+    if (provider.prepareChangePlanRow) {
+      const preFound = await this.platformDb!.withPlatform(
+        this.operatorCtx(actor),
+        (tx) => consolePlanChangeRequest(tx, id),
+      );
+      const pre: any = preFound?.row;
+      if (!pre) {
+        throw new NotFoundException("Plan change request not found");
+      }
+      if (pre.status !== "PENDING") {
+        throw new ConflictException(
+          "This plan change request has already been decided",
         );
       }
-      const result = await this.platformDb!.withPlatform(
-        this.operatorMoneyCtx(actor),
-        (tx) =>
-          applyPlanChangeRequestRow(
-            tx,
-            id,
-            dto,
-            effectiveActorId,
-            provider.changePlanRow,
-            prepared,
-          ),
+      if (pre.paymentStatus === "PENDING_APPROVAL") {
+        throw new ConflictException(
+          "Payment not yet approved — the operator must approve the payment first",
+        );
+      }
+      prepared = await provider.prepareChangePlanRow(
+        pre.tenantId,
         {
-          audit: (applied) => ({
-            action: "plan-change-request.applied",
-            entity: "PlanChangeRequest",
-            entityId: id,
-            tenantId: applied.tenantId,
-            before: { status: "PENDING" },
-            after: {
-              status: "APPLIED",
-              targetPlanVersionId: applied.targetPlanVersionId,
-              effectiveAt: applied.effectiveAt,
-              requestedAddOnIds: applied.requestedAddOnIds,
-              addOnChoiceMade: applied.addOnChoiceMade,
-            },
-          }),
-        },
-      );
-      await result.afterCommit?.();
-      return this.toConsoleView(
-        result.row as unknown as RequestRow,
-        this.addOnViewMap(result.addOnRows),
-      );
-    }
-
-    const existing = await this.prisma.planChangeRequest.findUnique({
-      where: { id },
-    });
-    if (!existing) {
-      throw new NotFoundException("Plan change request not found");
-    }
-    if (existing.status !== "PENDING") {
-      throw new ConflictException(
-        "This plan change request has already been decided",
-      );
-    }
-    // C3: an unverified (manual/proof) payment must be approved by an
-    // operator first — apply() never moves a tenant to a pricier plan
-    // on an unapproved payment.
-    if (existing.paymentStatus === "PENDING_APPROVAL") {
-      throw new ConflictException(
-        "Payment not yet approved — the operator must approve the payment first",
-      );
-    }
-
-    // Claim the row: only the first claimant stamps decidedAt, so a
-    // concurrent apply/reject finds decidedAt set and loses with a 409.
-    const claimedAt = new Date();
-    const claimed = await this.prisma.planChangeRequest.updateMany({
-      where: { id, status: "PENDING", decidedAt: null },
-      data: { decidedBy: actorId ?? null, decidedAt: claimedAt },
-    });
-    if (claimed.count === 0) {
-      throw new ConflictException(
-        "This plan change request has already been decided",
-      );
-    }
-
-    try {
-      await this.tenants.changePlan(
-        existing.tenantId,
-        {
-          planVersionId: existing.targetPlanVersionId,
+          planVersionId: pre.targetPlanVersionId,
           effectiveAt: dto.effectiveAt,
-          // Trial conversion: addOnChoiceMade=false = no add-on
-          // choice — changePlan leaves trial add-ons untouched. A
-          // choice (possibly an empty list = keep none) = confirm
-          // the kept, end the dropped. The flag — never the list's
-          // emptiness — decides: an empty list WITHOUT the flag is
-          // no choice at all.
-          keepAddOnIds: existing.addOnChoiceMade
-            ? existing.requestedAddOnIds
+          keepAddOnIds: pre.addOnChoiceMade
+            ? pre.requestedAddOnIds
             : undefined,
-          // Redeemed on the plan invoice inside changePlan's
-          // transaction (discount at invoice creation). Trial
-          // switches create no invoice — the code stays on this
-          // APPLIED request and the trial-end job redeems it on
-          // the conversion invoice.
-          couponCode: existing.couponCode ?? undefined,
+          couponCode: pre.couponCode ?? undefined,
         },
-        actorId,
+        effectiveActorId,
       );
-    } catch (err) {
-      // The plan did NOT change — roll the claim back so the request is
-      // a clean PENDING again and another operator can retry or reject.
-      await this.prisma.planChangeRequest.updateMany({
-        where: { id, status: "PENDING", decidedAt: claimedAt },
-        data: { decidedBy: null, decidedAt: null },
-      });
-      throw err;
     }
-
-    const decided = await this.prisma.planChangeRequest.update({
-      where: { id },
-      data: { status: "APPLIED" },
-      include: CONSOLE_INCLUDE,
-    });
-    await this.audit.record({
-      actorId,
-      tenantId: existing.tenantId,
-      action: "plan-change-request.applied",
-      entity: "PlanChangeRequest",
-      entityId: id,
-      before: { status: "PENDING" },
-      after: {
-        status: "APPLIED",
-        targetPlanVersionId: existing.targetPlanVersionId,
-        effectiveAt: dto.effectiveAt ?? "immediate",
-        requestedAddOnIds: existing.addOnChoiceMade
-          ? existing.requestedAddOnIds
-          : null,
-        addOnChoiceMade: existing.addOnChoiceMade,
+    const result = await this.platformDb!.withPlatform(
+      this.operatorMoneyCtx(actor),
+      (tx) =>
+        applyPlanChangeRequestRow(
+          tx,
+          id,
+          dto,
+          effectiveActorId,
+          provider.changePlanRow,
+          prepared,
+        ),
+      {
+        audit: (applied) => ({
+          action: "plan-change-request.applied",
+          entity: "PlanChangeRequest",
+          entityId: id,
+          tenantId: applied.tenantId,
+          before: { status: "PENDING" },
+          after: {
+            status: "APPLIED",
+            targetPlanVersionId: applied.targetPlanVersionId,
+            effectiveAt: applied.effectiveAt,
+            requestedAddOnIds: applied.requestedAddOnIds,
+            addOnChoiceMade: applied.addOnChoiceMade,
+          },
+        }),
       },
-    });
-    const addOnsById = await this.resolveRequestedAddOns(
-      (decided as RequestRow).addOnChoiceMade
-        ? (decided as RequestRow).requestedAddOnIds
-        : [],
     );
-    return this.toConsoleView(decided as RequestRow, addOnsById);
+    await result.afterCommit?.();
+    return this.toConsoleView(
+      result.row as unknown as RequestRow,
+      this.addOnViewMap(result.addOnRows),
+    );
   }
 
   /**
@@ -1078,142 +636,27 @@ export class PlanChangeRequestsService {
     // conditional claim, D1 audit in-tx with the operator actor).
     // It commits at the same boundary as Prisma (approval first),
     // then apply() runs its own whole-op tx (P9-C).
-    if (this.moneyEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.operatorMoneyCtx(actor),
-        (tx) => approvePlanChangePaymentRow(tx, id, !!this.offers),
-        {
-          audit: (approved) => ({
-            action: "plan-change-request.payment-approved",
-            entity: "PlanChangeRequest",
-            entityId: id,
-            tenantId: approved.tenantId,
-            before: { paymentStatus: "PENDING_APPROVAL" },
-            after: {
-              paymentStatus: "APPROVED",
-              amountDue: Number(approved.amountDueText),
-            },
-          }),
-        },
-      );
-      return this.apply(id, { effectiveAt: "immediate" }, actorId, actor);
-    }
-
-    const existing = await this.prisma.planChangeRequest.findUnique({
-      where: { id },
-    });
-    if (!existing) {
-      throw new NotFoundException("Plan change request not found");
-    }
-    if (existing.status !== "PENDING") {
-      throw new ConflictException(
-        "This plan change request has already been decided",
-      );
-    }
-    if (existing.paymentStatus === "NOT_REQUIRED") {
-      throw new BadRequestException(
-        "No payment is required for this plan change",
-      );
-    }
-    if (
-      existing.paymentStatus === "APPROVED" ||
-      existing.paymentStatus === "VERIFIED"
-    ) {
-      throw new ConflictException("This payment has already been approved");
-    }
-
-    const amountDue = await this.amountDueFor(
-      existing.tenantId,
-      existing.targetPlanVersionId,
+    await this.platformDb!.withPlatform(
+      this.operatorMoneyCtx(actor),
+      (tx) => approvePlanChangePaymentRow(tx, id, !!this.offers),
+      {
+        audit: (approved) => ({
+          action: "plan-change-request.payment-approved",
+          entity: "PlanChangeRequest",
+          entityId: id,
+          tenantId: approved.tenantId,
+          before: { paymentStatus: "PENDING_APPROVAL" },
+          after: {
+            paymentStatus: "APPROVED",
+            amountDue: Number(approved.amountDueText),
+          },
+        }),
+      },
     );
-    let verified = false;
-    if (existing.paymentProofId) {
-      const proof = await this.prisma.paymentProof.findUnique({
-        where: { id: existing.paymentProofId },
-        select: { status: true, amount: true },
-      });
-      verified =
-        !!proof &&
-        proof.status === "APPROVED" &&
-        Number(proof.amount) >= amountDue;
-    }
-    if (!verified && amountDue > 0) {
-      const paid = await this.prisma.invoice.findFirst({
-        where: {
-          tenantId: existing.tenantId,
-          status: "PAID",
-          total: { gte: amountDue },
-        },
-        select: { id: true },
-      });
-      verified = !!paid;
-    }
-    if (!verified) {
-      throw new ConflictException(
-        "No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid",
-      );
-    }
-
-    await this.prisma.planChangeRequest.update({
-      where: { id },
-      data: { paymentStatus: "APPROVED" },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId: existing.tenantId,
-      action: "plan-change-request.payment-approved",
-      entity: "PlanChangeRequest",
-      entityId: id,
-      before: { paymentStatus: "PENDING_APPROVAL" },
-      after: { paymentStatus: "APPROVED", amountDue },
-    });
-    // The change applies immediately upon payment approval.
-    return this.apply(id, { effectiveAt: "immediate" }, actorId);
+    return this.apply(id, { effectiveAt: "immediate" }, actorId, actor);
   }
 
-  /** Price step-up for a change: target version price minus the
-   * tenant's CURRENT version price (never below 0). */
-  private async amountDueFor(
-    tenantId: string,
-    targetPlanVersionId: string,
-  ): Promise<number> {
-    const [tenant, target] = await Promise.all([
-      this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: { planVersion: { select: { price: true } } },
-      }),
-      this.prisma.planVersion.findUnique({
-        where: { id: targetPlanVersionId },
-        select: { price: true },
-      }),
-    ]);
-    if (!target) throw new NotFoundException("Target plan version not found");
-    const stepUp = Math.max(
-      0,
-      Math.round(
-        (Number(target.price) - Number(tenant?.planVersion?.price ?? 0)) * 100,
-      ) / 100,
-    );
-    // A coupon filed with the request reduces what must be proven
-    // paid: discount is computed on the target price (the invoice
-    // subtotal basis), capped at the step-up due.
-    const request = await this.prisma.planChangeRequest.findFirst({
-      where: { tenantId, targetPlanVersionId, status: "PENDING" },
-      select: { couponCode: true },
-      orderBy: { createdAt: "desc" },
-    });
-    if (request?.couponCode && this.offers) {
-      const coupon = await this.prisma.coupon.findUnique({
-        where: { code: request.couponCode },
-        select: { type: true, value: true },
-      });
-      if (coupon) {
-        const discount = this.offers.discountFor(coupon, Number(target.price));
-        return Math.max(0, Math.round((stepUp - discount) * 100) / 100);
-      }
-    }
-    return stepUp;
-  }
+  
 
   async reject(
     id: string,
@@ -1230,101 +673,50 @@ export class PlanChangeRequestsService {
     // console re-read + audit in ONE tx (D1 fail-closed). Same
     // 404/409 errors and console shape as the Prisma path below;
     // a lost claim throws inside the tx so no audit row lands.
-    if (this.writesEnabled()) {
-      const { row, addOnRows } = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        async (tx) => {
-          const existing = await consolePlanChangeRequest(tx, id);
-          if (!existing) {
-            throw new NotFoundException("Plan change request not found");
-          }
-          if (existing.row.status !== "PENDING") {
-            throw new ConflictException(
-              "This plan change request has already been decided",
-            );
-          }
-          const claimed = await rejectPlanChangeRequest(tx, {
-            id,
-            reason,
-            decidedBy: actorId ?? null,
-            decidedAt: new Date(),
-          });
-          if (!claimed) {
-            throw new ConflictException(
-              "This plan change request has already been decided",
-            );
-          }
-          const decided = await consolePlanChangeRequest(tx, id);
-          if (!decided) {
-            throw new NotFoundException("Plan change request not found");
-          }
-          return { ...decided, tenantId: existing.row.tenantId };
-        },
-        {
-          audit: (result) => ({
-            action: "plan-change-request.rejected",
-            entity: "PlanChangeRequest",
-            entityId: id,
-            tenantId: result.tenantId,
-            before: { status: "PENDING" },
-            after: { status: "REJECTED", rejectionReason: reason },
-          }),
-        },
-      );
-      return this.toConsoleView(
-        row as unknown as RequestRow,
-        this.addOnViewMap(addOnRows),
-      );
-    }
-
-    const existing = await this.prisma.planChangeRequest.findUnique({
-      where: { id },
-    });
-    if (!existing) {
-      throw new NotFoundException("Plan change request not found");
-    }
-    if (existing.status !== "PENDING") {
-      throw new ConflictException(
-        "This plan change request has already been decided",
-      );
-    }
-
-    // Claim + finalize in one step (no changePlan call to interleave):
-    // a concurrent apply's claim sets decidedAt, so this loses with a
-    // 409 instead of rejecting a request that is being applied.
-    const claimed = await this.prisma.planChangeRequest.updateMany({
-      where: { id, status: "PENDING", decidedAt: null },
-      data: {
-        status: "REJECTED",
-        rejectionReason: reason,
-        decidedBy: actorId ?? null,
-        decidedAt: new Date(),
+    const { row, addOnRows } = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      async (tx) => {
+        const existing = await consolePlanChangeRequest(tx, id);
+        if (!existing) {
+          throw new NotFoundException("Plan change request not found");
+        }
+        if (existing.row.status !== "PENDING") {
+          throw new ConflictException(
+            "This plan change request has already been decided",
+          );
+        }
+        const claimed = await rejectPlanChangeRequest(tx, {
+          id,
+          reason,
+          decidedBy: actorId ?? null,
+          decidedAt: new Date(),
+        });
+        if (!claimed) {
+          throw new ConflictException(
+            "This plan change request has already been decided",
+          );
+        }
+        const decided = await consolePlanChangeRequest(tx, id);
+        if (!decided) {
+          throw new NotFoundException("Plan change request not found");
+        }
+        return { ...decided, tenantId: existing.row.tenantId };
       },
-    });
-    if (claimed.count === 0) {
-      throw new ConflictException(
-        "This plan change request has already been decided",
-      );
-    }
-
-    const decided = await this.prisma.planChangeRequest.findUnique({
-      where: { id },
-      include: CONSOLE_INCLUDE,
-    });
-    await this.audit.record({
-      actorId,
-      tenantId: existing.tenantId,
-      action: "plan-change-request.rejected",
-      entity: "PlanChangeRequest",
-      entityId: id,
-      before: { status: "PENDING" },
-      after: { status: "REJECTED", rejectionReason: reason },
-    });
-    const decidedRow = decided as unknown as RequestRow;
-    const addOnsById = await this.resolveRequestedAddOns(
-      decidedRow.addOnChoiceMade ? decidedRow.requestedAddOnIds : [],
+      {
+        audit: (result) => ({
+          action: "plan-change-request.rejected",
+          entity: "PlanChangeRequest",
+          entityId: id,
+          tenantId: result.tenantId,
+          before: { status: "PENDING" },
+          after: { status: "REJECTED", rejectionReason: reason },
+        }),
+      },
     );
-    return this.toConsoleView(decidedRow, addOnsById);
+    return this.toConsoleView(
+      row as unknown as RequestRow,
+      this.addOnViewMap(addOnRows),
+    );
   }
 
   private toView(row: RequestRow): PlanChangeRequestView {

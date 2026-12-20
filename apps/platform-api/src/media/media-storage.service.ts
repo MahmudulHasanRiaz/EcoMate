@@ -1,18 +1,6 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectPlatformDatabase, PLATFORM_PURPOSE_SYSTEM_JOBS, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from '../database';
+
 import { storedMediaSettings, upsertMediaSettings } from './media.drizzle';
 import type { MediaActor } from './media.service';
 
@@ -102,46 +90,16 @@ export class MediaStorageService {
   private readonly logger = new Logger(MediaStorageService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
-    @Optional()
+    
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
-    );
-  }
+  
 
-  private writesEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      MEDIA_WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(MEDIA_WRITES_CLOSURE)
-    );
-  }
-
-  private async prismaLoadStored(): Promise<StoredMediaSettings> {
-    try {
-      const row = await this.prisma.platformSetting.findUnique({
-        where: { key: MEDIA_SETTING_KEY },
-      });
-      return isRecord(row?.value) ? (row.value as StoredMediaSettings) : {};
-    } catch (err) {
-      this.logger.warn(
-        `PlatformSetting.${MEDIA_SETTING_KEY} unavailable; using defaults: ${(err as Error).message}`,
-      );
-      return {};
-    }
-  }
+  
 
   private async loadStoredDrizzle(
     actor?: MediaActor,
@@ -203,9 +161,7 @@ export class MediaStorageService {
    * preserved on both paths.
    */
   async getSettings(actor?: MediaActor): Promise<MediaStorageSettings> {
-    const stored = this.readsEnabled()
-      ? await this.loadStoredDrizzle(actor)
-      : await this.prismaLoadStored();
+    const stored = (await this.loadStoredDrizzle(actor));
     return this.effectiveSettings(stored);
   }
 
@@ -262,14 +218,13 @@ export class MediaStorageService {
     // actorless stays Prisma, never a mint throw and never
     // SYSTEM attribution by default.
     const systemMerge =
-      !actor &&
-      this.writesEnabled() &&
+      (!actor) &&
       (
         PLATFORM_PURPOSE_SYSTEM_JOBS[MEDIA_WRITE_PURPOSE] as
           | readonly string[]
           | undefined
       )?.includes('media-storage');
-    if ((actor && this.writesEnabled()) || systemMerge) {
+    if (actor || systemMerge) {
       const result = await this.platformDb!.withPlatform(
         actor
           ? mintOperatorContext({
@@ -307,22 +262,8 @@ export class MediaStorageService {
       );
       return { ...this.effectiveSettings(result.after), audited: true };
     }
-    const stored = await this.prismaLoadStored();
-    const next: StoredMediaSettings = { ...stored };
-    if (input.driver !== undefined) next.driver = input.driver;
-    if (input.localPath !== undefined) {
-      // null clears the stored path (falls back to env/default).
-      if (input.localPath === null) delete next.localPath;
-      else next.localPath = input.localPath.trim();
-    }
-    await this.prisma.platformSetting.upsert({
-      where: { key: MEDIA_SETTING_KEY },
-      create: { key: MEDIA_SETTING_KEY, value: next as any },
-      update: { value: next as any },
-    });
-    return this.getSettings();
+    throw new Error('unreachable: updateSettings branches return above');
   }
-
   /**
    * Resolve the driver to use. `driverName` overrides the setting
    * (media rows carry their own driver — reads always use the row's

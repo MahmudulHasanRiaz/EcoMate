@@ -6,27 +6,15 @@ import {
   Optional,
 } from '@nestjs/common';
 import { DomainConfigService } from '../config/domain-config.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintSystemContext, type PlatformPurpose } from '../database';
 import {
   applyTlsProbeResults,
   type TlsProbeApplyInput,
 } from './jobs.writes.drizzle';
-import {
-  jobsReadsEnabled,
-  runJobsRead,
-  tlsDomains,
-} from './jobs.reads.drizzle';
+import { runJobsRead, tlsDomains } from './jobs.reads.drizzle';
 import { AlertsService } from '../observability/alerts.service';
 import { MetricsService } from '../observability/metrics.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import {
   NodeTlsProber,
   type TlsProbeResult,
@@ -117,7 +105,7 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
   private consecutivePrimaryFailures = 0;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly domainConfig: DomainConfigService,
     @Optional() private readonly alerts?: AlertsService,
     @Optional() private readonly metrics?: MetricsService,
@@ -125,22 +113,15 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
     // Platform P5-D dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs; Nest injects via
     // JobsModule's PlatformDatabaseModule + ClosureFlagsModule.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   // Platform P9-A: domain scan dual-path under jobs.reads
   // (registered, flag OFF = Prisma; snapshot guard fail-to-Prisma).
-  private readsEnabled(): boolean {
-    return jobsReadsEnabled({
-      platformDb: this.platformDb,
-      closureFlags: this.closureFlags,
-    });
-  }
+  
 
   // Coordinator integration (P5-D): register 'jobs.writes' +
   // PLATFORM_DRIZZLE_CLOSURE_JOBS_WRITES env pass-throughs OFF and
@@ -150,8 +131,7 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
   // in production and the purpose mint throws.
   private writesEnabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('jobs.writes' as PlatformClosureKey)
+      true
     );
   }
 
@@ -277,19 +257,11 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
       errors: [],
     };
     try {
-      const domains = this.readsEnabled()
-        ? await runJobsRead(
-            { platformDb: this.platformDb, closureFlags: this.closureFlags },
+      const domains = (await runJobsRead(
+            { platformDb: this.platformDb,  },
             'tls-health',
             (tx) => tlsDomains(tx),
-          )
-        : await this.prisma.tenantDomain.findMany({
-            where: {
-              type: 'CUSTOM',
-              status: { in: ['VERIFIED', 'ACTIVE'] },
-            },
-            select: { id: true, host: true, tlsStatus: true },
-          });
+          ));
       result.domainsChecked = domains.length;
       const alertDays = this.expiryAlertDays();
       // jobs.writes dual-path: probes (external) run first with no
@@ -314,31 +286,18 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
             probe.expiryDays,
           );
           const changed = (domain.tlsStatus ?? 'PENDING') !== next;
-          if (sqlWrites) {
-            pending.push({
-              input: {
-                id: domain.id,
-                host: domain.host,
-                tlsStatus: changed ? next : undefined,
-                checkedAt: new Date(),
-              },
-              domain,
-              next,
-              probe,
-              changed,
-            });
-          } else if (changed) {
-            await this.prisma.tenantDomain.update({
-              where: { id: domain.id },
-              data: { tlsStatus: next, lastCheckedAt: new Date() },
-            });
-            await this.recordTransition(result, domain, next, probe);
-          } else {
-            await this.prisma.tenantDomain.update({
-              where: { id: domain.id },
-              data: { lastCheckedAt: new Date() },
-            });
-          }
+          pending.push({
+            input: {
+              id: domain.id,
+              host: domain.host,
+              tlsStatus: changed ? next : undefined,
+              checkedAt: new Date(),
+            },
+            domain,
+            next,
+            probe,
+            changed,
+          });
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
@@ -346,7 +305,7 @@ export class TlsHealthService implements OnModuleInit, OnModuleDestroy {
           this.logger.error(`TLS probe failed for ${domain.host}: ${message}`);
         }
       }
-      if (sqlWrites && pending.length > 0) {
+      if ((pending.length > 0)) {
         try {
           const applied = await this.platformDb!.withPlatform(
             mintSystemContext({

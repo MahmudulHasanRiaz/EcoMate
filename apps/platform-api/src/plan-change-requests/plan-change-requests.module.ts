@@ -1,5 +1,5 @@
 import { Module } from "@nestjs/common";
-import { ClosureFlagsModule, PlatformDatabaseModule } from "../database";
+import { PlatformDatabaseModule } from "../database";
 import { InternalServiceGuard } from "../internal/internal-service.guard";
 import { QuotesService } from "../billing/quotes.service";
 import { BillingModule } from "../billing/billing.module";
@@ -35,8 +35,7 @@ import { QuotesController } from "./quotes.controller";
     // plan-change-requests.reads dual-path (flag OFF = Prisma;
     // construction never connects — pool is lazy, flags fail to Prisma).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [
     PlanChangeRequestsController,
     InternalPlanChangeRequestsController,

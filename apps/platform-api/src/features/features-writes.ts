@@ -1,12 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import {
-  mintOperatorContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
+import { mintOperatorContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from '../database';
 import type { FeatureActor } from './features-reads';
 
 /**
@@ -29,13 +22,12 @@ export type FeatureWriteActor = FeatureActor | string | undefined;
 export class FeaturesWrites {
   constructor(
     private readonly platformDb?: PlatformDatabaseService,
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   enabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('features.writes' as never)
+      true
     );
   }
 

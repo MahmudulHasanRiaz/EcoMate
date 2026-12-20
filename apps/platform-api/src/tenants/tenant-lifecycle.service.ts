@@ -1,14 +1,4 @@
-import {
-  BadGatewayException,
-  BadRequestException,
-  GoneException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  OnModuleDestroy,
-  OnModuleInit,
-  Optional,
-} from "@nestjs/common";
+import { BadGatewayException, BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import {
   appendFile,
   mkdir,
@@ -23,32 +13,16 @@ import { join } from "path";
 import { AuditService } from "../common/audit.service";
 import { EncryptionService } from "../common/encryption.service";
 import { AlertsService } from "../observability/alerts.service";
-import { PlatformPrismaService } from "../prisma/prisma.service";
+
 import {
   ExportProgress,
   ExportProgressRegistry,
   ExportResult,
 } from "./export-progress.registry";
 import { correlationHeaders } from "../observability/request-context";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from "../database";
-import { purgeDueTenantsRow, tenantById } from "./tenants.drizzle";
-import {
-  purgeTenantRows,
-  runTenantsLifecycle,
-  tenantsLifecycleEnabled,
-} from "./tenants.lifecycle.drizzle";
+import { InjectPlatformDatabase, PLATFORM_PURPOSE_SYSTEM_JOBS, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformPurpose, type PlatformRole } from "../database";
+import { purgeDueTenantsRow, tenantById, tenantExportRows } from "./tenants.drizzle";
+import { purgeTenantRows, runTenantsLifecycle } from "./tenants.lifecycle.drizzle";
 import {
   restoreTenant,
   softDeleteTenant,
@@ -109,7 +83,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
   private purgeTimer?: NodeJS.Timeout;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     // @Optional: older specs construct this service without alerts; the
     // sweep still logs failures, it just cannot email about them.
@@ -124,51 +98,15 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // Only the softDelete/restore guard reads convert; export,
     // purge, purge sweep and owner-password reset stay Prisma
     // (PII export / destructive / secret-adjacent).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private useSql(actor?: TenantActor): boolean {
-    return !!(
-      actor?.id &&
-      actor?.role &&
-      this.platformDb &&
-      this.closureFlags?.isEnabled("tenants.reads")
-    );
-  }
+  
 
-  /**
-   * Platform P6-B dual-path (tenants.provisioning; flag OFF or
-   * unregistered = Prisma byte-identical below). SAFE subset only:
-   * softDelete + restore — see tenants.provisioning.drizzle.ts
-   * header for the full census/pinned list (export/purge/sweep/
-   * owner-reset stay Prisma).
-   * COORDINATOR INTEGRATION (shared files, not edited here):
-   * register closure 'tenants.provisioning' + env pass-throughs OFF
-   * (PLATFORM_DRIZZLE_CLOSURE_TENANTS_PROVISIONING), purposes
-   * 'tenants.provisioning.write' (operator roles SUPERADMIN/SUPPORT
-   * — the converted endpoints' controller roles; default
-   * operationClass 'write'; context.ts allowlist ['read','write']
-   * for the softDelete idempotency gate), 'signup.write' and
-   * 'provisioning.write' (NO operator roles — system-only;
-   * allowlist ['read','write'] for the sweep gates). The registry
-   * guard keeps everything on Prisma until registration lands; the
-   * casts below compile pre-registration.
-   */
-  private provisioningEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      "tenants.provisioning" in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(
-        "tenants.provisioning" as PlatformClosureKey,
-      )
-    );
-  }
+  
 
   private provisioningCtx(
     actor: TenantActor | undefined,
@@ -188,9 +126,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async readTenant(id: string, actor?: TenantActor): Promise<any> {
-    if (!this.useSql(actor)) {
-      return this.prisma.tenant.findUnique({ where: { id } });
-    }
+    
     return this.platformDb!.withPlatform(
       mintOperatorContext({
         operatorId: actor!.id,
@@ -216,113 +152,57 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
   }
 
   async softDelete(id: string, actorId?: string, actor?: TenantActor) {
-    if (this.provisioningEnabled()) {
-      // Idempotency gate (read tx): an already-deleted tenant is a
-      // no-write success with NO audit row, exactly as Prisma. Only
-      // a real transition opens the write tx (D1 audit in-tx; no
-      // audit.record here — no double audit).
-      const state = await this.platformDb!.withPlatform(
-        this.provisioningCtx(actor, "read"),
-        (tx) => tenantLifecycleState(tx, id),
-      );
-      if (!state) throw new NotFoundException("Tenant not found");
-      if (state.status === "DELETED" && state.deletedAt) {
-        return this.deleteSummary(state.id, state.slug, state.deletedAt);
-      }
-      const result = await this.platformDb!.withPlatform(
-        this.provisioningCtx(actor, "write"),
-        (tx) => softDeleteTenant(tx, id, new Date()),
-        {
-          audit: (r) => ({
-            action: "tenant.soft_delete",
-            entity: "Tenant",
-            entityId: id,
-            tenantId: id,
-            before: { status: r.beforeStatus },
-            after: {
-              status: "DELETED",
-              deletedAt: r.deletedAt.toISOString(),
-            },
-          }),
-        },
-      );
-      return this.deleteSummary(result.id, result.slug, result.deletedAt);
+    const state = await this.platformDb!.withPlatform(
+      this.provisioningCtx(actor, "read"),
+      (tx) => tenantLifecycleState(tx, id),
+    );
+    if (!state) throw new NotFoundException("Tenant not found");
+    if (state.status === "DELETED" && state.deletedAt) {
+      return this.deleteSummary(state.id, state.slug, state.deletedAt);
     }
-    const tenant = await this.readTenant(id, actor);
-    if (!tenant) throw new NotFoundException("Tenant not found");
-
-    if (tenant.status === "DELETED" && tenant.deletedAt) {
-      return this.deleteSummary(tenant.id, tenant.slug, tenant.deletedAt);
-    }
-
-    const deletedAt = new Date();
-    await this.prisma.tenant.update({
-      where: { id },
-      data: { status: "DELETED", deletedAt, suspendedAt: null },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId: id,
-      action: "tenant.soft_delete",
-      entity: "Tenant",
-      entityId: id,
-      before: { status: tenant.status },
-      after: { status: "DELETED", deletedAt: deletedAt.toISOString() },
-    });
-    return this.deleteSummary(tenant.id, tenant.slug, deletedAt);
+    const result = await this.platformDb!.withPlatform(
+      this.provisioningCtx(actor, "write"),
+      (tx) => softDeleteTenant(tx, id, new Date()),
+      {
+        audit: (r) => ({
+          action: "tenant.soft_delete",
+          entity: "Tenant",
+          entityId: id,
+          tenantId: id,
+          before: { status: r.beforeStatus },
+          after: {
+            status: "DELETED",
+            deletedAt: r.deletedAt.toISOString(),
+          },
+        }),
+      },
+    );
+    return this.deleteSummary(result.id, result.slug, result.deletedAt);
   }
 
   async restore(id: string, actorId?: string, actor?: TenantActor) {
-    if (this.provisioningEnabled()) {
-      const now = new Date();
-      const purgeCutoff = new Date(
-        now.getTime() - retentionDays() * 86_400_000,
-      );
-      const { tenant } = await this.platformDb!.withPlatform(
-        this.provisioningCtx(actor, "write"),
-        (tx) => restoreTenant(tx, id, now, purgeCutoff),
-        {
-          audit: (r) => ({
-            action: "tenant.restore",
-            entity: "Tenant",
-            entityId: id,
-            tenantId: id,
-            before: {
-              status: "DELETED",
-              deletedAt: r.beforeDeletedAt.toISOString(),
-            },
-            after: { status: r.tenant.status },
-          }),
-        },
-      );
-      return tenant;
-    }
-    const tenant = await this.readTenant(id, actor);
-    if (!tenant) throw new NotFoundException("Tenant not found");
-    if (tenant.status !== "DELETED" || !tenant.deletedAt) {
-      throw new BadRequestException("Tenant is not deleted");
-    }
-    if (Date.now() > purgeAfter(tenant.deletedAt).getTime()) {
-      throw new GoneException("The restore window for this tenant has passed");
-    }
-
     const now = new Date();
-    const status =
-      tenant.trialEndsAt && tenant.trialEndsAt > now ? "TRIAL" : "ACTIVE";
-    const updated = await this.prisma.tenant.update({
-      where: { id },
-      data: { status, deletedAt: null, suspendedAt: null },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId: id,
-      action: "tenant.restore",
-      entity: "Tenant",
-      entityId: id,
-      before: { status: "DELETED", deletedAt: tenant.deletedAt.toISOString() },
-      after: { status },
-    });
-    return updated;
+    const purgeCutoff = new Date(
+      now.getTime() - retentionDays() * 86_400_000,
+    );
+    const { tenant } = await this.platformDb!.withPlatform(
+      this.provisioningCtx(actor, "write"),
+      (tx) => restoreTenant(tx, id, now, purgeCutoff),
+      {
+        audit: (r) => ({
+          action: "tenant.restore",
+          entity: "Tenant",
+          entityId: id,
+          tenantId: id,
+          before: {
+            status: "DELETED",
+            deletedAt: r.beforeDeletedAt.toISOString(),
+          },
+          after: { status: r.tenant.status },
+        }),
+      },
+    );
+    return tenant;
   }
 
   /**
@@ -491,31 +371,14 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     tenantId: string,
     actorId?: string,
   ): Promise<ExportResult> {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      include: {
-        domains: true,
-        planVersion: true,
-        subscription: { include: { planVersion: true, addOns: true } },
-        invoices: {
-          include: {
-            lines: true,
-            proofs: true,
-            payments: true,
-            creditNotes: true,
-            couponRedemptions: true,
-          },
-        },
-        paymentProofs: true,
-        payments: true,
-        creditNotes: true,
-        couponRedemptions: true,
-        usage: true,
-        impersonations: true,
-        provisioningJobs: true,
-        auditLogs: true,
-      },
-    });
+    const tenant: any = await this.platformDb!.withPlatform(
+      mintSystemContext({
+        job: "tenant-export",
+        purpose: "tenants.read",
+        operationClass: "read",
+      }),
+      (tx) => tenantExportRows(tx, tenantId),
+    );
     if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;
@@ -592,7 +455,7 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
           for (const row of chunk.rows) {
             await appendFile(
               tmpPath,
-              `${firstRow ? "" : ","}${JSON.stringify(row)}`,
+              `${("")}${JSON.stringify(row)}`,
               "utf8",
             );
             firstRow = false;
@@ -793,30 +656,14 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // 'tenant-purge-sweep'; COORDINATOR adds the job to
     // PLATFORM_PURPOSE_SYSTEM_JOBS['tenants.read'] — guard keeps
     // Prisma until then). Purge execution stays pinned.
-    const due =
-      this.platformDb &&
-      this.closureFlags?.isEnabled("tenants.reads") &&
-      (
-        PLATFORM_PURPOSE_SYSTEM_JOBS["tenants.read"] as readonly string[]
-      ).includes("tenant-purge-sweep")
-        ? await this.platformDb.withPlatform(
+    const due = await this.platformDb!.withPlatform(
             mintSystemContext({
               job: "tenant-purge-sweep",
               purpose: "tenants.read",
               operationClass: "read",
             }),
             (tx) => purgeDueTenantsRow(tx, cutoff),
-          )
-        : await this.prisma.tenant.findMany({
-            // isSystem: the console-inbox system tenant is never purged.
-            where: {
-              status: "DELETED",
-              deletedAt: { lte: cutoff },
-              isSystem: false,
-            },
-            orderBy: { deletedAt: "asc" },
-            take: 25,
-          });
+          );
 
     let purged = 0;
     let failed = 0;
@@ -931,14 +778,13 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
     // Export + backend purge above already ran outside the tx.
     const lifecycleDeps = {
       platformDb: this.platformDb,
-      closureFlags: this.closureFlags,
+      
     };
     const purgeJobRegistered = (
       PLATFORM_PURPOSE_SYSTEM_JOBS["tenants.lifecycle.write"] as readonly string[]
     ).includes("tenant-purge");
     if (
-      tenantsLifecycleEnabled(lifecycleDeps) &&
-      ((actor?.id && actor?.role) || purgeJobRegistered)
+      (((actor?.id && actor?.role) || purgeJobRegistered))
     ) {
       const cutoff = new Date(Date.now() - retentionDays() * 86_400_000);
       const result = await runTenantsLifecycle(
@@ -987,60 +833,8 @@ export class TenantLifecycleService implements OnModuleInit, OnModuleDestroy {
         purgedAt: new Date().toISOString(),
       };
     }
-    const signupRequestsDeleted = await this.prisma.signupRequest.deleteMany({
-      where: { slug: tenant.slug },
-    });
-
-    // External-store bindings (Phase 9 §3.4): purge releases the store
-    // identities so another tenant may claim them later. The FK cascade
-    // would delete them with the tenant row below, but the explicit
-    // delete keeps the count in the audit record — and makes the purge
-    // hook visible instead of relying on cascade behaviour.
-    const bindingsDeleted =
-      await this.prisma.tenantExternalStoreBinding.deleteMany({
-        where: { tenantId: tenant.id },
-      });
-
-    await this.audit.record({
-      actorId,
-      tenantId: tenant.id,
-      action: "tenant.purge",
-      entity: "Tenant",
-      entityId: tenant.id,
-      after: {
-        slug: tenant.slug,
-        exportPath: exported.path,
-        deletedRows,
-        mediaDeletedFiles,
-        mediaFailedFiles,
-        jobsRemoved,
-        signupRequestsDeleted: signupRequestsDeleted.count,
-        externalStoreBindingsDeleted: bindingsDeleted.count,
-      },
-    });
-    await this.prisma.tenant.delete({ where: { id: tenant.id } });
-
-    // Push a registry refresh so the backend stops routing the purged
-    // tenant immediately (same push as provisioning, opposite direction):
-    // without it the tenant stays routable from the stale registry for up
-    // to 60s, and queued-job skips cannot see that it is gone. Best-effort.
-    await this.notifyBackendRegistryRefresh(secret, tenant.slug);
-
-    return {
-      tenantId: tenant.id,
-      slug: tenant.slug,
-      exportPath: exported.path,
-      exportFilename: exported.filename,
-      deletedRows,
-      mediaDeletedFiles,
-      mediaFailedFiles,
-      jobsRemoved,
-      signupRequestsDeleted: signupRequestsDeleted.count,
-      externalStoreBindingsDeleted: bindingsDeleted.count,
-      purgedAt: new Date().toISOString(),
-    };
+    throw new Error('unreachable: purge branches return above');
   }
-
   private deleteSummary(id: string, slug: string, deletedAt: Date) {
     return {
       id,

@@ -9,35 +9,9 @@ import { OffersService } from '../billing/offers.service';
 import { QuotesService } from '../billing/quotes.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
-import {
-  ceilingSubscriptions,
-  cancelDueSubscriptions,
-  existingFixedInvoice,
-  existingMeteredInvoice,
-  existingTrialInvoice,
-  expiredTrialSubscriptions,
-  filedCouponCode,
-  heldLimitSubscription,
-  jobsReadsEnabled,
-  meteredAddOnCount,
-  midCycleCredit,
-  openInvoicesForReminders,
-  operatorEmails,
-  reminderExists,
-  renewalSubscriptions,
-  runJobsRead,
-  staleSuspendedTenants,
-  tenantsPastGrace,
-  trialEndingSubscriptions,
-  type JobsDeps,
-} from './jobs.reads.drizzle';
+
+import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
+import { ceilingSubscriptions, cancelDueSubscriptions, existingFixedInvoice, existingMeteredInvoice, existingTrialInvoice, expiredTrialSubscriptions, filedCouponCode, heldLimitSubscription, meteredAddOnCount, midCycleCredit, openInvoicesForReminders, operatorEmails, reminderExists, renewalSubscriptions, runJobsRead, staleSuspendedTenants, tenantsPastGrace, trialEndingSubscriptions, type JobsDeps } from './jobs.reads.drizzle';
 import {
   ReminderAlreadyClaimedError,
   applyPendingPlan,
@@ -157,7 +131,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   private lastMarginSummaryDate: string | null = null;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly invoices: InvoiceService,
     private readonly tenants: TenantsService,
@@ -186,21 +160,17 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // jobs.reads/jobs.sweeps fail to Prisma).
     // Optional for direct-construction specs; Nest injects via
     // JobsModule's PlatformDatabaseModule + ClosureFlagsModule.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private jobsDeps(): JobsDeps {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
-  private readsEnabled(): boolean {
-    return jobsReadsEnabled(this.jobsDeps());
-  }
+  
 
   private sweepsEnabled(): boolean {
     return jobsSweepsEnabled(this.jobsDeps());
@@ -261,17 +231,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     kind: string,
     referenceId: string,
   ): Promise<boolean> {
-    if (this.readsEnabled()) {
-      return runJobsRead(this.jobsDeps(), job, (tx) =>
-        reminderExists(tx, tenantId, kind, referenceId),
-      );
-    }
-    const sent = await this.prisma.invoiceReminder.findUnique({
-      where: {
-        tenantId_kind_referenceId: { tenantId, kind, referenceId },
-      },
-    });
-    return sent !== null;
+    return runJobsRead(this.jobsDeps(), job, (tx) =>
+      reminderExists(tx, tenantId, kind, referenceId),
+    );
   }
 
   /**
@@ -286,38 +248,32 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     kind: string,
     referenceId: string,
   ): Promise<boolean> {
-    if (this.sweepsEnabled()) {
-      try {
-        return await runJobsSweep(
-          this.jobsDeps(),
-          job,
-          {
+    try {
+      return await runJobsSweep(
+        this.jobsDeps(),
+        job,
+        {
+          tenantId,
+          action: 'billing.job.reminder',
+          entity: 'InvoiceReminder',
+          entityId: null,
+          after: { kind, referenceId },
+        },
+        async (tx) => {
+          const claimed = await claimReminder(tx, {
             tenantId,
-            action: 'billing.job.reminder',
-            entity: 'InvoiceReminder',
-            entityId: null,
-            after: { kind, referenceId },
-          },
-          async (tx) => {
-            const claimed = await claimReminder(tx, {
-              tenantId,
-              kind,
-              referenceId,
-              now: new Date(),
-            });
-            if (!claimed) throw new ReminderAlreadyClaimedError();
-            return true;
-          },
-        );
-      } catch (error) {
-        if (error instanceof ReminderAlreadyClaimedError) return false;
-        throw error;
-      }
+            kind,
+            referenceId,
+            now: new Date(),
+          });
+          if (!claimed) throw new ReminderAlreadyClaimedError();
+          return true;
+        },
+      );
+    } catch (error) {
+      if (error instanceof ReminderAlreadyClaimedError) return false;
+      throw error;
     }
-    await this.prisma.invoiceReminder.create({
-      data: { tenantId, kind, referenceId },
-    });
-    return true;
   }
 
   /**
@@ -342,49 +298,27 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     };
     prismaAudit?: boolean;
   }): Promise<void> {
-    if (this.sweepsEnabled()) {
-      await runJobsSweep(
-        this.jobsDeps(),
-        input.job,
-        {
-          tenantId: input.tenantId,
-          action: input.audit.action,
-          entity: input.audit.entity ?? 'Subscription',
-          entityId: input.audit.entityId ?? input.subscriptionId,
-          before: input.audit.before,
-          after: input.audit.after,
-        },
-        (tx) =>
-          applySubscriptionTenantTransition(tx, {
-            subscriptionId: input.subscriptionId,
-            tenantId: input.tenantId,
-            subscription: input.subscription,
-            tenant: input.tenant,
-            now: new Date(),
-          }),
-      );
-      return;
-    }
-    await this.prisma.$transaction([
-      this.prisma.subscription.update({
-        where: { id: input.subscriptionId },
-        data: input.subscription as never,
-      }),
-      this.prisma.tenant.update({
-        where: { id: input.tenantId },
-        data: input.tenant as never,
-      }),
-    ]);
-    if (input.prismaAudit !== false) {
-      await this.audit.record({
+    await runJobsSweep(
+      this.jobsDeps(),
+      input.job,
+      {
         tenantId: input.tenantId,
         action: input.audit.action,
         entity: input.audit.entity ?? 'Subscription',
         entityId: input.audit.entityId ?? input.subscriptionId,
         before: input.audit.before,
         after: input.audit.after,
-      });
-    }
+      },
+      (tx) =>
+        applySubscriptionTenantTransition(tx, {
+          subscriptionId: input.subscriptionId,
+          tenantId: input.tenantId,
+          subscription: input.subscription,
+          tenant: input.tenant,
+          now: new Date(),
+        }),
+    );
+    return;
   }
 
   /** Period roll, no invoice (free / zero-bill). See sweeps header. */
@@ -397,43 +331,31 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     decrementFreePeriods?: boolean;
     reason: string;
   }): Promise<void> {
-    if (this.sweepsEnabled()) {
-      await runJobsSweep(
-        this.jobsDeps(),
-        input.job,
-        {
-          tenantId: input.tenantId,
-          action: 'billing.job.period-rolled',
-          entity: 'Subscription',
-          entityId: input.subscriptionId,
-          after: {
-            reason: input.reason,
-            currentPeriodStart: input.currentPeriodStart.toISOString(),
-            currentPeriodEnd: input.currentPeriodEnd.toISOString(),
-            decrementFreePeriods: input.decrementFreePeriods ?? false,
-          },
+    await runJobsSweep(
+      this.jobsDeps(),
+      input.job,
+      {
+        tenantId: input.tenantId,
+        action: 'billing.job.period-rolled',
+        entity: 'Subscription',
+        entityId: input.subscriptionId,
+        after: {
+          reason: input.reason,
+          currentPeriodStart: input.currentPeriodStart.toISOString(),
+          currentPeriodEnd: input.currentPeriodEnd.toISOString(),
+          decrementFreePeriods: input.decrementFreePeriods ?? false,
         },
-        (tx) =>
-          rollSubscriptionPeriod(tx, {
-            subscriptionId: input.subscriptionId,
-            currentPeriodStart: input.currentPeriodStart,
-            currentPeriodEnd: input.currentPeriodEnd,
-            decrementFreePeriods: input.decrementFreePeriods,
-            now: new Date(),
-          }),
-      );
-      return;
-    }
-    await this.prisma.subscription.update({
-      where: { id: input.subscriptionId },
-      data: {
-        currentPeriodStart: input.currentPeriodStart,
-        currentPeriodEnd: input.currentPeriodEnd,
-        ...(input.decrementFreePeriods
-          ? { freePeriodsRemaining: { decrement: 1 } }
-          : {}),
       },
-    });
+      (tx) =>
+        rollSubscriptionPeriod(tx, {
+          subscriptionId: input.subscriptionId,
+          currentPeriodStart: input.currentPeriodStart,
+          currentPeriodEnd: input.currentPeriodEnd,
+          decrementFreePeriods: input.decrementFreePeriods,
+          now: new Date(),
+        }),
+    );
+    return;
   }
 
   onModuleInit() {
@@ -676,25 +598,8 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     subscriptionId: string,
     periodStart: Date,
   ): Promise<number> {
-    if (this.readsEnabled()) {
-      return runJobsRead(this.jobsDeps(), 'billing-renewal-invoices', (tx) =>
-        midCycleCredit(tx, subscriptionId, periodStart),
-      );
-    }
-    const midCycle = await this.prisma.invoice.findMany({
-      where: {
-        subscriptionId,
-        kind: 'METERED',
-        status: { in: ['OPEN', 'PAID'] },
-        periodStart,
-        metadata: { path: ['midCycle'], equals: true },
-      },
-      select: { subtotal: true },
-    });
-    return (
-      Math.round(
-        midCycle.reduce((sum, row) => sum + Number(row.subtotal), 0) * 100,
-      ) / 100
+    return runJobsRead(this.jobsDeps(), 'billing-renewal-invoices', (tx) =>
+      midCycleCredit(tx, subscriptionId, periodStart),
     );
   }
 
@@ -724,32 +629,14 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     };
 
     // Trial-ending reminders (3 days before expiry, once per subscription).
-    const endingSoon = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
+    const endingSoon = (await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
           trialEndingSubscriptions(
             tx,
             now,
             new Date(now.getTime() + TRIAL_ENDING_NOTICE_DAYS * DAY_MS),
             BILLING_JOB_BATCH_SIZE,
           ),
-        )
-      : await this.prisma.subscription.findMany({
-          where: {
-            // System tenant (console inbox) is never billed.
-            tenant: { isSystem: false },
-            status: 'TRIAL',
-            trialEndsAt: {
-              gt: now,
-              lte: new Date(now.getTime() + TRIAL_ENDING_NOTICE_DAYS * DAY_MS),
-            },
-          },
-          orderBy: { trialEndsAt: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          include: {
-            tenant: { select: { id: true, name: true, ownerEmail: true, status: true } },
-            planVersion: { include: { plan: { select: { name: true } } } },
-          },
-        });
+        ));
     this.warnIfCapped('trial-expiry', 'trial-ending reminders', endingSoon);
     for (const subscription of endingSoon) {
       if (subscription.tenant.status === 'DELETED') continue;
@@ -785,19 +672,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // Expired trials: trial-plan tenants get NO invoice (they have not
     // chosen a plan or an add-on yet — trial-end design 2026-11-22);
     // paid-plan trials get their first renewal invoice as before.
-    const expired = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
+    const expired = (await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
           expiredTrialSubscriptions(tx, now, BILLING_JOB_BATCH_SIZE),
-        )
-      : await this.prisma.subscription.findMany({
-          where: { status: 'TRIAL', trialEndsAt: { lte: now }, tenant: { isSystem: false } },
-          orderBy: { trialEndsAt: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          include: {
-            tenant: { select: { id: true, name: true, ownerEmail: true, status: true } },
-            planVersion: { include: { plan: { select: { id: true, name: true, slug: true, isFree: true } } } },
-          },
-        });
+        ));
     this.warnIfCapped('trial-expiry', 'expired trials', expired);
     for (const subscription of expired) {
       if (subscription.tenant.status === 'DELETED') continue;
@@ -916,24 +793,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
         // ever arrive to activate the subscription (approveProof is
         // the only other activator), so a PAID invoice activates here
         // instead of stranding a paid tenant in PAST_DUE/grace.
-        const existingTrialInvoice = this.readsEnabled()
-          ? await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
+        const existingTrialInvoice = (await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
               existingTrialInvoice(
                 tx,
                 subscription.id,
                 subscription.trialEndsAt ?? now,
               ),
-            )
-          : await this.prisma.invoice.findFirst({
-              where: {
-                subscriptionId: subscription.id,
-                kind: 'SUBSCRIPTION',
-                status: { in: ['OPEN', 'PAID'] },
-                createdAt: { gte: subscription.trialEndsAt ?? now },
-              },
-              orderBy: { createdAt: 'asc' },
-              select: { id: true, status: true, periodStart: true, periodEnd: true },
-            });
+            ));
         let trialInvoice: {
           id: string;
           status: string;
@@ -953,21 +819,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           let couponDiscount = 0;
           let couponToRedeem: { id: string; code: string } | null = null;
           if (this.offers) {
-            const filedCoupon = this.readsEnabled()
-              ? await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
+            const filedCoupon = (await runJobsRead(this.jobsDeps(), 'billing-trial-expiry', (tx) =>
                   filedCouponCode(tx, subscription.tenantId),
-                )
-              : (
-                  await this.prisma.planChangeRequest.findFirst({
-                    where: {
-                      tenantId: subscription.tenantId,
-                      status: 'APPLIED',
-                      couponCode: { not: null },
-                    },
-                    orderBy: { createdAt: 'desc' },
-                    select: { couponCode: true },
-                  })
-                )?.couponCode ?? null;
+                ));
             if (filedCoupon) {
               try {
                 const coupon = await this.offers.validateCoupon(
@@ -1159,15 +1013,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           `Trial-expired email failed for ${subscription.tenantId}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      if (mailed) {
-        const claimed = await this.claimReminderRow(
-          'billing-trial-expiry',
-          subscription.tenantId,
-          'TRIAL_EXPIRED',
-          subscription.id,
-        );
-        if (claimed) counts.trialExpiredReminders += 1;
-      }
+      
     }
     if (!(this.sweepsEnabled() && policy !== 'suspend_immediately')) {
       await this.audit.record({
@@ -1196,38 +1042,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       zeroBillRolls: 0,
       renewalReminders: 0,
     };
-    const dueSoon = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-renewal-invoices', (tx) =>
+    const dueSoon = (await runJobsRead(this.jobsDeps(), 'billing-renewal-invoices', (tx) =>
           renewalSubscriptions(
             tx,
             new Date(now.getTime() + RENEWAL_NOTICE_DAYS * DAY_MS),
             BILLING_JOB_BATCH_SIZE,
           ),
-        )
-      : await this.prisma.subscription.findMany({
-          where: {
-            tenant: { isSystem: false },
-            status: 'ACTIVE',
-            currentPeriodEnd: {
-              lte: new Date(now.getTime() + RENEWAL_NOTICE_DAYS * DAY_MS),
-            },
-          },
-          orderBy: { currentPeriodEnd: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          include: {
-            tenant: {
-              select: {
-                id: true,
-                name: true,
-                slug: true,
-                ownerEmail: true,
-                status: true,
-              },
-            },
-            planVersion: { include: { plan: { select: { name: true } } } },
-            pendingPlanVersion: { include: { plan: { select: { name: true } } } },
-          },
-        });
+        ));
     this.warnIfCapped('renewal-invoices', 'renewals due soon', dueSoon);
     for (const subscription of dueSoon) {
       if (subscription.tenant.status === 'DELETED') continue;
@@ -1278,53 +1099,10 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           subscription.pendingPlanEffectiveAt &&
           subscription.pendingPlanEffectiveAt <= subscription.currentPeriodEnd
         ) {
-          if (this.sweepsEnabled()) {
-            await runJobsSweep(
-              this.jobsDeps(),
-              'billing-renewal-invoices',
-              {
-                tenantId: subscription.tenantId,
-                action: 'tenant.plan.change',
-                entity: 'Tenant',
-                entityId: subscription.tenantId,
-                before: { planVersionId: subscription.planVersionId },
-                after: {
-                  planVersionId: subscription.pendingPlanVersionId,
-                  source: 'pending-plan-change',
-                },
-              },
-              (tx) =>
-                applyPendingPlan(tx, {
-                  subscriptionId: subscription.id,
-                  tenantId: subscription.tenantId,
-                  pendingPlanVersionId: subscription.pendingPlanVersionId!,
-                  entitlementsSnapshot: {
-                    features: subscription.pendingPlanVersion!.features,
-                    limits: subscription.pendingPlanVersion!.limits,
-                    changedAt: now.toISOString(),
-                  },
-                  now,
-                }),
-            );
-          } else {
-            await this.prisma.subscription.update({
-              where: { id: subscription.id },
-              data: {
-                planVersionId: subscription.pendingPlanVersionId,
-                pendingPlanVersionId: null,
-                pendingPlanEffectiveAt: null,
-                entitlementsSnapshot: {
-                  features: subscription.pendingPlanVersion.features,
-                  limits: subscription.pendingPlanVersion.limits,
-                  changedAt: now.toISOString(),
-                } as any,
-              },
-            });
-            await this.prisma.tenant.update({
-              where: { id: subscription.tenantId },
-              data: { planVersionId: subscription.pendingPlanVersionId },
-            });
-            await this.audit.record({
+          await runJobsSweep(
+            this.jobsDeps(),
+            'billing-renewal-invoices',
+            {
               tenantId: subscription.tenantId,
               action: 'tenant.plan.change',
               entity: 'Tenant',
@@ -1334,8 +1112,20 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
                 planVersionId: subscription.pendingPlanVersionId,
                 source: 'pending-plan-change',
               },
-            });
-          }
+            },
+            (tx) =>
+              applyPendingPlan(tx, {
+                subscriptionId: subscription.id,
+                tenantId: subscription.tenantId,
+                pendingPlanVersionId: subscription.pendingPlanVersionId!,
+                entitlementsSnapshot: {
+                  features: subscription.pendingPlanVersion!.features,
+                  limits: subscription.pendingPlanVersion!.limits,
+                  changedAt: now.toISOString(),
+                },
+                now,
+              }),
+          );
           planVersion = subscription.pendingPlanVersion;
           counts.pendingApplied += 1;
         }
@@ -1350,26 +1140,11 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           // Add-on-only metering is postpaid too: a fixed plan with a
           // metered add-on must not go down the prepaid branch with no
           // usage reading (engine would throw every tick).
-          const meteredAddOns = this.readsEnabled()
-            ? await runJobsRead(
+          const meteredAddOns = (await runJobsRead(
                 this.jobsDeps(),
                 'billing-renewal-invoices',
                 (tx) => meteredAddOnCount(tx, subscription.id),
-              )
-            : await this.prisma.subscriptionAddOn.count({
-                where: {
-                  subscriptionId: subscription.id,
-                  endedAt: null,
-                  // Catalog metering OR a per-tenant metering
-                  // override: either makes renewal post-paid, else
-                  // the fixed branch would compute with usage {}
-                  // and the engine would refuse to bill.
-                  OR: [
-                    { addOn: { metering: { not: null as never } } },
-                    { meteringOverride: { not: null as never } },
-                  ],
-                },
-              });
+              ));
           metered = meteredAddOns > 0;
         }
         const leadDays = renewalLeadDays(
@@ -1544,8 +1319,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
           // retry that finds the final invoice must neither roll the
           // period past an OPEN invoice nor raise the deposit peak
           // from a recomputed bill with no invoice behind it.
-          const existingMetered = this.readsEnabled()
-            ? await runJobsRead(
+          const existingMetered = (await runJobsRead(
                 this.jobsDeps(),
                 'billing-renewal-invoices',
                 (tx) =>
@@ -1554,17 +1328,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
                     subscription.id,
                     subscription.currentPeriodStart,
                   ),
-              )
-            : await this.prisma.invoice.findFirst({
-                where: {
-                  subscriptionId: subscription.id,
-                  status: { in: ['OPEN', 'PAID'] },
-                  kind: 'METERED',
-                  periodStart: subscription.currentPeriodStart,
-                  NOT: { metadata: { path: ['midCycle'], equals: true } },
-                },
-                select: { id: true, status: true },
-              });
+              ));
           if (existingMetered?.status === 'PAID') {
             // Deposit top-up on an already-paid final invoice: apply
             // it if the payment path somehow missed it (idempotent).
@@ -1668,30 +1432,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
               paidRenewal = true;
             }
           }
-          if (paidRenewal) {
-            // Post-paid period is settled: roll into the next period
-            // (the same roll approveProof performs for proof payments).
-            await this.transition({
-              job: 'billing-renewal-invoices',
-              subscriptionId: subscription.id,
-              tenantId: subscription.tenantId,
-              subscription: {
-                status: 'ACTIVE',
-                currentPeriodStart: subscription.currentPeriodEnd,
-                currentPeriodEnd: addInterval(
-                  subscription.currentPeriodEnd,
-                  planVersion.interval,
-                  planVersion.intervalDays,
-                ),
-              },
-              tenant: { status: 'ACTIVE', graceEndsAt: null },
-              audit: {
-                action: 'billing.job.renewal-paid',
-                after: { kind: 'METERED' },
-              },
-              prismaAudit: false,
-            });
-          }
+          
         } else {
           const periodStart = subscription.currentPeriodEnd;
           const periodEnd = addInterval(
@@ -1751,20 +1492,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             counts.freePeriodsConsumed += 1;
             continue;
           }
-          const existing = this.readsEnabled()
-            ? await runJobsRead(this.jobsDeps(), 'billing-renewal-invoices', (tx) =>
+          const existing = (await runJobsRead(this.jobsDeps(), 'billing-renewal-invoices', (tx) =>
                 existingFixedInvoice(tx, subscription.id, periodStart),
-              )
-            : await this.prisma.invoice.findFirst({
-                where: {
-                  subscriptionId: subscription.id,
-                  status: { in: ['OPEN', 'PAID'] },
-                  kind: 'SUBSCRIPTION',
-                  periodStart: { gte: periodStart },
-                },
-                orderBy: { periodStart: 'asc' },
-                select: { id: true, status: true, periodStart: true, periodEnd: true },
-              });
+              ));
           let paidPeriod: { start: Date; end: Date } | null =
             existing?.status === 'PAID'
               ? {
@@ -1810,7 +1540,7 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
             });
           }
         }
-        if (periodEnded && !paidRenewal) {
+        if ((periodEnded)) {
           const graceEndsAt = new Date(now.getTime() + graceDays * DAY_MS);
           await this.transition({
             job: 'billing-renewal-invoices',
@@ -1841,26 +1571,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // invoice and filtered in memory. The (status, dueAt) index serves this
     // shape. The in-memory classifier below still decides OVERDUE vs
     // DUE_SOON per invoice.
-    const open = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-reminders', (tx) =>
+    const open = (await runJobsRead(this.jobsDeps(), 'billing-reminders', (tx) =>
           openInvoicesForReminders(
             tx,
             new Date(now.getTime() + RENEWAL_NOTICE_DAYS * DAY_MS),
             BILLING_JOB_BATCH_SIZE,
           ),
-        )
-      : await this.prisma.invoice.findMany({
-          where: {
-            tenant: { isSystem: false },
-            status: 'OPEN',
-            dueAt: { lte: new Date(now.getTime() + RENEWAL_NOTICE_DAYS * DAY_MS) },
-          },
-          orderBy: { dueAt: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          include: {
-            tenant: { select: { id: true, name: true, ownerEmail: true, status: true } },
-          },
-        });
+        ));
     this.warnIfCapped('reminders', 'open invoices due soon/overdue', open);
     for (const invoice of open) {
       if (invoice.tenant.status === 'DELETED') continue;
@@ -1911,20 +1628,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     const cancelAfterDays =
       Number(process.env.BILLING_CANCEL_AFTER_DAYS) || DEFAULT_CANCEL_AFTER_DAYS;
 
-    const pastGrace = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-grace-suspend', (tx) =>
+    const pastGrace = (await runJobsRead(this.jobsDeps(), 'billing-grace-suspend', (tx) =>
           tenantsPastGrace(tx, now, BILLING_JOB_BATCH_SIZE),
-        )
-      : await this.prisma.tenant.findMany({
-          where: {
-            status: 'PAST_DUE',
-            graceEndsAt: { lte: now },
-            isSystem: false,
-          },
-          orderBy: { graceEndsAt: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          select: { id: true, slug: true },
-        });
+        ));
     this.warnIfCapped('grace-suspend', 'tenants past grace', pastGrace);
     for (const tenant of pastGrace) {
       try {
@@ -1946,24 +1652,13 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     // (status, createdAt) index narrows to the SUSPENDED subset (tiny by
     // nature), and the sort runs over that subset only. Revisit if
     // suspended tenants ever number in the thousands.
-    const stale = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-grace-suspend', (tx) =>
+    const stale = (await runJobsRead(this.jobsDeps(), 'billing-grace-suspend', (tx) =>
           staleSuspendedTenants(
             tx,
             new Date(now.getTime() - cancelAfterDays * DAY_MS),
             BILLING_JOB_BATCH_SIZE,
           ),
-        )
-      : await this.prisma.tenant.findMany({
-          where: {
-            status: 'SUSPENDED',
-            suspendedAt: { lte: new Date(now.getTime() - cancelAfterDays * DAY_MS) },
-            isSystem: false,
-          },
-          orderBy: { suspendedAt: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          select: { id: true },
-        });
+        ));
     this.warnIfCapped('grace-suspend', 'stale suspended tenants', stale);
     for (const tenant of stale) {
       try {
@@ -1986,20 +1681,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   private async cancelAtPeriodEnd(result: JobResult): Promise<void> {
     const now = new Date();
     const counts = { cancelled: 0 };
-    const due = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-cancel-at-period-end', (tx) =>
+    const due = (await runJobsRead(this.jobsDeps(), 'billing-cancel-at-period-end', (tx) =>
           cancelDueSubscriptions(tx, now, BILLING_JOB_BATCH_SIZE),
-        )
-      : await this.prisma.subscription.findMany({
-          where: {
-            cancelAtPeriodEnd: true,
-            currentPeriodEnd: { lte: now },
-            tenant: { isSystem: false },
-          },
-          orderBy: { currentPeriodEnd: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          include: { tenant: { select: { id: true, status: true } } },
-        });
+        ));
     this.warnIfCapped('cancel-at-period-end', 'subscriptions due to cancel', due);
     for (const subscription of due) {
       if (subscription.tenant.status === 'DELETED') continue;
@@ -2115,17 +1799,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
   private async heldLimitSnapshots(result: JobResult): Promise<void> {
     const now = new Date();
     const fetcher = async (tenantId: string, slug: string) => {
-      const sub = this.readsEnabled()
-        ? await runJobsRead(this.jobsDeps(), 'billing-held-limit-snapshots', (tx) =>
+      const sub = (await runJobsRead(this.jobsDeps(), 'billing-held-limit-snapshots', (tx) =>
             heldLimitSubscription(tx, tenantId),
-          )
-        : await this.prisma.subscription.findFirst({
-            where: {
-              tenantId,
-              status: { in: ['ACTIVE', 'TRIAL', 'PAST_DUE'] },
-            },
-            select: { currentPeriodStart: true, currentPeriodEnd: true },
-          });
+          ));
       if (!sub || !sub.currentPeriodStart || !sub.currentPeriodEnd) return {};
       return this.pricing.fetchPeriodUsage(
         tenantId,
@@ -2159,22 +1835,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
       midCycleInvoices: 0,
       hardBreached: 0,
     };
-    const subs = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-ceiling-check', (tx) =>
+    const subs = (await runJobsRead(this.jobsDeps(), 'billing-ceiling-check', (tx) =>
           ceilingSubscriptions(tx, BILLING_JOB_BATCH_SIZE),
-        )
-      : await this.prisma.subscription.findMany({
-          where: {
-            status: { in: ['ACTIVE', 'PAST_DUE'] },
-            tenant: { isSystem: false },
-          },
-          orderBy: { currentPeriodEnd: 'asc' },
-          take: BILLING_JOB_BATCH_SIZE,
-          include: {
-            tenant: { select: { status: true } },
-            planVersion: { select: { pricing: true } },
-          },
-        });
+        ));
     this.warnIfCapped('ceiling-check', 'metered subscriptions', subs);
     for (const sub of subs) {
       if (sub.tenant.status === 'DELETED') continue;
@@ -2321,14 +1984,9 @@ export class BillingJobsService implements OnModuleInit, OnModuleDestroy {
     body: string,
     result: JobResult,
   ): Promise<void> {
-    const operators = this.readsEnabled()
-      ? await runJobsRead(this.jobsDeps(), 'billing-ops-alert', (tx) =>
+    const operators = (await runJobsRead(this.jobsDeps(), 'billing-ops-alert', (tx) =>
           operatorEmails(tx),
-        )
-      : await this.prisma.platformUser.findMany({
-          where: { role: 'SUPERADMIN', status: 'ACTIVE' },
-          select: { email: true },
-        });
+        ));
     for (const operator of operators) {
       try {
         await this.mail.sendOpsAlert({

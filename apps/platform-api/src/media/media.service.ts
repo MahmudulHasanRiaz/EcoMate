@@ -8,20 +8,8 @@ import {
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { AuditService } from '../common/audit.service';
-import { Prisma } from '../generated/prisma/client';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from '../database';
+
 import {
   avatarKeyForUser,
   deleteMediaAssetAndClearAvatar,
@@ -184,39 +172,26 @@ export class MediaService {
   private readonly logger = new Logger(MediaService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly storage: MediaStorageService,
     private readonly audit: AuditService,
     // media.reads dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs; Nest injects via
     // MediaModule's PlatformDatabaseModule + ClosureFlagsModule.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
-    );
-  }
+  
 
-  private writesEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      MEDIA_WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(MEDIA_WRITES_CLOSURE)
-    );
-  }
+  
 
-  private operatorWriteCtx(actor: MediaActor) {
+  private operatorWriteCtx(actor: MediaActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException('Operator identity is required');
+    }
     return mintOperatorContext({
       operatorId: actor.id,
       role: actor.role as PlatformRole,
@@ -234,7 +209,10 @@ export class MediaService {
     });
   }
 
-  private operatorCtx(actor: MediaActor) {
+  private operatorCtx(actor: MediaActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException('Operator identity is required');
+    }
     return mintOperatorContext({
       operatorId: actor.id,
       role: actor.role as PlatformRole,
@@ -333,52 +311,12 @@ export class MediaService {
   ): Promise<MediaListResponse> {
     const { q, kind, folder, mimes, limit, offset } =
       this.clampListParams(params);
-    const conditions: Prisma.Sql[] = [];
-    if (q !== '') {
-      const like = `%${escapeLikePattern(q)}%`;
-      conditions.push(Prisma.sql`(
-        "originalFilename" ILIKE ${like}
-        OR EXISTS (SELECT 1 FROM unnest(tags) AS t WHERE t ILIKE ${like})
-      )`);
-    }
     const mimeFilter = mimes ?? (kind ? [...KIND_MIMES[kind]] : undefined);
-    if (actor && this.readsEnabled()) {
-      const { rows, total } = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) =>
-          listMediaAssets(tx, { q, mimeFilter, folder, limit, offset }),
-      );
-      const base = this.storage.publicBaseUrl();
-      return {
-        items: rows.map((row) => this.mediaViewOf(row, base)),
-        total,
-        limit,
-        offset,
-      };
-    }
-    if (mimeFilter !== undefined) {
-      conditions.push(
-        Prisma.sql`"mimeType" = ANY(${mimeFilter}::text[])`,
-      );
-    }
-    if (folder !== undefined) {
-      conditions.push(Prisma.sql`"folder" = ${folder}`);
-    }
-    const where =
-      conditions.length === 0
-        ? Prisma.empty
-        : Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`;
-    const [countRows, rows] = await Promise.all([
-      this.prisma.$queryRaw<{ count: bigint }[]>(
-        Prisma.sql`SELECT count(*)::bigint AS count FROM "MediaAsset" ${where}`,
-      ),
-      this.prisma.$queryRaw<MediaAssetRow[]>(
-        Prisma.sql`SELECT * FROM "MediaAsset" ${where}
-          ORDER BY "createdAt" DESC, id DESC
-          LIMIT ${limit} OFFSET ${offset}`,
-      ),
-    ]);
-    const total = Number(countRows[0]?.count ?? 0);
+    const { rows, total } = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) =>
+        listMediaAssets(tx, { q, mimeFilter, folder, limit, offset }),
+    );
     const base = this.storage.publicBaseUrl();
     return {
       items: rows.map((row) => this.mediaViewOf(row, base)),
@@ -389,7 +327,7 @@ export class MediaService {
   }
 
   async detail(id: string, actor?: MediaActor): Promise<MediaAssetView> {
-    if (actor && this.readsEnabled()) {
+    if ((actor)) {
       if (!/^[0-9a-f-]{36}$/i.test(id)) {
         throw new BadRequestException('Invalid media id.');
       }
@@ -400,30 +338,15 @@ export class MediaService {
       if (!row) throw new NotFoundException('Media asset not found.');
       return this.mediaViewOf(row, this.storage.publicBaseUrl());
     }
-    const row = await this.requireRow(id, actor);
-    return this.mediaViewOf(row, this.storage.publicBaseUrl());
+    throw new BadRequestException('Operator identity is required');
   }
 
   async stats(actor?: MediaActor): Promise<MediaStats> {
-    if (actor && this.readsEnabled()) {
-      const { groups, folderCount } = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) => mediaStats(tx),
-      );
-      return this.statsOf(groups, folderCount);
-    }
-    const [groups, folders] = await Promise.all([
-      this.prisma.mediaAsset.groupBy({
-        by: ['mimeType'],
-        _count: { _all: true },
-        _sum: { byteSize: true },
-      }),
-      this.prisma.mediaAsset.findMany({
-        select: { folder: true },
-        distinct: ['folder'],
-      }),
-    ]);
-    return this.statsOf(groups, folders.length);
+    const { groups, folderCount } = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => mediaStats(tx),
+    );
+    return this.statsOf(groups, folderCount);
   }
 
   private statsOf(
@@ -478,76 +401,44 @@ export class MediaService {
       .digest('hex');
     // External storage call stays OUTSIDE any tx (both paths).
     await driver.put(key, Buffer.from(verified.bytes), mime);
-    if (actor && this.writesEnabled()) {
-      try {
-        const row = await this.platformDb!.withPlatform(
-          this.operatorWriteCtx(actor),
-          (tx) =>
-            insertMediaAsset(tx, {
-              id: randomUUID(),
-              objectKey: key,
-              driver: driver.name,
-              originalFilename: filename,
-              mimeType: mime,
-              byteSize: verified.bytes.byteLength,
-              checksumSha256: checksum,
-              width: verified.width,
-              height: verified.height,
-              folder,
-              tags,
-              uploadedByUserId,
-            }),
-          {
-            audit: (row) => ({
-              action: 'media.upload',
-              entity: 'MediaAsset',
-              entityId: row.id,
-              after: {
-                filename,
-                mimeType: mime,
-                byteSize: row.byteSize.toString(),
-                folder,
-                driver: driver.name,
-              },
-            }),
-          },
-        );
-        return this.mediaViewOf(row, this.storage.publicBaseUrl());
-      } catch (err) {
-        await driver.delete(key).catch(() => undefined);
-        throw err;
-      }
-    }
-    let row: MediaAssetRow;
     try {
-      row = await this.prisma.mediaAsset.create({
-        data: {
-          objectKey: key,
-          driver: driver.name,
-          originalFilename: filename,
-          mimeType: mime,
-          byteSize: verified.bytes.byteLength,
-          checksumSha256: checksum,
-          width: verified.width,
-          height: verified.height,
-          folder,
-          tags,
-          uploadedByUserId,
+      const row = await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        (tx) =>
+          insertMediaAsset(tx, {
+            id: randomUUID(),
+            objectKey: key,
+            driver: driver.name,
+            originalFilename: filename,
+            mimeType: mime,
+            byteSize: verified.bytes.byteLength,
+            checksumSha256: checksum,
+            width: verified.width,
+            height: verified.height,
+            folder,
+            tags,
+            uploadedByUserId,
+          }),
+        {
+          audit: (row) => ({
+            action: 'media.upload',
+            entity: 'MediaAsset',
+            entityId: row.id,
+            after: {
+              filename,
+              mimeType: mime,
+              byteSize: row.byteSize.toString(),
+              folder,
+              driver: driver.name,
+            },
+          }),
         },
-      });
+      );
+      return this.mediaViewOf(row, this.storage.publicBaseUrl());
     } catch (err) {
-      // The object is stored but the row is not — remove the orphan rather than leak it.
       await driver.delete(key).catch(() => undefined);
       throw err;
     }
-    await this.audit.record({
-      actorId: uploadedByUserId,
-      action: 'media.upload',
-      entity: 'MediaAsset',
-      entityId: row.id,
-      after: { filename, mimeType: mime, byteSize: row.byteSize.toString(), folder, driver: driver.name },
-    });
-    return this.mediaViewOf(row, this.storage.publicBaseUrl());
   }
 
   /**
@@ -593,48 +484,31 @@ export class MediaService {
     actorId?: string,
     actor?: MediaActor,
   ): Promise<MediaAssetView> {
-    if (actor && this.writesEnabled()) {
-      if (!/^[0-9a-f-]{36}$/i.test(id)) {
-        throw new BadRequestException('Invalid media id.');
-      }
-      const { updated } = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        async (tx) => {
-          const row = await mediaAssetById(tx, id);
-          if (!row) throw new NotFoundException('Media asset not found.');
-          const next = normalizeFilename(filename);
-          const updated = await updateMediaAsset(tx, row.id, {
-            originalFilename: next,
-          });
-          if (!updated) throw new NotFoundException('Media asset not found.');
-          return { row, next, updated };
-        },
-        {
-          audit: (r) => ({
-            action: 'media.update',
-            entity: 'MediaAsset',
-            entityId: r.row.id,
-            before: { originalFilename: r.row.originalFilename },
-            after: { originalFilename: r.next },
-          }),
-        },
-      );
-      return this.mediaViewOf(updated, this.storage.publicBaseUrl());
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      throw new BadRequestException('Invalid media id.');
     }
-    const row = await this.requireRow(id, actor);
-    const next = normalizeFilename(filename);
-    const updated = await this.prisma.mediaAsset.update({
-      where: { id: row.id },
-      data: { originalFilename: next },
-    });
-    await this.audit.record({
-      actorId,
-      action: 'media.update',
-      entity: 'MediaAsset',
-      entityId: row.id,
-      before: { originalFilename: row.originalFilename },
-      after: { originalFilename: next },
-    });
+    const { updated } = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      async (tx) => {
+        const row = await mediaAssetById(tx, id);
+        if (!row) throw new NotFoundException('Media asset not found.');
+        const next = normalizeFilename(filename);
+        const updated = await updateMediaAsset(tx, row.id, {
+          originalFilename: next,
+        });
+        if (!updated) throw new NotFoundException('Media asset not found.');
+        return { row, next, updated };
+      },
+      {
+        audit: (r) => ({
+          action: 'media.update',
+          entity: 'MediaAsset',
+          entityId: r.row.id,
+          before: { originalFilename: r.row.originalFilename },
+          after: { originalFilename: r.next },
+        }),
+      },
+    );
     return this.mediaViewOf(updated, this.storage.publicBaseUrl());
   }
 
@@ -644,48 +518,31 @@ export class MediaService {
     actorId?: string,
     actor?: MediaActor,
   ): Promise<MediaAssetView> {
-    if (actor && this.writesEnabled()) {
-      if (!/^[0-9a-f-]{36}$/i.test(id)) {
-        throw new BadRequestException('Invalid media id.');
-      }
-      const { updated } = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        async (tx) => {
-          const row = await mediaAssetById(tx, id);
-          if (!row) throw new NotFoundException('Media asset not found.');
-          const next = normalizeFolder(folder);
-          const updated = await updateMediaAsset(tx, row.id, {
-            folder: next,
-          });
-          if (!updated) throw new NotFoundException('Media asset not found.');
-          return { row, next, updated };
-        },
-        {
-          audit: (r) => ({
-            action: 'media.update',
-            entity: 'MediaAsset',
-            entityId: r.row.id,
-            before: { folder: r.row.folder },
-            after: { folder: r.next },
-          }),
-        },
-      );
-      return this.mediaViewOf(updated, this.storage.publicBaseUrl());
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      throw new BadRequestException('Invalid media id.');
     }
-    const row = await this.requireRow(id, actor);
-    const next = normalizeFolder(folder);
-    const updated = await this.prisma.mediaAsset.update({
-      where: { id: row.id },
-      data: { folder: next },
-    });
-    await this.audit.record({
-      actorId,
-      action: 'media.update',
-      entity: 'MediaAsset',
-      entityId: row.id,
-      before: { folder: row.folder },
-      after: { folder: next },
-    });
+    const { updated } = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      async (tx) => {
+        const row = await mediaAssetById(tx, id);
+        if (!row) throw new NotFoundException('Media asset not found.');
+        const next = normalizeFolder(folder);
+        const updated = await updateMediaAsset(tx, row.id, {
+          folder: next,
+        });
+        if (!updated) throw new NotFoundException('Media asset not found.');
+        return { row, next, updated };
+      },
+      {
+        audit: (r) => ({
+          action: 'media.update',
+          entity: 'MediaAsset',
+          entityId: r.row.id,
+          before: { folder: r.row.folder },
+          after: { folder: r.next },
+        }),
+      },
+    );
     return this.mediaViewOf(updated, this.storage.publicBaseUrl());
   }
 
@@ -695,46 +552,29 @@ export class MediaService {
     actorId?: string,
     actor?: MediaActor,
   ): Promise<MediaAssetView> {
-    if (actor && this.writesEnabled()) {
-      if (!/^[0-9a-f-]{36}$/i.test(id)) {
-        throw new BadRequestException('Invalid media id.');
-      }
-      const { updated } = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        async (tx) => {
-          const row = await mediaAssetById(tx, id);
-          if (!row) throw new NotFoundException('Media asset not found.');
-          const next = normalizeTags(tags);
-          const updated = await updateMediaAsset(tx, row.id, { tags: next });
-          if (!updated) throw new NotFoundException('Media asset not found.');
-          return { row, next, updated };
-        },
-        {
-          audit: (r) => ({
-            action: 'media.update',
-            entity: 'MediaAsset',
-            entityId: r.row.id,
-            before: { tags: r.row.tags },
-            after: { tags: r.next },
-          }),
-        },
-      );
-      return this.mediaViewOf(updated, this.storage.publicBaseUrl());
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      throw new BadRequestException('Invalid media id.');
     }
-    const row = await this.requireRow(id, actor);
-    const next = normalizeTags(tags);
-    const updated = await this.prisma.mediaAsset.update({
-      where: { id: row.id },
-      data: { tags: next },
-    });
-    await this.audit.record({
-      actorId,
-      action: 'media.update',
-      entity: 'MediaAsset',
-      entityId: row.id,
-      before: { tags: row.tags },
-      after: { tags: next },
-    });
+    const { updated } = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      async (tx) => {
+        const row = await mediaAssetById(tx, id);
+        if (!row) throw new NotFoundException('Media asset not found.');
+        const next = normalizeTags(tags);
+        const updated = await updateMediaAsset(tx, row.id, { tags: next });
+        if (!updated) throw new NotFoundException('Media asset not found.');
+        return { row, next, updated };
+      },
+      {
+        audit: (r) => ({
+          action: 'media.update',
+          entity: 'MediaAsset',
+          entityId: r.row.id,
+          before: { tags: r.row.tags },
+          after: { tags: r.next },
+        }),
+      },
+    );
     return this.mediaViewOf(updated, this.storage.publicBaseUrl());
   }
 
@@ -752,7 +592,7 @@ export class MediaService {
     // actorType PLATFORM + actorId 'retention-cleanup', which
     // FK-fails fail-open (no row, error log). Operator delete
     // unchanged.
-    if (this.writesEnabled() && (actor || actorId === 'retention-cleanup')) {
+    if (((actor || actorId === 'retention-cleanup'))) {
       if (!/^[0-9a-f-]{36}$/i.test(id)) {
         throw new BadRequestException('Invalid media id.');
       }
@@ -800,34 +640,7 @@ export class MediaService {
       });
       return;
     }
-    const row = await this.requireRow(id, actor);
-    await this.prisma.mediaAsset.delete({ where: { id: row.id } });
-    // An avatar pointing at this object would dangle: clear it so
-    // /auth/me stays honest (the Avatar fallback chain would cover a
-    // dangling key anyway, but the stored state should not lie).
-    await this.prisma.platformUser.updateMany({
-      where: { avatarKey: row.objectKey },
-      data: { avatarKey: null },
-    });
-    const driver = await this.storage.resolveDriver(
-      row.driver === 'r2' ? 'r2' : 'local',
-    );
-    await driver.delete(row.objectKey).catch((err) => {
-      this.logger.warn(
-        `Media object ${row.objectKey} could not be deleted after row ${row.id} was removed: ${(err as Error).message}`,
-      );
-    });
-    await this.audit.record({
-      actorId,
-      action: 'media.delete',
-      entity: 'MediaAsset',
-      entityId: row.id,
-      before: {
-        originalFilename: row.originalFilename,
-        mimeType: row.mimeType,
-        objectKey: row.objectKey,
-      },
-    });
+    throw new BadRequestException('Operator identity is required');
   }
 
   async getContent(id: string): Promise<{
@@ -835,9 +648,7 @@ export class MediaService {
     bytes: Buffer;
     mimeType: string;
   }> {
-    const row = this.readsEnabled()
-      ? await this.publicRow(id)
-      : await this.requireRow(id);
+    const row = (await this.publicRow(id));
     const driver = await this.storage.resolveDriver(
       row.driver === 'r2' ? 'r2' : 'local',
     );
@@ -874,66 +685,33 @@ export class MediaService {
     userId: string,
     key: string | undefined,
   ): Promise<{ bytes: Buffer; mimeType: string }> {
-    if (this.readsEnabled()) {
-      const found = /^[0-9a-f-]{36}$/i.test(userId)
-        ? await this.platformDb!.withPlatform(this.publicCtx(), async (tx) => {
-            const user = await avatarKeyForUser(tx, userId);
-            if (!user?.avatarKey || !key || key !== user.avatarKey) {
-              return null;
-            }
-            return mediaAssetByObjectKey(tx, user.avatarKey);
-          })
-        : null;
-      if (!found) throw new NotFoundException('Avatar not found.');
-      const driver = await this.storage.resolveDriver(
-        found.driver === 'r2' ? 'r2' : 'local',
-      );
-      const obj = await driver.get(found.objectKey);
-      if (!obj) {
-        throw new NotFoundException('Avatar not found.');
-      }
-      return { bytes: obj.bytes, mimeType: found.mimeType };
-    }
-    const user = /^[0-9a-f-]{36}$/i.test(userId)
-      ? await this.prisma.platformUser.findUnique({
-          where: { id: userId },
-          select: { avatarKey: true },
+    const found = /^[0-9a-f-]{36}$/i.test(userId)
+      ? await this.platformDb!.withPlatform(this.publicCtx(), async (tx) => {
+          const user = await avatarKeyForUser(tx, userId);
+          if (!user?.avatarKey || !key || key !== user.avatarKey) {
+            return null;
+          }
+          return mediaAssetByObjectKey(tx, user.avatarKey);
         })
       : null;
-    if (!user?.avatarKey || !key || key !== user.avatarKey) {
-      throw new NotFoundException('Avatar not found.');
-    }
-    const row = await this.prisma.mediaAsset.findUnique({
-      where: { objectKey: user.avatarKey },
-    });
-    if (!row) throw new NotFoundException('Avatar not found.');
+    if (!found) throw new NotFoundException('Avatar not found.');
     const driver = await this.storage.resolveDriver(
-      row.driver === 'r2' ? 'r2' : 'local',
+      found.driver === 'r2' ? 'r2' : 'local',
     );
-    const obj = await driver.get(row.objectKey);
+    const obj = await driver.get(found.objectKey);
     if (!obj) {
       throw new NotFoundException('Avatar not found.');
     }
-    return { bytes: obj.bytes, mimeType: row.mimeType };
+    return { bytes: obj.bytes, mimeType: found.mimeType };
   }
 
   /** Distinct folders present in the library, sorted ("" = root first when present). */
   async listFolders(actor?: MediaActor): Promise<string[]> {
-    if (actor && this.readsEnabled()) {
-      const folders = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) => listMediaFolders(tx),
-      );
-      return [...new Set(['', ...folders])];
-    }
-    const rows = await this.prisma.mediaAsset.findMany({
-      select: { folder: true },
-      distinct: ['folder'],
-      orderBy: { folder: 'asc' },
-    });
-    // Root ('') always exists as a folder — even with zero assets, so
-    // the move-to-folder picker never renders an empty select.
-    return [...new Set(['', ...rows.map((r) => r.folder)])];
+    const folders = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => listMediaFolders(tx),
+    );
+    return [...new Set(['', ...folders])];
   }
 
   /**
@@ -944,25 +722,15 @@ export class MediaService {
    * enough (the URL carries the asset id, which is unique).
    */
   async usage(id: string, actor?: MediaActor): Promise<MediaUsageRef[]> {
-    if (actor && this.readsEnabled()) {
-      if (!/^[0-9a-f-]{36}$/i.test(id)) {
-        throw new BadRequestException('Invalid media id.');
-      }
-      const data = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) => mediaUsageData(tx, id),
-      );
-      if (!data) throw new NotFoundException('Media asset not found.');
-      return this.usageRefsOf(data.row, data.brandingValue, data.contentRows);
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      throw new BadRequestException('Invalid media id.');
     }
-    const row = await this.requireRow(id, actor);
-    const branding = await this.prisma.platformSetting.findUnique({
-      where: { key: 'branding' },
-    });
-    const contentRows = await this.prisma.landingContent.findMany({
-      select: { section: true, key: true, locale: true, value: true },
-    });
-    return this.usageRefsOf(row, branding?.value, contentRows);
+    const data = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => mediaUsageData(tx, id),
+    );
+    if (!data) throw new NotFoundException('Media asset not found.');
+    return this.usageRefsOf(data.row, data.brandingValue, data.contentRows);
   }
 
   private usageRefsOf(
@@ -1008,29 +776,5 @@ export class MediaService {
     return refs;
   }
 
-  /**
-   * P10-D shared guard pre-read sweep (media.reads): SQL when
-   * the reads flag is ON and an operator actor is threaded
-   * (detail/usage + rename/move/tags/delete Prisma-fallback
-   * guard reads); Prisma otherwise (flag OFF byte-identical).
-   * The pre-read ran outside the write tx on Prisma too, so
-   * reads-ON/writes-OFF splits no atomicity that existed.
-   */
-  private async requireRow(
-    id: string,
-    actor?: MediaActor,
-  ): Promise<MediaAssetRow> {
-    if (!/^[0-9a-f-]{36}$/i.test(id)) {
-      throw new BadRequestException('Invalid media id.');
-    }
-    const row =
-      actor && this.readsEnabled()
-        ? await this.platformDb!.withPlatform(
-            this.operatorCtx(actor),
-            (tx) => mediaAssetById(tx, id),
-          )
-        : await this.prisma.mediaAsset.findUnique({ where: { id } });
-    if (!row) throw new NotFoundException('Media asset not found.');
-    return row;
-  }
+  
 }

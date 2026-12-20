@@ -1,4 +1,4 @@
-import { Prisma } from "../generated/prisma/client";
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from "../database";
 
 /**
@@ -28,7 +28,7 @@ import type { PlatformTx } from "../database";
  *
  * Shape contract: exact Prisma select/include shapes of the reads
  * replaced. amountBDT is Decimal(12,2): selected ::text and
- * rebuilt as Prisma.Decimal, byte-identical value/JSON to Prisma.
+ * rebuilt as BigNumber, byte-identical value/JSON to Prisma.
  * Dates are timestamp(3) wall-time = UTC: selected
  * AT TIME ZONE 'UTC', mapped to Date; expiry comparisons bind
  * ISO text with the Z stripped (wall-time to wall-time, blog
@@ -277,7 +277,7 @@ export interface EmailTopUpHistoryRow {
   id: string;
   tenantId: string;
   invoiceId: string;
-  amountBDT: Prisma.Decimal;
+  amountBDT: BigNumber;
   emailsGranted: number;
   rateSnapshot: unknown;
   status: string;
@@ -326,7 +326,7 @@ export async function emailTopUpHistory(
       id: row.id as string,
       tenantId: row.tenantId as string,
       invoiceId: row.invoiceId as string,
-      amountBDT: new Prisma.Decimal(String(row.amountBDT)),
+      amountBDT: new BigNumber(String(row.amountBDT)),
       emailsGranted: row.emailsGranted as number,
       rateSnapshot: toJson(row.rateSnapshot),
       status: row.status as string,
@@ -364,7 +364,7 @@ export interface EmailOverviewData {
   }>;
   volume: {
     _count: { id: number };
-    _sum: { emailsGranted: number | null; amountBDT: Prisma.Decimal | null };
+    _sum: { emailsGranted: number | null; amountBDT: BigNumber | null };
   };
 }
 
@@ -451,7 +451,7 @@ export async function emailOverviewData(
         amountBDT:
           volume?.amountBDT === null || volume?.amountBDT === undefined
             ? null
-            : new Prisma.Decimal(String(volume.amountBDT)),
+            : new BigNumber(String(volume.amountBDT)),
       },
     },
   };

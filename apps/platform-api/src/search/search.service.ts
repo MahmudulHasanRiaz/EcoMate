@@ -1,17 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole, type PlatformTx } from '../database';
 import { BillingJobsService, type JobName } from '../jobs/billing-jobs.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { ROLE_MATRIX } from '../users/role-matrix';
 import {
   searchAuditRows,
@@ -216,24 +206,18 @@ function day(value: Date | string): string {
 @Injectable()
 export class SearchService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly jobs: BillingJobsService,
     // Platform P3-A dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs; Nest injects via
     // SearchModule's PlatformDatabaseModule + ClosureFlagsModule.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb && this.closureFlags?.isEnabled(SEARCH_READS)
-    );
-  }
+  
 
   private operatorCtx(actor: SearchActor | undefined) {
     if (!actor?.id || !actor?.role) {
@@ -303,7 +287,7 @@ export class SearchService {
     // identically on both legs instead of DB-plan chance.
     const runners: Record<
       SearchType,
-      (limit: number, tx?: PlatformTx) => Promise<SearchResultItem[]>
+      (limit: number, tx: PlatformTx) => Promise<SearchResultItem[]>
     > = {
       tenant: (n, tx) => this.searchTenants(q, upper, status, n, tx),
       user: (n, tx) => this.searchUsers(q, upper, status, n, tx),
@@ -329,7 +313,7 @@ export class SearchService {
     // DB types wanted (all gated / job only) = no tx minted.
     // Prisma path: parallel, exactly as before.
     const results =
-      this.readsEnabled() && defs.some((def) => def.type !== 'job')
+      (defs.some((def) => def.type !== 'job'))
         ? await this.platformDb!.withPlatform(
             this.operatorCtx(actor),
             async (tx) => {
@@ -343,7 +327,8 @@ export class SearchService {
         : await Promise.all(
             defs.map(async (def) => ({
               def,
-              items: await runners[def.type](limit),
+              // job-only defs: in-memory runner ignores tx
+              items: await runners[def.type](limit, undefined as never),
             })),
           );
 
@@ -367,7 +352,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -384,21 +369,14 @@ export class SearchService {
     // System tenant (console inbox) never appears in tenant search.
     const where: any = { OR: or, isSystem: false };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchTenantRows(
+    const rows = (await searchTenantRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.tenant.statuses!,
           limit,
-        )
-      : await this.prisma.tenant.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      select: { id: true, name: true, slug: true, ownerEmail: true, status: true },
-    });
+        ));
     return rows.map((t) => ({
       type: 'tenant',
       id: t.id,
@@ -414,7 +392,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -428,21 +406,14 @@ export class SearchService {
     }
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchUserRows(
+    const rows = (await searchUserRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.user.statuses!,
           limit,
-        )
-      : await this.prisma.platformUser.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      select: { id: true, name: true, email: true, role: true, status: true },
-    });
+        ));
     return rows.map((u) => ({
       type: 'user',
       id: u.id,
@@ -458,7 +429,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     // Plans have no status column — ACTIVE/INACTIVE derives from isActive.
     const or: any[] = [
@@ -470,14 +441,7 @@ export class SearchService {
     if (upper === 'INACTIVE') or.push({ isActive: false });
     const where: any = { OR: or };
     if (status) where.isActive = status === 'ACTIVE';
-    const rows = tx
-      ? await searchPlanRows(tx, q, upper, status, limit)
-      : await this.prisma.plan.findMany({
-      where,
-      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      take: limit,
-      select: { id: true, name: true, slug: true, isActive: true, isPublic: true },
-    });
+    const rows = (await searchPlanRows(tx, q, upper, status, limit));
     return rows.map((p) => ({
       type: 'plan',
       id: p.id,
@@ -493,7 +457,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { number: this.contains(q) },
@@ -505,21 +469,14 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchInvoiceRows(
+    const rows = (await searchInvoiceRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.invoice.statuses!,
           limit,
-        )
-      : await this.prisma.invoice.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: { tenant: { select: { name: true, slug: true } } },
-    });
+        ));
     return rows.map((inv) => ({
       type: 'invoice',
       id: inv.id,
@@ -533,27 +490,9 @@ export class SearchService {
   private async searchPayments(
     q: string,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
-    const rows = tx
-      ? await searchPaymentRows(tx, q, limit)
-      : await this.prisma.payment.findMany({
-      where: {
-        OR: [
-          { reference: this.contains(q) },
-          { id: this.contains(q) },
-          { invoice: { number: this.contains(q) } },
-          { tenant: { name: this.contains(q) } },
-          { tenant: { slug: this.contains(q) } },
-        ],
-      },
-      orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: {
-        invoice: { select: { number: true } },
-        tenant: { select: { name: true } },
-      },
-    });
+    const rows = (await searchPaymentRows(tx, q, limit));
     return rows.map((p) => ({
       type: 'payment',
       id: p.id,
@@ -568,7 +507,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { transactionId: this.contains(q) },
@@ -582,24 +521,14 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchProofRows(
+    const rows = (await searchProofRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.proof.statuses!,
           limit,
-        )
-      : await this.prisma.paymentProof.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: {
-        invoice: { select: { number: true, currency: true } },
-        tenant: { select: { name: true } },
-      },
-    });
+        ));
     return rows.map((p) => ({
       type: 'proof',
       id: p.id,
@@ -616,7 +545,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { id: this.contains(q) },
@@ -631,24 +560,14 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchSubscriptionRows(
+    const rows = (await searchSubscriptionRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.subscription.statuses!,
           limit,
-        )
-      : await this.prisma.subscription.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: {
-        tenant: { select: { name: true, slug: true } },
-        planVersion: { include: { plan: { select: { name: true } } } },
-      },
-    });
+        ));
     return rows.map((s) => ({
       type: 'subscription',
       id: s.id,
@@ -664,7 +583,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [{ code: this.contains(q) }, { id: this.contains(q) }];
     if (upper === 'ACTIVE') or.push({ isActive: true });
@@ -672,21 +591,7 @@ export class SearchService {
     if (['PERCENT', 'FIXED'].includes(upper)) or.push({ type: upper });
     const where: any = { OR: or };
     if (status) where.isActive = status === 'ACTIVE';
-    const rows = tx
-      ? await searchCouponRows(tx, q, upper, status, limit)
-      : await this.prisma.coupon.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      select: {
-        id: true,
-        code: true,
-        type: true,
-        value: true,
-        duration: true,
-        isActive: true,
-      },
-    });
+    const rows = (await searchCouponRows(tx, q, upper, status, limit));
     return rows.map((c) => ({
       type: 'coupon',
       id: c.id,
@@ -700,27 +605,9 @@ export class SearchService {
   private async searchCreditNotes(
     q: string,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
-    const rows = tx
-      ? await searchCreditNoteRows(tx, q, limit)
-      : await this.prisma.creditNote.findMany({
-      where: {
-        OR: [
-          { reason: this.contains(q) },
-          { id: this.contains(q) },
-          { tenant: { name: this.contains(q) } },
-          { tenant: { slug: this.contains(q) } },
-          { appliedInvoice: { number: this.contains(q) } },
-        ],
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: {
-        tenant: { select: { name: true } },
-        appliedInvoice: { select: { number: true } },
-      },
-    });
+    const rows = (await searchCreditNoteRows(tx, q, limit));
     return rows.map((n) => ({
       type: 'credit-note',
       id: n.id,
@@ -735,7 +622,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -750,14 +637,7 @@ export class SearchService {
     }
     const where: any = { OR: or };
     if (status) where.isActive = status === 'ACTIVE';
-    const rows = tx
-      ? await searchMethodRows(tx, q, upper, status, limit)
-      : await this.prisma.paymentMethod.findMany({
-      where,
-      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      take: limit,
-      select: { id: true, name: true, type: true, accountNumber: true, isActive: true },
-    });
+    const rows = (await searchMethodRows(tx, q, upper, status, limit));
     return rows.map((m) => ({
       type: 'method',
       id: m.id,
@@ -807,7 +687,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { name: this.contains(q) },
@@ -819,21 +699,14 @@ export class SearchService {
     if (statusMatch) or.push(statusMatch);
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchLeadRows(
+    const rows = (await searchLeadRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.lead.statuses!,
           limit,
-        )
-      : await this.prisma.lead.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      select: { id: true, name: true, contact: true, contactType: true, status: true },
-    });
+        ));
     return rows.map((l) => ({
       type: 'lead',
       id: l.id,
@@ -849,7 +722,7 @@ export class SearchService {
     upper: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     const or: any[] = [
       { host: this.contains(q) },
@@ -862,21 +735,14 @@ export class SearchService {
     if (['SUBDOMAIN', 'CUSTOM'].includes(upper)) or.push({ type: upper });
     const where: any = { OR: or };
     if (status) where.status = status;
-    const rows = tx
-      ? await searchDomainRows(
+    const rows = (await searchDomainRows(
           tx,
           q,
           upper,
           status,
           TYPE_DEF_BY_ID.domain.statuses!,
           limit,
-        )
-      : await this.prisma.tenantDomain.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: { tenant: { select: { name: true, slug: true } } },
-    });
+        ));
     return rows.map((d) => ({
       type: 'domain',
       id: d.id,
@@ -890,31 +756,9 @@ export class SearchService {
   private async searchAudit(
     q: string,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
-    const rows = tx
-      ? await searchAuditRows(tx, q, limit)
-      : await this.prisma.auditLog.findMany({
-      where: {
-        OR: [
-          { action: this.contains(q) },
-          { entity: this.contains(q) },
-          { entityId: this.contains(q) },
-          { id: this.contains(q) },
-          { ip: this.contains(q) },
-          { actor: { name: this.contains(q) } },
-          { actor: { email: this.contains(q) } },
-          { tenant: { name: this.contains(q) } },
-          { tenant: { slug: this.contains(q) } },
-        ],
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit,
-      include: {
-        actor: { select: { name: true, email: true } },
-        tenant: { select: { name: true } },
-      },
-    });
+    const rows = (await searchAuditRows(tx, q, limit));
     return rows.map((a) => ({
       type: 'audit',
       id: a.id,
@@ -928,33 +772,13 @@ export class SearchService {
     q: string,
     status: string | undefined,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     // Invite status is derived (usedAt / expiresAt vs now), so it cannot
     // filter in Prisma — fetch a few extra rows and filter in memory.
     // The invites table is tiny (a handful of pending rows), so the
     // over-fetch is negligible.
-    const rows = tx
-      ? await searchInviteRows(tx, q, limit)
-      : await this.prisma.platformUserInvite.findMany({
-      where: {
-        OR: [
-          { email: this.contains(q) },
-          { name: this.contains(q) },
-          { id: this.contains(q) },
-        ],
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit * 5,
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        expiresAt: true,
-        usedAt: true,
-      },
-    });
+    const rows = (await searchInviteRows(tx, q, limit));
     const now = new Date();
     return rows
       .map((inv: any) => {
@@ -980,24 +804,13 @@ export class SearchService {
   private async searchLanding(
     q: string,
     limit: number,
-    tx?: PlatformTx,
+    tx: PlatformTx,
   ): Promise<SearchResultItem[]> {
     // Landing content is a small table (~70 rows); the copy lives in a
     // Json value column, so the match runs in memory over key, section,
     // locale and the stringified value.
     const needle = q.toLowerCase();
-    const rows = tx
-      ? await searchLandingRows(tx, limit)
-      : await this.prisma.landingContent.findMany({
-      select: { id: true, section: true, key: true, locale: true, value: true, isActive: true },
-      orderBy: [
-        { section: 'asc' },
-        { sortOrder: 'asc' },
-        { locale: 'asc' },
-        { key: 'asc' },
-        { id: 'asc' },
-      ],
-    });
+    const rows = (await searchLandingRows(tx, limit));
     return rows
       .filter((row: any) => {
         const haystack = [

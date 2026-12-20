@@ -5,7 +5,6 @@ import { READ_ROLES, Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { MetricsService } from './metrics.service';
 
-
 @Controller('metrics')
 @UseGuards(ConsoleAuthModeGuard, RolesGuard)
 export class MetricsController {

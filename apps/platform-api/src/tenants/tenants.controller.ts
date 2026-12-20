@@ -56,8 +56,8 @@ export class TenantsController {
 
   @Get("summary")
   @Roles(...READ_ROLES)
-  summary() {
-    return this.tenants.summary();
+  summary(@CurrentPlatformUser() user?: { id: string; role: string }) {
+    return this.tenants.summary(user);
   }
 
   @Get(":id/export")

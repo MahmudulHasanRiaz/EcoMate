@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { DomainConfigModule } from '../config/domain-config.module';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { UsersController } from './users.controller';
@@ -14,8 +13,7 @@ import { UsersService } from './users.service';
     // users.reads dual-path (flag OFF = Prisma; construction never
     // connects — the pool is lazy and closure flags fail to Prisma).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [UsersController],
   providers: [UsersService],
   exports: [UsersService],

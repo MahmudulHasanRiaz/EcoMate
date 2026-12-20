@@ -1,14 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import {
-  mintOperatorContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformPurpose,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
+import { mintOperatorContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformPurpose, type PlatformRole, type PlatformTx } from '../database';
 import type { UsageActor } from './usage.service';
 
 /**
@@ -44,15 +36,11 @@ export const USAGE_WRITE_PURPOSE = 'usage.write' as const;
 
 export interface UsageWriteDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 export function usageWritesEnabled(deps: UsageWriteDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === USAGE_WRITES_CLOSURE);
-  return known && deps.closureFlags.isEnabled(USAGE_WRITES_CLOSURE as never);
+  return !!deps.platformDb;
 }
 
 export function runUsageWrite<T>(

@@ -1,16 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, NotFoundException } from "@nestjs/common";
 import BigNumber from "bignumber.js";
-import {
-  mintOperatorContext,
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformPurpose,
-  type PlatformRole,
-  type PlatformTx,
-} from "../database";
+import { mintOperatorContext, mintSystemContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformPurpose, type PlatformRole, type PlatformTx } from "../database";
 import {
   computeExpiresAt,
   isRateConfigured,
@@ -148,16 +139,12 @@ export const EMAIL_BALANCE_MONEY_PURPOSE = "email-balance.money" as const;
 
 export interface EmailMoneyDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 /** Flag check, fail-to-Prisma (billing.money snapshot-guard shape). */
 export function emailMoneyEnabled(deps: EmailMoneyDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (EMAIL_BALANCE_MONEY_CLOSURE as string));
-  return known && deps.closureFlags.isEnabled(EMAIL_BALANCE_MONEY_CLOSURE as never);
+  return !!deps.platformDb;
 }
 
 export interface EmailMoneyActor {
@@ -618,7 +605,7 @@ async function drainLotsRow(
       kind: opts.kind,
       delta: -taken,
       balanceAfter: running,
-      reference: referenceUsed ? null : (opts.reference ?? null),
+      reference: ((opts.reference ?? null)),
       note: opts.note ?? null,
       now: opts.now,
     });

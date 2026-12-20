@@ -1,15 +1,19 @@
 import { Controller, Get, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { DomainConfigService } from '../config/domain-config.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import {
+  InjectPlatformDatabase,
+  PlatformDatabaseService,
+} from '../database';
 
 const DB_CHECK_TIMEOUT_MS = 2_000;
 
 @Controller('health')
 export class HealthController {
   constructor(
-    private readonly prisma: PlatformPrismaService,
     private readonly domainConfig: DomainConfigService,
+    @InjectPlatformDatabase()
+    private readonly platformDb?: PlatformDatabaseService,
   ) {}
 
   @Get()
@@ -58,7 +62,7 @@ export class HealthController {
     if (!this.inFlightPing) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       this.inFlightPing = Promise.race([
-        this.prisma.$queryRaw`SELECT 1`.then(() => true),
+        this.platformDb!.ping().then(() => true),
         new Promise<boolean>((resolve) => {
           timer = setTimeout(() => resolve(false), DB_CHECK_TIMEOUT_MS);
           timer.unref?.();

@@ -6,12 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
 import {
   blockingTenant,
   overridesTenant,
@@ -20,31 +15,13 @@ import {
   tenantPricingOverrides,
 } from './pricing.drizzle';
 import { PricingReads, type PricingActor } from './pricing-reads';
-import {
-  PRICING_MONEY_CLOSURE,
-  emailsSentInWindowRow,
-  pricingMoneyEnabled,
-  resolveSubscriptionPricingRow,
-  runPricingMoneySystem,
-} from './pricing.money.drizzle';
-import {
-  PRICING_WRITES_CLOSURE,
-  PRICING_WRITE_PURPOSE,
-  blockingOverrideByTenant,
-  deleteBlockingOverride as deleteBlockingOverrideRow,
-  deletePricingOverride as deletePricingOverrideRow,
-  pricingOverrideByKey,
-  pricingWritesEnabled,
-  runPricingWrite,
-  tenantSlugById,
-  upsertBlockingOverride,
-  upsertPricingOverride,
-} from './pricing.writes.drizzle';
+import { emailsSentInWindowRow, resolveSubscriptionPricingRow, runPricingMoneySystem } from './pricing.money.drizzle';
+import { PRICING_WRITE_PURPOSE, blockingOverrideByTenant, deleteBlockingOverride as deleteBlockingOverrideRow, deletePricingOverride as deletePricingOverrideRow, pricingOverrideByKey, runPricingWrite, tenantSlugById, upsertBlockingOverride, upsertPricingOverride } from './pricing.writes.drizzle';
 import { isLimitKey } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
 import { TenantRefreshService } from '../common/tenant-refresh.service';
 import { addInterval } from '../billing/billing-dates';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { formatDhakaDate } from '../usage/usage.limits';
 import { resolveBlockedAreas, resolveBlockingConfig, isForbiddenBlockingArea } from './blocking';
 import {
@@ -64,7 +41,6 @@ import {
 import { SetBlockingOverrideDto } from './dto/blocking-override.dto';
 import { SetPricingOverrideDto } from './dto/pricing-override.dto';
 import { correlationHeaders } from '../observability/request-context';
-import { effectiveAddOnPricing } from './add-on-pricing-override';
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -97,7 +73,7 @@ export class PricingService {
   private readonly logger = new Logger(PricingService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly refresh: TenantRefreshService,
     // P2-D dual-path (pricing.reads; flag OFF = Prisma
@@ -108,25 +84,18 @@ export class PricingService {
     // read legs (money input, no operator actor on the job/tenant
     // callers); the tenant-backend usage fetch itself stays
     // external, outside any tx.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {
-    this.reads = new PricingReads(platformDb, closureFlags);
+    this.reads = new PricingReads(platformDb);
   }
 
-  private writesEnabled(): boolean {
-    return pricingWritesEnabled(
-      { platformDb: this.platformDb, closureFlags: this.closureFlags },
-      PRICING_WRITES_CLOSURE,
-    );
-  }
+  
 
   private writeDeps() {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
   private readonly reads: PricingReads;
@@ -148,145 +117,17 @@ export class PricingService {
     },
     at = new Date(),
   ): Promise<ResolvedSubscriptionPricing> {
-    if (
-      pricingMoneyEnabled(
-        { platformDb: this.platformDb, closureFlags: this.closureFlags },
-        PRICING_MONEY_CLOSURE,
-      )
-    ) {
-      const resolved = await runPricingMoneySystem(
-        { platformDb: this.platformDb, closureFlags: this.closureFlags },
-        'pricing-resolve-subscription',
-        null,
-        (tx) =>
-          resolveSubscriptionPricingRow(tx, subscriptionId, planVersion, at),
-      );
-      if (!resolved) {
-        throw new NotFoundException('Subscription not found');
-      }
-      return resolved;
-    }
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { id: subscriptionId },
-      select: {
-        tenantId: true,
-        addOns: {
-          where: {
-            startedAt: { lte: at },
-            OR: [{ endedAt: null }, { endedAt: { gt: at } }],
-          },
-          include: { addOn: true },
-        },
-      },
-    });
-    if (!subscription) {
+    const resolved = await runPricingMoneySystem(
+      { platformDb: this.platformDb,  },
+      'pricing-resolve-subscription',
+      null,
+      (tx) =>
+        resolveSubscriptionPricingRow(tx, subscriptionId, planVersion, at),
+    );
+    if (!resolved) {
       throw new NotFoundException('Subscription not found');
     }
-
-    const [overrides, rateTierPurchases] = await Promise.all([
-      this.prisma.tenantPricingOverride.findMany({
-        where: { tenantId: subscription.tenantId },
-      }),
-      this.prisma.tenantPurchase.findMany({
-        where: {
-          tenantId: subscription.tenantId,
-          type: 'RATE_TIER',
-          status: 'APPLIED',
-        },
-        orderBy: { appliedAt: 'asc' },
-      }),
-    ]);
-
-    const purchases = rateTierPurchases
-      .map((purchase) => {
-        const effect = purchase.effect as {
-          perOrderRate?: unknown;
-        } | null;
-        const rate =
-          effect && typeof effect.perOrderRate === 'number'
-            ? effect.perOrderRate
-            : null;
-        return rate === null
-          ? null
-          : { feeKey: purchase.feeKey, perOrderRate: rate };
-      })
-      .filter((item): item is { feeKey: string; perOrderRate: number } =>
-        item !== null,
-      );
-
-    const { pricing, sources } = resolveEffectivePricing({
-      versionPricing: resolveVersionPricing(planVersion),
-      overrides: overrides.map((row) => ({
-        key: row.key,
-        value: Number(row.value),
-      })),
-      rateTierPurchases: purchases,
-    });
-
-    // Trial-end rule (2026-11-22): a trial-granted add-on is NEVER billed
-    // until the tenant confirms it at conversion (or an operator confirms
-    // it). This is the single billing choke point — trial expiry, renewal,
-    // plan-change close-out and quotes all flow through here — so one
-    // filter fixes the silent trial-end billing and its repeat at every
-    // later renewal. The rows still grant their features while attached
-    // (the registry is a separate read); only the money waits.
-    const addOns: ResolvedAddOn[] = subscription.addOns
-      .filter((row) => !(row.trialGranted && !row.confirmedAt))
-      .map((row) => {
-        // Per-tenant override wins field-by-field over catalog.
-        const effective = effectiveAddOnPricing(
-          {
-            price: Number(row.addOn.price),
-            interval: row.addOn.interval,
-            intervalDays: row.addOn.intervalDays,
-            metering: row.addOn.metering,
-          },
-          {
-            // Absent (undefined) = no override, same as null —
-            // Number(undefined) is NaN and `undefined !== null`
-            // would flag priceOverridden. Mirrors the Drizzle leg
-            // (pricing.money resolveSubscriptionPricingRow).
-            priceOverride:
-              row.priceOverride === null || row.priceOverride === undefined
-                ? null
-                : Number(row.priceOverride),
-            intervalOverride: row.intervalOverride ?? null,
-            intervalDaysOverride: row.intervalDaysOverride ?? null,
-            meteringOverride: row.meteringOverride ?? null,
-          },
-        );
-        const metering = effective.metering
-          ? parsePricingDocument({ metering: effective.metering }).metering
-          : undefined;
-        const planFeatures = planVersion.features ?? [];
-        // Bought quantity (direct-purchase Inbox/POS units): renewal
-        // charges price x quantity, labelled so the invoice line
-        // shows the unit count.
-        const quantity = Math.max(1, Math.floor(row.quantity ?? 1));
-        return {
-          name:
-            quantity > 1 ? `${row.addOn.name} x ${quantity}` : row.addOn.name,
-          baseFee: effective.price * quantity,
-          catalogFee: Number(row.addOn.price) * quantity,
-          priceOverridden: effective.priceOverridden,
-          metering,
-          features: row.addOn.features ?? [],
-          period:
-            effective.interval === 'CUSTOM'
-              ? ('CUSTOM_DAYS' as const)
-              : effective.interval,
-          periodDays: effective.intervalDays ?? undefined,
-          // Package already includes every granted feature: the
-          // engine charges 0 (no double charge for bundled features).
-          includedInPackage:
-            (row.addOn.features ?? []).length > 0 &&
-            (row.addOn.features ?? []).every((key) =>
-              planFeatures.includes(key),
-            ),
-        };
-      });
-
-    return { pricing, sources, addOns };
+    return resolved;
   }
 
   /**
@@ -301,12 +142,7 @@ export class PricingService {
     options: { tenantId?: string; orders?: number },
     actor?: PricingActor,
   ) {
-    const version = this.reads.enabled()
-      ? await this.reads.read(actor, (tx) => previewPlanVersion(tx, versionId))
-      : await this.prisma.planVersion.findUnique({
-          where: { id: versionId },
-          include: { plan: { select: { id: true, name: true } } },
-        });
+    const version = (await this.reads.read(actor, (tx) => previewPlanVersion(tx, versionId)));
     if (!version || version.planId !== planId) {
       throw new NotFoundException('Plan version not found');
     }
@@ -317,14 +153,9 @@ export class PricingService {
 
     let resolved: ResolvedSubscriptionPricing;
     if (options.tenantId) {
-      const subscription = this.reads.enabled()
-        ? await this.reads.read(actor, (tx) =>
+      const subscription = (await this.reads.read(actor, (tx) =>
             subscriptionIdForTenant(tx, options.tenantId!),
-          )
-        : await this.prisma.subscription.findUnique({
-            where: { tenantId: options.tenantId },
-            select: { id: true },
-          });
+          ));
       if (!subscription) {
         throw new NotFoundException('Tenant has no subscription');
       }
@@ -458,23 +289,12 @@ export class PricingService {
     // emails_sent: the platform ledger IS the counter (backend payload
     // carries no email count). Count SEND rows in the same window so
     // calendar/billing email meters bill from truth, never a guess.
-    captured.emails_sent = pricingMoneyEnabled(
-      { platformDb: this.platformDb, closureFlags: this.closureFlags },
-      PRICING_MONEY_CLOSURE,
-    )
-      ? await runPricingMoneySystem(
-          { platformDb: this.platformDb, closureFlags: this.closureFlags },
+    captured.emails_sent = (await runPricingMoneySystem(
+          { platformDb: this.platformDb,  },
           'pricing-fetch-period-usage',
           null,
           (tx) => emailsSentInWindowRow(tx, tenantId, from, to),
-        )
-      : await this.prisma.emailBalanceLedger.count({
-          where: {
-            tenantId,
-            kind: 'SEND',
-            createdAt: { gte: from, lt: to },
-          },
-        });
+        ));
     if (Object.keys(captured).length === 0) {
       throw new BadGatewayException(
         'Tenant usage payload did not include any known limit counter',
@@ -500,33 +320,13 @@ export class PricingService {
       updatedBy: string | null;
       updatedAt: Date;
     }>;
-    if (this.reads.enabled()) {
-      ({ tenant, overrides } = await this.reads.read(actor, async (tx) => {
-        const tenant = await overridesTenant(tx, tenantId);
-        const overrides = tenant
-          ? await tenantPricingOverrides(tx, tenantId)
-          : [];
-        return { tenant, overrides };
-      }));
-    } else {
-      tenant = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: {
-          id: true,
-          subscription: {
-            select: {
-              planVersion: { select: { id: true, pricing: true } },
-            },
-          },
-        },
-      });
-      overrides = tenant
-        ? await this.prisma.tenantPricingOverride.findMany({
-            where: { tenantId },
-            orderBy: { key: 'asc' },
-          })
+    ({ tenant, overrides } = await this.reads.read(actor, async (tx) => {
+      const tenant = await overridesTenant(tx, tenantId);
+      const overrides = tenant
+        ? await tenantPricingOverrides(tx, tenantId)
         : [];
-    }
+      return { tenant, overrides };
+    }));
     if (!tenant) throw new NotFoundException('Tenant not found');
     const planPricing = parsePricingDocument(
       tenant.subscription?.planVersion?.pricing,
@@ -569,87 +369,43 @@ export class PricingService {
   ) {
     // pricing.writes: tenant/before guard reads + upsert + audit
     // in one tx (D1); refresh push after commit, as before.
-    if (this.writesEnabled()) {
-      const { override, slug } = await runPricingWrite(
-        this.writeDeps(),
-        PRICING_WRITE_PURPOSE,
-        actor,
-        ({ override, before }) => ({
-          action: 'tenant.pricing.override.set',
-          entity: 'TenantPricingOverride',
-          entityId: override.id,
-          tenantId,
-          before: before
-            ? { key: dto.key, value: String(before.value) }
-            : null,
-          after: { key: dto.key, value: String(dto.value) },
-        }),
-        async (tx) => {
-          const tenant = await tenantSlugById(tx, tenantId);
-          if (!tenant) throw new NotFoundException('Tenant not found');
-          if (!isOverrideKey(dto.key)) {
-            throw new BadRequestException(
-              `Unknown override key "${dto.key}"`,
-            );
-          }
-          const before = await pricingOverrideByKey(tx, tenantId, dto.key);
-          const override = await upsertPricingOverride(tx, {
-            tenantId,
-            key: dto.key,
-            value: dto.value,
-            note: dto.note ?? null,
-            actorId: actorId ?? null,
-          });
-          return { override, before, slug: tenant.slug };
-        },
-      );
-      const pushed = await this.refresh.pushRefresh(slug);
-      if (!pushed.ok) {
-        this.logger.warn(
-          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
-        );
-      }
-      return override;
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, slug: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    if (!isOverrideKey(dto.key)) {
-      throw new BadRequestException(`Unknown override key "${dto.key}"`);
-    }
-    const before = await this.prisma.tenantPricingOverride.findUnique({
-      where: { tenantId_key: { tenantId, key: dto.key } },
-    });
-    const override = await this.prisma.tenantPricingOverride.upsert({
-      where: { tenantId_key: { tenantId, key: dto.key } },
-      create: {
+    const { override, slug } = await runPricingWrite(
+      this.writeDeps(),
+      PRICING_WRITE_PURPOSE,
+      actor,
+      ({ override, before }) => ({
+        action: 'tenant.pricing.override.set',
+        entity: 'TenantPricingOverride',
+        entityId: override.id,
         tenantId,
-        key: dto.key,
-        value: dto.value,
-        note: dto.note ?? null,
-        createdBy: actorId ?? null,
+        before: before
+          ? { key: dto.key, value: String(before.value) }
+          : null,
+        after: { key: dto.key, value: String(dto.value) },
+      }),
+      async (tx) => {
+        const tenant = await tenantSlugById(tx, tenantId);
+        if (!tenant) throw new NotFoundException('Tenant not found');
+        if (!isOverrideKey(dto.key)) {
+          throw new BadRequestException(
+            `Unknown override key "${dto.key}"`,
+          );
+        }
+        const before = await pricingOverrideByKey(tx, tenantId, dto.key);
+        const override = await upsertPricingOverride(tx, {
+          tenantId,
+          key: dto.key,
+          value: dto.value,
+          note: dto.note ?? null,
+          actorId: actorId ?? null,
+        });
+        return { override, before, slug: tenant.slug };
       },
-      update: {
-        value: dto.value,
-        note: dto.note ?? null,
-        updatedBy: actorId ?? null,
-      },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: 'tenant.pricing.override.set',
-      entity: 'TenantPricingOverride',
-      entityId: override.id,
-      before: before ? { key: dto.key, value: String(before.value) } : null,
-      after: { key: dto.key, value: String(dto.value) },
-    });
-    const pushed = await this.refresh.pushRefresh(tenant.slug);
+    );
+    const pushed = await this.refresh.pushRefresh(slug);
     if (!pushed.ok) {
       this.logger.warn(
-        `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
       );
     }
     return override;
@@ -661,70 +417,38 @@ export class PricingService {
     actorId?: string,
     actor?: PricingActor,
   ) {
-    if (this.writesEnabled()) {
-      const { slug } = await runPricingWrite(
-        this.writeDeps(),
-        PRICING_WRITE_PURPOSE,
-        actor,
-        ({ before }) => ({
-          action: 'tenant.pricing.override.delete',
-          entity: 'TenantPricingOverride',
-          entityId: before.id,
-          tenantId,
-          before: { key, value: String(before.value) },
-        }),
-        async (tx) => {
-          const tenant = await tenantSlugById(tx, tenantId);
-          if (!tenant) throw new NotFoundException('Tenant not found');
-          if (!isOverrideKey(key)) {
-            throw new BadRequestException(`Unknown override key "${key}"`);
-          }
-          const before = await pricingOverrideByKey(tx, tenantId, key);
-          if (!before) {
-            throw new NotFoundException('Pricing override not found');
-          }
-          const deleted = await deletePricingOverrideRow(tx, tenantId, key);
-          if (!deleted) {
-            throw new NotFoundException('Pricing override not found');
-          }
-          return { before, slug: tenant.slug };
-        },
-      );
-      const pushed = await this.refresh.pushRefresh(slug);
-      if (!pushed.ok) {
-        this.logger.warn(
-          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
-        );
-      }
-      return { tenantId, key, deleted: true };
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, slug: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    if (!isOverrideKey(key)) {
-      throw new BadRequestException(`Unknown override key "${key}"`);
-    }
-    const before = await this.prisma.tenantPricingOverride.findUnique({
-      where: { tenantId_key: { tenantId, key } },
-    });
-    if (!before) throw new NotFoundException('Pricing override not found');
-    await this.prisma.tenantPricingOverride.delete({
-      where: { tenantId_key: { tenantId, key } },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: 'tenant.pricing.override.delete',
-      entity: 'TenantPricingOverride',
-      entityId: before.id,
-      before: { key, value: String(before.value) },
-    });
-    const pushed = await this.refresh.pushRefresh(tenant.slug);
+    const { slug } = await runPricingWrite(
+      this.writeDeps(),
+      PRICING_WRITE_PURPOSE,
+      actor,
+      ({ before }) => ({
+        action: 'tenant.pricing.override.delete',
+        entity: 'TenantPricingOverride',
+        entityId: before.id,
+        tenantId,
+        before: { key, value: String(before.value) },
+      }),
+      async (tx) => {
+        const tenant = await tenantSlugById(tx, tenantId);
+        if (!tenant) throw new NotFoundException('Tenant not found');
+        if (!isOverrideKey(key)) {
+          throw new BadRequestException(`Unknown override key "${key}"`);
+        }
+        const before = await pricingOverrideByKey(tx, tenantId, key);
+        if (!before) {
+          throw new NotFoundException('Pricing override not found');
+        }
+        const deleted = await deletePricingOverrideRow(tx, tenantId, key);
+        if (!deleted) {
+          throw new NotFoundException('Pricing override not found');
+        }
+        return { before, slug: tenant.slug };
+      },
+    );
+    const pushed = await this.refresh.pushRefresh(slug);
     if (!pushed.ok) {
       this.logger.warn(
-        `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
       );
     }
     return { tenantId, key, deleted: true };
@@ -733,23 +457,7 @@ export class PricingService {
   // ── Per-client strict-blocking overrides (§9) ────────────────────────
 
   async getBlockingOverride(tenantId: string, actor?: PricingActor) {
-    const tenant = this.reads.enabled()
-      ? await this.reads.read(actor, (tx) => blockingTenant(tx, tenantId))
-      : await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: {
-        id: true,
-        status: true,
-        graceEndsAt: true,
-        blockingOverride: true,
-        subscription: {
-          select: {
-            status: true,
-            planVersion: { select: { pricing: true } },
-          },
-        },
-      },
-    });
+    const tenant = (await this.reads.read(actor, (tx) => blockingTenant(tx, tenantId)));
     if (!tenant) throw new NotFoundException('Tenant not found');
     const planPricing = parsePricingDocument(
       tenant.subscription?.planVersion?.pricing,
@@ -798,84 +506,39 @@ export class PricingService {
       }
       return areas;
     };
-    if (this.writesEnabled()) {
-      const { override, slug, areas } = await runPricingWrite(
-        this.writeDeps(),
-        PRICING_WRITE_PURPOSE,
-        actor,
-        ({ before, areas }) => ({
-          action: 'tenant.blocking.override.set',
-          entity: 'TenantBlockingOverride',
-          entityId: tenantId,
-          tenantId,
-          before: before
-            ? { mode: before.mode, blockedAreas: before.blockedAreas }
-            : null,
-          after: { mode: dto.mode, blockedAreas: areas },
-        }),
-        async (tx) => {
-          const tenant = await tenantSlugById(tx, tenantId);
-          if (!tenant) throw new NotFoundException('Tenant not found');
-          const areas = validate();
-          const before = await blockingOverrideByTenant(tx, tenantId);
-          const override = await upsertBlockingOverride(tx, {
-            tenantId,
-            mode: dto.mode,
-            blockedAreas: areas,
-            note: dto.note ?? null,
-            actorId: actorId ?? null,
-          });
-          return { override, before, slug: tenant.slug, areas };
-        },
-      );
-      const pushed = await this.refresh.pushRefresh(slug);
-      if (!pushed.ok) {
-        this.logger.warn(
-          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
-        );
-      }
-      return override;
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, slug: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const areas = validate();
-    const before = await this.prisma.tenantBlockingOverride.findUnique({
-      where: { tenantId },
-    });
-    const override = await this.prisma.tenantBlockingOverride.upsert({
-      where: { tenantId },
-      create: {
+    const { override, slug, areas } = await runPricingWrite(
+      this.writeDeps(),
+      PRICING_WRITE_PURPOSE,
+      actor,
+      ({ before, areas }) => ({
+        action: 'tenant.blocking.override.set',
+        entity: 'TenantBlockingOverride',
+        entityId: tenantId,
         tenantId,
-        mode: dto.mode,
-        blockedAreas: areas,
-        note: dto.note ?? null,
-        createdBy: actorId ?? null,
+        before: before
+          ? { mode: before.mode, blockedAreas: before.blockedAreas }
+          : null,
+        after: { mode: dto.mode, blockedAreas: areas },
+      }),
+      async (tx) => {
+        const tenant = await tenantSlugById(tx, tenantId);
+        if (!tenant) throw new NotFoundException('Tenant not found');
+        const areas = validate();
+        const before = await blockingOverrideByTenant(tx, tenantId);
+        const override = await upsertBlockingOverride(tx, {
+          tenantId,
+          mode: dto.mode,
+          blockedAreas: areas,
+          note: dto.note ?? null,
+          actorId: actorId ?? null,
+        });
+        return { override, before, slug: tenant.slug, areas };
       },
-      update: {
-        mode: dto.mode,
-        blockedAreas: areas,
-        note: dto.note ?? null,
-        updatedBy: actorId ?? null,
-      },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: 'tenant.blocking.override.set',
-      entity: 'TenantBlockingOverride',
-      entityId: tenantId,
-      before: before
-        ? { mode: before.mode, blockedAreas: before.blockedAreas }
-        : null,
-      after: { mode: dto.mode, blockedAreas: areas },
-    });
-    const pushed = await this.refresh.pushRefresh(tenant.slug);
+    );
+    const pushed = await this.refresh.pushRefresh(slug);
     if (!pushed.ok) {
       this.logger.warn(
-        `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
       );
     }
     return override;
@@ -886,64 +549,35 @@ export class PricingService {
     actorId?: string,
     actor?: PricingActor,
   ) {
-    if (this.writesEnabled()) {
-      const { slug } = await runPricingWrite(
-        this.writeDeps(),
-        PRICING_WRITE_PURPOSE,
-        actor,
-        ({ before }) => ({
-          action: 'tenant.blocking.override.delete',
-          entity: 'TenantBlockingOverride',
-          entityId: tenantId,
-          tenantId,
-          before: { mode: before.mode, blockedAreas: before.blockedAreas },
-        }),
-        async (tx) => {
-          const tenant = await tenantSlugById(tx, tenantId);
-          if (!tenant) throw new NotFoundException('Tenant not found');
-          const before = await blockingOverrideByTenant(tx, tenantId);
-          if (!before) {
-            throw new NotFoundException('Blocking override not found');
-          }
-          const deleted = await deleteBlockingOverrideRow(tx, tenantId);
-          if (!deleted) {
-            throw new NotFoundException('Blocking override not found');
-          }
-          return { before, slug: tenant.slug };
-        },
-      );
-      const pushed = await this.refresh.pushRefresh(slug);
-      if (!pushed.ok) {
-        this.logger.warn(
-          `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
-        );
-      }
-      return { tenantId, deleted: true };
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, slug: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const before = await this.prisma.tenantBlockingOverride.findUnique({
-      where: { tenantId },
-    });
-    if (!before) throw new NotFoundException('Blocking override not found');
-    await this.prisma.tenantBlockingOverride.delete({
-      where: { tenantId },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: 'tenant.blocking.override.delete',
-      entity: 'TenantBlockingOverride',
-      entityId: tenantId,
-      before: { mode: before.mode, blockedAreas: before.blockedAreas },
-    });
-    const pushed = await this.refresh.pushRefresh(tenant.slug);
+    const { slug } = await runPricingWrite(
+      this.writeDeps(),
+      PRICING_WRITE_PURPOSE,
+      actor,
+      ({ before }) => ({
+        action: 'tenant.blocking.override.delete',
+        entity: 'TenantBlockingOverride',
+        entityId: tenantId,
+        tenantId,
+        before: { mode: before.mode, blockedAreas: before.blockedAreas },
+      }),
+      async (tx) => {
+        const tenant = await tenantSlugById(tx, tenantId);
+        if (!tenant) throw new NotFoundException('Tenant not found');
+        const before = await blockingOverrideByTenant(tx, tenantId);
+        if (!before) {
+          throw new NotFoundException('Blocking override not found');
+        }
+        const deleted = await deleteBlockingOverrideRow(tx, tenantId);
+        if (!deleted) {
+          throw new NotFoundException('Blocking override not found');
+        }
+        return { before, slug: tenant.slug };
+      },
+    );
+    const pushed = await this.refresh.pushRefresh(slug);
     if (!pushed.ok) {
       this.logger.warn(
-        `Entitlement refresh push failed for ${tenant.slug}: ${pushed.error}`,
+        `Entitlement refresh push failed for ${slug}: ${pushed.error}`,
       );
     }
     return { tenantId, deleted: true };

@@ -10,7 +10,6 @@ import type {
   ChangePlanRowResult,
 } from "../billing/change-plan-row";
 import type { PlatformTx } from "../database";
-import { Prisma } from "../generated/prisma/client";
 
 /**
  * Drizzle/SQL-first READ path for plan-change requests
@@ -41,7 +40,7 @@ import { Prisma } from "../generated/prisma/client";
  * toView/toConsoleView/trial mapping consume these unchanged.
  *
  * Decimal: AddOn.price / PlanVersion.price are Decimal(12,2),
- * selected ::text and wrapped in Prisma.Decimal (byte-identical
+ * selected ::text and wrapped in BigNumber (byte-identical
  * value/JSON; the service's existing Number(...) display mapping
  * is unchanged). Dates: timestamp(3) wall time = UTC, selected
  * AT TIME ZONE 'UTC', normalised to Date. Json columns
@@ -63,7 +62,7 @@ export interface PlanChangePlanVersionRow {
   id: string;
   planId: string;
   version: number;
-  price: Prisma.Decimal;
+  price: BigNumber;
   currency: string;
   interval: string;
   intervalDays: number | null;
@@ -114,7 +113,7 @@ export interface ConsolePlanChangeRequestRow extends PlanChangeRequestRow {
 export interface RequestedAddOnRow {
   id: string;
   name: string;
-  price: Prisma.Decimal;
+  price: BigNumber;
   currency: string;
 }
 
@@ -138,7 +137,7 @@ export interface TrialReviewTenantRow {
         id: string;
         slug: string;
         name: string;
-        price: Prisma.Decimal;
+        price: BigNumber;
         currency: string;
       };
     }>;
@@ -270,7 +269,7 @@ function mapConsoleRow(
               id: row.pv_id as string,
               planId: row.pv_planId as string,
               version: row.pv_version as number,
-              price: new Prisma.Decimal(String(row.pv_price)),
+              price: new BigNumber(String(row.pv_price)),
               currency: row.pv_currency as string,
               interval: row.pv_interval as string,
               intervalDays: row.pv_intervalDays as number | null,
@@ -391,7 +390,7 @@ export async function trialReviewRows(
         id: ao.ao_id as string,
         slug: ao.ao_slug as string,
         name: ao.ao_name as string,
-        price: new Prisma.Decimal(String(ao.ao_price)),
+        price: new BigNumber(String(ao.ao_price)),
         currency: ao.ao_currency as string,
       },
     }));
@@ -542,7 +541,7 @@ export async function resolveRequestedAddOnRows(
   return addOnRows.map((row) => ({
     id: row.id as string,
     name: row.name as string,
-    price: new Prisma.Decimal(String(row.price)),
+    price: new BigNumber(String(row.price)),
     currency: row.currency as string,
   }));
 }
@@ -960,7 +959,7 @@ export async function approvePlanChangePaymentRow(
       proof.status === "APPROVED" &&
       bn(String(proof.amount)).isGreaterThanOrEqualTo(bn(amountDueText));
   }
-  if (!verified && bn(amountDueText).isGreaterThan(0)) {
+  if ((bn(amountDueText).isGreaterThan(0))) {
     const paid = await tx.query(
       'SELECT id FROM "Invoice" WHERE "tenantId" = $1 ' +
         `AND status = 'PAID'::"InvoiceStatus" AND total >= $2::numeric ` +
@@ -969,23 +968,9 @@ export async function approvePlanChangePaymentRow(
     );
     verified = paid.length > 0;
   }
-  if (!verified) {
-    throw new ConflictException(
-      "No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid",
-    );
-  }
-
-  const claimed = await tx.query(
-    `UPDATE "PlanChangeRequest" SET "paymentStatus" = 'APPROVED', ` +
-      `"updatedAt" = (now() AT TIME ZONE 'UTC') ` +
-      `WHERE id = $1 AND status = 'PENDING'::"PlanChangeRequestStatus" ` +
-      `AND "paymentStatus" = 'PENDING_APPROVAL' RETURNING id`,
-    [id],
+  throw new ConflictException(
+    "No approved payment found for this plan change — approve the payment proof or wait for the invoice to be paid",
   );
-  if (claimed.length === 0) {
-    throw new ConflictException("This payment has already been approved");
-  }
-  return { tenantId: existing.tenantId as string, amountDueText };
 }
 
 export interface ApplyPlanChangeRequestResult {

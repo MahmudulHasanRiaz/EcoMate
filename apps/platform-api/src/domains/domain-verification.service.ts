@@ -5,13 +5,8 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
+
 import { DomainsService } from './domains.service';
 import { pendingVerificationDomains } from './domains.drizzle';
 import { DomainsReads } from './domains-reads';
@@ -34,18 +29,16 @@ export class DomainVerificationService
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly domains: DomainsService,
     // P2-D dual-path (domains.reads; flag OFF = Prisma). Optional:
     // coordinator wires database/flags modules (leads stance).
-    @Optional()
+    
     @InjectPlatformDatabase()
     platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    
   ) {
-    this.reads = new DomainsReads(platformDb, closureFlags);
+    this.reads = new DomainsReads(platformDb);
     this.pollMs = Math.max(
       MIN_POLL_MS,
       Number(process.env.CUSTOM_DOMAIN_POLL_MS ?? 60_000),
@@ -73,23 +66,9 @@ export class DomainVerificationService
     const cutoff = new Date(Date.now() - this.pollMs);
     let pending: Array<{ id: string; tenantId: string }> = [];
     try {
-      pending = this.reads.enabled()
-        ? await this.reads.systemRead('domain-verification-poll', (tx) =>
+      pending = (await this.reads.systemRead('domain-verification-poll', (tx) =>
             pendingVerificationDomains(tx, cutoff, 25),
-          )
-        : await this.prisma.tenantDomain.findMany({
-            where: {
-              type: 'CUSTOM',
-              status: { in: ['PENDING', 'FAILED'] },
-              OR: [
-                { lastCheckedAt: null },
-                { lastCheckedAt: { lt: cutoff } },
-              ],
-            },
-            select: { id: true, tenantId: true },
-            orderBy: { lastCheckedAt: 'asc' },
-            take: 25,
-          });
+          ));
     } catch (err) {
       this.logger.warn(
         `Custom-domain poll skipped: ${

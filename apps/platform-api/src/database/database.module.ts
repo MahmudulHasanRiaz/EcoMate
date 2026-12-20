@@ -12,7 +12,7 @@ import { PlatformDatabaseService } from './database.service';
  * explicitly so the converted surface stays visible in the import
  * graph, and not importing it is the strongest flag-off guarantee
  * (zero boot risk while Prisma serves everything). Closure flips go
- * through flags/ (ClosureFlagsModule, design §6).
+ * through flags/ (design §6).
  */
 export const PLATFORM_DATABASE_SERVICE = Symbol('PLATFORM_DATABASE_SERVICE');
 

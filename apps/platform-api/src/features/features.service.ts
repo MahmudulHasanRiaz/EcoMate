@@ -5,12 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService } from '../database';
 import {
   bulkUpdateFeatureKind,
   featureByKey,
@@ -26,7 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { FEATURES } from '@ecomate/shared-types';
 import { AuditService } from '../common/audit.service';
 import { AddOnsService } from '../pricing/add-ons.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { FEATURE_CONTENT, type FeatureKindLabel } from './feature-content';
 import { BulkKindDto } from './dto/bulk-kind.dto';
 import { ConvertToAddOnDto } from './dto/convert-to-addon.dto';
@@ -76,22 +71,20 @@ type FeatureRow = {
 @Injectable()
 export class FeaturesService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly addOns: AddOnsService,
     // P2-D dual-path (features.reads; flag OFF = Prisma
     // byte-identical). Optional for direct-construction specs; Nest
     // injects once the coordinator wires the database/flags modules
     // (leads stance).
-    @Optional()
+    
     @InjectPlatformDatabase()
     platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    closureFlags?: ClosureFlagsService,
+    
   ) {
-    this.reads = new FeaturesReads(platformDb, closureFlags);
-    this.writes = new FeaturesWrites(platformDb, closureFlags);
+    this.reads = new FeaturesReads(platformDb);
+    this.writes = new FeaturesWrites(platformDb);
   }
 
   private readonly reads: FeaturesReads;
@@ -114,17 +107,10 @@ export class FeaturesService {
    */
   private guardRead<T>(
     actor: FeatureWriteActor,
-    sqlFn: (tx: never) => Promise<any>,
-    prismaFn: () => Promise<T>,
+    sqlFn: (tx: never) => Promise<T>,
   ): Promise<T> {
-    if (
-      !this.reads.enabled() ||
-      !actor ||
-      typeof actor === 'string' ||
-      !actor.id ||
-      !actor.role
-    ) {
-      return prismaFn();
+    if (!actor || typeof actor === 'string' || !actor.id || !actor.role) {
+      throw new BadRequestException('Operator identity is required');
     }
     return this.reads.read(actor, sqlFn as never);
   }
@@ -169,132 +155,35 @@ export class FeaturesService {
     },
     actor?: FeatureActor,
   ) {
-    if (this.reads.enabled()) {
-      const rows = await this.reads.read(actor, (tx) =>
-        listFeatures(tx, {
-          kind: query.kind ? fromKindLabel(query.kind) : undefined,
-          category: query.category,
-          search: query.search,
-        }),
-      );
-      return rows.map((row) => this.present(row as FeatureRow));
-    }
-    const where: Record<string, unknown> = { isActive: true };
-    if (query.kind) where.kind = fromKindLabel(query.kind);
-    if (query.category) where.category = query.category;
-    const search = query.search?.trim();
-    if (search) {
-      where.OR = [
-        { key: { contains: search, mode: 'insensitive' } },
-        { name: { contains: search, mode: 'insensitive' } },
-        { description: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-    const rows = await this.prisma.feature.findMany({
-      where: where as never,
-      include: {
-        addOn: {
-          select: {
-            id: true,
-            slug: true,
-            name: true,
-            price: true,
-            currency: true,
-            isActive: true,
-          },
-        },
-      },
-      // Categories sort alphabetically A–O ('A: Storefront' …).
-      // key tiebreaker matches the Drizzle leg (features.drizzle.ts
-      // listFeatures): (category, sortOrder) ties are common and an
-      // unspecified tie order made the two legs disagree positionally
-      // (run90 features.reads diff at $[19]).
-      orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { key: 'asc' }],
-    });
+    const rows = await this.reads.read(actor, (tx) =>
+      listFeatures(tx, {
+        kind: query.kind ? fromKindLabel(query.kind) : undefined,
+        category: query.category,
+        search: query.search,
+      }),
+    );
     return rows.map((row) => this.present(row as FeatureRow));
   }
 
   async detail(key: string, actor?: FeatureActor) {
-    if (this.reads.enabled()) {
-      // One read-only tx for all three reads (consistent snapshot).
-      const { row, versions, allVersions } = await this.reads.read(
-        actor,
-        async (tx) => {
-          const row = await featureByKey(tx, key);
-          if (!row) return { row, versions: [], allVersions: [] };
-          const versions = await planVersionsWithFeature(tx, key);
-          const planIds = [...new Set(versions.map((v) => v.planId))];
-          const allVersions =
-            planIds.length > 0 ? await planVersionNumbers(tx, planIds) : [];
-          return { row, versions, allVersions };
-        },
-      );
-      if (!row) throw new NotFoundException(`Feature "${key}" not found`);
-      const latestByPlan = new Map<string, number>();
-      for (const v of allVersions) {
-        const current = latestByPlan.get(v.planId) ?? 0;
-        if (v.version > current) latestByPlan.set(v.planId, v.version);
-      }
-      return {
-        ...this.present(row as FeatureRow),
-        plans: versions.map((v) => ({
-          planId: v.planId,
-          planName: v.plan.name,
-          planSlug: v.plan.slug,
-          planActive: v.plan.isActive,
-          versionId: v.id,
-          version: v.version,
-          price: Number(v.price),
-          currency: v.currency,
-          isLatest: latestByPlan.get(v.planId) === v.version,
-        })),
-      };
-    }
-    const row = await this.prisma.feature.findUnique({
-      where: { key },
-      include: {
-        addOn: {
-          select: {
-            id: true,
-            slug: true,
-            name: true,
-            price: true,
-            currency: true,
-            isActive: true,
-          },
-        },
+    const { row, versions, allVersions } = await this.reads.read(
+      actor,
+      async (tx) => {
+        const row = await featureByKey(tx, key);
+        if (!row) return { row, versions: [], allVersions: [] };
+        const versions = await planVersionsWithFeature(tx, key);
+        const planIds = [...new Set(versions.map((v) => v.planId))];
+        const allVersions =
+          planIds.length > 0 ? await planVersionNumbers(tx, planIds) : [];
+        return { row, versions, allVersions };
       },
-    });
+    );
     if (!row) throw new NotFoundException(`Feature "${key}" not found`);
-
-    // Plan versions whose features include this key — or the '*'
-    // wildcard, which includes every feature (served by the GIN index
-    // on PlanVersion.features).
-    const versions = await this.prisma.planVersion.findMany({
-      where: {
-        OR: [{ features: { has: key } }, { features: { has: '*' } }],
-      },
-      include: {
-        plan: {
-          select: { id: true, name: true, slug: true, isActive: true },
-        },
-      },
-      // id tiebreaker matches the Drizzle leg (planVersionsWithFeature).
-      orderBy: [{ planId: 'asc' }, { version: 'desc' }, { id: 'desc' }],
-    });
-    const planIds = [...new Set(versions.map((v) => v.planId))];
     const latestByPlan = new Map<string, number>();
-    if (planIds.length > 0) {
-      const allVersions = await this.prisma.planVersion.findMany({
-        where: { planId: { in: planIds } },
-        select: { planId: true, version: true },
-      });
-      for (const v of allVersions) {
-        const current = latestByPlan.get(v.planId) ?? 0;
-        if (v.version > current) latestByPlan.set(v.planId, v.version);
-      }
+    for (const v of allVersions) {
+      const current = latestByPlan.get(v.planId) ?? 0;
+      if (v.version > current) latestByPlan.set(v.planId, v.version);
     }
-
     return {
       ...this.present(row as FeatureRow),
       plans: versions.map((v) => ({
@@ -321,7 +210,7 @@ export class FeaturesService {
     const before: any = await this.guardRead(
       actor,
       (tx) => featureByKey(tx, key),
-      () => this.prisma.feature.findUnique({ where: { key } }),
+      
     );
     if (!before) throw new NotFoundException(`Feature "${key}" not found`);
     if (
@@ -340,53 +229,21 @@ export class FeaturesService {
     }
     const kindChanged =
       dto.kind !== undefined && toKindLabel(before.kind) !== dto.kind;
-    if (this.writes.enabled()) {
-      const updated = await this.writes.write(
-        actor,
-        (tx) => updateFeatureRow(tx, key, data as never, new Date()),
-        {
-          action: kindChanged ? 'feature.kind.change' : 'feature.update',
-          entity: 'Feature',
-          entityId: key,
-          before: {
-            kind: toKindLabel(before.kind),
-            scope: before.scope,
-            withoutAccess: before.withoutAccess,
-          },
-          after: data,
+    const updated = await this.writes.write(
+      actor,
+      (tx) => updateFeatureRow(tx, key, data as never, new Date()),
+      {
+        action: kindChanged ? 'feature.kind.change' : 'feature.update',
+        entity: 'Feature',
+        entityId: key,
+        before: {
+          kind: toKindLabel(before.kind),
+          scope: before.scope,
+          withoutAccess: before.withoutAccess,
         },
-      );
-      return this.present(updated as FeatureRow);
-    }
-    const updated = await this.prisma.feature.update({
-      where: { key },
-      data: data as never,
-      include: {
-        addOn: {
-          select: {
-            id: true,
-            slug: true,
-            name: true,
-            price: true,
-            currency: true,
-            isActive: true,
-          },
-        },
+        after: data,
       },
-    });
-
-    await this.audit.record({
-      actorId: this.actorIdOf(actor),
-      action: kindChanged ? 'feature.kind.change' : 'feature.update',
-      entity: 'Feature',
-      entityId: key,
-      before: {
-        kind: toKindLabel(before.kind),
-        scope: before.scope,
-        withoutAccess: before.withoutAccess,
-      },
-      after: data,
-    });
+    );
     return this.present(updated as FeatureRow);
   }
 
@@ -396,11 +253,7 @@ export class FeaturesService {
     const rows = await this.guardRead(
       actor,
       (tx) => featureKindsByKeys(tx, keys),
-      () =>
-        this.prisma.feature.findMany({
-          where: { key: { in: keys } },
-          select: { key: true, kind: true },
-        }),
+      
     );
     const found = new Set(rows.map((row) => row.key));
     const missing = keys.filter((key) => !found.has(key));
@@ -411,7 +264,7 @@ export class FeaturesService {
     }
     const target = fromKindLabel(dto.kind);
     const changed = rows.filter((row) => row.kind !== target);
-    if (changed.length > 0 && this.writes.enabled()) {
+    if ((changed.length > 0)) {
       const actorId = this.actorIdOf(actor) as string;
       const last = changed[changed.length - 1];
       await this.writes.write(
@@ -436,21 +289,6 @@ export class FeaturesService {
           after: { kind: dto.kind, bulk: true },
         },
       );
-    } else if (changed.length > 0) {
-      await this.prisma.feature.updateMany({
-        where: { key: { in: changed.map((row) => row.key) } },
-        data: { kind: target },
-      });
-      for (const row of changed) {
-        await this.audit.record({
-          actorId: this.actorIdOf(actor),
-          action: 'feature.kind.change',
-          entity: 'Feature',
-          entityId: row.key,
-          before: { kind: toKindLabel(row.kind) },
-          after: { kind: dto.kind, bulk: true },
-        });
-      }
     }
     return {
       kind: dto.kind,
@@ -476,11 +314,7 @@ export class FeaturesService {
     const feature: any = await this.guardRead(
       actor,
       (tx) => featureByKey(tx, key),
-      () =>
-        this.prisma.feature.findUnique({
-          where: { key },
-          select: { key: true, addOnId: true },
-        }),
+      
     );
     if (!feature) throw new NotFoundException(`Feature "${key}" not found`);
     if (feature.addOnId) {

@@ -108,7 +108,7 @@ export class LandingContentService {
     // pass-throughs).
     
     @InjectPlatformDatabase()
-    private readonly platformDb: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     
   ) {}
 

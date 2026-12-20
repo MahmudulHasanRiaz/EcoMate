@@ -1,17 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from '../database';
-import { Prisma } from '../generated/prisma';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from '../database';
+
 import { metricsOverviewData } from './metrics.drizzle';
 
 /** Authenticated operator identity for dual-path context minting. */
@@ -161,27 +150,18 @@ function addMonths(date: Date, months: number): Date {
 @Injectable()
 export class MetricsService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     @Optional()
     @Inject(METRICS_CLOCK)
     private readonly clock?: MetricsClock,
     // metrics.reads dual-path (flag OFF = Prisma byte-identical).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      METRICS_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(METRICS_READS_CLOSURE)
-    );
-  }
+  
 
   async overview(
     days?: number,
@@ -208,12 +188,11 @@ export class MetricsService {
       overdueGroups,
       tenants,
     ] =
-      actor && this.readsEnabled()
-        ? await this.platformDb!
+      (await this.platformDb!
             .withPlatform(
               mintOperatorContext({
-                operatorId: actor.id,
-                role: actor.role as PlatformRole,
+                operatorId: actor!.id,
+                role: actor!.role as PlatformRole,
                 purpose: METRICS_READ_PURPOSE,
                 operationClass: 'read',
               }),
@@ -231,77 +210,7 @@ export class MetricsService {
                   data.overdueGroups,
                   data.tenants,
                 ] as const,
-            )
-        : await Promise.all([
-      this.prisma.subscription.findMany({
-        // System tenant (console inbox) is not a customer.
-        where: { tenant: { isSystem: false } },
-        select: {
-          id: true,
-          tenantId: true,
-          status: true,
-          startedAt: true,
-          trialEndsAt: true,
-          endedAt: true,
-          canceledAt: true,
-          planVersion: {
-            select: {
-              version: true,
-              price: true,
-              currency: true,
-              interval: true,
-              intervalDays: true,
-              plan: { select: { name: true } },
-            },
-          },
-          tenant: { select: { id: true, name: true, status: true } },
-        },
-      }),
-      this.prisma.tenant.groupBy({
-        where: { isSystem: false },
-        by: ['status'],
-        _count: { _all: true },
-      }),
-      // Collections inside the requested window. This is its own aggregate
-      // (not filtered from the 6-month series rows): a window wider than
-      // the series previously undercounted silently.
-      this.prisma.payment.groupBy({
-        by: ['currency'],
-        where: { receivedAt: { gte: windowStart } },
-        _sum: { amount: true },
-        _count: { _all: true },
-      }),
-      // Monthly collections per currency for the series. receivedAt is a
-      // naive timestamp holding UTC (Prisma convention); Dhaka is UTC+6
-      // with no DST, so +6h then format matches the Intl Asia/Dhaka
-      // monthKey used for the series labels exactly.
-      this.prisma.$queryRaw<
-        Array<{ month: string; currency: string; amount: unknown }>
-      >(Prisma.sql`
-        SELECT to_char("receivedAt" + interval '6 hours', 'YYYY-MM') AS month,
-               currency,
-               SUM(amount) AS amount
-        FROM "Payment"
-        WHERE "receivedAt" >= ${seriesStart}
-        GROUP BY month, currency
-      `),
-      this.prisma.invoice.groupBy({
-        by: ['currency'],
-        where: { status: 'OPEN' },
-        _sum: { total: true },
-        _count: { _all: true },
-      }),
-      this.prisma.invoice.groupBy({
-        by: ['currency'],
-        where: { status: 'OPEN', dueAt: { lt: now } },
-        _sum: { total: true },
-        _count: { _all: true },
-      }),
-      this.prisma.tenant.findMany({
-        where: { createdAt: { gte: seriesStart }, isSystem: false },
-        select: { createdAt: true },
-      }),
-          ]);
+            ));
 
     const rows: SubscriptionLike[] = subscriptions.map((subscription: any) => ({
       id: subscription.id,

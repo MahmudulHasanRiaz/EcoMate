@@ -6,7 +6,6 @@ import {
 import { OwnTrackingService } from './own-tracking.service';
 
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 
@@ -14,7 +13,7 @@ import {
 // global modules. Database/flags import for the P12-C
 // settings.secret dual-path (flag OFF = Prisma; lazy pool).
 @Module({
-  imports: [PlatformDatabaseModule, ClosureFlagsModule],
+  imports: [PlatformDatabaseModule],
   controllers: [OwnTrackingSettingsController, PublicOwnTrackingController],
   providers: [OwnTrackingService],
   exports: [OwnTrackingService],

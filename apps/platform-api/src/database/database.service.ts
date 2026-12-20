@@ -231,6 +231,16 @@ export class PlatformDatabaseService {
     }
   }
 
+  /** Health probe: SELECT 1 on the pool (no context, no data). */
+  async ping(): Promise<void> {
+    const client = await this.#getPool().connect();
+    try {
+      await client.query('SELECT 1');
+    } finally {
+      client.release();
+    }
+  }
+
   /** Nest lifecycle: drain the pool if this service created it. An
    *  injected pool stays the caller's to end (backend semantics). */
   async onModuleDestroy(): Promise<void> {

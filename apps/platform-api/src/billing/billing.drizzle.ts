@@ -1,12 +1,5 @@
-import {
-  mintOperatorContext,
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
+import { mintOperatorContext, mintSystemContext, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from '../database';
 
 /**
  * Drizzle/SQL-first READ path for platform billing (closure
@@ -45,7 +38,7 @@ import { Prisma } from '../generated/prisma/client';
  *
  * Decimal: money columns are Decimal(12,2). They are selected
  * `::text` (exact DB text, never float) and wrapped in
- * Prisma.Decimal, so the value, toString() and JSON serialisation
+ * BigNumber, so the value, toString() and JSON serialisation
  * are byte-identical to the Prisma path (Decimal('123.40') ->
  * "123.4" in JSON on both paths). Never Number() a money column in
  * SQL; sums that Prisma aggregates (summary collected) stay
@@ -80,7 +73,7 @@ export interface BillingActor {
 
 export interface BillingReadDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 /**
@@ -92,11 +85,7 @@ export interface BillingReadDeps {
  * lands, and is a no-op once it has.
  */
 export function billingReadsEnabled(deps: BillingReadDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === BILLING_READS_CLOSURE);
-  return known && deps.closureFlags.isEnabled(BILLING_READS_CLOSURE);
+  return !!deps.platformDb;
 }
 
 /**
@@ -179,8 +168,8 @@ export function mapRow(
     } else if (kind === 'date') {
       out[name] = toDate(value);
     } else if (kind === 'decimal') {
-      // Exact DB text -> Prisma.Decimal: identical value/JSON to Prisma.
-      out[name] = new Prisma.Decimal(String(value));
+      // Exact DB text -> BigNumber: identical value/JSON to Prisma.
+      out[name] = new BigNumber(String(value));
     } else {
       out[name] = value;
     }
@@ -356,11 +345,17 @@ function whereBuilder(): WhereBuilder {
 /** proofQueue: findMany + count, tenant/invoice/method selects. */
 export async function listProofQueue(
   tx: PlatformTx,
-  query: { status: string; tenantId?: string; skip: number; take: number },
+  query: { status: string; tenantId?: string; search?: string; skip: number; take: number },
 ): Promise<{ data: BillingRow[]; total: number }> {
   const w = whereBuilder();
   w.where.push(`p.status = ${w.bind(query.status)}::"PaymentProofStatus"`);
   if (query.tenantId) w.where.push(`p."tenantId" = ${w.bind(query.tenantId)}`);
+  if (query.search) {
+    const q = w.bind(`%${query.search}%`);
+    w.where.push(
+      `(p."transactionId" ILIKE ${q} OR t.name ILIKE ${q} OR t.slug ILIKE ${q} OR i.number ILIKE ${q})`,
+    );
+  }
   const rows = await tx.query(
     `SELECT ${selectCols('p.', PAYMENT_PROOF_COLS)}, ` +
       `${selectCols('t.', TENANT_SELECT, 'tenant_')}, ` +
@@ -374,7 +369,7 @@ export async function listProofQueue(
       `LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`,
     [...w.params, query.take, query.skip],
   );
-  const total = await countRows(tx, `"PaymentProof" p ${w.sql()}`.trimEnd(), w.params);
+  const total = await countRows(tx, `"PaymentProof" p LEFT JOIN "Tenant" t ON t.id = p."tenantId" LEFT JOIN "Invoice" i ON i.id = p."invoiceId" ${w.sql()}`.trimEnd(), w.params);
   return {
     data: rows.map((row) => ({
       ...mapRow(PAYMENT_PROOF_COLS, row),
@@ -531,7 +526,7 @@ export async function listInvoices(
     );
     for (const row of paymentRows) {
       const list = paymentsByInvoice.get(row.invoiceId as string) ?? [];
-      list.push({ amount: new Prisma.Decimal(String(row.amount)) });
+      list.push({ amount: new BigNumber(String(row.amount)) });
       paymentsByInvoice.set(row.invoiceId as string, list);
     }
   }
@@ -611,11 +606,17 @@ export async function invoiceDetail(
 /** payments: findMany + count, tenant/invoice/method/proof selects. */
 export async function listPayments(
   tx: PlatformTx,
-  query: { tenantId?: string; skip: number; take: number },
+  query: { tenantId?: string; search?: string; skip: number; take: number },
 ): Promise<{ data: BillingRow[]; total: number }> {
   const w = whereBuilder();
   if (query.tenantId) {
     w.where.push(`pay."tenantId" = ${w.bind(query.tenantId)}`);
+  }
+  if (query.search) {
+    const q = w.bind(`%${query.search}%`);
+    w.where.push(
+      `(pay.reference ILIKE ${q} OR t.name ILIKE ${q} OR t.slug ILIKE ${q} OR i.number ILIKE ${q})`,
+    );
   }
   const rows = await tx.query(
     `SELECT ${selectCols('pay.', PAYMENT_COLS)}, ` +
@@ -632,7 +633,7 @@ export async function listPayments(
       `LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`,
     [...w.params, query.take, query.skip],
   );
-  const total = await countRows(tx, `"Payment" pay ${w.sql()}`.trimEnd(), w.params);
+  const total = await countRows(tx, `"Payment" pay LEFT JOIN "Tenant" t ON t.id = pay."tenantId" LEFT JOIN "Invoice" i ON i.id = pay."invoiceId" ${w.sql()}`.trimEnd(), w.params);
   return {
     data: rows.map((row) => ({
       ...mapRow(PAYMENT_COLS, row),
@@ -659,11 +660,15 @@ export async function listPaymentMethods(
 /** subscriptions: findMany + count, tenant, planVersion+plan, addOns+addOn. */
 export async function listSubscriptions(
   tx: PlatformTx,
-  query: { status?: string; skip: number; take: number },
+  query: { status?: string; search?: string; skip: number; take: number },
 ): Promise<{ data: BillingRow[]; total: number }> {
   const w = whereBuilder();
   if (query.status) {
     w.where.push(`s.status = ${w.bind(query.status)}::"SubscriptionStatus"`);
+  }
+  if (query.search) {
+    const q = w.bind(`%${query.search}%`);
+    w.where.push(`(t.name ILIKE ${q} OR t.slug ILIKE ${q} OR pl.name ILIKE ${q})`);
   }
   const rows = await tx.query(
     `SELECT ${selectCols('s.', SUBSCRIPTION_COLS)}, ` +
@@ -678,7 +683,7 @@ export async function listSubscriptions(
       `LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`,
     [...w.params, query.take, query.skip],
   );
-  const total = await countRows(tx, `"Subscription" s ${w.sql()}`.trimEnd(), w.params);
+  const total = await countRows(tx, `"Subscription" s LEFT JOIN "Tenant" t ON t.id = s."tenantId" LEFT JOIN "PlanVersion" pv ON pv.id = s."planVersionId" LEFT JOIN "Plan" pl ON pl.id = pv."planId" ${w.sql()}`.trimEnd(), w.params);
   const ids = rows.map((row) => row.id as string);
   const addOnsBySubscription = new Map<string, BillingRow[]>();
   if (ids.length > 0) {
@@ -720,10 +725,16 @@ export async function listSubscriptions(
 /** creditNotes: findMany + count, tenant/appliedInvoice selects. */
 export async function listCreditNotes(
   tx: PlatformTx,
-  query: { tenantId?: string; skip: number; take: number },
+  query: { tenantId?: string; search?: string; skip: number; take: number },
 ): Promise<{ data: BillingRow[]; total: number }> {
   const w = whereBuilder();
   if (query.tenantId) w.where.push(`cn."tenantId" = ${w.bind(query.tenantId)}`);
+  if (query.search) {
+    const q = w.bind(`%${query.search}%`);
+    w.where.push(
+      `(cn.reason ILIKE ${q} OR t.name ILIKE ${q} OR t.slug ILIKE ${q} OR i.number ILIKE ${q})`,
+    );
+  }
   const rows = await tx.query(
     `SELECT ${selectCols('cn.', CREDIT_NOTE_COLS)}, ` +
       `${selectCols('t.', TENANT_SELECT, 'tenant_')}, ` +
@@ -735,7 +746,7 @@ export async function listCreditNotes(
       `LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`,
     [...w.params, query.take, query.skip],
   );
-  const total = await countRows(tx, `"CreditNote" cn ${w.sql()}`.trimEnd(), w.params);
+  const total = await countRows(tx, `"CreditNote" cn LEFT JOIN "Tenant" t ON t.id = cn."tenantId" LEFT JOIN "Invoice" i ON i.id = cn."appliedInvoiceId" ${w.sql()}`.trimEnd(), w.params);
   return {
     data: rows.map((row) => ({
       ...mapRow(CREDIT_NOTE_COLS, row),
@@ -753,11 +764,15 @@ export async function listCreditNotes(
 /** coupons: findMany + count, _count.redemptions. */
 export async function listCoupons(
   tx: PlatformTx,
-  query: { active?: boolean; skip: number; take: number },
+  query: { active?: boolean; search?: string; skip: number; take: number },
 ): Promise<{ data: BillingRow[]; total: number }> {
   const w = whereBuilder();
   if (query.active !== undefined) {
     w.where.push(`c."isActive" = ${w.bind(query.active)}`);
+  }
+  if (query.search) {
+    const q = w.bind(`%${query.search}%`);
+    w.where.push(`c.code ILIKE ${q}`);
   }
   const rows = await tx.query(
     `SELECT ${selectCols('c.', COUPON_COLS)}, ` +
@@ -978,9 +993,9 @@ export async function invoiceBalanceRows(
   tx: PlatformTx,
   invoiceId: string,
 ): Promise<{
-  total: Prisma.Decimal;
-  payments: { amount: Prisma.Decimal }[];
-  creditNotes: { amount: Prisma.Decimal }[];
+  total: BigNumber;
+  payments: { amount: BigNumber }[];
+  creditNotes: { amount: BigNumber }[];
 } | null> {
   const rows = await tx.query(
     `SELECT total::text AS total FROM "Invoice" WHERE id = $1 LIMIT 1`,
@@ -998,9 +1013,9 @@ export async function invoiceBalanceRows(
     [invoiceId],
   );
   const amounts = (rs: Record<string, unknown>[]) =>
-    rs.map((r) => ({ amount: new Prisma.Decimal(String(r.amount)) }));
+    rs.map((r) => ({ amount: new BigNumber(String(r.amount)) }));
   return {
-    total: new Prisma.Decimal(String(rows[0].total)),
+    total: new BigNumber(String(rows[0].total)),
     payments: amounts(payments),
     creditNotes: amounts(creditNotes),
   };

@@ -1,4 +1,4 @@
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
 
 /**
@@ -15,7 +15,7 @@ import type { PlatformTx } from '../database';
  * verbatim on both paths. Money writes and every attach/detach/
  * convert guard read stay Prisma-pinned.
  *
- * Decimals: AddOn.price pinned ::text -> Prisma.Decimal (accounting
+ * Decimals: AddOn.price pinned ::text -> BigNumber (accounting
  * precedent). Dates: timestamp(3) wall time = UTC;
  * `(col AT TIME ZONE 'UTC')` + mapper normalisation; the
  * attachedTenants `now` binds as ISO text with Z stripped
@@ -33,7 +33,7 @@ export interface AddOnRow {
   slug: string;
   name: string;
   description: string | null;
-  price: Prisma.Decimal;
+  price: BigNumber;
   currency: string;
   interval: string;
   intervalDays: number | null;
@@ -64,7 +64,7 @@ export interface SubscriptionAddOnRow {
   trialGranted: boolean;
   quantity: number;
   confirmedAt: Date | null;
-  priceOverride: Prisma.Decimal | null;
+  priceOverride: BigNumber | null;
   intervalOverride: string | null;
   intervalDaysOverride: number | null;
   meteringOverride: unknown;
@@ -118,7 +118,7 @@ function mapAddOnRow(
     slug: get('slug') as string,
     name: get('name') as string,
     description: get('description') as string | null,
-    price: new Prisma.Decimal(get('price') as string),
+    price: new BigNumber(get('price') as string),
     currency: get('currency') as string,
     interval: get('interval') as string,
     intervalDays: get('intervalDays') as number | null,
@@ -249,7 +249,7 @@ export async function subscriptionAddOnRows(
     priceOverride:
       row.priceOverride === null || row.priceOverride === undefined
         ? null
-        : new Prisma.Decimal(row.priceOverride as string),
+        : new BigNumber(row.priceOverride as string),
     intervalOverride: (row.intervalOverride as string | null) ?? null,
     intervalDaysOverride:
       (row.intervalDaysOverride as number | null) ?? null,

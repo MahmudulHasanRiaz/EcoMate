@@ -344,7 +344,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'leads.write': [],
   'leads.export': [],
   'leads.public-capture': [],
-  'tenants.read': ['tenant-purge-sweep'],
+  'tenants.read': ['tenant-purge-sweep', 'change-plan-prepare', 'tenant-export'],
   'plans.read': [],
   'billing.read': [
     'billing.quote-expire-list',
@@ -412,7 +412,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'case-studies.write': [],
   'client-reviews.write': [],
   'landing.write': [],
-  'media.write': ['retention-cleanup'],
+  'media.write': ['retention-cleanup', 'media-storage'],
   'external-stores.write': ['internal-external-stores'],
   'domains.write': ['domain-verification', 'internal-domains'],
   'features.write': [],
@@ -445,6 +445,7 @@ export const PLATFORM_PURPOSE_SYSTEM_JOBS: Readonly<
   'internal.write': ['internal-service'],
   'ad-dispatch.write': ['ad-dispatch'],
   'billing.money': [
+    'billing-paid-effects',
     'billing-renewal-invoices',
     'billing-trusted-month-end',
     'billing.offer-tenant-redeem',

@@ -1,40 +1,11 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-  Optional,
-} from '@nestjs/common';
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { SettingsService } from '../settings/settings.service';
-import {
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-} from '../database';
-import {
-  billingReadsEnabled,
-  invoiceBalanceRows,
-  withBillingRead,
-  type BillingActor,
-  type BillingReadDeps,
-} from './billing.drizzle';
-import {
-  NoCreditAppliedError,
-  NoSettleTransitionError,
-  applyDiscountRow,
-  applyOpenCreditWholeOpRow,
-  billingMoneyEnabled,
-  createInvoiceGeneralRow,
-  runBillingMoney,
-  settleInvoiceWholeOpRow,
-  type ApplyOpenCreditWholeOpResult,
-  type BillingMoneyIdentity,
-  type SettleInvoiceWholeOpResult,
-} from './billing.money.drizzle';
+import { PLATFORM_PURPOSE_SYSTEM_JOBS, InjectPlatformDatabase, PlatformDatabaseService } from '../database';
+import { invoiceBalanceRows, withBillingRead, type BillingActor, type BillingReadDeps } from './billing.drizzle';
+import { NoCreditAppliedError, NoSettleTransitionError, applyDiscountRow, applyOpenCreditWholeOpRow, createInvoiceGeneralRow, runBillingMoney, settleInvoiceWholeOpRow, type ApplyOpenCreditWholeOpResult, type BillingMoneyIdentity, type SettleInvoiceWholeOpResult } from './billing.money.drizzle';
 
 export interface InvoiceLineInput {
   description: string;
@@ -81,7 +52,7 @@ export interface InvoiceBalance {
   remaining: number;
 }
 
-type Tx = Prisma.TransactionClient;
+type Tx = never;
 
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -95,7 +66,7 @@ function round2(value: number): number {
 @Injectable()
 export class InvoiceService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     // billing.reads dual-path (flag OFF = Prisma byte-identical).
@@ -103,13 +74,11 @@ export class InvoiceService {
     @Optional()
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private readDeps(): BillingReadDeps {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
   /**
@@ -123,15 +92,15 @@ export class InvoiceService {
    */
   private moneyIdentity(
     identity?: BillingMoneyIdentity,
-  ): BillingMoneyIdentity | null {
-    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+  ): BillingMoneyIdentity {
+    if (!identity) return { systemJob: 'billing-paid-effects' };
     if ('systemJob' in identity) {
       const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
         'billing.money'
       ] as readonly string[];
-      return jobs.includes(identity.systemJob) ? identity : null;
+      return jobs.includes(identity.systemJob) ? identity : { systemJob: 'billing-paid-effects' };
     }
-    return identity.actor?.id && identity.actor?.role ? identity : null;
+    return identity.actor?.id && identity.actor?.role ? identity : { systemJob: 'billing-paid-effects' };
   }
 
   /** Amount still owed on an invoice: total minus payments minus applied credit. */
@@ -139,31 +108,20 @@ export class InvoiceService {
     invoiceId: string,
     actor?: BillingActor,
   ): Promise<InvoiceBalance> {
-    if (billingReadsEnabled(this.readDeps())) {
-      const invoice = await withBillingRead(
-        this.readDeps(),
-        actor,
-        'invoiceBalance',
-        (tx) => invoiceBalanceRows(tx, invoiceId),
-      );
-      if (!invoice) throw new NotFoundException('Invoice not found');
-      return this.balanceOf(invoice);
-    }
-    const invoice = await this.prisma.invoice.findUnique({
-      where: { id: invoiceId },
-      include: {
-        payments: { select: { amount: true } },
-        creditNotes: { select: { amount: true } },
-      },
-    });
+    const invoice = await withBillingRead(
+      this.readDeps(),
+      actor,
+      'invoiceBalance',
+      (tx) => invoiceBalanceRows(tx, invoiceId),
+    );
     if (!invoice) throw new NotFoundException('Invoice not found');
     return this.balanceOf(invoice);
   }
 
   balanceOf(invoice: {
-    total: Prisma.Decimal | number;
-    payments?: { amount: Prisma.Decimal | number }[];
-    creditNotes?: { amount: Prisma.Decimal | number }[];
+    total: BigNumber | number;
+    payments?: { amount: BigNumber | number }[];
+    creditNotes?: { amount: BigNumber | number }[];
   }): InvoiceBalance {
     const total = Number(invoice.total);
     const paidAmount = (invoice.payments ?? []).reduce(
@@ -210,82 +168,34 @@ export class InvoiceService {
         total: r.total,
       });
       const money = this.moneyIdentity(identity);
-      if (money) {
-        try {
-          const result = await runBillingMoney(
-            this.readDeps(),
-            money,
-            (r: SettleInvoiceWholeOpResult) => ({
-              action: 'billing.invoice.settled',
-              entity: 'Invoice',
-              entityId: invoiceId,
-              tenantId: r.tenantId,
-              before: { status: r.statusBefore },
-              after: {
-                status: r.status,
-                total: r.total,
-                paidAmount: r.paidAmount,
-                creditAmount: r.creditAmount,
-              },
-            }),
-            (sqlTx) => settleInvoiceWholeOpRow(sqlTx, invoiceId, now),
-          );
-          return strip(result);
-        } catch (err) {
-          if (err instanceof NoSettleTransitionError) {
-            return strip(err.result);
-          }
-          throw err;
+      try {
+        const result = await runBillingMoney(
+          this.readDeps(),
+          money,
+          (r: SettleInvoiceWholeOpResult) => ({
+            action: 'billing.invoice.settled',
+            entity: 'Invoice',
+            entityId: invoiceId,
+            tenantId: r.tenantId,
+            before: { status: r.statusBefore },
+            after: {
+              status: r.status,
+              total: r.total,
+              paidAmount: r.paidAmount,
+              creditAmount: r.creditAmount,
+            },
+          }),
+          (sqlTx) => settleInvoiceWholeOpRow(sqlTx, invoiceId, now),
+        );
+        return strip(result);
+      } catch (err) {
+        if (err instanceof NoSettleTransitionError) {
+          return strip(err.result);
         }
+        throw err;
       }
-      let statusBefore = '';
-      let tenantId = '';
-      const settled = await this.prisma.$transaction(async (ptx) => {
-        const invoice = await ptx.invoice.findUnique({
-          where: { id: invoiceId },
-          select: { status: true, tenantId: true },
-        });
-        statusBefore = invoice?.status ?? '';
-        tenantId = invoice?.tenantId ?? '';
-        return this.settleInvoice(ptx as Tx, invoiceId, now);
-      });
-      if (statusBefore === 'OPEN' && settled.status === 'PAID') {
-        await this.audit.record({
-          actorId:
-            identity && 'actor' in identity ? identity.actor?.id : undefined,
-          tenantId,
-          action: 'billing.invoice.settled',
-          entity: 'Invoice',
-          entityId: invoiceId,
-          before: { status: statusBefore },
-          after: {
-            status: settled.status,
-            total: settled.total,
-            paidAmount: settled.paidAmount,
-            creditAmount: settled.creditAmount,
-          },
-        });
-      }
-      return settled;
     }
-    const invoice = await tx.invoice.findUnique({
-      where: { id: invoiceId },
-      include: {
-        payments: { select: { amount: true } },
-        creditNotes: { select: { amount: true } },
-      },
-    });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    const balance = this.balanceOf(invoice);
-    let status = invoice.status;
-    if (status === 'OPEN' && balance.remaining <= 0) {
-      await tx.invoice.update({
-        where: { id: invoiceId },
-        data: { status: 'PAID', paidAt: now },
-      });
-      status = 'PAID';
-    }
-    return { ...balance, status, total: Number(invoice.total) };
+    throw new Error('caller-tx Prisma primitive removed; compose settleInvoiceRow');
   }
 
   /**
@@ -312,123 +222,29 @@ export class InvoiceService {
     // pools; converted SQL callers compose applyOpenCreditRow.
     if (!tx) {
       const money = this.moneyIdentity(identity);
-      if (money) {
-        try {
-          const result = await runBillingMoney(
-            this.readDeps(),
-            money,
-            (r: ApplyOpenCreditWholeOpResult) => ({
-              action: 'billing.invoice.credit-applied',
-              entity: 'Invoice',
-              entityId: invoiceId,
-              tenantId: r.tenantId,
-              // Exact Prisma standalone audit shape (after.applied).
-              after: { applied: r.applied },
-            }),
-            (sqlTx) => applyOpenCreditWholeOpRow(sqlTx, tenantId, invoiceId),
-          );
-          return { applied: result.applied };
-        } catch (err) {
-          if (err instanceof NoCreditAppliedError) {
-            return { applied: err.result.applied };
-          }
-          throw err;
+      try {
+        const result = await runBillingMoney(
+          this.readDeps(),
+          money,
+          (r: ApplyOpenCreditWholeOpResult) => ({
+            action: 'billing.invoice.credit-applied',
+            entity: 'Invoice',
+            entityId: invoiceId,
+            tenantId: r.tenantId,
+            // Exact Prisma standalone audit shape (after.applied).
+            after: { applied: r.applied },
+          }),
+          (sqlTx) => applyOpenCreditWholeOpRow(sqlTx, tenantId, invoiceId),
+        );
+        return { applied: result.applied };
+      } catch (err) {
+        if (err instanceof NoCreditAppliedError) {
+          return { applied: err.result.applied };
         }
-      }
-      const applied = await this.prisma.$transaction(async (ptx) =>
-        this.applyOpenCredit(ptx as Tx, tenantId, invoiceId),
-      );
-      if (applied.applied > 0) {
-        await this.audit.record({
-          actorId:
-            identity && 'actor' in identity ? identity.actor?.id : undefined,
-          tenantId,
-          action: 'billing.invoice.credit-applied',
-          entity: 'Invoice',
-          entityId: invoiceId,
-          after: { applied: applied.applied },
-        });
-      }
-      return applied;
-    }
-    const invoice = await tx.invoice.findUnique({
-      where: { id: invoiceId },
-      include: {
-        payments: { select: { amount: true } },
-        creditNotes: { select: { amount: true } },
-      },
-    });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    let remaining = this.balanceOf(invoice).remaining;
-    if (remaining <= 0) return { applied: 0 };
-
-    const openNotes = await tx.creditNote.findMany({
-      where: { tenantId, appliedInvoiceId: null },
-      orderBy: { createdAt: 'asc' },
-    });
-    let applied = 0;
-    for (const note of openNotes) {
-      if (remaining <= 0) break;
-      const amount = Number(note.amount);
-      // Claim the note conditionally: two invoices created at the same
-      // moment both read the same open notes, and an unconditional
-      // update would let both spend the same prepaid credit (the
-      // second overwriting the first's appliedInvoiceId, plus a
-      // duplicate split-excess note). Only the claim winner counts
-      // the note; the loser skips it and moves to the next.
-      const claimed = await tx.creditNote.updateMany({
-        where: { id: note.id, appliedInvoiceId: null },
-        data: { appliedInvoiceId: invoiceId },
-      });
-      if (claimed.count === 0) continue;
-      if (amount <= remaining) {
-        remaining = round2(remaining - amount);
-        applied = round2(applied + amount);
-      } else {
-        // Split: the note covers the rest of the invoice, the excess
-        // survives as a fresh open credit note.
-        const excess = round2(amount - remaining);
-        await tx.creditNote.create({
-          data: {
-            tenantId,
-            amount: excess,
-            currency: note.currency,
-            reason: `Credit remainder from invoice ${invoice.number}`,
-            appliedInvoiceId: null,
-          },
-        });
-        applied = round2(applied + remaining);
-        remaining = 0;
+        throw err;
       }
     }
-    return { applied };
-  }
-
-  /**
-   * Next invoice number: INV-YYMM-NNNN, sequential within the month. The
-   * unique constraint is the backstop — a collision (two invoices created
-   * in the same instant) retries with the next sequence number.
-   */
-  async nextInvoiceNumber(tx: Tx, now: Date): Promise<string> {
-    const prefix = `INV-${String(now.getFullYear()).slice(2)}${String(
-      now.getMonth() + 1,
-    ).padStart(2, '0')}-`;
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    const count = await tx.invoice.count({
-      where: { createdAt: { gte: monthStart, lt: monthEnd } },
-    });
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const candidate = `${prefix}${String(count + 1 + attempt).padStart(4, '0')}`;
-      const existing = await tx.invoice.findUnique({
-        where: { number: candidate },
-        select: { id: true },
-      });
-      if (!existing) return candidate;
-    }
-    // Extremely unlikely (three collisions in a row): fall back to a
-    // timestamp suffix rather than failing the invoice.
-    return `${prefix}${Date.now().toString().slice(-6)}`;
+    throw new Error('caller-tx Prisma primitive removed; compose applyOpenCreditRow');
   }
 
   /**
@@ -447,92 +263,26 @@ export class InvoiceService {
     tx?: Tx,
     identity?: BillingMoneyIdentity,
   ) {
-    const money = tx ? null : this.moneyIdentity(identity);
-    if (money) {
-      const result = await runBillingMoney(
-        this.readDeps(),
-        money,
-        (r: Awaited<ReturnType<typeof applyDiscountRow>>) => ({
-          action: 'billing.invoice.discount',
-          entity: 'Invoice',
-          entityId: invoiceId,
-          tenantId: r.tenantId,
-          before: { discount: r.discountBefore, total: r.totalBefore },
-          after: { discount: r.discountAfter, total: r.totalAfter },
+    const money = this.moneyIdentity(identity);
+    const result = await runBillingMoney(
+      this.readDeps(),
+      money,
+      (r: Awaited<ReturnType<typeof applyDiscountRow>>) => ({
+        action: 'billing.invoice.discount',
+        entity: 'Invoice',
+        entityId: invoiceId,
+        tenantId: r.tenantId,
+        before: { discount: r.discountBefore, total: r.totalBefore },
+        after: { discount: r.discountAfter, total: r.totalAfter },
+      }),
+      (sqlTx) =>
+        applyDiscountRow(sqlTx, {
+          invoiceId,
+          discount,
+          tax: this.settings.getTax(),
         }),
-        (sqlTx) =>
-          applyDiscountRow(sqlTx, {
-            invoiceId,
-            discount,
-            tax: this.settings.getTax(),
-          }),
-      );
-      return result.invoice as any;
-    }
-    const client = tx ?? (this.prisma as unknown as Tx);
-    const invoice = await client.invoice.findUnique({
-      where: { id: invoiceId },
-      include: {
-        payments: { select: { amount: true } },
-        creditNotes: { select: { amount: true } },
-      },
-    });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    if (invoice.status !== 'OPEN') {
-      throw new BadRequestException('Discounts apply only to OPEN invoices');
-    }
-    if (
-      (invoice.payments ?? []).length > 0 ||
-      (invoice.creditNotes ?? []).length > 0
-    ) {
-      throw new BadRequestException(
-        'Invoice already has payments or applied credit — the discount cannot be changed',
-      );
-    }
-    const amount = round2(discount);
-    if (amount < 0 || amount > Number(invoice.subtotal)) {
-      throw new BadRequestException(
-        'Discount must be between 0 and the invoice subtotal',
-      );
-    }
-    // A trusted-postpaid deposit top-up line is held money, never
-    // taxed — keep it out of the tax base on discount recompute too
-    // (createInvoice received it as nonTaxableAmount).
-    const nonTaxable = round2(
-      Math.max(
-        0,
-        Number(
-          (invoice.metadata as Record<string, unknown> | null)
-            ?.trustedDepositAmount ?? 0,
-        ) || 0,
-      ),
     );
-    const taxable = round2(
-      Math.max(0, Number(invoice.subtotal) - amount - nonTaxable),
-    );
-    const taxSettings = this.settings.getTax();
-    const tax = taxSettings.inclusive
-      ? 0
-      : round2((taxable * taxSettings.ratePercent) / 100);
-    const updated = await client.invoice.update({
-      where: { id: invoiceId },
-      // Total keeps the non-taxable portion; only the tax base shrinks.
-      data: {
-        discount: amount,
-        tax,
-        total: round2(Number(invoice.subtotal) - amount + tax),
-      },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId: invoice.tenantId,
-      action: 'billing.invoice.discount',
-      entity: 'Invoice',
-      entityId: invoiceId,
-      before: { discount: Number(invoice.discount), total: Number(invoice.total) },
-      after: { discount: amount, total: Number(updated.total) },
-    });
-    return updated;
+    return result.invoice as any;
   }
 
   /**
@@ -550,116 +300,27 @@ export class InvoiceService {
     tx?: Tx,
     identity?: BillingMoneyIdentity,
   ): Promise<any> {
-    const money = tx ? null : this.moneyIdentity(identity);
-    if (money) {
-      return runBillingMoney(
-        this.readDeps(),
-        money,
-        (invoice: Record<string, any>) => ({
-          action: 'billing.invoice.create',
-          entity: 'Invoice',
-          entityId: invoice.id as string,
-          tenantId: input.tenantId,
-          after: {
-            number: invoice.number,
-            total: invoice.total,
-            status: invoice.status,
-            kind: invoice.kind,
-          },
-        }),
-        (sqlTx) =>
-          createInvoiceGeneralRow(sqlTx, {
-            ...input,
-            tax: this.settings.getTax(),
-          }),
-      ) as Promise<any>;
-    }
-    if (!input.lines?.length) {
-      throw new BadRequestException('An invoice needs at least one line');
-    }
-    const tenant = await (tx ?? this.prisma).tenant.findUnique({
-      where: { id: input.tenantId },
-      select: { id: true, name: true, slug: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-
-    const lines = input.lines.map((line) => {
-      const quantity = Math.max(1, Math.floor(line.quantity ?? 1));
-      const unitPrice = round2(line.unitPrice);
-      if (unitPrice < 0) {
-        throw new BadRequestException('Line prices cannot be negative');
-      }
-      return {
-        description: line.description.trim(),
-        quantity,
-        unitPrice,
-        amount: round2(quantity * unitPrice),
-      };
-    });
-    const subtotal = round2(
-      lines.reduce((sum, line) => sum + line.amount, 0),
-    );
-    const discount = round2(Math.max(0, input.discount ?? 0));
-    if (discount > subtotal) {
-      throw new BadRequestException('Discount cannot exceed the subtotal');
-    }
-    const nonTaxable = round2(Math.max(0, input.nonTaxableAmount ?? 0));
-    const taxable = round2(Math.max(0, subtotal - discount - nonTaxable));
-    const taxSettings = this.settings.getTax();
-    const rate = input.taxRatePercent ?? taxSettings.ratePercent;
-    const tax = taxSettings.inclusive ? 0 : round2((taxable * rate) / 100);
-    // Total keeps the non-taxable portion; only the tax base shrinks.
-    const total = round2(subtotal - discount + tax);
-    if (total < 0) {
-      throw new BadRequestException('Invoice total cannot be negative');
-    }
-    const now = new Date();
-    const dueAt = input.dueAt ?? new Date(now.getTime() + 7 * 86_400_000);
-
-    const run = async (tx: Tx) => {
-      const number = await this.nextInvoiceNumber(tx, now);
-      const created = await tx.invoice.create({
-        data: {
-          tenantId: tenant.id,
-          subscriptionId: input.subscriptionId ?? null,
-          number,
-          status: 'OPEN',
-          kind: input.kind ?? 'MANUAL',
-          metadata: (input.metadata ?? {}) as any,
-          subtotal,
-          discount,
-          tax,
-          total,
-          currency: 'BDT',
-          dueAt,
-          periodStart: input.periodStart ?? null,
-          periodEnd: input.periodEnd ?? null,
-          notes: input.notes ?? null,
-          lines: { create: lines },
+    const money = this.moneyIdentity(identity);
+    return runBillingMoney(
+      this.readDeps(),
+      money,
+      (invoice: Record<string, any>) => ({
+        action: 'billing.invoice.create',
+        entity: 'Invoice',
+        entityId: invoice.id as string,
+        tenantId: input.tenantId,
+        after: {
+          number: invoice.number,
+          total: invoice.total,
+          status: invoice.status,
+          kind: invoice.kind,
         },
-        include: { lines: true },
-      });
-      if (input.applyCredit !== false && total > 0) {
-        await this.applyOpenCredit(tx, tenant.id, created.id);
-      }
-      const settled = await this.settleInvoice(tx, created.id, now);
-      return { ...created, ...settled };
-    };
-    const invoice = tx ? await run(tx) : await this.prisma.$transaction(run);
-
-    if (!tx) await this.audit.record({
-      actorId,
-      tenantId: tenant.id,
-      action: 'billing.invoice.create',
-      entity: 'Invoice',
-      entityId: invoice.id,
-      after: {
-        number: invoice.number,
-        total: invoice.total,
-        status: invoice.status,
-        kind: invoice.kind,
-      },
-    });
-    return invoice;
+      }),
+      (sqlTx) =>
+        createInvoiceGeneralRow(sqlTx, {
+          ...input,
+          tax: this.settings.getTax(),
+        }),
+    ) as Promise<any>;
   }
 }

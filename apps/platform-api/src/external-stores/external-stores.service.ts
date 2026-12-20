@@ -7,22 +7,11 @@ import {
   OnModuleDestroy,
   OnModuleInit,
   Optional,
+  BadRequestException,
 } from "@nestjs/common";
 import { AuditService } from "../common/audit.service";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PLATFORM_PURPOSE_ROLES,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from "../database";
-import { PlatformPrismaService } from "../prisma/prisma.service";
+import { InjectPlatformDatabase, PLATFORM_PURPOSE_ROLES, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from "../database";
+
 import {
   ClaimBindingDto,
   type StoreProviderSlug,
@@ -120,32 +109,21 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   private sweepTimer?: NodeJS.Timeout;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     // Platform P3-C dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs; Nest injects once the
     // coordinator imports PlatformDatabaseModule + ClosureFlagsModule
     // and registers the closure/purpose (see READS_CLOSURE note).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(this.platformDb && this.closureFlags?.isEnabled(READS_CLOSURE));
-  }
+  
 
-  private writesEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      WRITES_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(WRITES_CLOSURE)
-    );
-  }
+  
 
   private internalWriteCtx() {
     // Tenant id comes from the DTO, so it is NOT put in the
@@ -214,18 +192,10 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     tenantId: string;
     status: string;
   }> {
-    if (this.readsEnabled()) {
-      const binding = await this.platformDb!.withPlatform(
-        this.internalCtx(),
-        (tx) => resolveBindingByStoreId(tx, storeId),
-      );
-      if (!binding) throw new NotFoundException(BINDING_NOT_FOUND);
-      return { tenantId: binding.tenantId, status: binding.status };
-    }
-    const binding = await this.prisma.tenantExternalStoreBinding.findUnique({
-      where: { storeId },
-      select: { tenantId: true, status: true },
-    });
+    const binding = await this.platformDb!.withPlatform(
+      this.internalCtx(),
+      (tx) => resolveBindingByStoreId(tx, storeId),
+    );
     if (!binding) throw new NotFoundException(BINDING_NOT_FOUND);
     return { tenantId: binding.tenantId, status: binding.status };
   }
@@ -241,18 +211,10 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ tenantId: string; status: string }> {
     const domainNormalised = this.normaliseDomain(domain);
     if (!domainNormalised) throw new NotFoundException(BINDING_NOT_FOUND);
-    if (this.readsEnabled()) {
-      const binding = await this.platformDb!.withPlatform(
-        this.internalCtx(),
-        (tx) => resolveBindingByProviderDomain(tx, provider, domainNormalised),
-      );
-      if (!binding) throw new NotFoundException(BINDING_NOT_FOUND);
-      return { tenantId: binding.tenantId, status: binding.status };
-    }
-    const binding = await this.prisma.tenantExternalStoreBinding.findFirst({
-      where: { provider, domainNormalised },
-      select: { tenantId: true, status: true },
-    });
+    const binding = await this.platformDb!.withPlatform(
+      this.internalCtx(),
+      (tx) => resolveBindingByProviderDomain(tx, provider, domainNormalised),
+    );
     if (!binding) throw new NotFoundException(BINDING_NOT_FOUND);
     return { tenantId: binding.tenantId, status: binding.status };
   }
@@ -271,59 +233,6 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
    * values, so this leaks nothing.
    */
   async claim(dto: ClaimBindingDto) {
-    if (this.writesEnabled()) {
-      const data = {
-        storeId: dto.storeId,
-        tenantId: dto.tenantId,
-        provider: dto.provider,
-        providerStoreId: this.normaliseOptional(dto.providerStoreId),
-        domainNormalised: this.normaliseDomain(dto.domainNormalised),
-        identityFingerprint: dto.identityFingerprint.toLowerCase(),
-      };
-      const result = await this.platformDb!.withPlatform(
-        this.internalWriteCtx(),
-        async (tx) => {
-          if (!(await tenantExistsForBinding(tx, dto.tenantId))) {
-            throw new NotFoundException("Tenant not found");
-          }
-          const inserted = await insertBindingOnConflictDoNothing(tx, data);
-          if (inserted) return { binding: inserted, idempotent: false };
-          // Collision (no tx abort — ON CONFLICT DO NOTHING):
-          // exact Prisma-path idempotent-retry / generic-409 logic.
-          const existing = await bindingByStoreId(tx, dto.storeId);
-          if (
-            existing &&
-            existing.tenantId === dto.tenantId &&
-            existing.identityFingerprint === data.identityFingerprint &&
-            existing.status === "PENDING"
-          ) {
-            return { binding: existing, idempotent: true };
-          }
-          throw new ConflictException(STORE_ALREADY_BOUND);
-        },
-        {
-          audit: (r) => ({
-            action: "external_store.claim",
-            entity: "TenantExternalStoreBinding",
-            entityId: r.binding.storeId,
-            tenantId: r.binding.tenantId,
-            after: {
-              provider: r.binding.provider,
-              domainNormalised: r.binding.domainNormalised,
-              status: r.binding.status,
-              idempotent: r.idempotent,
-            },
-          }),
-        },
-      );
-      return result.binding;
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: dto.tenantId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException("Tenant not found");
-
     const data = {
       storeId: dto.storeId,
       tenantId: dto.tenantId,
@@ -332,24 +241,43 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       domainNormalised: this.normaliseDomain(dto.domainNormalised),
       identityFingerprint: dto.identityFingerprint.toLowerCase(),
     };
-    try {
-      return await this.prisma.tenantExternalStoreBinding.create({ data });
-    } catch (err: any) {
-      if (err?.code !== "P2002") throw err;
-      // Idempotent retry (same tenant + storeId + fingerprint, PENDING).
-      const existing = await this.prisma.tenantExternalStoreBinding.findUnique({
-        where: { storeId: dto.storeId },
-      });
-      if (
-        existing &&
-        existing.tenantId === dto.tenantId &&
-        existing.identityFingerprint === data.identityFingerprint &&
-        existing.status === "PENDING"
-      ) {
-        return existing;
-      }
-      throw new ConflictException(STORE_ALREADY_BOUND);
-    }
+    const result = await this.platformDb!.withPlatform(
+      this.internalWriteCtx(),
+      async (tx) => {
+        if (!(await tenantExistsForBinding(tx, dto.tenantId))) {
+          throw new NotFoundException("Tenant not found");
+        }
+        const inserted = await insertBindingOnConflictDoNothing(tx, data);
+        if (inserted) return { binding: inserted, idempotent: false };
+        // Collision (no tx abort — ON CONFLICT DO NOTHING):
+        // exact Prisma-path idempotent-retry / generic-409 logic.
+        const existing = await bindingByStoreId(tx, dto.storeId);
+        if (
+          existing &&
+          existing.tenantId === dto.tenantId &&
+          existing.identityFingerprint === data.identityFingerprint &&
+          existing.status === "PENDING"
+        ) {
+          return { binding: existing, idempotent: true };
+        }
+        throw new ConflictException(STORE_ALREADY_BOUND);
+      },
+      {
+        audit: (r) => ({
+          action: "external_store.claim",
+          entity: "TenantExternalStoreBinding",
+          entityId: r.binding.storeId,
+          tenantId: r.binding.tenantId,
+          after: {
+            provider: r.binding.provider,
+            domainNormalised: r.binding.domainNormalised,
+            status: r.binding.status,
+            idempotent: r.idempotent,
+          },
+        }),
+      },
+    );
+    return result.binding;
   }
 
   /**
@@ -362,61 +290,44 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   async release(
     storeId: string,
   ): Promise<{ released: boolean; storeId: string }> {
-    if (this.writesEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.internalWriteCtx(),
-        async (tx) => {
-          const deleted = await deletePendingBinding(tx, storeId);
-          if (!deleted) throw new NotFoundException(BINDING_NOT_FOUND);
-          return deleted;
-        },
-        {
-          audit: (r) => ({
-            action: "external_store.release",
-            entity: "TenantExternalStoreBinding",
-            entityId: r.storeId,
-            tenantId: r.tenantId,
-          }),
-        },
-      );
-      return { released: true, storeId };
-    }
-    const deleted = await this.prisma.tenantExternalStoreBinding.deleteMany({
-      where: { storeId, status: "PENDING" },
-    });
-    if (deleted.count === 0) throw new NotFoundException(BINDING_NOT_FOUND);
+    await this.platformDb!.withPlatform(
+      this.internalWriteCtx(),
+      async (tx) => {
+        const deleted = await deletePendingBinding(tx, storeId);
+        if (!deleted) throw new NotFoundException(BINDING_NOT_FOUND);
+        return deleted;
+      },
+      {
+        audit: (r) => ({
+          action: "external_store.release",
+          entity: "TenantExternalStoreBinding",
+          entityId: r.storeId,
+          tenantId: r.tenantId,
+        }),
+      },
+    );
     return { released: true, storeId };
   }
 
   /** Status update from the tenant backend (connect success, disconnect). */
   async updateStatus(storeId: string, status: SettableBindingStatus) {
-    if (this.writesEnabled()) {
-      return this.platformDb!.withPlatform(
-        this.internalWriteCtx(),
-        async (tx) => {
-          const updated = await updateBindingStatus(tx, storeId, status);
-          if (!updated) throw new NotFoundException(BINDING_NOT_FOUND);
-          return updated;
-        },
-        {
-          audit: (r) => ({
-            action: "external_store.status",
-            entity: "TenantExternalStoreBinding",
-            entityId: r.storeId,
-            tenantId: r.tenantId,
-            after: { status: r.status },
-          }),
-        },
-      );
-    }
-    const updated = await this.prisma.tenantExternalStoreBinding.updateMany({
-      where: { storeId },
-      data: { status },
-    });
-    if (updated.count === 0) throw new NotFoundException(BINDING_NOT_FOUND);
-    return this.prisma.tenantExternalStoreBinding.findUnique({
-      where: { storeId },
-    });
+    return this.platformDb!.withPlatform(
+      this.internalWriteCtx(),
+      async (tx) => {
+        const updated = await updateBindingStatus(tx, storeId, status);
+        if (!updated) throw new NotFoundException(BINDING_NOT_FOUND);
+        return updated;
+      },
+      {
+        audit: (r) => ({
+          action: "external_store.status",
+          entity: "TenantExternalStoreBinding",
+          entityId: r.storeId,
+          tenantId: r.tenantId,
+          after: { status: r.status },
+        }),
+      },
+    );
   }
 
   /**
@@ -426,47 +337,33 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
    * divergence (audit volume) for Boss/coordinator.
    */
   async syncReport(storeId: string, dto: SyncReportDto) {
-    if (this.writesEnabled()) {
-      const result = await this.platformDb!.withPlatform(
-        this.internalWriteCtx(),
-        async (tx) => {
-          const updated = await syncReportBindingRow(
-            tx,
-            storeId,
-            dto.lastSyncAt ? new Date(dto.lastSyncAt) : new Date(),
-            dto.lastError,
-          );
-          if (!updated) throw new NotFoundException(BINDING_NOT_FOUND);
-          return updated;
-        },
-        {
-          audit: (r) => ({
-            action: "external_store.sync_report",
-            entity: "TenantExternalStoreBinding",
-            entityId: r.storeId,
-            tenantId: r.tenantId,
-            after: { lastError: r.lastError },
-          }),
-        },
-      );
-      return {
-        storeId: result.storeId,
-        lastSyncAt: result.lastSyncAt,
-        lastError: result.lastError,
-      };
-    }
-    const updated = await this.prisma.tenantExternalStoreBinding.updateMany({
-      where: { storeId },
-      data: {
-        lastSyncAt: dto.lastSyncAt ? new Date(dto.lastSyncAt) : new Date(),
-        ...(dto.lastError !== undefined ? { lastError: dto.lastError } : {}),
+    const result = await this.platformDb!.withPlatform(
+      this.internalWriteCtx(),
+      async (tx) => {
+        const updated = await syncReportBindingRow(
+          tx,
+          storeId,
+          dto.lastSyncAt ? new Date(dto.lastSyncAt) : new Date(),
+          dto.lastError,
+        );
+        if (!updated) throw new NotFoundException(BINDING_NOT_FOUND);
+        return updated;
       },
-    });
-    if (updated.count === 0) throw new NotFoundException(BINDING_NOT_FOUND);
-    return this.prisma.tenantExternalStoreBinding.findUnique({
-      where: { storeId },
-      select: { storeId: true, lastSyncAt: true, lastError: true },
-    });
+      {
+        audit: (r) => ({
+          action: "external_store.sync_report",
+          entity: "TenantExternalStoreBinding",
+          entityId: r.storeId,
+          tenantId: r.tenantId,
+          after: { lastError: r.lastError },
+        }),
+      },
+    );
+    return {
+      storeId: result.storeId,
+      lastSyncAt: result.lastSyncAt,
+      lastError: result.lastError,
+    };
   }
 
   /**
@@ -482,40 +379,29 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     // external-stores.writes harder subset (P6-D): gated sweep —
     // gate-empty rolls back with no audit row; a non-empty sweep
     // deletes + audits in one tx (D1, SYSTEM actor).
-    if (this.writesEnabled()) {
-      try {
-        const result = await this.platformDb!.withPlatform(
-          this.internalWriteCtx(),
-          (tx) => expirePendingBindingsSql(tx, cutoff),
-          {
-            audit: (r) => ({
-              action: "external_store.pending_expire",
-              entity: "TenantExternalStoreBinding",
-              entityId: null,
-              after: { expired: r.expired },
-            }),
-          },
-        );
-        if (result.expired > 0) {
-          this.logger.log(
-            `Expired ${result.expired} pending external-store binding(s) older than 10 minutes`,
-          );
-        }
-        return result;
-      } catch (err) {
-        if (err instanceof ExpireGateEmpty) return { expired: 0 };
-        throw err;
-      }
-    }
-    const deleted = await this.prisma.tenantExternalStoreBinding.deleteMany({
-      where: { status: "PENDING", createdAt: { lt: cutoff } },
-    });
-    if (deleted.count > 0) {
-      this.logger.log(
-        `Expired ${deleted.count} pending external-store binding(s) older than 10 minutes`,
+    try {
+      const result = await this.platformDb!.withPlatform(
+        this.internalWriteCtx(),
+        (tx) => expirePendingBindingsSql(tx, cutoff),
+        {
+          audit: (r) => ({
+            action: "external_store.pending_expire",
+            entity: "TenantExternalStoreBinding",
+            entityId: null,
+            after: { expired: r.expired },
+          }),
+        },
       );
+      if (result.expired > 0) {
+        this.logger.log(
+          `Expired ${result.expired} pending external-store binding(s) older than 10 minutes`,
+        );
+      }
+      return result;
+    } catch (err) {
+      if (err instanceof ExpireGateEmpty) return { expired: 0 };
+      throw err;
     }
-    return { expired: deleted.count };
   }
 
   /**
@@ -557,30 +443,23 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       status: string;
     } | null;
     let tenantSlug: string | null | undefined;
-    if (this.readsEnabled() && actor?.id && actor?.role) {
-      const preRead = await this.platformDb!.withPlatform(
-        mintOperatorContext({
-          operatorId: actor.id,
-          role: actor.role as PlatformRole,
-          purpose: READ_PURPOSE,
-          operationClass: "read",
-        }),
-        (tx) => forceUnbindPreReadRow(tx, tenantId, storeId),
-      );
-      binding = preRead.binding;
-      tenantSlug = preRead.tenantSlug;
-    } else {
-      binding = await this.prisma.tenantExternalStoreBinding.findUnique({
-        where: { storeId },
-      });
-    }
+    const preRead = await this.platformDb!.withPlatform(
+      mintOperatorContext({
+        operatorId: actor!.id,
+        role: actor!.role as PlatformRole,
+        purpose: READ_PURPOSE,
+        operationClass: "read",
+      }),
+      (tx) => forceUnbindPreReadRow(tx, tenantId, storeId),
+    );
+    binding = preRead.binding;
+    tenantSlug = preRead.tenantSlug;
     if (!binding || binding.tenantId !== tenantId) {
       throw new NotFoundException(BINDING_NOT_FOUND);
     }
     await this.releaseTenantStoreIdentity(tenantId, storeId, tenantSlug);
     if (
-      this.writesEnabled() &&
-      actor?.id &&
+      (actor?.id) &&
       actor?.role &&
       (PLATFORM_PURPOSE_ROLES[WRITE_PURPOSE] as readonly string[]).includes(
         actor.role,
@@ -588,8 +467,8 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
     ) {
       const deleted = await this.platformDb!.withPlatform(
         mintOperatorContext({
-          operatorId: actor.id,
-          role: actor.role as PlatformRole,
+          operatorId: actor!.id,
+          role: actor!.role as PlatformRole,
           purpose: WRITE_PURPOSE,
           operationClass: "write",
           tenantIds: [tenantId],
@@ -618,24 +497,8 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
       void deleted;
       return { unbound: true, storeId };
     }
-    await this.prisma.tenantExternalStoreBinding.delete({
-      where: { storeId },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: "tenant.external_store.unbind",
-      entity: "TenantExternalStoreBinding",
-      entityId: storeId,
-      before: {
-        provider: binding.provider,
-        domainNormalised: binding.domainNormalised,
-        status: binding.status,
-      },
-    });
-    return { unbound: true, storeId };
+    throw new BadRequestException('Operator identity is required');
   }
-
   /**
    * D-1: clear the tenant-side Store row's identity (fingerprint +
    * domain → NULL, status → DISCONNECTED) via the backend internal
@@ -654,15 +517,7 @@ export class ExternalStoresService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     // knownSlug from the P11-B pre-read leg (undefined = Prisma
     // read here, byte-identical; null = tenant gone).
-    const tenant =
-      knownSlug !== undefined
-        ? knownSlug === null
-          ? null
-          : { slug: knownSlug }
-        : await this.prisma.tenant.findUnique({
-            where: { id: tenantId },
-            select: { slug: true },
-          });
+    const tenant = knownSlug ? { slug: knownSlug } : null;
     if (!tenant) throw new NotFoundException("Tenant not found");
 
     const secret = process.env.INTERNAL_SERVICE_SECRET;

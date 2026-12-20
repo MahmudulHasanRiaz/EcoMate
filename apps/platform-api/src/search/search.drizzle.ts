@@ -1,5 +1,5 @@
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
 
 /**
  * Drizzle/SQL-first read path for global console search
@@ -16,7 +16,7 @@ import { Prisma } from '../generated/prisma/client';
  * SearchService's mapping code — so each function returns exactly
  * the fields that mapping consumes, in the shape the Prisma read
  * produced them (relation selects as nested objects or null,
- * Decimal money as Prisma.Decimal via `::text` so String(total)
+ * Decimal money as BigNumber via `::text` so String(total)
  * is byte-identical, dates as Date via AT TIME ZONE 'UTC').
  * Several Prisma reads used `include` (every scalar); the SQL path
  * deliberately selects only consumed columns — in particular
@@ -80,7 +80,7 @@ export interface InvoiceSearchRow {
   number: string;
   tenantId: string;
   currency: string;
-  total: Prisma.Decimal;
+  total: BigNumber;
   status: string;
   tenant: { name: string; slug: string } | null;
 }
@@ -89,7 +89,7 @@ export interface PaymentSearchRow {
   id: string;
   invoiceId: string;
   currency: string;
-  amount: Prisma.Decimal;
+  amount: BigNumber;
   receivedAt: Date;
   invoice: { number: string } | null;
   tenant: { name: string } | null;
@@ -98,7 +98,7 @@ export interface PaymentSearchRow {
 export interface ProofSearchRow {
   id: string;
   invoiceId: string;
-  amount: Prisma.Decimal;
+  amount: BigNumber;
   transactionId: string;
   status: string;
   invoice: { number: string; currency: string } | null;
@@ -117,7 +117,7 @@ export interface CouponSearchRow {
   id: string;
   code: string;
   type: string;
-  value: Prisma.Decimal;
+  value: BigNumber;
   duration: string;
   isActive: boolean;
 }
@@ -125,7 +125,7 @@ export interface CouponSearchRow {
 export interface CreditNoteSearchRow {
   id: string;
   currency: string;
-  amount: Prisma.Decimal;
+  amount: BigNumber;
   reason: string;
   tenant: { name: string } | null;
   appliedInvoice: { number: string } | null;
@@ -370,7 +370,7 @@ export async function searchInvoiceRows(
     number: row.number as string,
     tenantId: row.tenantId as string,
     currency: row.currency as string,
-    total: new Prisma.Decimal(String(row.total)),
+    total: new BigNumber(String(row.total)),
     status: row.status as string,
     tenant:
       row.tenant_name === null || row.tenant_name === undefined
@@ -408,7 +408,7 @@ export async function searchPaymentRows(
     id: row.id as string,
     invoiceId: row.invoiceId as string,
     currency: row.currency as string,
-    amount: new Prisma.Decimal(String(row.amount)),
+    amount: new BigNumber(String(row.amount)),
     receivedAt: toDate(row.receivedAt),
     invoice:
       row.invoice_number === null || row.invoice_number === undefined
@@ -457,7 +457,7 @@ export async function searchProofRows(
   return rows.map((row) => ({
     id: row.id as string,
     invoiceId: row.invoiceId as string,
-    amount: new Prisma.Decimal(String(row.amount)),
+    amount: new BigNumber(String(row.amount)),
     transactionId: row.transactionId as string,
     status: row.status as string,
     invoice:
@@ -556,7 +556,7 @@ export async function searchCouponRows(
     id: row.id as string,
     code: row.code as string,
     type: row.type as string,
-    value: new Prisma.Decimal(String(row.value)),
+    value: new BigNumber(String(row.value)),
     duration: row.duration as string,
     isActive: row.isActive as boolean,
   }));
@@ -589,7 +589,7 @@ export async function searchCreditNoteRows(
   return rows.map((row) => ({
     id: row.id as string,
     currency: row.currency as string,
-    amount: new Prisma.Decimal(String(row.amount)),
+    amount: new BigNumber(String(row.amount)),
     reason: row.reason as string,
     tenant:
       row.tenant_name === null || row.tenant_name === undefined

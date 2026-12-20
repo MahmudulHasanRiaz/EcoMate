@@ -11,7 +11,7 @@ import { TenantRefreshService } from "../common/tenant-refresh.service";
 import { assertKnownFeatureKeys } from "../features/feature-keys";
 import { assertFeatureDependencyClosure } from "../features/feature-dependencies";
 import { assertValidLimits } from "../usage/usage.limits";
-import { PlatformPrismaService } from "../prisma/prisma.service";
+
 import {
   BillingCycle,
   PricingDocument,
@@ -35,17 +35,7 @@ import {
   parseMediaRetentionDays,
 } from "../retention/retention";
 import { normalizePlanPrices, normalizeVersionPrice } from "./plan-price";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-  type PlatformTx,
-} from "../database";
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole, type PlatformTx } from "../database";
 import {
   activePlanRates,
   affectedSubscriptions,
@@ -115,7 +105,7 @@ export class PlansService {
   private readonly logger = new Logger(PlansService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly refresh: TenantRefreshService,
@@ -130,24 +120,15 @@ export class PlansService {
     // (list/detail) fail closed without an operator actor when the
     // flag is on (leads pattern); pre-write reads stay on Prisma
     // when no actor is present (internal callers).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private plansReadsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled("plans.reads")
-    );
-  }
+  
 
-  private useSql(actor?: PlanActor): boolean {
-    return !!(actor?.id && actor?.role && this.plansReadsEnabled());
-  }
+  
 
   private operatorCtx(actor: PlanActor | undefined) {
     if (!actor?.id || !actor?.role) {
@@ -163,12 +144,7 @@ export class PlansService {
     });
   }
 
-  private plansWritesEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled(WRITES_CLOSURE)
-    );
-  }
+  
 
   private operatorWriteCtx(actor: PlanActor | undefined) {
     if (!actor?.id || !actor?.role) {
@@ -281,19 +257,7 @@ export class PlansService {
     actor?: PlanActor,
   ): Promise<void> {
     if (ratePerUnit === null || ratePerUnit === undefined) return;
-    const plans = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => activePlanRates(tx))
-      : await this.prisma.plan.findMany({
-          where: { isActive: true },
-          select: {
-            slug: true,
-            versions: {
-              orderBy: { version: "desc" },
-              take: 1,
-              select: { pricing: true },
-            },
-          },
-        });
+    const plans = (await this.sqlRead(actor, (tx) => activePlanRates(tx)));
     const rates = plans.map((p) => ({
       slug: p.slug,
       rate:
@@ -443,14 +407,7 @@ export class PlansService {
   }
 
   async list(actor?: PlanActor) {
-    const plans: any[] = this.plansReadsEnabled()
-      ? await this.sqlRead(actor, (tx) => listPlans(tx))
-      : await this.prisma.plan.findMany({
-          orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-          include: {
-            versions: { orderBy: { version: "desc" } },
-          },
-        });
+    const plans: any[] = (await this.sqlRead(actor, (tx) => listPlans(tx)));
 
     return plans.map((plan) => {
       const normalized = normalizePlanPrices(plan);
@@ -462,14 +419,7 @@ export class PlansService {
   }
 
   async detail(id: string, actor?: PlanActor) {
-    const plan: any = this.plansReadsEnabled()
-      ? await this.sqlRead(actor, (tx) => detailPlan(tx, id))
-      : await this.prisma.plan.findUnique({
-          where: { id },
-          include: {
-            versions: { orderBy: { version: "desc" } },
-          },
-        });
+    const plan: any = (await this.sqlRead(actor, (tx) => detailPlan(tx, id)));
     if (!plan) throw new NotFoundException("Plan not found");
     const normalized = normalizePlanPrices(plan);
     return {
@@ -479,11 +429,7 @@ export class PlansService {
   }
 
   async create(dto: CreatePlanDto, actorId?: string, actor?: PlanActor) {
-    const existing = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => planBySlug(tx, dto.slug))
-      : await this.prisma.plan.findUnique({
-          where: { slug: dto.slug },
-        });
+    const existing = (await this.sqlRead(actor, (tx) => planBySlug(tx, dto.slug)));
     if (existing) throw new ConflictException("Plan slug already exists");
 
     // Gap 11: plan features must be catalogue keys (or the '*' wildcard),
@@ -513,83 +459,42 @@ export class PlansService {
     // plans.writes harder subset (P6-D): Plan + version 1 + audit in
     // one tx (D1). Validation/PAYG above are shared; slug race
     // surfaces 23505 (Prisma P2002), window unchanged.
-    if (this.plansWritesEnabled()) {
-      const plan: any = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        (tx) =>
-          createPlanWithVersion(tx, {
-            slug: dto.slug,
-            name: dto.name,
-            description: dto.description,
-            isPublic: dto.isPublic ?? true,
-            isFree: dto.isFree ?? false,
-            sortOrder: dto.sortOrder ?? 0,
-            badge: dto.badge,
-            version: {
-              version: 1,
-              price: resolved.price,
-              currency: resolved.currency,
-              interval: resolved.interval,
-              intervalDays: resolved.intervalDays,
-              trialDays: dto.trialDays ?? defaults.trialDays,
-              features: dto.features ?? [],
-              limits: dto.limits ?? {},
-              pricing: resolved.pricing,
-              graceDays: dto.graceDays ?? defaults.graceDays,
-              ...(dto.effectiveFrom
-                ? { effectiveFrom: new Date(dto.effectiveFrom) }
-                : {}),
-            },
-          }),
-        {
-          audit: (plan: any) => ({
-            action: "plan.create",
-            entity: "Plan",
-            entityId: plan.id,
-            after: { slug: plan.slug, name: plan.name, version: 1 },
-          }),
-        },
-      );
-      return normalizePlanPrices(plan);
-    }
-    const plan = await this.prisma.plan.create({
-      data: {
-        slug: dto.slug,
-        name: dto.name,
-        description: dto.description,
-        isPublic: dto.isPublic ?? true,
-        isFree: dto.isFree ?? false,
-        sortOrder: dto.sortOrder ?? 0,
-        badge: dto.badge,
-        versions: {
-          create: {
+    const plan: any = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      (tx) =>
+        createPlanWithVersion(tx, {
+          slug: dto.slug,
+          name: dto.name,
+          description: dto.description,
+          isPublic: dto.isPublic ?? true,
+          isFree: dto.isFree ?? false,
+          sortOrder: dto.sortOrder ?? 0,
+          badge: dto.badge,
+          version: {
             version: 1,
             price: resolved.price,
             currency: resolved.currency,
             interval: resolved.interval,
             intervalDays: resolved.intervalDays,
-            pricing: resolved.pricing as any,
             trialDays: dto.trialDays ?? defaults.trialDays,
             features: dto.features ?? [],
-            limits: (dto.limits ?? {}) as any,
+            limits: dto.limits ?? {},
+            pricing: resolved.pricing,
             graceDays: dto.graceDays ?? defaults.graceDays,
             ...(dto.effectiveFrom
               ? { effectiveFrom: new Date(dto.effectiveFrom) }
               : {}),
           },
-        },
+        }),
+      {
+        audit: (plan: any) => ({
+          action: "plan.create",
+          entity: "Plan",
+          entityId: plan.id,
+          after: { slug: plan.slug, name: plan.name, version: 1 },
+        }),
       },
-      include: { versions: true },
-    });
-
-    await this.audit.record({
-      actorId,
-      action: "plan.create",
-      entity: "Plan",
-      entityId: plan.id,
-      after: { slug: plan.slug, name: plan.name, version: 1 },
-    });
-
+    );
     return normalizePlanPrices(plan);
   }
 
@@ -599,9 +504,7 @@ export class PlansService {
     actorId?: string,
     actor?: PlanActor,
   ) {
-    const plan: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
-      : await this.prisma.plan.findUnique({ where: { id: planId } });
+    const plan: any = (await this.sqlRead(actor, (tx) => planById(tx, planId)));
     if (!plan) throw new NotFoundException("Plan not found");
 
     // Gap 11: same catalogue validation as create. Closure/limits are
@@ -616,12 +519,7 @@ export class PlansService {
     assertValidLimits(dto.limits, ["mediaRetentionDays"]);
     this.assertValidMediaRetentionLimit(dto.limits);
 
-    const latest: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => latestPlanVersion(tx, planId))
-      : await this.prisma.planVersion.findFirst({
-          where: { planId },
-          orderBy: { version: "desc" },
-        });
+    const latest: any = (await this.sqlRead(actor, (tx) => latestPlanVersion(tx, planId)));
     const version = (latest?.version ?? 0) + 1;
     const defaults = this.trialDefaults();
     const resolved = this.resolvePricingForWrite({
@@ -655,71 +553,37 @@ export class PlansService {
 
     // plans.writes harder subset (P6-D): version insert + audit in
     // one tx (D1); inheritance/notice/PAYG above are shared.
-    if (this.plansWritesEnabled()) {
-      const created: any = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        (tx) =>
-          createPlanVersion(tx, planId, {
+    const created: any = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      (tx) =>
+        createPlanVersion(tx, planId, {
+          version,
+          price: resolved.price,
+          currency: resolved.currency,
+          interval: resolved.interval,
+          intervalDays: resolved.intervalDays,
+          trialDays: dto.trialDays ?? latest?.trialDays ?? defaults.trialDays,
+          features: dto.features ?? latest?.features ?? [],
+          limits: dto.limits ?? latest?.limits ?? {},
+          pricing: resolved.pricing,
+          graceDays: dto.graceDays ?? latest?.graceDays ?? defaults.graceDays,
+          ...(effectiveFrom ? { effectiveFrom } : {}),
+        }),
+      {
+        audit: (created: any) => ({
+          action: "plan.version.create",
+          entity: "PlanVersion",
+          entityId: created.id,
+          after: {
+            planId,
             version,
-            price: resolved.price,
-            currency: resolved.currency,
-            interval: resolved.interval,
-            intervalDays: resolved.intervalDays,
-            trialDays: dto.trialDays ?? latest?.trialDays ?? defaults.trialDays,
-            features: dto.features ?? latest?.features ?? [],
-            limits: dto.limits ?? latest?.limits ?? {},
-            pricing: resolved.pricing,
-            graceDays: dto.graceDays ?? latest?.graceDays ?? defaults.graceDays,
-            ...(effectiveFrom ? { effectiveFrom } : {}),
-          }),
-        {
-          audit: (created: any) => ({
-            action: "plan.version.create",
-            entity: "PlanVersion",
-            entityId: created.id,
-            after: {
-              planId,
-              version,
-              ...(effectiveFrom
-                ? { effectiveFrom: effectiveFrom.toISOString() }
-                : {}),
-            },
-          }),
-        },
-      );
-      return normalizeVersionPrice(created);
-    }
-    const created = await this.prisma.planVersion.create({
-      data: {
-        planId,
-        version,
-        price: resolved.price,
-        currency: resolved.currency,
-        interval: resolved.interval,
-        intervalDays: resolved.intervalDays,
-        pricing: resolved.pricing as any,
-        trialDays: dto.trialDays ?? latest?.trialDays ?? defaults.trialDays,
-        features: dto.features ?? latest?.features ?? [],
-        limits: (dto.limits ?? (latest?.limits as any) ?? {}) as any,
-        graceDays: dto.graceDays ?? latest?.graceDays ?? defaults.graceDays,
-        ...(effectiveFrom ? { effectiveFrom } : {}),
+            ...(effectiveFrom
+              ? { effectiveFrom: effectiveFrom.toISOString() }
+              : {}),
+          },
+        }),
       },
-    });
-
-    await this.audit.record({
-      actorId,
-      action: "plan.version.create",
-      entity: "PlanVersion",
-      entityId: created.id,
-      after: {
-        planId,
-        version,
-        ...(effectiveFrom
-          ? { effectiveFrom: effectiveFrom.toISOString() }
-          : {}),
-      },
-    });
-
+    );
     return normalizeVersionPrice(created);
   }
 
@@ -741,64 +605,35 @@ export class PlansService {
     // plans.writes: metadata-only UPDATE + audit in one tx (D1
     // fail-closed). Guard read inside the write tx so before/audit
     // and the mutation are one atomic closure.
-    if (this.plansWritesEnabled()) {
-      const { updated } = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        async (tx) => {
-          const plan = await planById(tx, planId);
-          if (!plan) throw new NotFoundException("Plan not found");
-          const updated = await updatePlanMetadata(
-            tx,
-            planId,
-            data as PlanMetadataPatch,
-          );
-          if (!updated) throw new NotFoundException("Plan not found");
-          return { plan, updated };
-        },
-        {
-          audit: ({ plan, updated }) => ({
-            action: "plan.update",
-            entity: "Plan",
-            entityId: updated.id,
-            before: {
-              name: plan.name,
-              isActive: plan.isActive,
-              isPublic: plan.isPublic,
-              isFree: plan.isFree,
-              sortOrder: plan.sortOrder,
-            },
-            after: data,
-          }),
-        },
-      );
-      return updated;
-    }
-
-    const plan: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
-      : await this.prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan) throw new NotFoundException("Plan not found");
-
-    const updated = await this.prisma.plan.update({
-      where: { id: planId },
-      data: data as any,
-    });
-
-    await this.audit.record({
-      actorId,
-      action: "plan.update",
-      entity: "Plan",
-      entityId: updated.id,
-      before: {
-        name: plan.name,
-        isActive: plan.isActive,
-        isPublic: plan.isPublic,
-        isFree: plan.isFree,
-        sortOrder: plan.sortOrder,
+    const { updated } = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      async (tx) => {
+        const plan = await planById(tx, planId);
+        if (!plan) throw new NotFoundException("Plan not found");
+        const updated = await updatePlanMetadata(
+          tx,
+          planId,
+          data as PlanMetadataPatch,
+        );
+        if (!updated) throw new NotFoundException("Plan not found");
+        return { plan, updated };
       },
-      after: data,
-    });
-
+      {
+        audit: ({ plan, updated }) => ({
+          action: "plan.update",
+          entity: "Plan",
+          entityId: updated.id,
+          before: {
+            name: plan.name,
+            isActive: plan.isActive,
+            isPublic: plan.isPublic,
+            isFree: plan.isFree,
+            sortOrder: plan.sortOrder,
+          },
+          after: data,
+        }),
+      },
+    );
     return updated;
   }
 
@@ -817,111 +652,53 @@ export class PlansService {
   ) {
     // plans.writes: guard reads + advisory-lock flip + audit in one
     // tx (D1). Same guards/errors/conflict mapping as Prisma below.
-    if (this.plansWritesEnabled()) {
-      try {
-        return await this.platformDb!.withPlatform(
-          this.operatorWriteCtx(actor),
-          async (tx) => {
-            const version: any = await planVersionForSetDefault(
-              tx,
-              versionId,
-            );
-            if (!version || version.planId !== planId) {
-              throw new NotFoundException("Plan version not found");
-            }
-            if (version.archivedAt) {
-              throw new BadRequestException(
-                "This plan version is archived",
-              );
-            }
-            if (!version.plan.isActive) {
-              throw new BadRequestException(
-                "This plan is inactive; its versions cannot be the signup default",
-              );
-            }
-            const previous = await currentDefaultVersion(tx);
-            const flipped = await setDefaultPlanVersion(tx, versionId);
-            if (!flipped) {
-              // Throwing rolls the clear-all back with the tx.
-              throw new NotFoundException("Plan version not found");
-            }
-            return {
-              id: version.id,
-              planId,
-              version: version.version,
-              previousDefaultId: previous?.id ?? null,
-            };
-          },
-          {
-            audit: (result) => ({
-              action: "plan.version.setDefault",
-              entity: "PlanVersion",
-              entityId: versionId,
-              before: { previousDefaultId: result.previousDefaultId },
-              after: { planId, version: result.version, isDefault: true },
-            }),
-          },
-        ).then(({ previousDefaultId: _previous, ...result }) => ({
-          ...result,
-          isDefault: true,
-        }));
-      } catch (err) {
-        if (
-          err instanceof Error &&
-          err.message.includes("PlanVersion_single_default_idx")
-        ) {
-          throw new ConflictException(
-            "The signup default changed concurrently; please retry",
-          );
-        }
-        throw err;
-      }
-    }
-
-    const version: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) =>
-          planVersionForSetDefault(tx, versionId),
-        )
-      : await this.prisma.planVersion.findUnique({
-          where: { id: versionId },
-          include: {
-            plan: { select: { id: true, name: true, isActive: true } },
-          },
-        });
-    if (!version || version.planId !== planId) {
-      throw new NotFoundException("Plan version not found");
-    }
-    if (version.archivedAt) {
-      throw new BadRequestException("This plan version is archived");
-    }
-    if (!version.plan.isActive) {
-      throw new BadRequestException(
-        "This plan is inactive; its versions cannot be the signup default",
-      );
-    }
-
-    const previous = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => currentDefaultVersion(tx))
-      : await this.prisma.planVersion.findFirst({
-          where: { isDefault: true },
-          select: { id: true },
-        });
-    // Flip inside one transaction, serialized by an advisory lock. A single
-    // UPDATE setting every row at once is NOT safe: Postgres checks the
-    // partial unique index per row as it updates, so flipping to the
-    // physically-first row sets it true while the old default is still true
-    // (23505 — found live 2026-11-17). Clear-then-set inside one statement
-    // each is safe (the index is checked per statement), and the lock makes
-    // concurrent flips queue instead of racing.
     try {
-      await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ecomate:plan-version-default'))`;
-        await tx.$executeRaw`UPDATE "PlanVersion" SET "isDefault" = false WHERE "isDefault" = true`;
-        await tx.planVersion.update({
-          where: { id: versionId },
-          data: { isDefault: true },
-        });
-      });
+      return await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        async (tx) => {
+          const version: any = await planVersionForSetDefault(
+            tx,
+            versionId,
+          );
+          if (!version || version.planId !== planId) {
+            throw new NotFoundException("Plan version not found");
+          }
+          if (version.archivedAt) {
+            throw new BadRequestException(
+              "This plan version is archived",
+            );
+          }
+          if (!version.plan.isActive) {
+            throw new BadRequestException(
+              "This plan is inactive; its versions cannot be the signup default",
+            );
+          }
+          const previous = await currentDefaultVersion(tx);
+          const flipped = await setDefaultPlanVersion(tx, versionId);
+          if (!flipped) {
+            // Throwing rolls the clear-all back with the tx.
+            throw new NotFoundException("Plan version not found");
+          }
+          return {
+            id: version.id,
+            planId,
+            version: version.version,
+            previousDefaultId: previous?.id ?? null,
+          };
+        },
+        {
+          audit: (result) => ({
+            action: "plan.version.setDefault",
+            entity: "PlanVersion",
+            entityId: versionId,
+            before: { previousDefaultId: result.previousDefaultId },
+            after: { planId, version: result.version, isDefault: true },
+          }),
+        },
+      ).then(({ previousDefaultId: _previous, ...result }) => ({
+        ...result,
+        isDefault: true,
+      }));
     } catch (err) {
       if (
         err instanceof Error &&
@@ -933,22 +710,6 @@ export class PlansService {
       }
       throw err;
     }
-
-    await this.audit.record({
-      actorId,
-      action: "plan.version.setDefault",
-      entity: "PlanVersion",
-      entityId: versionId,
-      before: { previousDefaultId: previous?.id ?? null },
-      after: { planId, version: version.version, isDefault: true },
-    });
-
-    return {
-      id: version.id,
-      planId,
-      version: version.version,
-      isDefault: true,
-    };
   }
 
   /**
@@ -965,12 +726,7 @@ export class PlansService {
     actorId?: string,
     actor?: PlanActor,
   ) {
-    const version: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => planVersionForApply(tx, versionId))
-      : await this.prisma.planVersion.findUnique({
-          where: { id: versionId },
-          include: { plan: { select: { id: true, name: true } } },
-        });
+    const version: any = (await this.sqlRead(actor, (tx) => planVersionForApply(tx, versionId)));
     if (!version || version.planId !== planId) {
       throw new NotFoundException("Plan version not found");
     }
@@ -978,20 +734,9 @@ export class PlansService {
       throw new BadRequestException("This plan version is archived");
     }
 
-    const affected: any[] = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) =>
+    const affected: any[] = (await this.sqlRead(actor, (tx) =>
           affectedSubscriptions(tx, planId, versionId),
-        )
-      : await this.prisma.subscription.findMany({
-          where: {
-            planVersion: { planId },
-            planVersionId: { not: versionId },
-            status: { in: ["TRIAL", "ACTIVE", "PAST_DUE"] },
-          },
-          include: {
-            tenant: { select: { id: true, name: true, slug: true } },
-          },
-        });
+        ));
     const tenants = affected.map((subscription) => ({
       tenantId: subscription.tenantId,
       tenantName: subscription.tenant.name,
@@ -1022,49 +767,28 @@ export class PlansService {
       // per-tenant audit descriptor in-tx (D1) — same loop,
       // atomicity and audit count as the Prisma path below;
       // entitlement refresh push stays after the loop.
-      if (this.plansWritesEnabled()) {
-        await this.platformDb!.withPlatform(
-          this.operatorWriteCtx(actor),
-          (tx) =>
-            applyPlanVersionToSubscription(tx, {
-              subscriptionId: subscription.id,
-              tenantId: subscription.tenantId,
-              versionId,
-              snapshot,
-              now,
-            }),
-          {
-            audit: {
-              tenantId: subscription.tenantId,
-              action: "tenant.plan.version.apply",
-              entity: "Tenant",
-              entityId: subscription.tenantId,
-              before: { planVersionId: subscription.planVersionId },
-              after: { planVersionId: versionId, planId },
-            },
+      await this.platformDb!.withPlatform(
+        this.operatorWriteCtx(actor),
+        (tx) =>
+          applyPlanVersionToSubscription(tx, {
+            subscriptionId: subscription.id,
+            tenantId: subscription.tenantId,
+            versionId,
+            snapshot,
+            now,
+          }),
+        {
+          audit: {
+            tenantId: subscription.tenantId,
+            action: "tenant.plan.version.apply",
+            entity: "Tenant",
+            entityId: subscription.tenantId,
+            before: { planVersionId: subscription.planVersionId },
+            after: { planVersionId: versionId, planId },
           },
-        );
-        continue;
-      }
-      await this.prisma.$transaction([
-        this.prisma.subscription.update({
-          where: { id: subscription.id },
-          data: { planVersionId: versionId, entitlementsSnapshot: snapshot },
-        }),
-        this.prisma.tenant.update({
-          where: { id: subscription.tenantId },
-          data: { planVersionId: versionId },
-        }),
-      ]);
-      await this.audit.record({
-        actorId,
-        tenantId: subscription.tenantId,
-        action: "tenant.plan.version.apply",
-        entity: "Tenant",
-        entityId: subscription.tenantId,
-        before: { planVersionId: subscription.planVersionId },
-        after: { planVersionId: versionId, planId },
-      });
+        },
+      );
+      continue;
     }
     if (affected.length > 0) {
       const pushed = await this.refresh.pushRefresh("*");
@@ -1086,51 +810,28 @@ export class PlansService {
 
   async archive(planId: string, actorId?: string, actor?: PlanActor) {
     // plans.writes: metadata UPDATE + audit in one tx (D1).
-    if (this.plansWritesEnabled()) {
-      const { updated } = await this.platformDb!.withPlatform(
-        this.operatorWriteCtx(actor),
-        async (tx) => {
-          const plan = await planById(tx, planId);
-          if (!plan) throw new NotFoundException("Plan not found");
-          const updated = await updatePlanMetadata(tx, planId, {
-            isActive: false,
-            isPublic: false,
-          });
-          if (!updated) throw new NotFoundException("Plan not found");
-          return { plan, updated };
-        },
-        {
-          audit: ({ plan, updated }) => ({
-            action: "plan.archive",
-            entity: "Plan",
-            entityId: updated.id,
-            before: { isActive: plan.isActive, isPublic: plan.isPublic },
-            after: { isActive: false, isPublic: false },
-          }),
-        },
-      );
-      return updated;
-    }
-
-    const plan: any = this.useSql(actor)
-      ? await this.sqlRead(actor, (tx) => planById(tx, planId))
-      : await this.prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan) throw new NotFoundException("Plan not found");
-
-    const updated = await this.prisma.plan.update({
-      where: { id: planId },
-      data: { isActive: false, isPublic: false },
-    });
-
-    await this.audit.record({
-      actorId,
-      action: "plan.archive",
-      entity: "Plan",
-      entityId: updated.id,
-      before: { isActive: plan.isActive, isPublic: plan.isPublic },
-      after: { isActive: false, isPublic: false },
-    });
-
+    const { updated } = await this.platformDb!.withPlatform(
+      this.operatorWriteCtx(actor),
+      async (tx) => {
+        const plan = await planById(tx, planId);
+        if (!plan) throw new NotFoundException("Plan not found");
+        const updated = await updatePlanMetadata(tx, planId, {
+          isActive: false,
+          isPublic: false,
+        });
+        if (!updated) throw new NotFoundException("Plan not found");
+        return { plan, updated };
+      },
+      {
+        audit: ({ plan, updated }) => ({
+          action: "plan.archive",
+          entity: "Plan",
+          entityId: updated.id,
+          before: { isActive: plan.isActive, isPublic: plan.isPublic },
+          after: { isActive: false, isPublic: false },
+        }),
+      },
+    );
     return updated;
   }
 }

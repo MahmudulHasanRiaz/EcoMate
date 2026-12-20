@@ -1,5 +1,5 @@
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
-import { Prisma } from '../generated/prisma/client';
 
 /**
  * Drizzle/SQL-first read path for platform usage (usage.reads
@@ -22,7 +22,7 @@ import { Prisma } from '../generated/prisma/client';
  *
  * Shapes: exact select shapes UsageService consumes — tenant +
  * planVersion/subscription plan name+limits, limitOverrides,
- * UsageDaily rows with value as Prisma.Decimal (::text, byte-
+ * UsageDaily rows with value as BigNumber (::text, byte-
  * identical), date as the UTC-midnight Date Prisma returns for
  * @db.Date (selected ::text, never driver-TZ shifted),
  * updatedAt AT TIME ZONE 'UTC'. The window bound binds the UTC
@@ -60,7 +60,7 @@ export interface UsageTenantSql {
 
 export interface UsageDailySqlRow {
   metric: string;
-  value: Prisma.Decimal;
+  value: BigNumber;
   date: Date;
   updatedAt: Date;
 }
@@ -68,7 +68,7 @@ export interface UsageDailySqlRow {
 export interface UsageLatestSqlRow {
   tenantId: string;
   metric: string;
-  value: Prisma.Decimal;
+  value: BigNumber;
   date: Date;
   lastCollectedAt: Date;
 }
@@ -203,7 +203,7 @@ export async function usageDailyWindow(
   );
   return rows.map((row) => ({
     metric: row.metric as string,
-    value: new Prisma.Decimal(String(row.value)),
+    value: new BigNumber(String(row.value)),
     date: toDateOnly(row.date),
     updatedAt: toDate(row.updatedAt),
   }));
@@ -264,7 +264,7 @@ export async function usageLatestSnapshots(
   return rows.map((row) => ({
     tenantId: row.tenantId as string,
     metric: row.metric as string,
-    value: new Prisma.Decimal(String(row.value)),
+    value: new BigNumber(String(row.value)),
     date: toDateOnly(row.date),
     lastCollectedAt: toDate(row.lastCollectedAt),
   }));

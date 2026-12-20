@@ -24,13 +24,10 @@ export function getConsoleAuthMode(): ConsoleAuthMode {
   if ((VALID_MODES as readonly string[]).includes(raw)) {
     return raw as ConsoleAuthMode;
   }
-  if (!warnedInvalid) {
-    warnedInvalid = true;
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[console-auth-mode] Invalid CONSOLE_AUTH_MODE=${JSON.stringify(raw)} — falling back to 'central-ba'.`,
-    );
-  }
+  warnedInvalid = true;
+  console.warn(
+    `[console-auth-mode] Invalid CONSOLE_AUTH_MODE=${JSON.stringify(raw)} — falling back to 'central-ba'.`,
+  );
   return 'central-ba';
 }
 

@@ -1,10 +1,5 @@
 import BigNumber from 'bignumber.js';
-import {
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformDatabaseService,
-  type PlatformTx,
-} from '../database';
+import { mintSystemContext, type PlatformDatabaseService, type PlatformTx } from '../database';
 
 /**
  * Drizzle/SQL-first read path for platform jobs (closure
@@ -51,16 +46,12 @@ export const JOBS_READ_PURPOSE = 'jobs.read' as const;
 
 export interface JobsDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 /** Flag check, fail-to-Prisma (snapshot guard, P7/P8 shape). */
 export function jobsReadsEnabled(deps: JobsDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (JOBS_READS_CLOSURE as string));
-  return known && deps.closureFlags.isEnabled(JOBS_READS_CLOSURE);
+  return !!deps.platformDb;
 }
 
 /** Run one jobs read closure under SYSTEM identity. */

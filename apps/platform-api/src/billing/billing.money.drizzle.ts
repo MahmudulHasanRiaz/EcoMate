@@ -1,3 +1,4 @@
+import { addInterval, type BillingIntervalValue } from './billing-dates';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -36,7 +37,7 @@ import {
   tenantSlugById,
   upsertPricingOverride,
 } from '../pricing/pricing.writes.drizzle';
-import { addInterval, type BillingIntervalValue } from './billing-dates';
+
 import { creditTopUpRow as creditEmailTopUpRow } from '../email-balance/email-balance.money.drizzle';
 import type { SaasSmtpSettings } from '../email-balance/email-balance.utils';
 import { creditTopUpRow as creditSmsTopUpRow } from '../sms-balance/sms-balance.money.drizzle';
@@ -185,14 +186,7 @@ export type BillingMoneyDeps = BillingReadDeps;
 
 /** Flag check, fail-to-Prisma (billing.writes snapshot-guard shape). */
 export function billingMoneyEnabled(deps: BillingMoneyDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (BILLING_MONEY_CLOSURE as string));
-  return (
-    known &&
-    deps.closureFlags.isEnabled(BILLING_MONEY_CLOSURE as never)
-  );
+  return !!deps.platformDb;
 }
 
 export type BillingMoneyIdentity =

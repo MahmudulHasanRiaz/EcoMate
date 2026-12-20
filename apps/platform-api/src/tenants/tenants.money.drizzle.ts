@@ -5,14 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import BigNumber from "bignumber.js";
-import {
-  mintOperatorContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from "../database";
+import { mintOperatorContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from "../database";
 import {
   INVOICE_COLS,
   INVOICE_LINE_COLS,
@@ -117,16 +110,12 @@ export const TENANTS_MONEY_PURPOSE = "tenants.money" as const;
 
 export interface TenantsMoneyDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 /** Flag check, fail-to-Prisma (billing.money snapshot-guard shape). */
 export function tenantsMoneyEnabled(deps: TenantsMoneyDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (TENANTS_MONEY_CLOSURE as string));
-  return known && deps.closureFlags.isEnabled(TENANTS_MONEY_CLOSURE);
+  return !!deps.platformDb;
 }
 
 /**
@@ -812,7 +801,7 @@ async function validateCouponRow(
   return {
     id: String(coupon.id),
     type: String(coupon.type),
-    // COUPON_COLS maps value to Prisma.Decimal; String() is exact.
+    // COUPON_COLS maps value to BigNumber; String() is exact.
     value: String(coupon.value),
   };
 }

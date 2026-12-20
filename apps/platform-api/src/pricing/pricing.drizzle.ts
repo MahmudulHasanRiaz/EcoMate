@@ -1,4 +1,4 @@
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
 
 /**
@@ -21,7 +21,7 @@ import type { PlatformTx } from '../database';
  * therefore stays Prisma even when this closure is on.
  *
  * Decimals: override value / purchase amount / invoice total /
- * plan-version price pinned ::text -> Prisma.Decimal (accounting
+ * plan-version price pinned ::text -> BigNumber (accounting
  * precedent) — purchase rows return raw, so JSON form stays the
  * Prisma Decimal string. Dates: timestamp(3) wall time = UTC;
  * `(col AT TIME ZONE 'UTC')` + mapper normalisation. No secret
@@ -36,7 +36,7 @@ export interface PreviewVersionRow {
   id: string;
   planId: string;
   version: number;
-  price: Prisma.Decimal;
+  price: BigNumber;
   currency: string;
   interval: 'MONTHLY' | 'YEARLY' | 'CUSTOM' | 'ONE_TIME';
   intervalDays: number | null;
@@ -64,7 +64,7 @@ export interface PricingOverrideRow {
   id: string;
   tenantId: string;
   key: string;
-  value: Prisma.Decimal;
+  value: BigNumber;
   note: string | null;
   createdBy: string | null;
   updatedBy: string | null;
@@ -99,7 +99,7 @@ export interface PurchaseRow {
   type: string;
   feeKey: string;
   label: string;
-  amount: Prisma.Decimal;
+  amount: BigNumber;
   currency: string;
   effect: unknown;
   status: string;
@@ -112,7 +112,7 @@ export interface PurchaseRow {
     id: string;
     number: string;
     status: string;
-    total: Prisma.Decimal;
+    total: BigNumber;
     currency: string;
   } | null;
 }
@@ -155,7 +155,7 @@ export async function previewPlanVersion(
     id: row.id as string,
     planId: row.planId as string,
     version: row.version as number,
-    price: new Prisma.Decimal(row.price as string),
+    price: new BigNumber(row.price as string),
     currency: row.currency as string,
     interval: row.interval as PreviewVersionRow['interval'],
     intervalDays: row.intervalDays as number | null,
@@ -232,7 +232,7 @@ export async function tenantPricingOverrides(
     id: row.id as string,
     tenantId: row.tenantId as string,
     key: row.key as string,
-    value: new Prisma.Decimal(row.value as string),
+    value: new BigNumber(row.value as string),
     note: row.note as string | null,
     createdBy: row.createdBy as string | null,
     updatedBy: row.updatedBy as string | null,
@@ -341,7 +341,7 @@ export async function tenantPurchases(
     type: row.type as string,
     feeKey: row.feeKey as string,
     label: row.label as string,
-    amount: new Prisma.Decimal(row.amount as string),
+    amount: new BigNumber(row.amount as string),
     currency: row.currency as string,
     effect: row.effect,
     status: row.status as string,
@@ -357,7 +357,7 @@ export async function tenantPurchases(
             id: row.invoice_id as string,
             number: row.invoice_number as string,
             status: row.invoice_status as string,
-            total: new Prisma.Decimal(row.invoice_total as string),
+            total: new BigNumber(row.invoice_total as string),
             currency: row.invoice_currency as string,
           },
   }));
@@ -370,7 +370,7 @@ export async function providerPriceRows(tx: PlatformTx): Promise<
   Array<{
     provider: string;
     specKey: string;
-    amountBdt: Prisma.Decimal;
+    amountBdt: BigNumber;
     currency: string;
     source: string;
     fetchedAt: Date;
@@ -386,7 +386,7 @@ export async function providerPriceRows(tx: PlatformTx): Promise<
   return rows.map((row) => ({
     provider: row.provider as string,
     specKey: row.specKey as string,
-    amountBdt: new Prisma.Decimal(row.amountBdt as string),
+    amountBdt: new BigNumber(row.amountBdt as string),
     currency: row.currency as string,
     source: row.source as string,
     fetchedAt: toDate(row.fetchedAt),

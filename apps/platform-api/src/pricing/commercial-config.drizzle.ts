@@ -1,4 +1,4 @@
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
 
 /**
@@ -15,7 +15,7 @@ import type { PlatformTx } from '../database';
  * cancel/reject guard reads, the cascade collect reads and every
  * money/config write stay Prisma-pinned.
  *
- * Decimals: P1-P12/G3 columns pinned ::text -> Prisma.Decimal
+ * Decimals: P1-P12/G3 columns pinned ::text -> BigNumber
  * (accounting precedent); toView's Number(...) sees the identical
  * value/type as Prisma. Dates: timestamp(3) wall time = UTC;
  * `(col AT TIME ZONE 'UTC')` + mapper normalisation; `at` binds as
@@ -40,21 +40,21 @@ export interface CommercialConfigRow {
   supersedesVersion: number | null;
   createdById: string | null;
   approvedById: string | null;
-  minimumMarginPct: Prisma.Decimal;
-  safetyBufferPct: Prisma.Decimal;
-  tierMarginPct: Prisma.Decimal;
-  absoluteMarginFloorPct: Prisma.Decimal;
+  minimumMarginPct: BigNumber;
+  safetyBufferPct: BigNumber;
+  tierMarginPct: BigNumber;
+  absoluteMarginFloorPct: BigNumber;
   defaultOverageMode: string;
-  defaultSoftCeilingMultiple: Prisma.Decimal;
-  defaultHardCeilingMultiple: Prisma.Decimal;
-  consistencyDivergencePct: Prisma.Decimal;
+  defaultSoftCeilingMultiple: BigNumber;
+  defaultHardCeilingMultiple: BigNumber;
+  consistencyDivergencePct: BigNumber;
   overrideDefaultExpiryDays: number;
-  paygIdleRatioAssumptionPct: Prisma.Decimal;
+  paygIdleRatioAssumptionPct: BigNumber;
   paygDormancyDays: number;
   configChangeGraceDays: number;
   vatMode: string;
-  vatRatePct: Prisma.Decimal | null;
-  overheadBudgetBdt: Prisma.Decimal | null;
+  vatRatePct: BigNumber | null;
+  overheadBudgetBdt: BigNumber | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -78,10 +78,10 @@ function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
 
-function decOrNull(value: unknown): Prisma.Decimal | null {
+function decOrNull(value: unknown): BigNumber | null {
   return value === null || value === undefined
     ? null
-    : new Prisma.Decimal(value as string);
+    : new BigNumber(value as string);
 }
 
 const CONFIG_COLUMNS =
@@ -107,7 +107,7 @@ const CONFIG_COLUMNS =
   '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
 
 function mapConfigRow(row: Record<string, unknown>): CommercialConfigRow {
-  const dec = (name: string) => new Prisma.Decimal(row[name] as string);
+  const dec = (name: string) => new BigNumber(row[name] as string);
   return {
     id: row.id as string,
     version: row.version as number,

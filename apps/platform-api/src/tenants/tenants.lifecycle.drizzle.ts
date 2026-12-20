@@ -1,14 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
-import {
-  mintOperatorContext,
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from "../database";
+import { mintOperatorContext, mintSystemContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from "../database";
 import {
   DOMAIN_COLUMNS,
   SUBSCRIPTION_COLUMNS,
@@ -85,18 +77,14 @@ export const TENANTS_LIFECYCLE_PURPOSE =
 
 export interface TenantsLifecycleDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 /** Flag check, fail-to-Prisma (snapshot guard, P9 shape). */
 export function tenantsLifecycleEnabled(
   deps: TenantsLifecycleDeps,
 ): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === TENANTS_LIFECYCLE_CLOSURE);
-  return known && deps.closureFlags.isEnabled(TENANTS_LIFECYCLE_CLOSURE);
+  return !!deps.platformDb;
 }
 
 export interface TenantStatusActor {

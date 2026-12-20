@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { JobsModule } from '../jobs/jobs.module';
@@ -16,8 +15,7 @@ import { SearchService } from './search.service';
     // search.reads dual-path (flag OFF = Prisma; construction never
     // connects — the pool is lazy and closure flags fail to Prisma).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [SearchController],
   providers: [SearchService],
   exports: [SearchService],

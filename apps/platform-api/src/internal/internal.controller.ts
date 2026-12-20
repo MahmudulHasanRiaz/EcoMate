@@ -1,23 +1,4 @@
-import {
-  BadGatewayException,
-  BadRequestException,
-  Body,
-  ConflictException,
-  Controller,
-  Get,
-  Header,
-  HttpCode,
-  Logger,
-  NotFoundException,
-  Optional,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  ServiceUnavailableException,
-  StreamableFile,
-  UseGuards,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Body, Controller, Get, Header, HttpCode, Logger, NotFoundException, Optional, Param, ParseUUIDPipe, Post, Query, ServiceUnavailableException, StreamableFile, UseGuards } from '@nestjs/common';
 import { IsString, MaxLength, MinLength } from 'class-validator';
 import { BillingModeService } from '../billing/billing-mode.service';
 import { BillingService } from '../billing/billing.service';
@@ -39,16 +20,8 @@ import { CreateTopUpDto } from '../email-balance/dto/create-top-up.dto';
 import { CreateTopUpDto as CreateSmsTopUpDto } from '../sms-balance/dto/create-top-up.dto';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintSystemContext, type PlatformPurpose } from '../database';
+
 import {
   domainByHostForResolve,
   inboxBindingForResolve,
@@ -74,12 +47,7 @@ import {
   resolveVersionPricing,
 } from '../pricing/pricing-document';
 import { resolveEffectivePricing } from '../pricing/pricing-engine';
-import {
-  activeAddOnWhere,
-  addOnFeaturesOf,
-  effectiveTenantFeatures,
-  unlockFeaturesOf,
-} from '../features/effective-features';
+import { addOnFeaturesOf, effectiveTenantFeatures, unlockFeaturesOf } from '../features/effective-features';
 import {
   mergeAddOnLimits,
   mergePlanLimitsWithOverrides,
@@ -194,7 +162,7 @@ export function classifyResolveHost(
     if (RESERVED_SLUGS.has(slug)) return { kind: 'unknown', host };
     return { kind: 'tenant', host, slug };
   }
-  if (matchedBase) return { kind: 'unknown', host };
+  
   if (host === config.customDomainCname) return { kind: 'platform', host };
   return { kind: 'custom', host };
 }
@@ -212,7 +180,7 @@ export class InternalController {
   private readonly logger = new Logger(InternalController.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly billing: BillingService,
     private readonly billingMode: BillingModeService,
     private readonly invoices: InvoiceService,
@@ -233,20 +201,13 @@ export class InternalController {
     // Optional for direct-construction specs; Nest injects once the
     // coordinator registers the 'internal.reads' closure /
     // 'internal.read' purpose (registry + purpose tables + env).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('internal.reads' as never)
-    );
-  }
+  
 
   // Coordinator integration (P5-D): register 'internal.writes' +
   // PLATFORM_DRIZZLE_CLOSURE_INTERNAL_WRITES env pass-throughs OFF
@@ -254,14 +215,7 @@ export class InternalController {
   // default operationClass 'write'; context.ts allowlist
   // ['write']). Casts drop once registered; pre-registration the
   // flag fails to Prisma in production and the purpose mint throws.
-  private writesEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled(
-        'internal.writes' as PlatformClosureKey,
-      )
-    );
-  }
+  
 
   private systemWriteCtx() {
     return mintSystemContext({
@@ -283,86 +237,9 @@ export class InternalController {
   @Get('tenants/registry')
   async registry() {
     const now = new Date();
-    const tenants = this.readsEnabled()
-      ? await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+    const tenants = (await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
           listRegistryTenants(tx, now),
-        )
-      : await this.prisma.tenant.findMany({
-      where: { status: { not: 'DELETED' } },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: {
-        id: true,
-        slug: true,
-        // Console-inbox system tenant: published like any tenant so
-        // the backend can scope the support inbox, but with forced
-        // features / no quota / no blocking below.
-        isSystem: true,
-        // Display name for the no-storefront placeholder on the tenant's
-        // main domain (Boss domain model 2026-12-09).
-        name: true,
-        status: true,
-        trialEndsAt: true,
-        graceEndsAt: true,
-        domains: {
-          orderBy: { id: 'asc' },
-          select: {
-            host: true,
-            type: true,
-            status: true,
-            isPrimary: true,
-            role: true,
-          },
-        },
-        subscription: {
-          select: {
-            status: true,
-            trialEndsAt: true,
-            currentPeriodStart: true,
-            currentPeriodEnd: true,
-            addOns: {
-              where: activeAddOnWhere(now),
-              orderBy: { id: 'asc' },
-              select: {
-                quantity: true,
-                addOn: { select: { slug: true, features: true, limits: true } },
-              },
-            },
-          },
-        },
-        planVersion: {
-          select: {
-            price: true,
-            currency: true,
-            features: true,
-            limits: true,
-            pricing: true,
-            plan: { select: { name: true } },
-          },
-        },
-        limitOverrides: {
-          orderBy: [{ key: 'asc' }, { id: 'asc' }],
-          select: { key: true, value: true },
-        },
-        blockingOverride: {
-          select: { mode: true, blockedAreas: true },
-        },
-        pricingOverrides: {
-          orderBy: [{ key: 'asc' }, { id: 'asc' }],
-          select: { key: true, value: true },
-        },
-        purchases: {
-          where: {
-            status: 'APPLIED',
-            type: { in: ['RATE_TIER', 'FEATURE_UNLOCK'] },
-          },
-          orderBy: [
-            { appliedAt: { sort: 'asc', nulls: 'last' } },
-            { id: 'asc' },
-          ],
-          select: { type: true, feeKey: true, effect: true },
-        },
-      },
-    });
+        ));
 
     // Batched billing state (audit P1 N+1): ONE constant-query call
     // for every tenant instead of isPostpaid + getTrustedStatus per
@@ -621,31 +498,17 @@ export class InternalController {
       throw new NotFoundException('Tenant host not found');
     }
     if (classified.kind === 'tenant') {
-      const tenant = this.readsEnabled()
-        ? await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+      const tenant = (await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
             tenantBySlugForResolve(tx, classified.slug),
-          )
-        : await this.prisma.tenant.findUnique({
-            where: { slug: classified.slug },
-            select: { id: true, slug: true, status: true },
-          });
+          ));
       if (!tenant || tenant.status === 'DELETED') {
         throw new NotFoundException('Tenant host not found');
       }
       return { tenantId: tenant.id, slug: tenant.slug, status: tenant.status };
     }
-    const domain = this.readsEnabled()
-      ? await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+    const domain = (await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
           domainByHostForResolve(tx, classified.host),
-        )
-      : await this.prisma.tenantDomain.findUnique({
-          where: { host: classified.host },
-          select: {
-            type: true,
-            status: true,
-            tenant: { select: { id: true, slug: true, status: true } },
-          },
-        });
+        ));
     const usable =
       domain &&
       (domain.type === 'SUBDOMAIN' ||
@@ -686,66 +549,35 @@ export class InternalController {
     // record itself in ONE tx (advisory-locked on handoffId);
     // duplicate = sentinel rollback, no second row. Flag OFF =
     // Prisma path below, byte-identical.
-    if (this.writesEnabled()) {
-      try {
-        await this.platformDb!.withPlatform(
-          this.systemWriteCtx(),
-          (tx) =>
-            recordImpersonationConsumedSql(tx, {
-              organizationId: dto.organizationId,
+    try {
+      await this.platformDb!.withPlatform(
+        this.systemWriteCtx(),
+        (tx) =>
+          recordImpersonationConsumedSql(tx, {
+            organizationId: dto.organizationId,
+            handoffId: dto.handoffId,
+          }),
+        {
+          audit: {
+            tenantId: dto.organizationId,
+            action: 'tenant.impersonate.consumed',
+            entity: 'Tenant',
+            entityId: dto.organizationId,
+            after: {
               handoffId: dto.handoffId,
-            }),
-          {
-            audit: {
-              tenantId: dto.organizationId,
-              action: 'tenant.impersonate.consumed',
-              entity: 'Tenant',
-              entityId: dto.organizationId,
-              after: {
-                handoffId: dto.handoffId,
-                targetUserId: dto.targetUserId,
-                adminUserId: dto.adminUserId,
-                consumedAt: dto.consumedAt,
-              },
+              targetUserId: dto.targetUserId,
+              adminUserId: dto.adminUserId,
+              consumedAt: dto.consumedAt,
             },
           },
-        );
-      } catch (err) {
-        if (err instanceof ImpersonationAlreadyRecordedError) {
-          return { ok: true, recorded: false, duplicate: true };
-        }
-        throw err;
+        },
+      );
+    } catch (err) {
+      if (err instanceof ImpersonationAlreadyRecordedError) {
+        return { ok: true, recorded: false, duplicate: true };
       }
-      return { ok: true, recorded: true };
+      throw err;
     }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: dto.organizationId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const existing = await this.prisma.auditLog.findFirst({
-      where: {
-        action: 'tenant.impersonate.consumed',
-        entityId: dto.organizationId,
-        after: { path: ['handoffId'], equals: dto.handoffId },
-      },
-      select: { id: true },
-    });
-    if (existing) {
-      return { ok: true, recorded: false, duplicate: true };
-    }
-    await this.audit.record({
-      tenantId: dto.organizationId,
-      action: 'tenant.impersonate.consumed',
-      entity: 'Tenant',
-      entityId: dto.organizationId,
-      after: {
-        handoffId: dto.handoffId,
-        targetUserId: dto.targetUserId,
-        adminUserId: dto.adminUserId,
-        consumedAt: dto.consumedAt,
-      },
-    });
     return { ok: true, recorded: true };
   }
 
@@ -761,17 +593,11 @@ export class InternalController {
    */
   @Get('settings/organization-limit')
   async organizationLimit() {
-    if (this.readsEnabled()) {
-      const value = await this.platformDb!.withPlatform(
-        this.systemCtx(),
-        (tx) => platformSettingValue(tx, ORGANIZATION_LIMIT_SETTING_KEY),
-      );
-      return parseOrganizationLimitSetting(value ?? null);
-    }
-    const row = await this.prisma.platformSetting.findUnique({
-      where: { key: ORGANIZATION_LIMIT_SETTING_KEY },
-    });
-    return parseOrganizationLimitSetting(row?.value ?? null);
+    const value = await this.platformDb!.withPlatform(
+      this.systemCtx(),
+      (tx) => platformSettingValue(tx, ORGANIZATION_LIMIT_SETTING_KEY),
+    );
+    return parseOrganizationLimitSetting(value ?? null);
   }
 
   /**
@@ -848,73 +674,27 @@ export class InternalController {
     // internal.writes dual-path (flag OFF = Prisma byte-identical
     // below; SQL path gains a D1 audit row — see
     // internal.writes.drizzle.ts header).
-    if (this.writesEnabled()) {
-      const result = await this.platformDb!.withPlatform(
-        this.systemWriteCtx(),
-        (tx) =>
-          claimInboxBindingSql(tx, {
-            channel,
-            externalAccountId,
-            tenantId: dto.tenantId,
-            connectionId: dto.connectionId,
-          }),
-        {
-          audit: (r) => ({
-            action: 'internal.inbox-binding.claim',
-            entity: 'InboxAccountBinding',
-            entityId: r.id,
-            // No descriptor tenantId: AuditLog.tenantId is an FK and
-            // claim never verifies the tenant row exists.
-            after: { ...r.binding, created: r.created },
-          }),
-        },
-      );
-      return result.binding;
-    }
-    const where = { channel_externalAccountId: { channel, externalAccountId } };
-    const existing = await this.prisma.inboxAccountBinding.findUnique({
-      where,
-    });
-    if (existing) {
-      if (existing.tenantId !== dto.tenantId) {
-        throw new ConflictException(
-          'This account is already connected to another store',
-        );
-      }
-      const updated = await this.prisma.inboxAccountBinding.update({
-        where,
-        data: { connectionId: dto.connectionId, status: 'ACTIVE' },
-      });
-      return this.inboxBindingView(updated);
-    }
-    try {
-      const created = await this.prisma.inboxAccountBinding.create({
-        data: {
+    const result = await this.platformDb!.withPlatform(
+      this.systemWriteCtx(),
+      (tx) =>
+        claimInboxBindingSql(tx, {
           channel,
           externalAccountId,
           tenantId: dto.tenantId,
           connectionId: dto.connectionId,
-        },
-      });
-      return this.inboxBindingView(created);
-    } catch (err) {
-      // Lost a concurrent claim race on the unique index: re-read and
-      // apply the same owner/other-tenant rule as the fast path.
-      if ((err as { code?: string })?.code !== 'P2002') throw err;
-      const winner = await this.prisma.inboxAccountBinding.findUnique({
-        where,
-      });
-      if (!winner || winner.tenantId !== dto.tenantId) {
-        throw new ConflictException(
-          'This account is already connected to another store',
-        );
-      }
-      const updated = await this.prisma.inboxAccountBinding.update({
-        where,
-        data: { connectionId: dto.connectionId, status: 'ACTIVE' },
-      });
-      return this.inboxBindingView(updated);
-    }
+        }),
+      {
+        audit: (r) => ({
+          action: 'internal.inbox-binding.claim',
+          entity: 'InboxAccountBinding',
+          entityId: r.id,
+          // No descriptor tenantId: AuditLog.tenantId is an FK and
+          // claim never verifies the tenant row exists.
+          after: { ...r.binding, created: r.created },
+        }),
+      },
+    );
+    return result.binding;
   }
 
   /**
@@ -931,22 +711,13 @@ export class InternalController {
         'channel and externalAccountId are required',
       );
     }
-    const binding = this.readsEnabled()
-      ? await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+    const binding = (await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
           inboxBindingForResolve(
             tx,
             channel.trim().toLowerCase(),
             externalAccountId.trim(),
           ),
-        )
-      : await this.prisma.inboxAccountBinding.findUnique({
-          where: {
-            channel_externalAccountId: {
-              channel: channel.trim().toLowerCase(),
-              externalAccountId: externalAccountId.trim(),
-            },
-          },
-        });
+        ));
     if (!binding) throw new NotFoundException('Inbox binding not found');
     return {
       tenantId: binding.tenantId,
@@ -965,48 +736,27 @@ export class InternalController {
   async releaseInboxBinding(@Body() dto: ReleaseInboxBindingDto) {
     const channel = dto.channel.trim().toLowerCase();
     const externalAccountId = dto.externalAccountId.trim();
-    if (this.writesEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.systemWriteCtx(),
-        (tx) =>
-          releaseInboxBindingSql(tx, {
-            channel,
-            externalAccountId,
-            tenantId: dto.tenantId,
-          }),
-        {
-          audit: (r) => ({
-            action: 'internal.inbox-binding.release',
-            entity: 'InboxAccountBinding',
-            entityId: r.id,
-            before: { channel, externalAccountId, tenantId: dto.tenantId },
-          }),
-        },
-      );
-      return { released: true, channel, externalAccountId };
-    }
-    const { count } = await this.prisma.inboxAccountBinding.deleteMany({
-      where: { channel, externalAccountId, tenantId: dto.tenantId },
-    });
-    if (count === 0) throw new NotFoundException('Inbox binding not found');
+    await this.platformDb!.withPlatform(
+      this.systemWriteCtx(),
+      (tx) =>
+        releaseInboxBindingSql(tx, {
+          channel,
+          externalAccountId,
+          tenantId: dto.tenantId,
+        }),
+      {
+        audit: (r) => ({
+          action: 'internal.inbox-binding.release',
+          entity: 'InboxAccountBinding',
+          entityId: r.id,
+          before: { channel, externalAccountId, tenantId: dto.tenantId },
+        }),
+      },
+    );
     return { released: true, channel, externalAccountId };
   }
 
-  private inboxBindingView(binding: {
-    channel: string;
-    externalAccountId: string;
-    tenantId: string;
-    connectionId: string;
-    status: string;
-  }) {
-    return {
-      channel: binding.channel,
-      externalAccountId: binding.externalAccountId,
-      tenantId: binding.tenantId,
-      connectionId: binding.connectionId,
-      status: binding.status,
-    };
-  }
+  
 
   /**
    * Tenant-facing payment methods (tenant billing checkout / signup
@@ -1017,25 +767,9 @@ export class InternalController {
    */
   @Get('payment-methods')
   async paymentMethods() {
-    if (this.readsEnabled()) {
-      return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
-        listPublicPaymentMethods(tx),
-      );
-    }
-    return this.prisma.paymentMethod.findMany({
-      where: { isActive: true, visibility: 'PUBLIC' },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      select: {
-        id: true,
-        type: true,
-        name: true,
-        accountNumber: true,
-        accountName: true,
-        instructions: true,
-        qrMediaUrl: true,
-        sortOrder: true,
-      },
-    });
+    return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+      listPublicPaymentMethods(tx),
+    );
   }
 
   /**
@@ -1115,61 +849,22 @@ export class InternalController {
   ) {
     const { invoiceId, status, limit, offset } =
       this.invoiceListQuery(query);
-    if (this.readsEnabled()) {
-      const sqlInvoices = await this.platformDb!.withPlatform(
-        this.systemCtx(),
-        (tx) =>
-          listTenantInvoices(tx, id, {
-            invoiceId,
-            status,
-            // limit+1 probe: exact truncation detection.
-            limit: limit + 1,
-            offset,
-          }),
-      );
-      if (!sqlInvoices) throw new NotFoundException('Tenant not found');
-      return this.capInvoiceList(sqlInvoices, limit, id).map((invoice) => {
-        const balance = this.invoices.balanceOf(invoice);
-        const { payments: _payments, creditNotes: _notes, ...rest } =
-          invoice;
-        return { ...rest, ...balance };
-      });
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const invoices = await this.prisma.invoice.findMany({
-      where: {
-        tenantId: id,
-        ...(invoiceId ? { id: invoiceId } : {}),
-        ...(status ? { status } : {}),
-      },
-      orderBy: { createdAt: 'desc' },
-      // limit+1 probe: exact truncation detection (capInvoiceList).
-      take: limit + 1,
-      skip: offset,
-      include: {
-        lines: true,
-        payments: { select: { amount: true } },
-        creditNotes: { select: { amount: true } },
-        proofs: {
-          select: {
-            id: true,
-            status: true,
-            amount: true,
-            transactionId: true,
-            createdAt: true,
-            rejectionReason: true,
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-      },
-    });
-    return this.capInvoiceList(invoices, limit, id).map((invoice) => {
+    const sqlInvoices = await this.platformDb!.withPlatform(
+      this.systemCtx(),
+      (tx) =>
+        listTenantInvoices(tx, id, {
+          invoiceId,
+          status,
+          // limit+1 probe: exact truncation detection.
+          limit: limit + 1,
+          offset,
+        }),
+    );
+    if (!sqlInvoices) throw new NotFoundException('Tenant not found');
+    return this.capInvoiceList(sqlInvoices, limit, id).map((invoice) => {
       const balance = this.invoices.balanceOf(invoice);
-      const { payments: _payments, creditNotes: _notes, ...rest } = invoice;
+      const { payments: _payments, creditNotes: _notes, ...rest } =
+        invoice;
       return { ...rest, ...balance };
     });
   }
@@ -1448,14 +1143,9 @@ export class InternalController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
   ) {
-    const invoice = this.readsEnabled()
-      ? await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+    const invoice = (await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
           invoiceOwner(tx, invoiceId),
-        )
-      : await this.prisma.invoice.findUnique({
-          where: { id: invoiceId },
-          select: { id: true, tenantId: true },
-        });
+        ));
     if (!invoice || invoice.tenantId !== id) {
       throw new NotFoundException('Invoice not found');
     }
@@ -1484,23 +1174,9 @@ export class InternalController {
 
   @Get('tenants/:id/entitlements')
   async entitlements(@Param('id', ParseUUIDPipe) id: string) {
-    const tenant = this.readsEnabled()
-      ? await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+    const tenant = (await this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
           tenantEntitlements(tx, id),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id },
-          include: {
-            subscription: {
-              include: { planVersion: { include: { plan: true } } },
-            },
-            planVersion: { include: { plan: true } },
-            limitOverrides: {
-              select: { key: true, value: true, note: true },
-              orderBy: { key: 'asc' },
-            },
-          },
-        });
+        ));
     if (!tenant) throw new NotFoundException('Tenant not found');
 
     const planVersion =

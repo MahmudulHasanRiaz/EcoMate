@@ -1,12 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import {
-  mintOperatorContext,
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
+import { mintOperatorContext, mintSystemContext, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from '../database';
 
 /**
  * Dual-path read context for domains (domains.reads, P2-D; leads.reads
@@ -30,13 +23,12 @@ export interface DomainActor {
 export class DomainsReads {
   constructor(
     private readonly platformDb?: PlatformDatabaseService,
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   enabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('domains.reads')
+      true
     );
   }
 

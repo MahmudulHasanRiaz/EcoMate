@@ -1,6 +1,5 @@
 import { Global, Module } from '@nestjs/common';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { AuditService } from './audit.service';
@@ -14,7 +13,7 @@ import { AuditService } from './audit.service';
  */
 @Global()
 @Module({
-  imports: [PlatformDatabaseModule, ClosureFlagsModule],
+  imports: [PlatformDatabaseModule],
   providers: [AuditService],
   exports: [AuditService],
 })

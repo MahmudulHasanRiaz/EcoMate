@@ -1,11 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import {
-  mintOperatorContext,
-  type ClosureFlagsService,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
+import { mintOperatorContext, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from '../database';
 
 /**
  * Dual-path read context for features (features.reads, P2-D;
@@ -25,13 +19,12 @@ export interface FeatureActor {
 export class FeaturesReads {
   constructor(
     private readonly platformDb?: PlatformDatabaseService,
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   enabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('features.reads')
+      true
     );
   }
 

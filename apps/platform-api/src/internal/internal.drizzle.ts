@@ -1,4 +1,4 @@
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
 
 /**
@@ -34,7 +34,7 @@ import type { PlatformTx } from '../database';
  *
  * Decimals (plan price, pricing-override value, invoice/line/proof/
  * payment/credit-note amounts) are selected ::text and rebuilt as
- * Prisma.Decimal — byte-identical value/JSON to the Prisma path.
+ * BigNumber — byte-identical value/JSON to the Prisma path.
  * Dates: timestamp(3) wall time = UTC; `(col AT TIME ZONE 'UTC')`
  * reproduces the instant on any session TZ. The active-add-on
  * cutoff binds wall-time text (Z stripped) so the comparison is
@@ -72,8 +72,8 @@ function toJson(value: unknown): unknown {
   }
 }
 
-function toDecimal(value: unknown): Prisma.Decimal {
-  return new Prisma.Decimal(String(value));
+function toDecimal(value: unknown): BigNumber {
+  return new BigNumber(String(value));
 }
 
 /** Wall-time text for timestamp(3) comparisons (see header). */
@@ -113,7 +113,7 @@ export interface RegistryTenantRow {
     }>;
   } | null;
   planVersion: {
-    price: Prisma.Decimal;
+    price: BigNumber;
     currency: string;
     features: string[];
     limits: unknown;
@@ -122,7 +122,7 @@ export interface RegistryTenantRow {
   } | null;
   limitOverrides: Array<{ key: string; value: number }>;
   blockingOverride: { mode: string; blockedAreas: string[] } | null;
-  pricingOverrides: Array<{ key: string; value: Prisma.Decimal }>;
+  pricingOverrides: Array<{ key: string; value: BigNumber }>;
   purchases: Array<{ type: string; feeKey: string; effect: unknown }>;
 }
 
@@ -420,10 +420,10 @@ export interface TenantInvoiceRow {
   subscriptionId: string | null;
   number: string;
   status: string;
-  subtotal: Prisma.Decimal;
-  discount: Prisma.Decimal;
-  tax: Prisma.Decimal;
-  total: Prisma.Decimal;
+  subtotal: BigNumber;
+  discount: BigNumber;
+  tax: BigNumber;
+  total: BigNumber;
   currency: string;
   dueAt: Date;
   paidAt: Date | null;
@@ -439,15 +439,15 @@ export interface TenantInvoiceRow {
     invoiceId: string;
     description: string;
     quantity: number;
-    unitPrice: Prisma.Decimal;
-    amount: Prisma.Decimal;
+    unitPrice: BigNumber;
+    amount: BigNumber;
   }>;
-  payments: Array<{ amount: Prisma.Decimal }>;
-  creditNotes: Array<{ amount: Prisma.Decimal }>;
+  payments: Array<{ amount: BigNumber }>;
+  creditNotes: Array<{ amount: BigNumber }>;
   proofs: Array<{
     id: string;
     status: string;
-    amount: Prisma.Decimal;
+    amount: BigNumber;
     transactionId: string;
     createdAt: Date;
     rejectionReason: string | null;

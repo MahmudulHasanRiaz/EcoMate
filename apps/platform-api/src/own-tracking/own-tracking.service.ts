@@ -1,26 +1,9 @@
-import {
-  BadRequestException,
-  Injectable,
-  Logger,
-  OnModuleInit,
-  Optional,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { EncryptionService } from '../common/encryption.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { SettingsService } from '../settings/settings.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformPurpose, type PlatformRole } from '../database';
 import {
   ownTrackingSettingValue,
   upsertOwnTrackingSetting,
@@ -189,27 +172,20 @@ export class OwnTrackingService implements OnModuleInit {
   private config: OwnTrackingInternal = defaults();
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly encryption: EncryptionService,
     private readonly settings: SettingsService,
     // P12-C settings.secret dual-path (flag OFF/unregistered
     // = Prisma below; lazy pool, construction never connects).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private secretEnabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      'settings.secret' in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(
-        'settings.secret' as PlatformClosureKey,
-      )
+      true
     );
   }
 
@@ -228,21 +204,14 @@ export class OwnTrackingService implements OnModuleInit {
     // below is unchanged on both paths.
     let stored: unknown = null;
     try {
-      if (this.secretEnabled()) {
-        stored = await this.platformDb!.withPlatform(
-          mintSystemContext({
-            job: 'own-tracking',
-            purpose: 'settings.secret.read' as PlatformPurpose,
-            operationClass: 'read',
-          }),
-          (tx) => ownTrackingSettingValue(tx),
-        );
-      } else {
-        const row = await this.prisma.platformSetting.findUnique({
-          where: { key: OWN_TRACKING_SETTING_KEY },
-        });
-        stored = row?.value ?? null;
-      }
+      stored = await this.platformDb!.withPlatform(
+        mintSystemContext({
+          job: 'own-tracking',
+          purpose: 'settings.secret.read' as PlatformPurpose,
+          operationClass: 'read',
+        }),
+        (tx) => ownTrackingSettingValue(tx),
+      );
     } catch (err) {
       this.logger.warn(
         `PlatformSetting.${OWN_TRACKING_SETTING_KEY} unavailable; ` +
@@ -456,40 +425,30 @@ export class OwnTrackingService implements OnModuleInit {
       clarity: { ...next.clarity },
       googleAds: { ...next.googleAds },
     };
-    if (this.secretEnabled()) {
-      // P12-C secret write, D1 audit in-tx with public
-      // before/after views only (secret never audited).
-      if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
-        throw new BadRequestException(
-          'Operator identity with role is required for this write',
-        );
-      }
-      const after = this.publicView(next);
-      await this.platformDb!.withPlatform(
-        mintOperatorContext({
-          operatorId: writeCtx.actor.id,
-          role: writeCtx.actor.role as PlatformRole,
-          purpose: 'settings.secret.write' as PlatformPurpose,
-          operationClass: 'write',
-        }),
-        (tx) => upsertOwnTrackingSetting(tx, stored, new Date()),
-        {
-          audit: {
-            action: 'settings.own-tracking.update',
-            entity: 'PlatformSetting',
-            entityId: OWN_TRACKING_SETTING_KEY,
-            before: writeCtx.before,
-            after,
-          },
-        },
+    if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
+      throw new BadRequestException(
+        'Operator identity with role is required for this write',
       );
-    } else {
-      await this.prisma.platformSetting.upsert({
-        where: { key: OWN_TRACKING_SETTING_KEY },
-        update: { value: stored as never },
-        create: { key: OWN_TRACKING_SETTING_KEY, value: stored as never },
-      });
     }
+    const after = this.publicView(next);
+    await this.platformDb!.withPlatform(
+      mintOperatorContext({
+        operatorId: writeCtx.actor.id,
+        role: writeCtx.actor.role as PlatformRole,
+        purpose: 'settings.secret.write' as PlatformPurpose,
+        operationClass: 'write',
+      }),
+      (tx) => upsertOwnTrackingSetting(tx, stored, new Date()),
+      {
+        audit: {
+          action: 'settings.own-tracking.update',
+          entity: 'PlatformSetting',
+          entityId: OWN_TRACKING_SETTING_KEY,
+          before: writeCtx.before,
+          after,
+        },
+      },
+    );
     this.config = next;
     return this.getPublic();
   }

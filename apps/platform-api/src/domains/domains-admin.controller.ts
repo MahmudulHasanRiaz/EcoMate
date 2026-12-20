@@ -41,9 +41,7 @@ export class DomainsAdminController {
   ) {
     const before = this.domainConfig.getConfig();
     // P4-D config.writes: in-tx audit (D1) replaces record() when on.
-    const ctx = this.domainConfig.writesEnabled()
-      ? { actor: user, before }
-      : undefined;
+    const ctx = ({ actor: user, before });
     const next = await this.domainConfig.update(dto, ctx);
     if (!ctx) {
       await this.audit.record({

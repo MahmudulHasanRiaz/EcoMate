@@ -5,7 +5,15 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
-import { LeadStatus } from '../../generated/prisma/client';
+export const LeadStatus = {
+  NEW: 'NEW',
+  CONTACTED: 'CONTACTED',
+  QUALIFIED: 'QUALIFIED',
+  DEMO_SCHEDULED: 'DEMO_SCHEDULED',
+  WON: 'WON',
+  LOST: 'LOST',
+  CLOSED: 'CLOSED',
+} as const;
 import type { AdTrackingMode } from '../settings.service';
 
 /**

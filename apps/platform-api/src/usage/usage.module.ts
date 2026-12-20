@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { EmailBalanceModule } from '../email-balance/email-balance.module';
@@ -16,8 +15,7 @@ import { UsageService } from './usage.service';
     EmailBalanceModule,
     // usage.reads dual-path (flag OFF = Prisma; pool is lazy).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [UsageController],
   providers: [UsageService],
   exports: [UsageService],

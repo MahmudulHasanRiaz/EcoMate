@@ -5,18 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from "@nestjs/common";
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from "../database";
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from "../database";
 import {
   emailBalanceView,
   emailInternalBalanceData,
@@ -25,54 +14,18 @@ import {
   emailTenantHeader,
   emailTopUpHistory,
 } from "./email-balance.drizzle";
-import {
-  EmailMoneyNoOp,
-  adjustBalanceRow,
-  consumeEmailRow,
-  countSendsInWindowRow,
-  createTopUpRow,
-  duplicateSendRow,
-  emailMoneyEnabled,
-  ensureEmailAccountForViewRow,
-  expireLotsRow,
-  grantFreeAllowanceRow,
-  reconcileRow,
-  recordSaasSendRow,
-  relayGuardRow,
-  runEmailMoney,
-  spendableBalanceRow,
-  warnTenantRow,
-  type EmailMoneyDeps,
-} from "./email-balance.money.drizzle";
-import {
-  expiringEmailLots,
-  jobsReadsEnabled,
-  reminderExists,
-  runJobsRead,
-} from "../jobs/jobs.reads.drizzle";
-import {
-  ReminderAlreadyClaimedError,
-  claimReminder,
-  jobsSweepsEnabled,
-  runJobsSweep,
-} from "../jobs/jobs.sweeps.drizzle";
-import { Prisma } from "../generated/prisma/client";
+import { adjustBalanceRow, consumeEmailRow, countSendsInWindowRow, createTopUpRow, duplicateSendRow, emailMoneyEnabled, ensureEmailAccountForViewRow, expireLotsRow, grantFreeAllowanceRow, reconcileRow, recordSaasSendRow, relayGuardRow, runEmailMoney, spendableBalanceRow, warnTenantRow, type EmailMoneyDeps } from "./email-balance.money.drizzle";
+import { expiringEmailLots, reminderExists, runJobsRead } from "../jobs/jobs.reads.drizzle";
+import { ReminderAlreadyClaimedError, claimReminder, runJobsSweep } from "../jobs/jobs.sweeps.drizzle";
 import { AuditService } from "../common/audit.service";
 import { PlatformMailService } from "../common/platform-mail.service";
 import { InvoiceService } from "../billing/invoice.service";
-import { PlatformPrismaService } from "../prisma/prisma.service";
+
 import { SettingsService } from "../settings/settings.service";
 import { dhakaDateOnly } from "../usage/usage.limits";
-import {
-  computeExpiresAt,
-  emailsForAmount,
-  isRateConfigured,
-  isValidTopUpAmount,
-  minimumTopUpBDT,
-  type SaasSmtpSettings,
-} from "./email-balance.utils";
+import { isRateConfigured, minimumTopUpBDT, type SaasSmtpSettings } from "./email-balance.utils";
 
-type Tx = Prisma.TransactionClient;
+type Tx = never;
 
 /** Authenticated operator identity for dual-path context minting. */
 export interface EmailBalanceActor {
@@ -144,7 +97,7 @@ export class EmailBalanceService {
   private readonly logger = new Logger(EmailBalanceService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly settings: SettingsService,
     private readonly mail: PlatformMailService,
     private readonly audit: AuditService,
@@ -153,29 +106,21 @@ export class EmailBalanceService {
     @Optional()
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private moneyDeps(): EmailMoneyDeps {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
-  private moneyEnabled(): boolean {
-    return emailMoneyEnabled(this.moneyDeps());
-  }
+  
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      EMAIL_BALANCE_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(EMAIL_BALANCE_READS_CLOSURE)
-    );
-  }
+  
 
-  private operatorCtx(actor: EmailBalanceActor) {
+  private operatorCtx(actor: EmailBalanceActor | undefined) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException('Operator identity is required');
+    }
     return mintOperatorContext({
       operatorId: actor.id,
       role: actor.role as PlatformRole,
@@ -202,28 +147,10 @@ export class EmailBalanceService {
   private async decisionRead<T>(
     job: string,
     fn: (tx: never) => Promise<T>,
-  ): Promise<T | null> {
-    if (this.readsEnabled()) {
-      return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
-        fn(tx as never),
-      );
-    }
-    if (this.moneyEnabled()) {
-      return runEmailMoney(
-        this.moneyDeps(),
-        { systemJob: job },
-        {
-          action: "email.balance.read-leg",
-          entity: "TenantEmailAccount",
-          entityId: null,
-        },
-        async (tx) => {
-          const result = await fn(tx as never);
-          throw new EmailMoneyNoOp(result);
-        },
-      );
-    }
-    return null;
+  ): Promise<T> {
+    return this.platformDb!.withPlatform(this.systemCtx(), (tx) =>
+      fn(tx as never),
+    );
   }
 
   // ── Settings ────────────────────────────────────────────────────────
@@ -239,16 +166,7 @@ export class EmailBalanceService {
     const sql = await this.decisionRead("email-spendable-balance", (tx) =>
       spendableBalanceRow(tx, tenantId, new Date()),
     );
-    if (sql !== null) return sql;
-    const lots = await this.prisma.emailBalanceLot.aggregate({
-      _sum: { emailsRemaining: true },
-      where: {
-        tenantId,
-        emailsRemaining: { gt: 0 },
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-    });
-    return lots._sum.emailsRemaining ?? 0;
+    return sql;
   }
 
   /**
@@ -268,23 +186,7 @@ export class EmailBalanceService {
     const sql = await this.decisionRead("email-count-sends", (tx) =>
       countSendsInWindowRow(tx, tenantId, from, to),
     );
-    if (sql !== null) return sql;
-    return this.prisma.emailBalanceLedger.count({
-      where: {
-        tenantId,
-        kind: "SEND",
-        createdAt: { gte: from, lt: to },
-      },
-    });
-  }
-
-  /** Ensure the tenant has an email account row (created by provisioning / the backfill; this is the safety net). */
-  private async ensureAccount(tx: Tx, tenantId: string) {
-    return tx.tenantEmailAccount.upsert({
-      where: { tenantId },
-      create: { tenantId },
-      update: {},
-    });
+    return sql;
   }
 
   /**
@@ -297,15 +199,10 @@ export class EmailBalanceService {
     query?: { ledgerPage?: string; ledgerLimit?: string },
     actor?: EmailBalanceActor,
   ) {
-    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
-    const tenant = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const sqlReads = (actor) ? actor : undefined;
+    const tenant = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           emailTenantHeader(tx, tenantId),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: { id: true, name: true, slug: true, status: true },
-        });
+        ));
     if (!tenant) throw new NotFoundException("Tenant not found");
     const settings = this.settings.getSaasSmtp();
     const page = Math.max(1, Number(query?.ledgerPage) || 1);
@@ -318,8 +215,7 @@ export class EmailBalanceService {
     // The account upsert is a write (ensure-account): money closure
     // when enabled (audit only on actual creation, no-op sentinel
     // otherwise), Prisma upsert flag OFF.
-    const ensuredAccount = this.moneyEnabled()
-      ? await runEmailMoney(
+    const ensuredAccount = (await runEmailMoney(
           this.moneyDeps(),
           { systemJob: "email-balance-ensure-account" },
           {
@@ -330,18 +226,10 @@ export class EmailBalanceService {
             after: {},
           },
           (tx) => ensureEmailAccountForViewRow(tx, tenantId, now),
-        )
-      : undefined;
+        ));
     const ensureAccountPrisma = () =>
-      ensuredAccount
-        ? Promise.resolve(ensuredAccount)
-        : this.prisma.tenantEmailAccount.upsert({
-            where: { tenantId },
-            create: { tenantId },
-            update: {},
-          });
-    const [account, balance, lots, ledger, ledgerTotal, topUps] = sqlReads
-      ? await Promise.all([
+      (Promise.resolve(ensuredAccount));
+    const [account, balance, lots, ledger, ledgerTotal, topUps] = (await Promise.all([
           ensureAccountPrisma(),
           this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
             emailBalanceView(tx, tenantId, { page, limit, now }),
@@ -356,53 +244,7 @@ export class EmailBalanceService {
               view.ledgerTotal,
               view.topUps,
             ] as const,
-        )
-      : await Promise.all([
-          ensureAccountPrisma(),
-          this.spendableBalance(tenantId),
-          this.prisma.emailBalanceLot.findMany({
-            where: { tenantId },
-            orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }],
-            take: 50,
-            select: {
-              id: true,
-              source: true,
-              emailsTotal: true,
-              emailsRemaining: true,
-              expiresAt: true,
-              createdAt: true,
-            },
-          }),
-          this.prisma.emailBalanceLedger.findMany({
-            where: { tenantId },
-            orderBy: { createdAt: "desc" },
-            skip: (page - 1) * limit,
-            take: limit,
-            select: {
-              id: true,
-              kind: true,
-              delta: true,
-              balanceAfter: true,
-              reference: true,
-              note: true,
-              createdAt: true,
-            },
-          }),
-          this.prisma.emailBalanceLedger.count({ where: { tenantId } }),
-          this.prisma.emailTopUp.findMany({
-            where: { tenantId },
-            orderBy: { createdAt: "desc" },
-            take: 5,
-            select: {
-              id: true,
-              invoiceId: true,
-              emailsGranted: true,
-              status: true,
-              createdAt: true,
-              paidAt: true,
-            },
-          }),
-        ]);
+        ));
 
     // Prisma sorts NULL expiresAt first on ASC; FEFO order is
     // earliest-expiring first with never-expiring last.
@@ -462,36 +304,16 @@ export class EmailBalanceService {
     const warnHorizon = new Date(
       now.getTime() + settings.expiry.warnDays * DAY_MS,
     );
-    if (this.readsEnabled()) {
-      const data = await this.platformDb!.withPlatform(
-        this.systemCtx(),
-        async (tx) => {
-          const tenant = await emailInternalTenant(tx, tenantId);
-          if (!tenant) return null;
-          return emailInternalBalanceData(tx, tenantId, now, warnHorizon);
-        },
-      );
-      if (!data) throw new NotFoundException("Tenant not found");
-      return this.internalBalanceWire(settings, data.balance, data.expiring);
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, currentPeriodEnd: true },
-    });
-    if (!tenant) throw new NotFoundException("Tenant not found");
-    const [balance, expiring] = await Promise.all([
-      this.spendableBalance(tenantId),
-      this.prisma.emailBalanceLot.findMany({
-        where: {
-          tenantId,
-          emailsRemaining: { gt: 0 },
-          expiresAt: { gt: now, lte: warnHorizon },
-        },
-        orderBy: { expiresAt: "asc" },
-        select: { id: true, emailsRemaining: true, expiresAt: true },
-      }),
-    ]);
-    return this.internalBalanceWire(settings, balance, expiring);
+    const data = await this.platformDb!.withPlatform(
+      this.systemCtx(),
+      async (tx) => {
+        const tenant = await emailInternalTenant(tx, tenantId);
+        if (!tenant) return null;
+        return emailInternalBalanceData(tx, tenantId, now, warnHorizon);
+      },
+    );
+    if (!data) throw new NotFoundException("Tenant not found");
+    return this.internalBalanceWire(settings, data.balance, data.expiring);
   }
 
   private internalBalanceWire(
@@ -531,15 +353,10 @@ export class EmailBalanceService {
     query?: { status?: string; page?: string; limit?: string },
     actor?: EmailBalanceActor,
   ) {
-    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
-    const tenant = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const sqlReads = (actor) ? actor : undefined;
+    const tenant = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           emailTenantHeader(tx, tenantId),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: { id: true },
-        });
+        ));
     if (!tenant) throw new NotFoundException("Tenant not found");
     const status = (query?.status ?? "").toUpperCase();
     if (status && !["PENDING", "PAID", "VOID"].includes(status)) {
@@ -551,26 +368,13 @@ export class EmailBalanceService {
       tenantId,
     };
     if (status) where.status = status as "PENDING" | "PAID" | "VOID";
-    const [data, total] = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const [data, total] = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           emailTopUpHistory(tx, tenantId, {
             status: status || undefined,
             page,
             limit,
           }),
-        ).then((r) => [r.data, r.total] as const)
-      : await this.prisma.$transaction([
-          this.prisma.emailTopUp.findMany({
-            where,
-            orderBy: { createdAt: "desc" },
-            skip: (page - 1) * limit,
-            take: limit,
-            include: {
-              invoice: { select: { id: true, number: true, status: true } },
-            },
-          }),
-          this.prisma.emailTopUp.count({ where }),
-        ]);
+        ).then((r) => [r.data, r.total] as const));
     return {
       data,
       meta: {
@@ -588,39 +392,10 @@ export class EmailBalanceService {
     const threshold = settings.lowBalanceThreshold;
     const now = new Date();
     const weekOut = new Date(now.getTime() + 7 * DAY_MS);
-    const sqlReads = actor && this.readsEnabled() ? actor : undefined;
-    const [lowAccounts, expiring, volume] = sqlReads
-      ? await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
+    const sqlReads = (actor) ? actor : undefined;
+    const [lowAccounts, expiring, volume] = (await this.platformDb!.withPlatform(this.operatorCtx(sqlReads), (tx) =>
           emailOverviewData(tx, { threshold, now, weekOut }),
-        ).then((r) => [r.lowAccounts, r.expiring, r.volume] as const)
-      : await Promise.all([
-          this.prisma.tenantEmailAccount.findMany({
-            where: { balanceCached: { lte: threshold } },
-            orderBy: { balanceCached: "asc" },
-            take: 50,
-            include: {
-              tenant: {
-                select: { id: true, slug: true, name: true, status: true },
-              },
-            },
-          }),
-          this.prisma.emailBalanceLot.findMany({
-            where: {
-              emailsRemaining: { gt: 0 },
-              expiresAt: { gt: now, lte: weekOut },
-            },
-            orderBy: { expiresAt: "asc" },
-            take: 50,
-            include: {
-              tenant: { select: { id: true, slug: true, name: true } },
-            },
-          }),
-          this.prisma.emailTopUp.aggregate({
-            _count: { id: true },
-            _sum: { emailsGranted: true, amountBDT: true },
-            where: { status: "PAID" },
-          }),
-        ]);
+        ).then((r) => [r.lowAccounts, r.expiring, r.volume] as const));
     return {
       threshold,
       lowBalanceTenants: lowAccounts
@@ -664,67 +439,19 @@ export class EmailBalanceService {
   ): Promise<{ granted: boolean; emails: number }> {
     const settings = this.settings.getSaasSmtp();
     const emails = settings.freeAllowance;
-    if (this.moneyEnabled()) {
-      return runEmailMoney(
-        this.moneyDeps(),
-        { systemJob: "email-balance-free-grant" },
-        (result) => ({
-          tenantId,
-          action: "email.balance.free_grant",
-          entity: "TenantEmailAccount",
-          entityId: tenantId,
-          after: { emails: result.emails },
-        }),
-        (tx) =>
-          grantFreeAllowanceRow(tx, { tenantId, settings, now: new Date() }),
-      );
-    }
-    return this.prisma.$transaction(async (tx) => {
-      const account = await this.ensureAccount(tx, tenantId);
-      if (account.freeGrantClaimed) return { granted: false, emails: 0 };
-      const claimed = await tx.tenantEmailAccount.updateMany({
-        where: { tenantId, freeGrantClaimed: false },
-        data: { freeGrantClaimed: true },
-      });
-      if (claimed.count === 0) return { granted: false, emails: 0 };
-      if (emails <= 0) return { granted: true, emails: 0 };
-
-      const tenant = await tx.tenant.findUnique({
-        where: { id: tenantId },
-        select: { currentPeriodEnd: true },
-      });
-      const now = new Date();
-      const expiresAt = computeExpiresAt(
-        settings,
-        now,
-        tenant?.currentPeriodEnd ?? null,
-      );
-      const lot = await tx.emailBalanceLot.create({
-        data: {
-          tenantId,
-          source: "FREE_GRANT",
-          emailsTotal: emails,
-          emailsRemaining: emails,
-          expiresAt,
-        },
-      });
-      const balanceAfter = account.balanceCached + emails;
-      await tx.emailBalanceLedger.create({
-        data: {
-          tenantId,
-          lotId: lot.id,
-          kind: "GRANT",
-          delta: emails,
-          balanceAfter,
-          reference: "free-grant",
-        },
-      });
-      await tx.tenantEmailAccount.update({
-        where: { tenantId },
-        data: { balanceCached: balanceAfter },
-      });
-      return { granted: true, emails };
-    });
+    return runEmailMoney(
+      this.moneyDeps(),
+      { systemJob: "email-balance-free-grant" },
+      (result) => ({
+        tenantId,
+        action: "email.balance.free_grant",
+        entity: "TenantEmailAccount",
+        entityId: tenantId,
+        after: { emails: result.emails },
+      }),
+      (tx) =>
+        grantFreeAllowanceRow(tx, { tenantId, settings, now: new Date() }),
+    );
   }
 
   // ── Consume (§4.4) ──────────────────────────────────────────────────
@@ -762,12 +489,7 @@ export class EmailBalanceService {
           (tx) => duplicateSendRow(tx, tenantId, reference),
         );
         const existing =
-          sqlExisting !== null
-            ? sqlExisting
-            : !!(await this.prisma.emailBalanceLedger.findFirst({
-                where: { tenantId, kind: "SEND", reference },
-                select: { id: true },
-              }));
+          (sqlExisting);
         if (existing) {
           return {
             allowed: true,
@@ -786,87 +508,33 @@ export class EmailBalanceService {
     reference: string,
   ): Promise<{ allowed: boolean; remaining: number; duplicate?: boolean }> {
     const settings = this.settings.getSaasSmtp();
-    if (this.moneyEnabled()) {
-      const sqlResult = await runEmailMoney(
-        this.moneyDeps(),
-        { systemJob: "email-balance-consume" },
-        (result) => ({
+    const sqlResult = await runEmailMoney(
+      this.moneyDeps(),
+      { systemJob: "email-balance-consume" },
+      (result) => ({
+        tenantId,
+        action: "email.balance.consume",
+        entity: "TenantEmailAccount",
+        entityId: tenantId,
+        after: { count, remaining: result.remaining, reference },
+      }),
+      (tx) =>
+        consumeEmailRow(tx, {
           tenantId,
-          action: "email.balance.consume",
-          entity: "TenantEmailAccount",
-          entityId: tenantId,
-          after: { count, remaining: result.remaining, reference },
+          count,
+          reference,
+          settings,
+          now: new Date(),
         }),
-        (tx) =>
-          consumeEmailRow(tx, {
-            tenantId,
-            count,
-            reference,
-            settings,
-            now: new Date(),
-          }),
-      );
-      if (sqlResult.crossedLowBalance && sqlResult.allowed) {
-        await this.sendLowBalanceWarning(tenantId, sqlResult.remaining, settings);
-      }
-      return {
-        allowed: sqlResult.allowed,
-        remaining: sqlResult.remaining,
-        ...(sqlResult.duplicate ? { duplicate: true } : {}),
-      };
+    );
+    if (sqlResult.crossedLowBalance && sqlResult.allowed) {
+      await this.sendLowBalanceWarning(tenantId, sqlResult.remaining, settings);
     }
-    let crossedLowBalance = false;
-    const result = await this.prisma.$transaction(async (tx) => {
-      await this.ensureAccount(tx, tenantId);
-      const existing = await tx.emailBalanceLedger.findFirst({
-        where: { tenantId, kind: "SEND", reference },
-        select: { id: true },
-      });
-      if (existing) {
-        const spendable = await tx.emailBalanceLot.aggregate({
-          _sum: { emailsRemaining: true },
-          where: {
-            tenantId,
-            emailsRemaining: { gt: 0 },
-            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-          },
-        });
-        return {
-          allowed: true,
-          remaining: spendable._sum.emailsRemaining ?? 0,
-          duplicate: true,
-        };
-      }
-
-      const drained = await this.drainLots(tx, tenantId, count, {
-        kind: "SEND",
-        reference,
-      });
-      if (!drained.allowed) {
-        return { allowed: false, remaining: drained.remaining };
-      }
-
-      // Low-balance crossing: from >= threshold to < threshold, once
-      // per crossing (the flag clears when the balance rises back above
-      // the threshold via a top-up or adjustment).
-      const threshold = settings.lowBalanceThreshold;
-      if (
-        drained.previousBalance >= threshold &&
-        drained.remaining < threshold
-      ) {
-        const flagged = await tx.tenantEmailAccount.updateMany({
-          where: { tenantId, lowBalanceNotifiedAt: null },
-          data: { lowBalanceNotifiedAt: new Date() },
-        });
-        crossedLowBalance = flagged.count > 0;
-      }
-      return { allowed: true, remaining: drained.remaining };
-    });
-
-    if (crossedLowBalance && result.allowed) {
-      await this.sendLowBalanceWarning(tenantId, result.remaining, settings);
-    }
-    return result;
+    return {
+      allowed: sqlResult.allowed,
+      remaining: sqlResult.remaining,
+      ...(sqlResult.duplicate ? { duplicate: true } : {}),
+    };
   }
 
   // Best-effort, after commit: a mail failure must never fail the
@@ -884,12 +552,7 @@ export class EmailBalanceService {
         (tx) => warnTenantRow(tx, tenantId),
       );
       const tenant =
-        sqlTenant !== null
-          ? sqlTenant
-          : await this.prisma.tenant.findUnique({
-              where: { id: tenantId },
-              select: { name: true, ownerEmail: true },
-            });
+        (sqlTenant);
       if (tenant) {
         await this.mail.sendLowBalance({
           to: tenant.ownerEmail,
@@ -905,88 +568,7 @@ export class EmailBalanceService {
     }
   }
 
-  /**
-   * Drain `count` emails from the tenant's unexpired lots, FEFO order,
-   * writing one SEND/ADJUSTMENT ledger row per lot touched and
-   * decrementing the cached counter. All-or-nothing: returns
-   * allowed:false without touching anything when the spendable balance
-   * is short. The lots are locked (SELECT ... FOR UPDATE) so concurrent
-   * consumes for the same tenant serialize and can never overspend.
-   * The idempotency reference anchors only the first ledger row (the
-   * partial unique index forbids repeating it across lots).
-   */
-  private async drainLots(
-    tx: Tx,
-    tenantId: string,
-    count: number,
-    opts: { kind: "SEND" | "ADJUSTMENT"; reference?: string; note?: string },
-  ): Promise<{
-    allowed: boolean;
-    remaining: number;
-    previousBalance: number;
-  }> {
-    const lots = await tx.$queryRaw<LockedLot[]>`
-      SELECT "id", "emailsRemaining" FROM "EmailBalanceLot"
-      WHERE "tenantId" = ${tenantId}
-        AND "emailsRemaining" > 0
-        AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-      ORDER BY "expiresAt" ASC NULLS LAST, "createdAt" ASC
-      FOR UPDATE`;
-    const total = lots.reduce((sum, lot) => sum + lot.emailsRemaining, 0);
-    if (total < count) {
-      return { allowed: false, remaining: total, previousBalance: total };
-    }
-    // The ledger's balanceAfter is the reconciliation anchor: it tracks
-    // the cached counter (Σ over ALL lots), read after the lot locks so
-    // a concurrent drain's commit is visible. The spendable total above
-    // (unexpired lots only) drives the allowed/remaining decision.
-    const account = await tx.tenantEmailAccount.findUnique({
-      where: { tenantId },
-      select: { balanceCached: true },
-    });
-    let running = account?.balanceCached ?? total;
-    let toConsume = count;
-    // Only the FIRST ledger row carries the reference: the partial
-    // unique index (tenantId, reference) WHERE kind='SEND' makes the
-    // reference the idempotency anchor for the whole consume, so a
-    // multi-lot drain must not repeat it (a second row with the same
-    // reference would P2002 and roll the drain back). The first row
-    // is what the idempotency check finds; the remaining rows are
-    // linked by lotId + the shared balanceAfter chain.
-    let referenceUsed = false;
-    for (const lot of lots) {
-      if (toConsume <= 0) break;
-      const taken = Math.min(lot.emailsRemaining, toConsume);
-      await tx.emailBalanceLot.update({
-        where: { id: lot.id },
-        data: { emailsRemaining: { decrement: taken } },
-      });
-      // Clamped: a drifted-low cache must never produce a negative
-      // ledger anchor (the reconcile job fixes the cache itself).
-      running = Math.max(0, running - taken);
-      await tx.emailBalanceLedger.create({
-        data: {
-          tenantId,
-          lotId: lot.id,
-          kind: opts.kind,
-          delta: -taken,
-          balanceAfter: running,
-          reference: referenceUsed ? null : (opts.reference ?? null),
-          note: opts.note ?? null,
-        },
-      });
-      referenceUsed = true;
-      toConsume -= taken;
-    }
-    // The cache is Σ over ALL lots; this consume dropped it by `count`
-    // (expired-but-unzeroed lots, if any, are untouched by the drain
-    // and stay in the cache until the expiry job zeroes them).
-    await tx.tenantEmailAccount.update({
-      where: { tenantId },
-      data: { balanceCached: { decrement: count } },
-    });
-    return { allowed: true, remaining: total - count, previousBalance: total };
-  }
+  
 
   // ── Top-up (§7) ─────────────────────────────────────────────────────
 
@@ -1013,230 +595,44 @@ export class EmailBalanceService {
     emailsGranted: number;
     expiresAt: Date | null;
   }> {
-    if (this.moneyEnabled()) {
-      const settings = this.settings.getSaasSmtp();
-      const result = await runEmailMoney(
-        this.moneyDeps(),
-        actor?.role
-          ? { actor }
-          : actorId
-            ? { actor: undefined }
-            : { systemJob: "internal-email-topup" },
-        (r) => ({
-          tenantId,
-          action: "email.topup.create",
-          entity: "EmailTopUp",
-          entityId: r.topUpId,
-          after: {
-            invoiceId: r.invoiceId,
-            invoiceNumber: r.invoiceNumber,
-            emailsGranted: r.emailsGranted,
-            amountBDT: Number(r.amountText),
-          },
-        }),
-        (tx) =>
-          createTopUpRow(tx, {
-            tenantId,
-            amountBDT,
-            settings,
-            actorId,
-            actorType: actor?.role ? "PLATFORM" : "SYSTEM",
-            now: new Date(),
-          }),
-      );
-      return {
-        topUpId: result.topUpId,
-        invoiceId: result.invoiceId,
-        invoiceNumber: result.invoiceNumber,
-        emailsGranted: result.emailsGranted,
-        expiresAt: result.expiresAt,
-      };
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, status: true, currentPeriodEnd: true },
-    });
-    if (!tenant) throw new NotFoundException("Tenant not found");
-    if (tenant.status === "DELETED" || tenant.status === "CANCELLED") {
-      throw new BadRequestException(
-        "Cannot create a top-up for a deleted or cancelled tenant",
-      );
-    }
     const settings = this.settings.getSaasSmtp();
-    if (!isRateConfigured(settings)) {
-      throw new BadRequestException(
-        "SaaS SMTP rate is not configured — set the rate before creating a top-up",
-      );
-    }
-    const amount = round2(amountBDT);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw new BadRequestException("amountBDT must be a positive number");
-    }
-    if (!isValidTopUpAmount(amount, settings)) {
-      const minimum = minimumTopUpBDT(settings);
-      throw new BadRequestException(
-        `Minimum top-up is ৳${minimum} (the price of 1 email)`,
-      );
-    }
-    const emailsGranted = emailsForAmount(amount, settings);
-    const now = new Date();
-    const previewExpiresAt = computeExpiresAt(
-      settings,
-      now,
-      tenant.currentPeriodEnd ?? null,
-    );
-
-    const invoice = await this.invoices.createInvoice(
-      {
+    const result = await runEmailMoney(
+      this.moneyDeps(),
+      actor?.role
+        ? { actor }
+        : actorId
+          ? { actor: undefined }
+          : { systemJob: "internal-email-topup" },
+      (r) => ({
         tenantId,
-        lines: [
-          {
-            description: `Email top-up — ${emailsGranted.toLocaleString("en-US")} emails`,
-            quantity: 1,
-            unitPrice: amount,
-          },
-        ],
-        taxRatePercent: 0,
-        notes: "Non-refundable — unused emails are not refunded.",
-      },
-      actorId,
-      undefined,
-      // Packet34-D: when email money is OFF but billing.money is
-      // ON, the standalone invoice leg still dual-paths under the
-      // operator; actorless internal top-up keeps Prisma until a
-      // billing.money system job is registered for it.
-      { actor },
-    );
-
-    const topUp = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.emailTopUp.create({
-        data: {
-          tenantId,
-          invoiceId: invoice.id,
-          amountBDT: amount,
-          emailsGranted,
-          rateSnapshot: {
-            unit: settings.unit,
-            pricePerUnit: settings.pricePerUnit,
-          },
+        action: "email.topup.create",
+        entity: "EmailTopUp",
+        entityId: r.topUpId,
+        after: {
+          invoiceId: r.invoiceId,
+          invoiceNumber: r.invoiceNumber,
+          emailsGranted: r.emailsGranted,
+          amountBDT: Number(r.amountText),
         },
-      });
-      await tx.invoice.update({
-        where: { id: invoice.id },
-        data: { kind: "TOPUP" },
-      });
-      if (invoice.status === "PAID") {
-        await this.creditTopUp(tx, {
-          id: invoice.id,
-          status: "PAID",
-          number: invoice.number,
-        });
-      }
-      return created;
-    });
-
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: "email.topup.create",
-      entity: "EmailTopUp",
-      entityId: topUp.id,
-      after: {
-        invoiceId: invoice.id,
-        invoiceNumber: invoice.number,
-        emailsGranted,
-        amountBDT: amount,
-      },
-    });
+      }),
+      (tx) =>
+        createTopUpRow(tx, {
+          tenantId,
+          amountBDT,
+          settings,
+          actorId,
+          actorType: actor?.role ? "PLATFORM" : "SYSTEM",
+          now: new Date(),
+        }),
+    );
     return {
-      topUpId: topUp.id,
-      invoiceId: invoice.id,
-      invoiceNumber: invoice.number,
-      emailsGranted,
-      expiresAt: previewExpiresAt,
+      topUpId: result.topUpId,
+      invoiceId: result.invoiceId,
+      invoiceNumber: result.invoiceNumber,
+      emailsGranted: result.emailsGranted,
+      expiresAt: result.expiresAt,
     };
   }
-
-  /**
-   * Credit a paid top-up invoice: create the lot + GRANT ledger row +
-   * cache update and mark the top-up PAID. Called from approveProof
-   * (inside its transaction, after settleInvoice) via the
-   * // SMTP-TOPUP-HOOK insertion point, and from createTopUp when open
-   * credit settles the invoice at creation.
-   *
-   * - No-op when the invoice is not PAID (a partial payment credits
-   *   nothing — same rule as subscription extension) or has no PENDING
-   *   top-up (not a top-up invoice, or already credited).
-   * - Status-guard claim: a double approve cannot double-credit.
-   * - An overpayment grants no extra emails — the excess becomes BDT
-   *   credit via the existing CreditNote path in approveProof; the lot
-   *   is exactly the snapshotted emailsGranted.
-   * - Expiry is computed at CREDIT time (the grant moment) from the
-   *   current setting — the rate snapshot freezes the COUNT, not the
-   *   expiry clock (§5.1: FIXED_DAYS counts from the grant).
-   */
-  async creditTopUp(
-    tx: Tx,
-    invoice: { id: string; status: string; number?: string },
-  ): Promise<{ topUpId: string; emailsGranted: number } | null> {
-    if (invoice.status !== "PAID") return null;
-    const topUp = await tx.emailTopUp.findUnique({
-      where: { invoiceId: invoice.id },
-    });
-    if (!topUp || topUp.status !== "PENDING") return null;
-    const claimed = await tx.emailTopUp.updateMany({
-      where: { id: topUp.id, status: "PENDING" },
-      data: { status: "PAID", paidAt: new Date() },
-    });
-    if (claimed.count === 0) return null;
-
-    const settings = this.settings.getSaasSmtp();
-    const tenant = await tx.tenant.findUnique({
-      where: { id: topUp.tenantId },
-      select: { currentPeriodEnd: true },
-    });
-    const now = new Date();
-    const expiresAt = computeExpiresAt(
-      settings,
-      now,
-      tenant?.currentPeriodEnd ?? null,
-    );
-    const account = await this.ensureAccount(tx, topUp.tenantId);
-    const lot = await tx.emailBalanceLot.create({
-      data: {
-        tenantId: topUp.tenantId,
-        source: "TOPUP",
-        emailsTotal: topUp.emailsGranted,
-        emailsRemaining: topUp.emailsGranted,
-        expiresAt,
-        topUpId: topUp.id,
-      },
-    });
-    const balanceAfter = account.balanceCached + topUp.emailsGranted;
-    await tx.emailBalanceLedger.create({
-      data: {
-        tenantId: topUp.tenantId,
-        lotId: lot.id,
-        kind: "GRANT",
-        delta: topUp.emailsGranted,
-        balanceAfter,
-        reference: invoice.number ?? invoice.id,
-      },
-    });
-    await tx.tenantEmailAccount.update({
-      where: { tenantId: topUp.tenantId },
-      data: {
-        balanceCached: balanceAfter,
-        // Back above the threshold: the next crossing warns again.
-        ...(balanceAfter >= settings.lowBalanceThreshold
-          ? { lowBalanceNotifiedAt: null }
-          : {}),
-      },
-    });
-    return { topUpId: topUp.id, emailsGranted: topUp.emailsGranted };
-  }
-
-  // ── Operator adjustment (§7.6) ──────────────────────────────────────
 
   /**
    * SUPERADMIN-only manual adjustment (operator error only — the console
@@ -1262,99 +658,27 @@ export class EmailBalanceService {
     }
     const settings = this.settings.getSaasSmtp();
     const note = reason.trim();
-    if (this.moneyEnabled()) {
-      const sqlResult = await runEmailMoney(
-        this.moneyDeps(),
-        { actor: actor?.role ? actor : undefined },
-        (r) => ({
+    const sqlResult = await runEmailMoney(
+      this.moneyDeps(),
+      { actor: actor?.role ? actor : undefined },
+      (r) => ({
+        tenantId,
+        action: "email.balance.adjust",
+        entity: "TenantEmailAccount",
+        entityId: tenantId,
+        before: { balance: r.before },
+        after: { balance: r.balance, delta, reason: note },
+      }),
+      (tx) =>
+        adjustBalanceRow(tx, {
           tenantId,
-          action: "email.balance.adjust",
-          entity: "TenantEmailAccount",
-          entityId: tenantId,
-          before: { balance: r.before },
-          after: { balance: r.balance, delta, reason: note },
+          delta,
+          note,
+          settings,
+          now: new Date(),
         }),
-        (tx) =>
-          adjustBalanceRow(tx, {
-            tenantId,
-            delta,
-            note,
-            settings,
-            now: new Date(),
-          }),
-      );
-      return { balance: sqlResult.balance, delta, lotId: sqlResult.lotId };
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException("Tenant not found");
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const account = await this.ensureAccount(tx, tenantId);
-      if (delta > 0) {
-        const lot = await tx.emailBalanceLot.create({
-          data: {
-            tenantId,
-            source: "ADJUSTMENT",
-            emailsTotal: delta,
-            emailsRemaining: delta,
-            expiresAt: null,
-          },
-        });
-        const balanceAfter = account.balanceCached + delta;
-        await tx.emailBalanceLedger.create({
-          data: {
-            tenantId,
-            lotId: lot.id,
-            kind: "ADJUSTMENT",
-            delta,
-            balanceAfter,
-            note,
-          },
-        });
-        await tx.tenantEmailAccount.update({
-          where: { tenantId },
-          data: {
-            balanceCached: balanceAfter,
-            ...(balanceAfter >= settings.lowBalanceThreshold
-              ? { lowBalanceNotifiedAt: null }
-              : {}),
-          },
-        });
-        return {
-          before: account.balanceCached,
-          balance: balanceAfter,
-          lotId: lot.id as string | null,
-        };
-      }
-      const drained = await this.drainLots(tx, tenantId, -delta, {
-        kind: "ADJUSTMENT",
-        note,
-      });
-      if (!drained.allowed) {
-        throw new BadRequestException(
-          `Adjustment of ${delta} exceeds the spendable balance of ${drained.remaining}`,
-        );
-      }
-      return {
-        before: account.balanceCached,
-        balance: drained.remaining,
-        lotId: null as string | null,
-      };
-    });
-
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: "email.balance.adjust",
-      entity: "TenantEmailAccount",
-      entityId: tenantId,
-      before: { balance: result.before },
-      after: { balance: result.balance, delta, reason: note },
-    });
-    return { balance: result.balance, delta, lotId: result.lotId };
+    );
+    return { balance: sqlResult.balance, delta, lotId: sqlResult.lotId };
   }
 
   // ── Platform relay (§8.2) ───────────────────────────────────────────
@@ -1392,12 +716,7 @@ export class EmailBalanceService {
       relayGuardRow(tx, input.tenantId, "saas_smtp"),
     );
     const tenant =
-      sqlGuard !== null
-        ? sqlGuard.tenant
-        : await this.prisma.tenant.findUnique({
-            where: { id: input.tenantId },
-            select: { id: true, name: true, status: true },
-          });
+      (sqlGuard.tenant);
     if (!tenant) throw new NotFoundException("Tenant not found");
     if (
       tenant.status === "SUSPENDED" ||
@@ -1414,11 +733,7 @@ export class EmailBalanceService {
     // settings cache falls back to defaults when the row is missing, so
     // the row itself is checked here, not the cached value.)
     const settingExists =
-      sqlGuard !== null
-        ? sqlGuard.settingExists
-        : !!(await this.prisma.platformSetting.findUnique({
-            where: { key: "saas_smtp" },
-          }));
+      (sqlGuard.settingExists);
     if (!settingExists) {
       return {
         sent: false,
@@ -1477,44 +792,26 @@ export class EmailBalanceService {
 
   private async recordSaasSend(tenantId: string): Promise<void> {
     const date = dhakaDateOnly(new Date());
-    if (this.moneyEnabled()) {
-      await runEmailMoney(
-        this.moneyDeps(),
-        { systemJob: "email-record-saas-send" },
-        {
-          tenantId,
-          action: "email.balance.meter",
-          entity: "UsageDaily",
-          entityId: tenantId,
-          after: { metric: EMAILS_SENT_SAAS_METRIC, increment: 1 },
-        },
-        (tx) =>
-          recordSaasSendRow(tx, {
-            tenantId,
-            date,
-            metric: EMAILS_SENT_SAAS_METRIC,
-            increment: 1,
-            now: new Date(),
-          }),
-      );
-      return;
-    }
-    await this.prisma.usageDaily.upsert({
-      where: {
-        tenantId_date_metric: {
+    await runEmailMoney(
+      this.moneyDeps(),
+      { systemJob: "email-record-saas-send" },
+      {
+        tenantId,
+        action: "email.balance.meter",
+        entity: "UsageDaily",
+        entityId: tenantId,
+        after: { metric: EMAILS_SENT_SAAS_METRIC, increment: 1 },
+      },
+      (tx) =>
+        recordSaasSendRow(tx, {
           tenantId,
           date,
           metric: EMAILS_SENT_SAAS_METRIC,
-        },
-      },
-      create: {
-        tenantId,
-        date,
-        metric: EMAILS_SENT_SAAS_METRIC,
-        value: 1,
-      },
-      update: { value: { increment: 1 } },
-    });
+          increment: 1,
+          now: new Date(),
+        }),
+    );
+    return;
   }
 
   // ── Jobs (§14) ──────────────────────────────────────────────────────
@@ -1534,113 +831,29 @@ export class EmailBalanceService {
     emailsExpired: number;
     tenantsAffected: number;
   }> {
-    if (this.moneyEnabled()) {
-      const result = await runEmailMoney(
-        this.moneyDeps(),
-        { systemJob: "email-balance-expire" },
-        (r) => {
-          const last = r.perTenant[r.perTenant.length - 1];
-          return {
-            tenantId: last.tenantId,
-            action: "email.balance.expire",
-            entity: "TenantEmailAccount",
-            entityId: last.tenantId,
-            after: {
-              lotsExpired: last.lotsExpired,
-              emailsExpired: last.emailsExpired,
-            },
-          };
-        },
-        (tx) => expireLotsRow(tx, { now, batchSize }),
-      );
-      return {
-        lotsExpired: result.lotsExpired,
-        emailsExpired: result.emailsExpired,
-        tenantsAffected: result.tenantsAffected,
-      };
-    }
-    const lots = await this.prisma.emailBalanceLot.findMany({
-      where: { expiresAt: { lte: now }, emailsRemaining: { gt: 0 } },
-      orderBy: { expiresAt: "asc" },
-      take: batchSize,
-      select: { id: true, tenantId: true, emailsRemaining: true },
-    });
-    const byTenant = new Map<string, typeof lots>();
-    for (const lot of lots) {
-      const list = byTenant.get(lot.tenantId) ?? [];
-      list.push(lot);
-      byTenant.set(lot.tenantId, list);
-    }
-
-    let lotsExpired = 0;
-    let emailsExpired = 0;
-    let tenantsAffected = 0;
-    for (const [tenantId, tenantLots] of byTenant) {
-      const expired = await this.prisma.$transaction(async (tx) => {
-        const account = await tx.tenantEmailAccount.findUnique({
-          where: { tenantId },
-          select: { balanceCached: true },
-        });
-        let running = account?.balanceCached ?? 0;
-        let lotsCount = 0;
-        let emailsCount = 0;
-        for (const lot of tenantLots) {
-          // Re-read inside the transaction: a consume may have drained
-          // part of the lot since the scan.
-          const fresh = await tx.emailBalanceLot.findUnique({
-            where: { id: lot.id },
-            select: { emailsRemaining: true },
-          });
-          if (!fresh || fresh.emailsRemaining <= 0) continue;
-          // Optimistic lock: zero only if nothing changed since the
-          // re-read; a raced consume leaves the rest for the next tick.
-          const zeroed = await tx.emailBalanceLot.updateMany({
-            where: {
-              id: lot.id,
-              emailsRemaining: fresh.emailsRemaining,
-            },
-            data: { emailsRemaining: 0 },
-          });
-          if (zeroed.count === 0) continue;
-          running = Math.max(0, running - fresh.emailsRemaining);
-          await tx.emailBalanceLedger.create({
-            data: {
-              tenantId,
-              lotId: lot.id,
-              kind: "EXPIRE",
-              delta: -fresh.emailsRemaining,
-              balanceAfter: running,
-              reference: lot.id,
-            },
-          });
-          lotsCount += 1;
-          emailsCount += fresh.emailsRemaining;
-        }
-        if (lotsCount > 0) {
-          await tx.tenantEmailAccount.update({
-            where: { tenantId },
-            data: { balanceCached: running },
-          });
-        }
-        return { lotsCount, emailsCount };
-      });
-      if (expired.lotsCount > 0) {
-        lotsExpired += expired.lotsCount;
-        emailsExpired += expired.emailsCount;
-        tenantsAffected += 1;
-        await this.audit.record({
-          tenantId,
+    const result = await runEmailMoney(
+      this.moneyDeps(),
+      { systemJob: "email-balance-expire" },
+      (r) => {
+        const last = r.perTenant[r.perTenant.length - 1];
+        return {
+          tenantId: last.tenantId,
           action: "email.balance.expire",
           entity: "TenantEmailAccount",
-          entityId: tenantId,
+          entityId: last.tenantId,
           after: {
-            lotsExpired: expired.lotsCount,
-            emailsExpired: expired.emailsCount,
+            lotsExpired: last.lotsExpired,
+            emailsExpired: last.emailsExpired,
           },
-        });
-      }
-    }
-    return { lotsExpired, emailsExpired, tenantsAffected };
+        };
+      },
+      (tx) => expireLotsRow(tx, { now, batchSize }),
+    );
+    return {
+      lotsExpired: result.lotsExpired,
+      emailsExpired: result.emailsExpired,
+      tenantsAffected: result.tenantsAffected,
+    };
   }
 
   /**
@@ -1663,41 +876,17 @@ export class EmailBalanceService {
     // snapshot guards fail to Prisma).
     const jobsDeps = {
       platformDb: this.platformDb,
-      closureFlags: this.closureFlags,
+      
     };
-    const lots = jobsReadsEnabled(jobsDeps)
-      ? await runJobsRead(jobsDeps, "email-balance-expiry", (tx) =>
+    const lots = (await runJobsRead(jobsDeps, "email-balance-expiry", (tx) =>
           expiringEmailLots(tx, now, horizon, batchSize),
-        )
-      : await this.prisma.emailBalanceLot.findMany({
-          where: {
-            expiresAt: { gt: now, lte: horizon },
-            emailsRemaining: { gt: 0 },
-          },
-          orderBy: { expiresAt: "asc" },
-          take: batchSize,
-          include: {
-            tenant: {
-              select: { id: true, name: true, ownerEmail: true, status: true },
-            },
-          },
-        });
+        ));
     let warningsSent = 0;
     for (const lot of lots) {
       if (lot.tenant.status === "DELETED" || !lot.expiresAt) continue;
-      const sent = jobsReadsEnabled(jobsDeps)
-        ? await runJobsRead(jobsDeps, "email-balance-expiry", (tx) =>
+      const sent = (await runJobsRead(jobsDeps, "email-balance-expiry", (tx) =>
             reminderExists(tx, lot.tenantId, EMAIL_EXPIRY_WARNING_KIND, lot.id),
-          )
-        : await this.prisma.invoiceReminder.findUnique({
-            where: {
-              tenantId_kind_referenceId: {
-                tenantId: lot.tenantId,
-                kind: EMAIL_EXPIRY_WARNING_KIND,
-                referenceId: lot.id,
-              },
-            },
-          });
+          ));
       if (sent) continue;
       try {
         await this.mail.sendEmailExpiryWarning({
@@ -1713,40 +902,27 @@ export class EmailBalanceService {
         continue;
       }
       try {
-        if (jobsSweepsEnabled(jobsDeps)) {
-          // ON CONFLICT claim + D1 audit in one sweep tx;
-          // already-claimed rolls back (no audit) and matches
-          // the Prisma P2002 continue below.
-          await runJobsSweep(
-            jobsDeps,
-            "email-balance-expiry",
-            {
-              tenantId: lot.tenantId,
-              action: "billing.job.reminder",
-              entity: "InvoiceReminder",
-              entityId: null,
-              after: { kind: EMAIL_EXPIRY_WARNING_KIND, referenceId: lot.id },
-            },
-            async (tx) => {
-              const claimed = await claimReminder(tx, {
-                tenantId: lot.tenantId,
-                kind: EMAIL_EXPIRY_WARNING_KIND,
-                referenceId: lot.id,
-                now: new Date(),
-              });
-              if (!claimed) throw new ReminderAlreadyClaimedError();
-              return true;
-            },
-          );
-        } else {
-          await this.prisma.invoiceReminder.create({
-            data: {
+        await runJobsSweep(
+          jobsDeps,
+          "email-balance-expiry",
+          {
+            tenantId: lot.tenantId,
+            action: "billing.job.reminder",
+            entity: "InvoiceReminder",
+            entityId: null,
+            after: { kind: EMAIL_EXPIRY_WARNING_KIND, referenceId: lot.id },
+          },
+          async (tx) => {
+            const claimed = await claimReminder(tx, {
               tenantId: lot.tenantId,
               kind: EMAIL_EXPIRY_WARNING_KIND,
               referenceId: lot.id,
-            },
-          });
-        }
+              now: new Date(),
+            });
+            if (!claimed) throw new ReminderAlreadyClaimedError();
+            return true;
+          },
+        );
       } catch (error: any) {
         if (error instanceof ReminderAlreadyClaimedError) continue;
         // A concurrent tick warned first — the mail went out once
@@ -1768,58 +944,22 @@ export class EmailBalanceService {
   async reconcile(
     batchSize = 500,
   ): Promise<{ checked: number; drifted: number }> {
-    if (this.moneyEnabled()) {
-      const result = await runEmailMoney(
-        this.moneyDeps(),
-        { systemJob: "email-balance-reconcile" },
-        (r) => ({
-          action: "email.balance.reconcile",
-          entity: "TenantEmailAccount",
-          entityId: null,
-          after: { checked: r.checked, drifted: r.drifted, drifts: r.drifts },
-        }),
-        (tx) => reconcileRow(tx, { batchSize, now: new Date() }),
-      );
-      for (const drift of result.drifts) {
-        this.logger.error(
-          `Email balance drift for tenant ${drift.tenantId}: cached ${drift.cached}, actual ${drift.actual} (delta ${drift.delta}); fixing the cache`,
-        );
-      }
-      return { checked: result.checked, drifted: result.drifted };
-    }
-    const accounts = await this.prisma.tenantEmailAccount.findMany({
-      take: batchSize,
-      orderBy: { tenantId: "asc" },
-    });
-    let drifted = 0;
-    for (const account of accounts) {
-      const lots = await this.prisma.emailBalanceLot.aggregate({
-        _sum: { emailsRemaining: true },
-        where: { tenantId: account.tenantId, emailsRemaining: { gt: 0 } },
-      });
-      const actual = lots._sum.emailsRemaining ?? 0;
-      if (actual === account.balanceCached) continue;
-      drifted += 1;
-      const delta = actual - account.balanceCached;
+    const result = await runEmailMoney(
+      this.moneyDeps(),
+      { systemJob: "email-balance-reconcile" },
+      (r) => ({
+        action: "email.balance.reconcile",
+        entity: "TenantEmailAccount",
+        entityId: null,
+        after: { checked: r.checked, drifted: r.drifted, drifts: r.drifts },
+      }),
+      (tx) => reconcileRow(tx, { batchSize, now: new Date() }),
+    );
+    for (const drift of result.drifts) {
       this.logger.error(
-        `Email balance drift for tenant ${account.tenantId}: cached ${account.balanceCached}, actual ${actual} (delta ${delta}); fixing the cache`,
+        `Email balance drift for tenant ${drift.tenantId}: cached ${drift.cached}, actual ${drift.actual} (delta ${drift.delta}); fixing the cache`,
       );
-      await this.prisma.$transaction(async (tx) => {
-        await tx.tenantEmailAccount.update({
-          where: { tenantId: account.tenantId },
-          data: { balanceCached: actual },
-        });
-        await tx.emailBalanceLedger.create({
-          data: {
-            tenantId: account.tenantId,
-            kind: "ADJUSTMENT",
-            delta,
-            balanceAfter: actual,
-            note: "reconcile: cache drift correction",
-          },
-        });
-      });
     }
-    return { checked: accounts.length, drifted };
+    return { checked: result.checked, drifted: result.drifted };
   }
 }

@@ -17,7 +17,6 @@
  * can never deny what the registry grants.
  */
 
-import type { Prisma } from '../generated/prisma';
 import { pruneToDependencyClosure } from './feature-dependencies';
 
 /**
@@ -35,7 +34,10 @@ import { pruneToDependencyClosure } from './feature-dependencies';
  */
 export function activeAddOnWhere(
   now: Date,
-): Prisma.SubscriptionAddOnWhereInput {
+): {
+  startedAt: { lte: Date };
+  OR: Array<{ endedAt: null } | { endedAt: { gt: Date } }>;
+} {
   return {
     startedAt: { lte: now },
     OR: [{ endedAt: null }, { endedAt: { gt: now } }],

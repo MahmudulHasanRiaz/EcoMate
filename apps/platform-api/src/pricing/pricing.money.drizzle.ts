@@ -9,7 +9,6 @@ import {
   type PlatformRole,
   type PlatformTx,
 } from '../database';
-import { Prisma } from '../generated/prisma/client';
 import type { PricingActor } from './pricing-reads';
 import {
   parsePricingDocument,
@@ -132,7 +131,7 @@ import {
  * rate-card activation requires the expected from-status.
  * Money values are never recomputed here; the only decimal
  * surfaced (purchase amount) is read as text into
- * Prisma.Decimal, never Number().
+ * BigNumber, never Number().
  */
 
 export const PRICING_MONEY_CLOSURE = 'pricing.money' as const;
@@ -233,7 +232,7 @@ export interface SubscriptionAddOnRow {
   trialGranted: boolean;
   quantity: number;
   confirmedAt: Date | null;
-  priceOverride: Prisma.Decimal | null;
+  priceOverride: BigNumber | null;
   intervalOverride: StoredInterval | null;
   intervalDaysOverride: number | null;
   meteringOverride: unknown;
@@ -261,7 +260,7 @@ function mapSubAddOn(row: Record<string, unknown>): SubscriptionAddOnRow {
     priceOverride:
       row.priceOverride === null || row.priceOverride === undefined
         ? null
-        : new Prisma.Decimal(row.priceOverride as string),
+        : new BigNumber(row.priceOverride as string),
     intervalOverride:
       (row.intervalOverride as StoredInterval | null) ?? null,
     intervalDaysOverride:
@@ -625,7 +624,7 @@ export interface TenantPurchaseRow {
   type: string;
   feeKey: string;
   label: string;
-  amount: Prisma.Decimal;
+  amount: BigNumber;
   currency: string;
   effect: unknown;
   status: string;
@@ -651,7 +650,7 @@ function mapPurchase(row: Record<string, unknown>): TenantPurchaseRow {
     type: row.type as string,
     feeKey: row.feeKey as string,
     label: row.label as string,
-    amount: new Prisma.Decimal(row.amount as string),
+    amount: new BigNumber(row.amount as string),
     currency: row.currency as string,
     effect: row.effect,
     status: row.status as string,
@@ -929,10 +928,10 @@ export interface MintedInvoice {
   number: string;
   status: string;
   kind: string;
-  subtotal: Prisma.Decimal;
-  discount: Prisma.Decimal;
-  tax: Prisma.Decimal;
-  total: Prisma.Decimal;
+  subtotal: BigNumber;
+  discount: BigNumber;
+  tax: BigNumber;
+  total: BigNumber;
   currency: string;
   dueAt: Date;
   paidAt: Date | null;
@@ -947,8 +946,8 @@ export interface MintedInvoice {
     invoiceId: string;
     description: string;
     quantity: number;
-    unitPrice: Prisma.Decimal;
-    amount: Prisma.Decimal;
+    unitPrice: BigNumber;
+    amount: BigNumber;
   }>;
   paidAmount: number;
   creditAmount: number;
@@ -975,10 +974,10 @@ function mapInvoice(row: Record<string, unknown>): Omit<MintedInvoice, 'lines' |
     number: row.number as string,
     status: row.status as string,
     kind: row.kind as string,
-    subtotal: new Prisma.Decimal(row.subtotal as string),
-    discount: new Prisma.Decimal(row.discount as string),
-    tax: new Prisma.Decimal(row.tax as string),
-    total: new Prisma.Decimal(row.total as string),
+    subtotal: new BigNumber(row.subtotal as string),
+    discount: new BigNumber(row.discount as string),
+    tax: new BigNumber(row.tax as string),
+    total: new BigNumber(row.total as string),
     currency: row.currency as string,
     dueAt: toDate(row.dueAt),
     paidAt: toDateOrNull(row.paidAt),
@@ -1224,8 +1223,8 @@ export async function mintInvoiceRow(
       invoiceId,
       description: lineRows[0].description as string,
       quantity: lineRows[0].quantity as number,
-      unitPrice: new Prisma.Decimal(lineRows[0].unitPrice as string),
-      amount: new Prisma.Decimal(lineRows[0].amount as string),
+      unitPrice: new BigNumber(lineRows[0].unitPrice as string),
+      amount: new BigNumber(lineRows[0].amount as string),
     });
   }
   if (BN(totalText).isGreaterThan(0)) {
@@ -1730,7 +1729,6 @@ export async function emailsSentInWindowRow(
   return Number(rows[0].count as string);
 }
 
-
 // ── convertFromFeature legs (P11-B) ─────────────────────────────
 
 export interface ConvertFeatureLatestVersion {
@@ -1935,7 +1933,7 @@ export interface CeilingSubscriptionRow {
   tenant: { id: string; name: string; slug: string; ownerEmail: string };
   planVersion: {
     id: string;
-    price: Prisma.Decimal;
+    price: BigNumber;
     currency: string;
     pricing: unknown;
     features: string[];
@@ -1980,7 +1978,7 @@ export async function ceilingSubscriptionRow(
     },
     planVersion: {
       id: row.planVersionId as string,
-      price: new Prisma.Decimal(row.price as string),
+      price: new BigNumber(row.price as string),
       currency: row.currency as string,
       pricing: row.pricing,
       features: (row.features as string[] | null) ?? [],

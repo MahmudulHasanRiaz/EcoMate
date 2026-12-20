@@ -1,24 +1,7 @@
-import {
-  BadGatewayException,
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  Optional,
-} from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintSystemContext, type PlatformClosureKey, type PlatformPurpose } from '../database';
+
 import { tenantSlugById } from './media.drizzle';
 
 // P10-D shared guard pre-read sweep: loadTenant dual-paths
@@ -147,24 +130,15 @@ export class TenantMediaService {
   private readonly logger = new Logger(TenantMediaService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      MEDIA_READS_CLOSURE in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(MEDIA_READS_CLOSURE)
-    );
-  }
+  
 
   async list(
     tenantId: string,
@@ -335,8 +309,7 @@ export class TenantMediaService {
   }
 
   private async loadTenant(tenantId: string) {
-    const tenant = this.readsEnabled()
-      ? await this.platformDb!.withPlatform(
+    const tenant = (await this.platformDb!.withPlatform(
           mintSystemContext({
             job: 'tenant-media',
             purpose: MEDIA_READ_PURPOSE,
@@ -344,11 +317,7 @@ export class TenantMediaService {
             tenantIds: [tenantId],
           }),
           (tx) => tenantSlugById(tx, tenantId),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: { id: true, slug: true },
-        });
+        ));
     if (!tenant) throw new NotFoundException('Tenant not found.');
     return tenant;
   }

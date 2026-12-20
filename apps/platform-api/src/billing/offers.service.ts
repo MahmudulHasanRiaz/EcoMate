@@ -6,38 +6,13 @@ import {
   Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-} from '../database';
-import {
-  billingReadsEnabled,
-  couponValidationRows,
-  listOffers as listOfferRows,
-  withBillingRead,
-  type BillingActor,
-  type BillingReadDeps,
-} from './billing.drizzle';
-import {
-  billingWritesEnabled,
-  createCouponWholeOpRow,
-  moneyText,
-  runBillingWrite,
-} from './billing.writes.drizzle';
+
+import { InjectPlatformDatabase, PLATFORM_PURPOSE_SYSTEM_JOBS, PlatformDatabaseService } from '../database';
+import { couponValidationRows, listOffers as listOfferRows, withBillingRead, type BillingActor, type BillingReadDeps } from './billing.drizzle';
+import { createCouponWholeOpRow, moneyText, runBillingWrite } from './billing.writes.drizzle';
 import { BillingService } from './billing.service';
 import { SettingsService } from '../settings/settings.service';
-import {
-  applyOfferToInvoiceRow,
-  billingMoneyEnabled,
-  recordRedemptionWholeOpRow,
-  runBillingMoney,
-  type BillingMoneyIdentity,
-  type RecordRedemptionWholeOpResult,
-} from './billing.money.drizzle';
+import { applyOfferToInvoiceRow, recordRedemptionWholeOpRow, runBillingMoney, type BillingMoneyIdentity, type RecordRedemptionWholeOpResult } from './billing.money.drizzle';
 import { InvoiceService } from './invoice.service';
 
 /**
@@ -91,7 +66,7 @@ export interface RecordRedemptionStandaloneOptions {
 @Injectable()
 export class OffersService {
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly invoices: InvoiceService,
     // Optional so unit specs can construct without the full graph;
@@ -101,19 +76,17 @@ export class OffersService {
     @Optional() private readonly billing?: BillingService,
     // billing.reads dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs / unwired modules.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
     // Tax + paid-effects settings snapshots for the billing.money
     // whole-op (SettingsModule is @Global). Optional for specs.
     @Optional() private readonly settings?: SettingsService,
   ) {}
 
   private readDeps(): BillingReadDeps {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
   /**
@@ -124,28 +97,25 @@ export class OffersService {
    */
   private moneyIdentity(
     identity?: BillingMoneyIdentity,
-  ): BillingMoneyIdentity | null {
-    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+  ): BillingMoneyIdentity {
+    if (!identity) return { systemJob: 'billing-paid-effects' };
     if ('systemJob' in identity) {
       const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
         'billing.money'
       ] as readonly string[];
-      return jobs.includes(identity.systemJob) ? identity : null;
+      return jobs.includes(identity.systemJob)
+        ? identity
+        : { systemJob: 'billing-paid-effects' };
     }
-    return identity.actor?.id && identity.actor?.role ? identity : null;
+    return identity.actor?.id && identity.actor?.role
+      ? identity
+      : { systemJob: 'billing-paid-effects' };
   }
 
   async listOffers(activeOnly = false, actor?: BillingActor) {
-    if (billingReadsEnabled(this.readDeps())) {
-      return withBillingRead(this.readDeps(), actor, 'listOffers', (tx) =>
-        listOfferRows(tx, activeOnly),
-      );
-    }
-    return this.prisma.coupon.findMany({
-      where: activeOnly ? { isActive: true } : {},
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-    });
+    return withBillingRead(this.readDeps(), actor, 'listOffers', (tx) =>
+      listOfferRows(tx, activeOnly),
+    );
   }
 
   async createOffer(input: CreateOfferInput, actorId?: string, actor?: BillingActor) {
@@ -193,70 +163,40 @@ export class OffersService {
     // Packet53-E whole-op: per-code advisory lock serialises
     // the pre-check, exact valueText shared by row and D1 audit
     // in one tx (fail-closed). Prisma leg below unchanged.
-    if (billingWritesEnabled(this.readDeps())) {
-      const { coupon } = await runBillingWrite(
-        this.readDeps(),
-        { actor },
-        (result) => ({
-          action: 'billing.offer.create',
-          entity: 'Coupon',
-          entityId: result.coupon.id,
-          after: {
+    const { coupon } = await runBillingWrite(
+      this.readDeps(),
+      { actor },
+      (result) => ({
+        action: 'billing.offer.create',
+        entity: 'Coupon',
+        entityId: result.coupon.id,
+        after: {
+          code,
+          kind: input.kind,
+          type: input.type,
+          value: result.valueText,
+        },
+      }),
+      (tx) =>
+        createCouponWholeOpRow(
+          tx,
+          {
             code,
-            kind: input.kind,
             type: input.type,
-            value: result.valueText,
+            value: input.value,
+            duration,
+            durationMonths: input.durationMonths ?? null,
+            planIds: input.planIds ?? [],
+            maxRedemptions: input.maxRedemptions ?? null,
+            expiresAt,
+            isActive: true,
           },
-        }),
-        (tx) =>
-          createCouponWholeOpRow(
-            tx,
-            {
-              code,
-              type: input.type,
-              value: input.value,
-              duration,
-              durationMonths: input.durationMonths ?? null,
-              planIds: input.planIds ?? [],
-              maxRedemptions: input.maxRedemptions ?? null,
-              expiresAt,
-              isActive: true,
-            },
-            {
-              preCheckExisting: true,
-              conflictMessage: 'An offer with this code already exists',
-            },
-          ),
-      );
-      return coupon;
-    }
-    const existing = await this.prisma.coupon.findUnique({
-      where: { code },
-      select: { id: true },
-    });
-    if (existing) {
-      throw new ConflictException('An offer with this code already exists');
-    }
-    const coupon = await this.prisma.coupon.create({
-      data: {
-        code,
-        type: input.type,
-        value: input.value,
-        duration,
-        durationMonths: input.durationMonths ?? null,
-        planIds: input.planIds ?? [],
-        maxRedemptions: input.maxRedemptions ?? null,
-        expiresAt,
-        isActive: true,
-      },
-    });
-    await this.audit.record({
-      actorId,
-      action: 'billing.offer.create',
-      entity: 'Coupon',
-      entityId: coupon.id,
-      after: { code, kind: input.kind, type: input.type, value: input.value },
-    });
+          {
+            preCheckExisting: true,
+            conflictMessage: 'An offer with this code already exists',
+          },
+        ),
+    );
     return coupon;
   }
 
@@ -279,20 +219,14 @@ export class OffersService {
     if (!normalized) throw new BadRequestException('Coupon code is required');
     let prefetchedAlreadyRedeemed: boolean | undefined;
     let coupon: any;
-    if (billingReadsEnabled(this.readDeps())) {
-      const rows = await withBillingRead(
-        this.readDeps(),
-        undefined,
-        'validateCoupon',
-        (tx) => couponValidationRows(tx, normalized, tenantId),
-      );
-      coupon = rows.coupon;
-      prefetchedAlreadyRedeemed = rows.alreadyRedeemed;
-    } else {
-      coupon = await this.prisma.coupon.findUnique({
-        where: { code: normalized },
-      });
-    }
+    const rows = await withBillingRead(
+      this.readDeps(),
+      undefined,
+      'validateCoupon',
+      (tx) => couponValidationRows(tx, normalized, tenantId),
+    );
+    coupon = rows.coupon;
+    prefetchedAlreadyRedeemed = rows.alreadyRedeemed;
     if (!coupon) throw new NotFoundException('Coupon code not found');
     if (!coupon.isActive) {
       throw new BadRequestException('This coupon is not active');
@@ -314,15 +248,7 @@ export class OffersService {
     ) {
       throw new BadRequestException('This coupon does not apply to this plan');
     }
-    const already =
-      prefetchedAlreadyRedeemed !== undefined
-        ? prefetchedAlreadyRedeemed
-          ? { id: 'redeemed' }
-          : null
-        : await this.prisma.couponRedemption.findUnique({
-            where: { couponId_tenantId: { couponId: coupon.id, tenantId } },
-            select: { id: true },
-          });
+    const already = prefetchedAlreadyRedeemed ? { id: 'redeemed' } : null;
     if (already) {
       throw new ConflictException('This tenant has already redeemed this coupon');
     }
@@ -371,51 +297,29 @@ export class OffersService {
           ? undefined
           : Number(moneyText(standalone.audit.discount));
       const money = this.moneyIdentity(standalone?.identity);
-      if (money) {
-        await runBillingMoney(
-          this.readDeps(),
-          money,
-          (r: RecordRedemptionWholeOpResult) => ({
+      await runBillingMoney(
+        this.readDeps(),
+        money,
+        (r: RecordRedemptionWholeOpResult) => ({
+          tenantId,
+          action: 'billing.offer.redeemed',
+          entity: 'Coupon',
+          entityId: couponId,
+          after: {
+            code: standalone?.audit?.code ?? r.code,
+            invoiceId,
+            discount,
+            invoiceStatus: standalone?.audit?.invoiceStatus,
+          },
+        }),
+        (sqlTx) =>
+          recordRedemptionWholeOpRow(sqlTx, {
+            couponId,
             tenantId,
-            action: 'billing.offer.redeemed',
-            entity: 'Coupon',
-            entityId: couponId,
-            after: {
-              code: standalone?.audit?.code ?? r.code,
-              invoiceId,
-              discount,
-              invoiceStatus: standalone?.audit?.invoiceStatus,
-            },
+            invoiceId,
+            now: new Date(),
           }),
-          (sqlTx) =>
-            recordRedemptionWholeOpRow(sqlTx, {
-              couponId,
-              tenantId,
-              invoiceId,
-              now: new Date(),
-            }),
-        );
-        return;
-      }
-      await this.prisma.$transaction(async (ptx: any) => {
-        await this.recordRedemption(ptx, couponId, tenantId, invoiceId);
-      });
-      await this.audit.record({
-        actorId:
-          standalone?.identity && 'actor' in standalone.identity
-            ? standalone.identity.actor?.id
-            : undefined,
-        tenantId,
-        action: 'billing.offer.redeemed',
-        entity: 'Coupon',
-        entityId: couponId,
-        after: {
-          code: standalone?.audit?.code,
-          invoiceId,
-          discount,
-          invoiceStatus: standalone?.audit?.invoiceStatus,
-        },
-      });
+      );
       return;
     }
     await tx.couponRedemption.create({
@@ -452,132 +356,52 @@ export class OffersService {
     // self-service (expectedTenantId from the backend proxy, no
     // operator) mints SYSTEM — expected-tenant scope enforced
     // in-tx either way. Flag OFF = Prisma path byte-identical.
-    if (billingMoneyEnabled(this.readDeps())) {
-      if (!this.settings) {
-        throw new BadRequestException(
-          'Settings service is required for this write',
-        );
-      }
-      const settings = this.settings;
-      const result = await runBillingMoney(
-        this.readDeps(),
-        expectedTenantId && !actor
-          ? { systemJob: 'billing.offer-tenant-redeem' }
-          : { actor },
-        (r) => ({
-          tenantId: r.tenantId,
-          action: 'billing.offer.redeemed',
-          entity: 'Coupon',
-          entityId: r.coupon.id,
-          after: {
-            code: normalized,
-            invoiceId,
-            discount: r.discount,
-            invoiceStatus: r.invoiceStatus,
-            zeroTotalActivated: r.activated,
-            reactivated: r.reactivated,
-            discountBefore: r.discountBefore,
-            totalBefore: r.totalBefore,
-            totalAfter: r.totalAfter,
+    if (!this.settings) {
+      throw new BadRequestException(
+        'Settings service is required for this write',
+      );
+    }
+    const settings = this.settings;
+    const result = await runBillingMoney(
+      this.readDeps(),
+      expectedTenantId && !actor
+        ? { systemJob: 'billing.offer-tenant-redeem' }
+        : { actor },
+      (r) => ({
+        tenantId: r.tenantId,
+        action: 'billing.offer.redeemed',
+        entity: 'Coupon',
+        entityId: r.coupon.id,
+        after: {
+          code: normalized,
+          invoiceId,
+          discount: r.discount,
+          invoiceStatus: r.invoiceStatus,
+          zeroTotalActivated: r.activated,
+          reactivated: r.reactivated,
+          discountBefore: r.discountBefore,
+          totalBefore: r.totalBefore,
+          totalAfter: r.totalAfter,
+        },
+      }),
+      (tx) =>
+        applyOfferToInvoiceRow(tx, {
+          invoiceId,
+          code: normalized,
+          expectedTenantId,
+          tax: settings.getTax(),
+          settings: {
+            email: settings.getSaasSmtp(),
+            sms: settings.getSaasSms(),
           },
         }),
-        (tx) =>
-          applyOfferToInvoiceRow(tx, {
-            invoiceId,
-            code: normalized,
-            expectedTenantId,
-            tax: settings.getTax(),
-            settings: {
-              email: settings.getSaasSmtp(),
-              sms: settings.getSaasSms(),
-            },
-          }),
-      );
-      return {
-        invoice: result.invoice,
-        coupon: result.coupon,
-        discount: result.discount,
-        invoiceStatus: result.invoiceStatus,
-        activated: result.activated,
-      };
-    }
-    const invoice = await this.prisma.invoice.findUnique({
-      where: { id: invoiceId },
-      include: {
-        subscription: {
-          select: { planVersion: { select: { planId: true } } },
-        },
-        tenant: { select: { id: true, slug: true, status: true } },
-      },
-    });
-    if (!invoice) throw new NotFoundException('Invoice not found');
-    if (expectedTenantId && invoice.tenantId !== expectedTenantId) {
-      throw new NotFoundException('Invoice not found');
-    }
-    const planId = invoice.subscription?.planVersion?.planId ?? null;
-    // Validate the coupon before the OPEN check so an expired /
-    // inactive / already-redeemed code surfaces its real reason
-    // even when a prior redemption already settled the invoice
-    // PAID (zero-total) — otherwise every retry misleadingly
-    // reports only 'Coupons apply only to OPEN invoices'.
-    const coupon = await this.validateCoupon(normalized, invoice.tenantId, planId);
-    if (invoice.status !== 'OPEN') {
-      throw new BadRequestException('Coupons apply only to OPEN invoices');
-    }
-    const subtotal = Number(invoice.subtotal);
-    const discount = this.discountFor(coupon, subtotal);
-    const now = new Date();
-    const { updated, settled, effects } = await this.prisma.$transaction(
-      async (tx) => {
-        const updated = await this.invoices.applyDiscount(
-          invoiceId,
-          discount,
-          actorId,
-          tx as never,
-        );
-        await this.recordRedemption(tx, coupon.id, invoice.tenantId, invoiceId);
-        const settled = await this.invoices.settleInvoice(tx, invoiceId, now);
-        const effects =
-          settled.status === 'PAID' && this.billing
-            ? await this.billing.applyPaidInvoiceEffects(
-                tx,
-                {
-                  id: invoice.id,
-                  number: invoice.number,
-                  kind: invoice.kind,
-                  subscriptionId: invoice.subscriptionId ?? null,
-                  periodStart: invoice.periodStart ?? null,
-                  periodEnd: invoice.periodEnd ?? null,
-                },
-                invoice.tenant,
-                now,
-                true,
-              )
-            : null;
-        return { updated, settled, effects };
-      },
     );
-    await this.audit.record({
-      actorId,
-      tenantId: invoice.tenantId,
-      action: 'billing.offer.redeemed',
-      entity: 'Coupon',
-      entityId: coupon.id,
-      after: {
-        code: normalized,
-        invoiceId,
-        discount,
-        invoiceStatus: settled.status,
-        zeroTotalActivated: !!effects?.extended,
-        reactivated: effects?.reactivated ?? false,
-      },
-    });
     return {
-      invoice: { ...updated, status: settled.status },
-      coupon,
-      discount,
-      invoiceStatus: settled.status,
-      activated: !!effects?.extended,
+      invoice: result.invoice,
+      coupon: result.coupon,
+      discount: result.discount,
+      invoiceStatus: result.invoiceStatus,
+      activated: result.activated,
     };
   }
 }

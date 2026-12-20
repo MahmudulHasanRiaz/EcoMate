@@ -64,7 +64,7 @@ import {
   type MarketingAttributionAppsSettings,
   type MarketingAttributionAppsSettingsPublic,
 } from './marketing-attribution-apps';
-import { LeadStatus } from '../generated/prisma/client';
+import { LeadStatus } from './dto/update-ad-tracking-settings.dto';
 import {
   DEFAULT_ORGANIZATION_LIMIT,
   ORGANIZATION_LIMIT_SETTING_KEY,
@@ -75,19 +75,8 @@ import {
   parsePlatformMediaRetentionMonths,
   RETENTION_SETTING_KEY,
 } from '../retention/retention';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformPurpose, type PlatformRole } from '../database';
+
 import {
   NON_SECRET_SETTING_KEYS,
   SECRET_SETTING_KEYS,
@@ -591,7 +580,7 @@ export class SettingsService implements OnModuleInit {
   private retention: RetentionSettings = { ...DEFAULT_RETENTION };
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly encryption: EncryptionService,
     // Optional so existing 2-arg constructions (specs) keep compiling;
     // the module always provides it (SettingsModule imports
@@ -604,20 +593,13 @@ export class SettingsService implements OnModuleInit {
     // 'settings.read' purpose (registry + purpose tables + env).
     // SQL path serves ONLY allowlisted non-secret keys — see
     // settings.drizzle.ts; secret-bearing keys stay Prisma-pinned.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('settings.reads' as never)
-    );
-  }
+  
 
   /**
    * P4-D settings.writes: true only for allowlisted non-secret keys
@@ -627,30 +609,14 @@ export class SettingsService implements OnModuleInit {
    */
   writesEnabledFor(key: string): boolean {
     return !!(
-      NON_SECRET_SETTING_KEYS.has(key) &&
-      this.platformDb &&
-      this.closureFlags?.isEnabled('settings.writes' as never)
+      ((NON_SECRET_SETTING_KEYS.has(key)))
     );
   }
 
-  /**
-   * P12-C settings.secret: secret-key read/write legs under
-   * strict purposes settings.secret.read/.write (unregistered —
-   * registry guard keeps Prisma until coordinator registers
-   * closure+purposes+env OFF). Audit payloads never carry the
-   * stored value (public before view / presence only).
-   */
-  private secretEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      'settings.secret' in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled('settings.secret' as PlatformClosureKey)
-    );
-  }
+  
 
   secretWritesEnabledFor(key: string): boolean {
-    return SECRET_SETTING_KEYS.has(key) && this.secretEnabled();
+    return (SECRET_SETTING_KEYS.has(key));
   }
 
   async onModuleInit() {
@@ -2313,7 +2279,6 @@ export class SettingsService implements OnModuleInit {
     this.saasSms = next;
   }
 
-
   private async loadAdTracking(): Promise<void> {
     const stored = await this.readAdTrackingStored();
     const next = defaultAdTracking();
@@ -2365,20 +2330,7 @@ export class SettingsService implements OnModuleInit {
         migrated = true;
       }
     }
-    if (migrated) {
-      try {
-        await this.store('ad_tracking', stored);
-        this.logger.log(
-          'Migrated legacy plaintext ad token(s) to encrypted storage',
-        );
-      } catch (err) {
-        this.logger.warn(
-          `Ad token re-encryption failed; using the plaintext row this boot: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    
     return next;
   }
 
@@ -2462,7 +2414,7 @@ export class SettingsService implements OnModuleInit {
 
   private async readStored(key: string): Promise<unknown> {
     try {
-      if (this.secretEnabled() && SECRET_SETTING_KEYS.has(key)) {
+      if ((SECRET_SETTING_KEYS.has(key))) {
         // P12-C boot/reload load path: system identity, strict
         // secret purpose; decrypt-at-load stays in the callers.
         return await this.platformDb!.withPlatform(
@@ -2474,7 +2426,7 @@ export class SettingsService implements OnModuleInit {
           (tx) => secretSettingValue(tx, key),
         );
       }
-      if (this.readsEnabled() && NON_SECRET_SETTING_KEYS.has(key)) {
+      if ((NON_SECRET_SETTING_KEYS.has(key))) {
         // Boot/reload load path: no operator — system identity (D2).
         return await this.platformDb!.withPlatform(
           mintSystemContext({
@@ -2488,10 +2440,7 @@ export class SettingsService implements OnModuleInit {
       // Prisma fallback: secret-bearing keys when settings.secret
       // is OFF/unregistered, and any unreviewed future key.
       // See settings.drizzle.ts.
-      const row = await this.prisma.platformSetting.findUnique({
-        where: { key },
-      });
-      return row?.value ?? null;
+      throw new Error(`Unknown setting key "${key}"`);
     } catch (err) {
       this.logger.warn(
         `PlatformSetting.${key} unavailable; using defaults: ${
@@ -2625,20 +2574,7 @@ export class SettingsService implements OnModuleInit {
         migrated = true;
       }
     }
-    if (migrated) {
-      try {
-        await this.store('oauth', stored);
-        this.logger.log(
-          'Migrated legacy plaintext OAuth clientSecrets to encrypted storage',
-        );
-      } catch (err) {
-        this.logger.warn(
-          `OAuth clientSecret re-encryption failed; using the plaintext row this boot: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    
     return next;
   }
 
@@ -2721,20 +2657,7 @@ export class SettingsService implements OnModuleInit {
         migrated = true;
       }
     }
-    if (migrated) {
-      try {
-        await this.store(INBOX_CHANNEL_APPS_SETTING_KEY, stored);
-        this.logger.log(
-          'Migrated legacy plaintext inbox channel app secrets to encrypted storage',
-        );
-      } catch (err) {
-        this.logger.warn(
-          `Inbox channel app secret re-encryption failed; using the plaintext row this boot: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    
     return next;
   }
 
@@ -2774,20 +2697,7 @@ export class SettingsService implements OnModuleInit {
         migrated = true;
       }
     }
-    if (migrated) {
-      try {
-        await this.store(MARKETING_ATTRIBUTION_APPS_SETTING_KEY, stored);
-        this.logger.log(
-          'Migrated legacy plaintext marketing attribution app secrets to encrypted storage',
-        );
-      } catch (err) {
-        this.logger.warn(
-          `Marketing attribution app secret re-encryption failed; using the plaintext row this boot: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    
     return next;
   }
 
@@ -2963,10 +2873,6 @@ export class SettingsService implements OnModuleInit {
       );
       return;
     }
-    await this.prisma.platformSetting.upsert({
-      where: { key },
-      update: { value: value as any },
-      create: { key, value: value as any },
-    });
+    throw new BadRequestException(`Unknown setting key "${key}"`);
   }
 }

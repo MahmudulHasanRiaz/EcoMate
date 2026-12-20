@@ -17,20 +17,11 @@ import { DomainConfigService } from '../config/domain-config.service';
 import { PlatformMailService } from '../common/platform-mail.service';
 import { EmailBalanceService } from '../email-balance/email-balance.service';
 import { SmsBalanceService } from '../sms-balance/sms-balance.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { parsePricingDocument } from '../pricing/pricing-document';
 import { SettingsService } from '../settings/settings.service';
 import { CentralAuthClient } from '../auth/central-auth.client';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_CLOSURE_REGISTRY,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-} from '../database';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintSystemContext, type PlatformPurpose } from '../database';
 import {
   claimProvisioningJob,
   failProvisioningJob,
@@ -68,21 +59,8 @@ import {
   provisioningSignupById,
   provisioningSignupHashForRepair,
 } from './provisioning.secret.drizzle';
-import {
-  buildPurchaseInvoice,
-  ResolvedPurchase,
-  resolvePurchaseSelection,
-  resolvePurchaseSelectionSql,
-  resolveTrialPlanVersion,
-  resolveTrialPlanVersionSql,
-  round2,
-  couponDiscountFor,
-} from './direct-purchase';
-import {
-  billingMoneyEnabled,
-  ensurePurchaseInvoiceRow,
-  runBillingMoney,
-} from '../billing/billing.money.drizzle';
+import { buildPurchaseInvoice, ResolvedPurchase, resolvePurchaseSelectionSql, resolveTrialPlanVersionSql } from './direct-purchase';
+import { ensurePurchaseInvoiceRow, runBillingMoney } from '../billing/billing.money.drizzle';
 
 /** Slug of the seeded trial package (prisma/seed.ts). Trial is a
  * normal free package — console-configurable features/limits/duration
@@ -149,7 +127,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
   private sweepTimer?: NodeJS.Timeout;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly domainConfig: DomainConfigService,
     private readonly mail: PlatformMailService,
     private readonly emailBalance: EmailBalanceService,
@@ -171,12 +149,10 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly centralAuth?: CentralAuthClient,
     // Platform P6-D dual-path (tenants.provisioning closure, P6-B
     // prepared functions; flag OFF/unregistered = Prisma below).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
     // Honest-ready warm-up (global TenantRefreshModule in production;
     // @Optional + local fallback keeps direct-construction specs
     // working). Last param: positional spec construction is stable.
@@ -187,26 +163,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
 
   private readonly warmup: TenantWarmupService;
 
-  /**
-   * P6-D wiring of the P6-B prepared provisioning steps under the
-   * 'tenants.provisioning' closure / 'provisioning.write' purpose
-   * (system-only, allowlist ['read','write'] for the sweep gate;
-   * coordinator registers closure+purpose+env OFF — registry guard
-   * keeps Prisma until then). Converted: sweepStaleJobs (gated
-   * audit), retry reset (one tx), run() claim (conditional,
-   * exactly-once), fail() stamp. Everything interleaved with
-   * external calls/secrets/money stays Prisma (header census).
-   */
-  private provisioningEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      'tenants.provisioning' in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(
-        'tenants.provisioning' as PlatformClosureKey,
-      )
-    );
-  }
+  
 
   private provisioningCtx(operationClass: 'read' | 'write') {
     return mintSystemContext({
@@ -216,16 +173,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private provisioningSecretEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags &&
-      'provisioning.secret' in PLATFORM_CLOSURE_REGISTRY &&
-      this.closureFlags.isEnabled(
-        'provisioning.secret' as PlatformClosureKey,
-      )
-    );
-  }
+  
 
   private provisioningSecretCtx(job: string) {
     return mintSystemContext({
@@ -237,29 +185,23 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
 
   /** P12-C signup read (passwordHash leg), dual-path. */
   private async signupForProvisioning(signupId: string): Promise<any> {
-    return this.provisioningSecretEnabled()
-      ? this.platformDb!.withPlatform(
+    return (this.platformDb!.withPlatform(
           this.provisioningSecretCtx('provisioning-bootstrap'),
           (tx) => provisioningSignupById(tx, signupId),
-        )
-      : this.prisma.signupRequest.findUnique({ where: { id: signupId } });
+        ));
   }
 
   /** P11: catalogue re-resolution, dual-path (see header). */
   private async resolvePurchase(signup: any): Promise<ResolvedPurchase> {
-    return this.provisioningEnabled()
-      ? this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+    return (this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
           resolvePurchaseSelectionSql(tx, signup),
-        )
-      : resolvePurchaseSelection(this.prisma, signup);
+        ));
   }
 
   private async resolveTrial(planSlug?: string | null): Promise<any> {
-    return this.provisioningEnabled()
-      ? this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+    return (this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
           resolveTrialPlanVersionSql(tx, planSlug),
-        )
-      : resolveTrialPlanVersion(this.prisma, planSlug);
+        ));
   }
 
   /** P10-A: exactly-once job create; raced winner = no audit (gated). */
@@ -295,26 +237,20 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
 
   /** P10-A: run step stamp (seeded/preparing), audit in-tx. */
   private async stampStep(jobId: string, tenantId: string, step: string) {
-    if (this.provisioningEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.provisioningCtx('write'),
-        (tx) => stampProvisioningJobStep(tx, jobId, step, new Date()),
-        {
-          audit: (r) => ({
-            action: 'provisioning.step',
-            entity: 'ProvisioningJob',
-            entityId: jobId,
-            tenantId,
-            after: { step: r.step },
-          }),
-        },
-      );
-      return;
-    }
-    await this.prisma.provisioningJob.update({
-      where: { id: jobId },
-      data: { step },
-    });
+    await this.platformDb!.withPlatform(
+      this.provisioningCtx('write'),
+      (tx) => stampProvisioningJobStep(tx, jobId, step, new Date()),
+      {
+        audit: (r) => ({
+          action: 'provisioning.step',
+          entity: 'ProvisioningJob',
+          entityId: jobId,
+          tenantId,
+          after: { step: r.step },
+        }),
+      },
+    );
+    return;
   }
 
   onModuleInit() {
@@ -335,50 +271,33 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    */
   async sweepStaleJobs(now = Date.now()): Promise<number> {
     const cutoff = new Date(now - staleAfterMs());
-    if (this.provisioningEnabled()) {
-      const stale = await this.platformDb!.withPlatform(
-        this.provisioningCtx('read'),
-        (tx) => hasStaleProvisioningJob(tx, cutoff),
-      );
-      if (!stale) return 0;
-      const result = await this.platformDb!.withPlatform(
-        this.provisioningCtx('write'),
-        (tx) => sweepStaleProvisioningJobs(tx, cutoff, new Date(now)),
-        {
-          audit: (r) => ({
-            action: 'provisioning.sweep_stale',
-            entity: 'ProvisioningJob',
-            entityId: null,
-            after: { failed: r.failed },
-          }),
-        },
-      );
-      return result.failed;
-    }
-    const result = await this.prisma.provisioningJob.updateMany({
-      where: { status: 'RUNNING', updatedAt: { lt: cutoff } },
-      data: {
-        status: 'FAILED',
-        step: 'failed',
-        error:
-          'Provisioning was interrupted. Retry to resume; your workspace data is safe.',
+    const stale = await this.platformDb!.withPlatform(
+      this.provisioningCtx('read'),
+      (tx) => hasStaleProvisioningJob(tx, cutoff),
+    );
+    if (!stale) return 0;
+    const result = await this.platformDb!.withPlatform(
+      this.provisioningCtx('write'),
+      (tx) => sweepStaleProvisioningJobs(tx, cutoff, new Date(now)),
+      {
+        audit: (r) => ({
+          action: 'provisioning.sweep_stale',
+          entity: 'ProvisioningJob',
+          entityId: null,
+          after: { failed: r.failed },
+        }),
       },
-    });
-    return result.count;
+    );
+    return result.failed;
   }
 
   async startForSignup(signupId: string, ownerPassword?: string) {
     const signup = await this.signupForProvisioning(signupId);
     if (!signup || signup.status !== 'VERIFIED') return null;
 
-    const existingJob: any = this.provisioningEnabled()
-      ? await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+    const existingJob: any = (await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
           provisioningJobForSignup(tx, signupId),
-        )
-      : await this.prisma.provisioningJob.findUnique({
-          where: { signupId },
-          include: { tenant: true },
-        });
+        ));
     if (existingJob?.status === 'SUCCEEDED' || existingJob?.status === 'RUNNING') {
       return existingJob;
     }
@@ -386,133 +305,88 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     let job = existingJob;
     if (!job) {
       const tenant = await this.ensureTenant(signup);
-      job = this.provisioningEnabled()
-        ? await this.createJobSql(tenant.id, signupId)
-        : await this.prisma.provisioningJob.create({
-            data: {
-              tenantId: tenant.id,
-              signupId,
-              status: 'PENDING',
-              step: 'tenant_created',
-            },
-            include: { tenant: true },
-          });
+      job = (await this.createJobSql(tenant.id, signupId));
     }
 
     return this.run(job.id, ownerPassword);
   }
 
   async retry(jobId: string) {
-    const job: any = this.provisioningEnabled()
-      ? await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+    const job: any = (await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
           provisioningJobById(tx, jobId),
-        )
-      : await this.prisma.provisioningJob.findUnique({
-          where: { id: jobId },
-        });
+        ));
     if (!job) throw new ConflictException('Provisioning job not found');
     if (job.status === 'SUCCEEDED') return job;
-    if (this.provisioningEnabled()) {
-      try {
-        await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          async (tx) => {
-            const reset = await resetProvisioningJobForRetry(
-              tx,
-              jobId,
-              job.tenantId,
-              new Date(),
-            );
-            if (!reset) throw new NoWrite();
-            return reset;
-          },
-          {
-            audit: (r) => ({
-              action: 'provisioning.retry_reset',
-              entity: 'ProvisioningJob',
-              entityId: jobId,
-              tenantId: job.tenantId,
-              after: { domainsReset: r.domainsReset },
-            }),
-          },
-        );
-      } catch (err) {
-        if (err instanceof NoWrite) {
-          // RUNNING (or raced terminal): Prisma reset it anyway;
-          // SQL refuses and the current job is returned (P6-B
-          // divergence, Boss call at flip).
-          return this.platformDb!.withPlatform(
-            this.provisioningCtx('read'),
-            (tx) => provisioningJobById(tx, jobId),
+    try {
+      await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        async (tx) => {
+          const reset = await resetProvisioningJobForRetry(
+            tx,
+            jobId,
+            job.tenantId,
+            new Date(),
           );
-        }
-        throw err;
+          if (!reset) throw new NoWrite();
+          return reset;
+        },
+        {
+          audit: (r) => ({
+            action: 'provisioning.retry_reset',
+            entity: 'ProvisioningJob',
+            entityId: jobId,
+            tenantId: job.tenantId,
+            after: { domainsReset: r.domainsReset },
+          }),
+        },
+      );
+    } catch (err) {
+      if (err instanceof NoWrite) {
+        // RUNNING (or raced terminal): Prisma reset it anyway;
+        // SQL refuses and the current job is returned (P6-B
+        // divergence, Boss call at flip).
+        return this.platformDb!.withPlatform(
+          this.provisioningCtx('read'),
+          (tx) => provisioningJobById(tx, jobId),
+        );
       }
-      return this.run(jobId);
+      throw err;
     }
-    await this.prisma.tenantDomain.updateMany({
-      where: { tenantId: job.tenantId, isPrimary: true },
-      data: { status: 'PENDING' },
-    });
-    await this.prisma.provisioningJob.update({
-      where: { id: jobId },
-      data: { status: 'PENDING', step: 'retrying', error: null },
-    });
     return this.run(jobId);
   }
 
   private async run(jobId: string, ownerPassword?: string) {
-    if (this.provisioningEnabled()) {
-      try {
-        await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          async (tx) => {
-            const claim = await claimProvisioningJob(tx, jobId, new Date());
-            if (!claim.claimed) throw new NoWrite();
-            return claim;
-          },
-          {
-            audit: (r) => ({
-              action: 'provisioning.claim',
-              entity: 'ProvisioningJob',
-              entityId: jobId,
-              tenantId: r.job?.tenantId ?? null,
-              after: { attempts: r.job?.attempts },
-            }),
-          },
+    try {
+      await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        async (tx) => {
+          const claim = await claimProvisioningJob(tx, jobId, new Date());
+          if (!claim.claimed) throw new NoWrite();
+          return claim;
+        },
+        {
+          audit: (r) => ({
+            action: 'provisioning.claim',
+            entity: 'ProvisioningJob',
+            entityId: jobId,
+            tenantId: r.job?.tenantId ?? null,
+            after: { attempts: r.job?.attempts },
+          }),
+        },
+      );
+    } catch (err) {
+      if (err instanceof NoWrite) {
+        return this.platformDb!.withPlatform(
+          this.provisioningCtx('read'),
+          (tx) => provisioningJobById(tx, jobId),
         );
-      } catch (err) {
-        if (err instanceof NoWrite) {
-          return this.platformDb!.withPlatform(
-            this.provisioningCtx('read'),
-            (tx) => provisioningJobById(tx, jobId),
-          );
-        }
-        throw err;
       }
-    } else {
-    const claimed = await this.prisma.provisioningJob.updateMany({
-      where: { id: jobId, status: { in: ['PENDING', 'FAILED'] } },
-      data: {
-        status: 'RUNNING',
-        step: 'seeding',
-        error: null,
-        attempts: { increment: 1 },
-      },
-    });
-    if (claimed.count === 0) {
-      return this.prisma.provisioningJob.findUnique({ where: { id: jobId } });
-    }
+      throw err;
     }
 
-    const job: any = this.provisioningEnabled()
-      ? await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+    const job: any = (await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
           provisioningJobWithTenant(tx, jobId),
-        )
-      : await this.prisma.provisioningJob.findUnique({
-          where: { id: jobId },
-          include: { tenant: true },
-        });
+        ));
     if (!job) return null;
 
     const signup = job.signupId
@@ -579,33 +453,25 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       // workspace already seeded/probed warm here). Never a fake
       // trial, and distinct from renewal PAST_DUE/grace so billing
       // jobs never auto-suspend a brand-new unpaid buyer.
-      if (this.provisioningEnabled()) {
-        await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          (tx) =>
-            applyFinalTenantStatus(tx, {
-              tenantId: job.tenantId,
-              intent: signup.intent,
-              now: new Date(),
-            }),
-          {
-            audit: (r) => ({
-              action: 'provisioning.final_status',
-              entity: 'Tenant',
-              entityId: job.tenantId,
-              tenantId: job.tenantId,
-              before: { status: r.beforeStatus },
-              after: { status: r.status },
-            }),
-          },
-        );
-      } else {
-        const finalStatus = await this.finalTenantStatus(signup, job.tenantId);
-        await this.prisma.tenant.update({
-          where: { id: job.tenantId },
-          data: finalStatus,
-        });
-      }
+      await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        (tx) =>
+          applyFinalTenantStatus(tx, {
+            tenantId: job.tenantId,
+            intent: signup.intent,
+            now: new Date(),
+          }),
+        {
+          audit: (r) => ({
+            action: 'provisioning.final_status',
+            entity: 'Tenant',
+            entityId: job.tenantId,
+            tenantId: job.tenantId,
+            before: { status: r.beforeStatus },
+            after: { status: r.status },
+          }),
+        },
+      );
 
       // Free email starter grant (§6): once per tenant, idempotent — the
       // admin-create path calls the same grant, so a tenant created with
@@ -635,26 +501,19 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
 
       // The host becomes routable only after the workspace is fully seeded and
       // the welcome mail has been attempted.
-      if (this.provisioningEnabled()) {
-        await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          (tx) => activatePrimaryDomain(tx, job.tenantId, new Date()),
-          {
-            audit: (r) => ({
-              action: 'provisioning.domain_active',
-              entity: 'TenantDomain',
-              entityId: null,
-              tenantId: job.tenantId,
-              after: { activated: r.activated },
-            }),
-          },
-        );
-      } else {
-        await this.prisma.tenantDomain.updateMany({
-          where: { tenantId: job.tenantId, isPrimary: true },
-          data: { status: 'ACTIVE' },
-        });
-      }
+      await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        (tx) => activatePrimaryDomain(tx, job.tenantId, new Date()),
+        {
+          audit: (r) => ({
+            action: 'provisioning.domain_active',
+            entity: 'TenantDomain',
+            entityId: null,
+            tenantId: job.tenantId,
+            after: { activated: r.activated },
+          }),
+        },
+      );
 
       // Registry push BEFORE the ready probe: without it the new host
       // 403s for up to a minute (60s poll).
@@ -686,41 +545,29 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      const completedStep = welcomeDelivered
-        ? 'completed'
-        : 'completed_without_welcome_email';
-      if (this.provisioningEnabled()) {
-        return await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          (tx) => completeProvisioningJob(tx, jobId, completedStep, new Date()),
-          {
-            audit: (r) => ({
-              action: 'provisioning.completed',
-              entity: 'ProvisioningJob',
-              entityId: jobId,
-              tenantId: job.tenantId,
-              after: {
-                status: r.status,
-                step: r.step,
-                warmup: {
-                  ready: warmup.ready,
-                  skipped: warmup.skipped,
-                  attempts: warmup.attempts,
-                  durationMs: warmup.durationMs,
-                },
+      const completedStep = ('completed');
+      return await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        (tx) => completeProvisioningJob(tx, jobId, completedStep, new Date()),
+        {
+          audit: (r) => ({
+            action: 'provisioning.completed',
+            entity: 'ProvisioningJob',
+            entityId: jobId,
+            tenantId: job.tenantId,
+            after: {
+              status: r.status,
+              step: r.step,
+              warmup: {
+                ready: warmup.ready,
+                skipped: warmup.skipped,
+                attempts: warmup.attempts,
+                durationMs: warmup.durationMs,
               },
-            }),
-          },
-        );
-      }
-      const completed = await this.prisma.provisioningJob.update({
-        where: { id: jobId },
-        data: {
-          status: 'SUCCEEDED',
-          step: completedStep,
+            },
+          }),
         },
-      });
-      return completed;
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`Provisioning ${job.tenant.slug} failed: ${message}`);
@@ -805,14 +652,10 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     // Central identity, bootstrap fetch, registry refresh and
     // probe stay outside every tx. The operator audit row is
     // the caller's (tenants.service), unchanged on both paths.
-    const tenant: any = this.provisioningSecretEnabled()
-      ? await this.platformDb!.withPlatform(
+    const tenant: any = (await this.platformDb!.withPlatform(
           this.provisioningSecretCtx('provisioning-repair-owner'),
           (tx) => provisioningTenantById(tx, tenantId),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { id: tenantId },
-        });
+        ));
     if (!tenant) throw new ConflictException('Tenant not found');
     const secret = process.env.INTERNAL_SERVICE_SECRET;
     if (!secret) {
@@ -826,8 +669,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       ownerPassword,
       !!ownerPassword,
     );
-    const signup = this.provisioningSecretEnabled()
-      ? await this.platformDb!.withPlatform(
+    const signup = (await this.platformDb!.withPlatform(
           this.provisioningSecretCtx('provisioning-repair-owner'),
           (tx) =>
             provisioningSignupHashForRepair(
@@ -835,11 +677,7 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
               tenant.slug,
               tenant.ownerEmail,
             ),
-        )
-      : await this.prisma.signupRequest.findFirst({
-          where: { slug: tenant.slug, ownerEmail: tenant.ownerEmail },
-          orderBy: { createdAt: 'desc' },
-        });
+        ));
     const host = this.domainConfig.canonicalHost(tenant.slug);
     const response = await fetch(`${apiBase()}/internal/provisioning`, {
       method: 'POST',
@@ -870,30 +708,23 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
         `tenant bootstrap HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ''}`,
       );
     }
-    if (this.provisioningSecretEnabled()) {
-      await this.platformDb!.withPlatform(
-        mintSystemContext({
-          job: 'provisioning-repair-owner',
-          purpose: 'provisioning.secret.write' as PlatformPurpose,
-          operationClass: 'write',
+    await this.platformDb!.withPlatform(
+      mintSystemContext({
+        job: 'provisioning-repair-owner',
+        purpose: 'provisioning.secret.write' as PlatformPurpose,
+        operationClass: 'write',
+      }),
+      (tx) => activatePrimaryDomain(tx, tenant.id, new Date()),
+      {
+        audit: (r) => ({
+          action: 'provisioning.domain_active',
+          entity: 'TenantDomain',
+          entityId: null,
+          tenantId: tenant.id,
+          after: { activated: r.activated, repair: true },
         }),
-        (tx) => activatePrimaryDomain(tx, tenant.id, new Date()),
-        {
-          audit: (r) => ({
-            action: 'provisioning.domain_active',
-            entity: 'TenantDomain',
-            entityId: null,
-            tenantId: tenant.id,
-            after: { activated: r.activated, repair: true },
-          }),
-        },
-      );
-    } else {
-      await this.prisma.tenantDomain.updateMany({
-        where: { tenantId: tenant.id, isPrimary: true },
-        data: { status: 'ACTIVE' },
-      });
-    }
+      },
+    );
     await this.notifyBackendRegistryRefresh(secret, tenant.slug);
     const warmup = await this.probeTenantReady(host);
     return {
@@ -975,70 +806,38 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async fail(jobId: string, message: string) {
-    if (this.provisioningEnabled()) {
-      try {
-        return await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          async (tx) => {
-            const row = await failProvisioningJob(
-              tx,
-              jobId,
-              message,
-              new Date(),
-            );
-            // SUCCEEDED is returned unchanged (P6-B divergence):
-            // no write happened, so no audit row may land.
-            if (row.status === 'SUCCEEDED') throw new NoWrite(row);
-            return row;
-          },
-          {
-            audit: (r) => ({
-              action: 'provisioning.fail',
-              entity: 'ProvisioningJob',
-              entityId: jobId,
-              tenantId: r.tenantId,
-              after: { step: r.step },
-            }),
-          },
-        );
-      } catch (err) {
-        if (err instanceof NoWrite && err.row) return err.row;
-        throw err;
-      }
+    try {
+      return await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        async (tx) => {
+          const row = await failProvisioningJob(
+            tx,
+            jobId,
+            message,
+            new Date(),
+          );
+          // SUCCEEDED is returned unchanged (P6-B divergence):
+          // no write happened, so no audit row may land.
+          if (row.status === 'SUCCEEDED') throw new NoWrite(row);
+          return row;
+        },
+        {
+          audit: (r) => ({
+            action: 'provisioning.fail',
+            entity: 'ProvisioningJob',
+            entityId: jobId,
+            tenantId: r.tenantId,
+            after: { step: r.step },
+          }),
+        },
+      );
+    } catch (err) {
+      if (err instanceof NoWrite && err.row) return err.row;
+      throw err;
     }
-    return this.prisma.provisioningJob.update({
-      where: { id: jobId },
-      data: { status: 'FAILED', step: 'failed', error: message.slice(0, 2_000) },
-    });
   }
 
-  private async finalTenantStatus(
-    signup: { intent?: string | null },
-    tenantId: string,
-  ): Promise<{
-    status: 'TRIAL' | 'ACTIVE' | 'PAYMENT_PENDING';
-    graceEndsAt?: null;
-    currentPeriodStart?: Date;
-    currentPeriodEnd?: Date;
-  }> {
-    if (signup.intent !== 'purchase') return { status: 'TRIAL' };
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { tenantId },
-      select: {
-        status: true,
-        currentPeriodStart: true,
-        currentPeriodEnd: true,
-      },
-    });
-    return subscription?.status === 'ACTIVE'
-      ? {
-          status: 'ACTIVE',
-          graceEndsAt: null,
-          currentPeriodStart: subscription.currentPeriodStart,
-          currentPeriodEnd: subscription.currentPeriodEnd,
-        }
-      : { status: 'PAYMENT_PENDING', graceEndsAt: null };
-  }
+  
 
   /**
    * Create (or reuse, on retry) the tenant + subscription for a
@@ -1053,14 +852,9 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
    *   zero-total settles PAID and activates immediately).
    */
   private async ensureTenant(signup: any) {
-    const existing: any = this.provisioningEnabled()
-      ? await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
+    const existing: any = (await this.platformDb!.withPlatform(this.provisioningCtx('read'), (tx) =>
           tenantBySlugWithDomains(tx, signup.slug),
-        )
-      : await this.prisma.tenant.findUnique({
-          where: { slug: signup.slug },
-          include: { domains: true },
-        });
+        ));
     if (existing) {
       if (existing.ownerEmail.toLowerCase() !== signup.ownerEmail.toLowerCase()) {
         throw new ConflictException(
@@ -1169,86 +963,49 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       subscription: Record<string, unknown>;
     },
   ) {
-    if (this.provisioningEnabled()) {
-      const sub: any = fields.subscription;
-      try {
-        return await this.platformDb!.withPlatform(
-          this.provisioningCtx('write'),
-          async (tx) => {
-            const created = await createTenantRowSql(tx, {
-              slug: signup.slug,
-              name: signup.tenantName,
-              ownerEmail: signup.ownerEmail,
-              ownerPhone: signup.ownerPhone ?? null,
-              host,
-              baseDomain: primaryDomain,
-              planVersionId: fields.planVersionId,
-              trialEndsAt: fields.trialEndsAt,
-              currentPeriodStart: fields.currentPeriodStart,
-              currentPeriodEnd: fields.currentPeriodEnd,
-              subscription: {
-                planVersionId: sub.planVersionId,
-                status: sub.status,
-                currentPeriodStart: sub.currentPeriodStart,
-                currentPeriodEnd: sub.currentPeriodEnd,
-                trialEndsAt: sub.trialEndsAt ?? null,
-                freePeriodsRemaining: sub.freePeriodsRemaining ?? 0,
-                entitlementsSnapshot: sub.entitlementsSnapshot ?? {},
-              },
-              now: new Date(),
-            });
-            // Slug race: winner's rows, we wrote nothing — no audit.
-            if (created.raced) throw new NoWrite<TenantWithDomains>(created.tenant);
-            return created.tenant;
-          },
-          {
-            audit: (tenant) => ({
-              action: 'provisioning.tenant_create',
-              entity: 'Tenant',
-              entityId: tenant.id,
-              tenantId: tenant.id,
-              after: { slug: tenant.slug, status: tenant.status },
-            }),
-          },
-        );
-      } catch (err) {
-        if (err instanceof NoWrite && err.row) return err.row;
-        throw err;
-      }
-    }
+    const sub: any = fields.subscription;
     try {
-      return await this.prisma.tenant.create({
-        data: {
-          slug: signup.slug,
-          name: signup.tenantName,
-          ownerEmail: signup.ownerEmail,
-          ownerPhone: signup.ownerPhone,
-          status: 'PROVISIONING',
-          planVersionId: fields.planVersionId,
-          trialEndsAt: fields.trialEndsAt,
-          currentPeriodStart: fields.currentPeriodStart,
-          currentPeriodEnd: fields.currentPeriodEnd,
-          domains: {
-            create: {
-              host,
-              type: 'SUBDOMAIN',
-              baseDomain: primaryDomain,
-              isPrimary: true,
-              status: 'PENDING',
+      return await this.platformDb!.withPlatform(
+        this.provisioningCtx('write'),
+        async (tx) => {
+          const created = await createTenantRowSql(tx, {
+            slug: signup.slug,
+            name: signup.tenantName,
+            ownerEmail: signup.ownerEmail,
+            ownerPhone: signup.ownerPhone ?? null,
+            host,
+            baseDomain: primaryDomain,
+            planVersionId: fields.planVersionId,
+            trialEndsAt: fields.trialEndsAt,
+            currentPeriodStart: fields.currentPeriodStart,
+            currentPeriodEnd: fields.currentPeriodEnd,
+            subscription: {
+              planVersionId: sub.planVersionId,
+              status: sub.status,
+              currentPeriodStart: sub.currentPeriodStart,
+              currentPeriodEnd: sub.currentPeriodEnd,
+              trialEndsAt: sub.trialEndsAt ?? null,
+              freePeriodsRemaining: sub.freePeriodsRemaining ?? 0,
+              entitlementsSnapshot: sub.entitlementsSnapshot ?? {},
             },
-          },
-          subscription: { create: fields.subscription as any },
+            now: new Date(),
+          });
+          // Slug race: winner's rows, we wrote nothing — no audit.
+          if (created.raced) throw new NoWrite<TenantWithDomains>(created.tenant);
+          return created.tenant;
         },
-        include: { domains: true, subscription: true },
-      });
-    } catch (err: any) {
-      if (err?.code === 'P2002') {
-        const raced = await this.prisma.tenant.findUnique({
-          where: { slug: signup.slug },
-          include: { domains: true },
-        });
-        if (raced) return raced;
-      }
+        {
+          audit: (tenant) => ({
+            action: 'provisioning.tenant_create',
+            entity: 'Tenant',
+            entityId: tenant.id,
+            tenantId: tenant.id,
+            after: { slug: tenant.slug, status: tenant.status },
+          }),
+        },
+      );
+    } catch (err) {
+      if (err instanceof NoWrite && err.row) return err.row;
       throw err;
     }
   }
@@ -1263,57 +1020,28 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     resolved: ResolvedPurchase,
   ): Promise<void> {
     if (resolved.modules.length === 0) return;
-    if (this.provisioningEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.provisioningCtx('write'),
-        (tx) =>
-          attachPurchaseModulesRow(tx, {
-            tenantId,
-            modules: resolved.modules.map(({ addOn, quantity }) => ({
-              addOnId: addOn.id,
-              quantity,
-            })),
-            now: new Date(),
-          }),
-        {
-          audit: (r) => ({
-            action: 'provisioning.attach_purchase_modules',
-            entity: 'Subscription',
-            entityId: r.subscriptionId,
-            tenantId,
-            after: { attached: r.attached },
-          }),
-        },
-      );
-      return;
-    }
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { tenantId },
-      select: { id: true },
-    });
-    if (!subscription) {
-      throw new Error('Purchase tenant has no subscription to attach modules to');
-    }
-    const now = new Date();
-    for (const { addOn, quantity } of resolved.modules) {
-      await this.prisma.subscriptionAddOn.upsert({
-        where: {
-          subscriptionId_addOnId: {
-            subscriptionId: subscription.id,
+    await this.platformDb!.withPlatform(
+      this.provisioningCtx('write'),
+      (tx) =>
+        attachPurchaseModulesRow(tx, {
+          tenantId,
+          modules: resolved.modules.map(({ addOn, quantity }) => ({
             addOnId: addOn.id,
-          },
-        },
-        create: {
-          subscriptionId: subscription.id,
-          addOnId: addOn.id,
-          startedAt: now,
-          trialGranted: false,
-          confirmedAt: now,
-          quantity,
-        },
-        update: { quantity, confirmedAt: now, endedAt: null },
-      });
-    }
+            quantity,
+          })),
+          now: new Date(),
+        }),
+      {
+        audit: (r) => ({
+          action: 'provisioning.attach_purchase_modules',
+          entity: 'Subscription',
+          entityId: r.subscriptionId,
+          tenantId,
+          after: { attached: r.attached },
+        }),
+      },
+    );
+    return;
   }
 
   /**
@@ -1341,167 +1069,63 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
     // exists). Settings snapshots are required on this path —
     // fail loud rather than guess tax/top-up config (flag OFF is
     // unaffected; production always provides SettingsService).
-    if (
-      billingMoneyEnabled({
-        platformDb: this.platformDb,
-        closureFlags: this.closureFlags,
-      })
-    ) {
-      if (!this.settings) {
-        throw new Error(
-          'Direct-purchase billing settings are not configured on this server',
-        );
-      }
-      const settings = this.settings;
-      const invoicePlan = buildPurchaseInvoice(resolved);
-      try {
-        await runBillingMoney(
-          { platformDb: this.platformDb, closureFlags: this.closureFlags },
-          { systemJob: 'provisioning.purchase-invoice' },
-          (r) => ({
-            action: 'provisioning.purchase_invoice',
-            entity: 'Invoice',
-            entityId: r.invoiceId,
-            tenantId: tenant.id,
-            after: {
-              number: r.number,
-              status: r.status,
-              total: r.total,
-              discount: r.discount,
-              couponDiscount: r.couponDiscount,
-            },
-          }),
-          async (tx) => {
-            const result = await ensurePurchaseInvoiceRow(tx, {
-              tenantId: tenant.id,
-              signupId: signup.id,
-              planId: resolved.planVersion.plan.id,
-              couponCode: resolved.couponCode,
-              lines: invoicePlan.lines,
-              advanceDiscount: invoicePlan.advanceDiscount,
-              subtotal: invoicePlan.subtotal,
-              billingMonths: resolved.billingMonths,
-              modules: resolved.modules.map(({ addOn, quantity }) => ({
-                id: addOn.id,
-                slug: addOn.slug,
-                quantity,
-              })),
-              planName: resolved.planVersion.plan.name,
-              tax: settings.getTax(),
-              settings: {
-                email: settings.getSaasSmtp(),
-                sms: settings.getSaasSms(),
-              },
-            });
-            // Already existed: no write happened, so no audit row
-            // may land (sentinel rollback; the advisory lock and
-            // reads roll back with it).
-            if (!result.created) throw new NoWrite(result as never);
-            return result;
-          },
-        );
-      } catch (err) {
-        if (!(err instanceof NoWrite)) throw err;
-      }
-      return;
+    if (!this.settings) {
+      throw new Error(
+        'Direct-purchase billing settings are not configured on this server',
+      );
     }
-    const existing = await this.prisma.invoice.findFirst({
-      where: {
-        tenantId: tenant.id,
-        metadata: {
-          path: ['directPurchaseSignupId'],
-          equals: signup.id,
-        },
-      },
-      select: { id: true },
-    });
-    if (existing) return;
-
-    const subscription = await this.prisma.subscription.findUnique({
-      where: { tenantId: tenant.id },
-      select: { id: true },
-    });
-    if (!subscription) {
-      throw new Error('Purchase tenant has no subscription to invoice');
-    }
+    const settings = this.settings;
     const invoicePlan = buildPurchaseInvoice(resolved);
-    const now = new Date();
-
-    // Coupon: full validation incl. already-redeemed-by-this-tenant.
-    // A code that expired between signup and provisioning fails the
-    // provisioning loudly (retryable) instead of silently billing
-    // full price for a basket the buyer saw discounted.
-    let coupon: any = null;
-    let couponDiscount = 0;
-    if (resolved.couponCode) {
-      coupon = await this.offers.validateCoupon(
-        resolved.couponCode,
-        tenant.id,
-        resolved.planVersion.plan.id,
-      );
-      // Coupon applies to the amount after the advance discount.
-      couponDiscount = couponDiscountFor(
-        coupon,
-        round2(invoicePlan.subtotal - invoicePlan.advanceDiscount),
-      );
-    }
-    const discount = round2(invoicePlan.advanceDiscount + couponDiscount);
-
-    await this.prisma.$transaction(async (tx: any) => {
-      const invoice: any = await this.invoices!.createInvoice(
-        {
+    try {
+      await runBillingMoney(
+        { platformDb: this.platformDb,  },
+        { systemJob: 'provisioning.purchase-invoice' },
+        (r) => ({
+          action: 'provisioning.purchase_invoice',
+          entity: 'Invoice',
+          entityId: r.invoiceId,
           tenantId: tenant.id,
-          subscriptionId: subscription.id,
-          lines: invoicePlan.lines,
-          discount,
-          kind: 'SUBSCRIPTION',
-          dueAt: now,
-          // Period starts at settlement: with no invoice period and
-          // a pending (already-ended) subscription period,
-          // applyPaidInvoiceEffects opens the first paid period from
-          // the payment date; prepaid months ride freePeriodsRemaining.
-          metadata: {
-            directPurchaseSignupId: signup.id,
-            directPurchaseBillingMonths: resolved.billingMonths,
-            advanceDiscount: invoicePlan.advanceDiscount,
+          after: {
+            number: r.number,
+            status: r.status,
+            total: r.total,
+            discount: r.discount,
+            couponDiscount: r.couponDiscount,
+          },
+        }),
+        async (tx) => {
+          const result = await ensurePurchaseInvoiceRow(tx, {
+            tenantId: tenant.id,
+            signupId: signup.id,
+            planId: resolved.planVersion.plan.id,
             couponCode: resolved.couponCode,
-            couponDiscount,
+            lines: invoicePlan.lines,
+            advanceDiscount: invoicePlan.advanceDiscount,
+            subtotal: invoicePlan.subtotal,
+            billingMonths: resolved.billingMonths,
             modules: resolved.modules.map(({ addOn, quantity }) => ({
               id: addOn.id,
               slug: addOn.slug,
               quantity,
             })),
-          },
-          notes: `Direct purchase at signup — ${resolved.planVersion.plan.name}, ${resolved.billingMonths} month(s)`,
+            planName: resolved.planVersion.plan.name,
+            tax: settings.getTax(),
+            settings: {
+              email: settings.getSaasSmtp(),
+              sms: settings.getSaasSms(),
+            },
+          });
+          // Already existed: no write happened, so no audit row
+          // may land (sentinel rollback; the advisory lock and
+          // reads roll back with it).
+          if (!result.created) throw new NoWrite(result as never);
+          return result;
         },
-        undefined,
-        tx,
       );
-      if (coupon) {
-        await this.offers!.recordRedemption(
-          tx,
-          coupon.id,
-          tenant.id,
-          invoice.id,
-        );
-      }
-      if (invoice.status === 'PAID') {
-        await this.billing!.applyPaidInvoiceEffects(
-          tx,
-          {
-            id: invoice.id,
-            number: invoice.number,
-            kind: invoice.kind,
-            subscriptionId: subscription.id,
-            periodStart: null,
-            periodEnd: null,
-          },
-          tenant,
-          now,
-          true,
-        );
-      }
-    });
+    } catch (err) {
+      if (!(err instanceof NoWrite)) throw err;
+    }
+    return;
   }
 
   /**
@@ -1522,55 +1146,34 @@ export class ProvisioningService implements OnModuleInit, OnModuleDestroy {
       const configuredSlugs =
         this.settings?.getTrialDefaults().trialAddOnSlugs ?? null;
       if (!configuredSlugs || configuredSlugs.length === 0) return;
-      if (this.provisioningEnabled()) {
-        try {
-          await this.platformDb!.withPlatform(
-            this.provisioningCtx('write'),
-            async (tx) => {
-              const result = await attachTrialAddOnsRow(tx, {
-                tenantId,
-                slugs: configuredSlugs,
-                now: new Date(),
-              });
-              // No-write (not TRIAL / none active / all attached):
-              // sentinel rollback so no audit row lands.
-              if (result.inserted === 0) throw new NoWrite();
-              return result;
-            },
-            {
-              audit: (r) => ({
-                action: 'provisioning.attach_trial_addons',
-                entity: 'Subscription',
-                entityId: null,
-                tenantId,
-                after: { inserted: r.inserted },
-              }),
-            },
-          );
-        } catch (err) {
-          if (!(err instanceof NoWrite)) throw err;
-        }
-        return;
+      try {
+        await this.platformDb!.withPlatform(
+          this.provisioningCtx('write'),
+          async (tx) => {
+            const result = await attachTrialAddOnsRow(tx, {
+              tenantId,
+              slugs: configuredSlugs,
+              now: new Date(),
+            });
+            // No-write (not TRIAL / none active / all attached):
+            // sentinel rollback so no audit row lands.
+            if (result.inserted === 0) throw new NoWrite();
+            return result;
+          },
+          {
+            audit: (r) => ({
+              action: 'provisioning.attach_trial_addons',
+              entity: 'Subscription',
+              entityId: null,
+              tenantId,
+              after: { inserted: r.inserted },
+            }),
+          },
+        );
+      } catch (err) {
+        if (!(err instanceof NoWrite)) throw err;
       }
-      const subscription = await this.prisma.subscription.findUnique({
-        where: { tenantId },
-        select: { id: true, status: true },
-      });
-      if (!subscription || subscription.status !== 'TRIAL') return;
-      const addOns = await this.prisma.addOn.findMany({
-        where: { isActive: true, slug: { in: configuredSlugs } },
-        select: { id: true },
-      });
-      if (addOns.length === 0) return;
-      await this.prisma.subscriptionAddOn.createMany({
-        data: addOns.map((addOn: any) => ({
-          subscriptionId: subscription.id,
-          addOnId: addOn.id,
-          startedAt: new Date(),
-          trialGranted: true,
-        })),
-        skipDuplicates: true,
-      });
+      return;
     } catch (err) {
       this.logger.error(
         `Trial add-on attach failed for tenant ${tenantId}: ${

@@ -1,6 +1,6 @@
 import { forwardRef, Module } from "@nestjs/common";
 import { BillingModule } from "../billing/billing.module";
-import { ClosureFlagsModule, PlatformDatabaseModule } from "../database";
+import { PlatformDatabaseModule } from "../database";
 import {
   EmailBalanceController,
   EmailBalanceOverviewController,
@@ -17,8 +17,7 @@ import { EmailBalanceService } from "./email-balance.service";
     forwardRef(() => BillingModule),
     // email-balance.reads dual-path (flag OFF = Prisma; pool lazy).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [EmailBalanceController, EmailBalanceOverviewController],
   providers: [EmailBalanceService],
   exports: [EmailBalanceService],

@@ -1,22 +1,6 @@
-import {
-  Controller,
-  Get,
-  NotFoundException,
-  Optional,
-  Param,
-  ParseUUIDPipe,
-} from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_PURPOSES,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformPurpose,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { Controller, Get, NotFoundException, Param, ParseUUIDPipe } from '@nestjs/common';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintSystemContext, type PlatformPurpose } from '../database';
+
 import { publicTenantHostRow } from './tenants.drizzle';
 
 /**
@@ -43,67 +27,28 @@ import { publicTenantHostRow } from './tenants.drizzle';
 @Controller('public')
 export class PublicTenantLookupController {
   constructor(
-    private readonly prisma: PlatformPrismaService,
-    @Optional()
+    
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private publicReadEnabled(): boolean {
-    const purpose = 'tenants.public-read' as PlatformPurpose;
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('tenants.reads') &&
-      (PLATFORM_PURPOSES as readonly string[]).includes(purpose) &&
-      (
-        PLATFORM_PURPOSE_SYSTEM_JOBS[purpose] as
-          | readonly string[]
-          | undefined
-      )?.includes('public-tenant-host')
-    );
-  }
+  
 
   @Get('tenants/:id/host')
   async getTenantHost(@Param('id', ParseUUIDPipe) id: string) {
-    if (this.publicReadEnabled()) {
-      const { tenant, host } = await this.platformDb!.withPlatform(
-        mintSystemContext({
-          job: 'public-tenant-host',
-          purpose: 'tenants.public-read' as PlatformPurpose,
-          operationClass: 'read',
-          tenantIds: [id],
-        }),
-        (tx) => publicTenantHostRow(tx, id),
-      );
-      if (!tenant) throw new NotFoundException('Tenant not found');
-      if (!host) throw new NotFoundException('Tenant has no usable host');
-      return { id: tenant.id, slug: tenant.slug, name: tenant.name, host };
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id },
-      select: { id: true, slug: true, name: true },
-    });
+    const { tenant, host } = await this.platformDb!.withPlatform(
+      mintSystemContext({
+        job: 'public-tenant-host',
+        purpose: 'tenants.public-read' as PlatformPurpose,
+        operationClass: 'read',
+        tenantIds: [id],
+      }),
+      (tx) => publicTenantHostRow(tx, id),
+    );
     if (!tenant) throw new NotFoundException('Tenant not found');
-
-    // Primary first, then any usable domain, oldest first for stability.
-    const domain = await this.prisma.tenantDomain.findFirst({
-      where: {
-        tenantId: id,
-        status: { in: ['VERIFIED', 'ACTIVE'] },
-      },
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-      select: { host: true },
-    });
-    if (!domain) throw new NotFoundException('Tenant has no usable host');
-
-    return {
-      id: tenant.id,
-      slug: tenant.slug,
-      name: tenant.name,
-      host: domain.host,
-    };
+    if (!host) throw new NotFoundException('Tenant has no usable host');
+    return { id: tenant.id, slug: tenant.slug, name: tenant.name, host };
   }
 }

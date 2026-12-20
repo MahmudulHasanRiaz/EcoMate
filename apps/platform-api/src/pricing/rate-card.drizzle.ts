@@ -1,4 +1,4 @@
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
 
 /**
@@ -16,7 +16,7 @@ import type { PlatformTx } from '../database';
  * publish / activateDue guard reads and money writes stay pinned.
  *
  * Decimals: entry money/rate columns pinned ::text ->
- * Prisma.Decimal (accounting precedent); toNumbers then applies
+ * BigNumber (accounting precedent); toNumbers then applies
  * toNumber() exactly as on the Prisma path. Dates: timestamp(3)
  * wall time = UTC; `(col AT TIME ZONE 'UTC')` + mapper
  * normalisation; `at` binds as ISO text with Z stripped.
@@ -32,21 +32,21 @@ export interface RateCardEntryRow {
   id: string;
   rateCardId: string;
   meterKey: string;
-  unitCost: Prisma.Decimal;
-  mcIdle: Prisma.Decimal | null;
-  mcSat: Prisma.Decimal | null;
-  variableSharePct: Prisma.Decimal | null;
+  unitCost: BigNumber;
+  mcIdle: BigNumber | null;
+  mcSat: BigNumber | null;
+  variableSharePct: BigNumber | null;
   bindingPool: string | null;
   utilisationBand: string | null;
-  stepCostBdt: Prisma.Decimal | null;
+  stepCostBdt: BigNumber | null;
   stepCapacity: number | null;
   derivationMethod: string;
   poolRef: string | null;
   retryFactorApplied: boolean;
   confidence: string;
   window: string | null;
-  derivedValue: Prisma.Decimal | null;
-  drift: Prisma.Decimal | null;
+  derivedValue: BigNumber | null;
+  drift: BigNumber | null;
   phasingSchedule: unknown;
   createdAt: Date;
   updatedAt: Date;
@@ -78,10 +78,10 @@ function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
 
-function decOrNull(value: unknown): Prisma.Decimal | null {
+function decOrNull(value: unknown): BigNumber | null {
   return value === null || value === undefined
     ? null
-    : new Prisma.Decimal(value as string);
+    : new BigNumber(value as string);
 }
 
 const CARD_COLUMNS =
@@ -132,7 +132,7 @@ async function attachEntries(
       id: row.id as string,
       rateCardId: row.rateCardId as string,
       meterKey: row.meterKey as string,
-      unitCost: new Prisma.Decimal(row.unitCost as string),
+      unitCost: new BigNumber(row.unitCost as string),
       mcIdle: decOrNull(row.mcIdle),
       mcSat: decOrNull(row.mcSat),
       variableSharePct: decOrNull(row.variableSharePct),

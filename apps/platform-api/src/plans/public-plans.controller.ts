@@ -1,13 +1,6 @@
-import { Controller, Get, Optional } from '@nestjs/common';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintSystemContext,
-  type PlatformTx,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { Controller, Get } from '@nestjs/common';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintSystemContext, type PlatformTx } from '../database';
+
 import { resolveVersionPricing } from '../pricing/pricing-document';
 import { decimalToNumber } from './plan-price';
 import { publicAddOns, publicPlans } from './plans.drizzle';
@@ -24,24 +17,14 @@ const PLANS_PUBLIC_READ_PURPOSE = 'plans.public-read' as const;
 @Controller('public')
 export class PublicPlansController {
   constructor(
-    private readonly prisma: PlatformPrismaService,
-    @Optional()
+    
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private publicReadsEnabled(): boolean {
-    if (!this.platformDb || !this.closureFlags) return false;
-    const known = this.closureFlags
-      .snapshot()
-      .some((state) => state.key === PLANS_PUBLIC_READS_CLOSURE);
-    return (
-      known && this.closureFlags.isEnabled(PLANS_PUBLIC_READS_CLOSURE)
-    );
-  }
+  
 
   private publicRead<T>(
     job: string,
@@ -59,18 +42,7 @@ export class PublicPlansController {
 
   @Get('plans')
   async list() {
-    const plans: any[] = this.publicReadsEnabled()
-      ? await this.publicRead('public-plans', (tx) => publicPlans(tx))
-      : await this.prisma.plan.findMany({
-      where: { isActive: true, isPublic: true },
-      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        versions: {
-          orderBy: { version: 'desc' },
-          take: 1,
-        },
-      },
-        });
+    const plans: any[] = (await this.publicRead('public-plans', (tx) => publicPlans(tx)));
 
     return plans.map((plan) => {
       const currentVersion = plan.versions[0] ?? null;
@@ -113,12 +85,7 @@ export class PublicPlansController {
    * pricing page module cards + builder. Private add-ons never appear. */
   @Get('add-ons')
   async addOns() {
-    const addOns: any[] = this.publicReadsEnabled()
-      ? await this.publicRead('public-add-ons', (tx) => publicAddOns(tx))
-      : await this.prisma.addOn.findMany({
-          where: { isActive: true, isPublic: true },
-          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-        });
+    const addOns: any[] = (await this.publicRead('public-add-ons', (tx) => publicAddOns(tx)));
     return addOns.map((a) => ({
       id: a.id, slug: a.slug, name: a.name, description: a.description,
       price: decimalToNumber(a.price), currency: a.currency,

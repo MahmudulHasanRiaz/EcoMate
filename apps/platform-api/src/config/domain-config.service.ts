@@ -6,16 +6,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { isIP } from 'net';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformRole,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformRole } from '../database';
+
 import {
   domainConfigSettingValue,
   upsertDomainConfigSetting,
@@ -237,25 +229,18 @@ export class DomainConfigService implements OnModuleInit {
   private probeHealthy: boolean | null = null;
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     // Platform P3-D dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs; Nest injects once the
     // coordinator registers the 'config.reads' closure /
     // 'config.read' purpose (registry + purpose tables + env).
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('config.reads' as never)
-    );
-  }
+  
 
   /**
    * P4-D config.writes (coordinator registers the closure +
@@ -263,8 +248,7 @@ export class DomainConfigService implements OnModuleInit {
    */
   writesEnabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('config.writes' as never)
+      true
     );
   }
 
@@ -442,37 +426,29 @@ export class DomainConfigService implements OnModuleInit {
     // Safety net: normalise must never produce an invalid config.
     this.validate(next);
 
-    if (this.writesEnabled()) {
-      if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
-        throw new BadRequestException(
-          'Operator identity with role is required for this write',
-        );
-      }
-      await this.platformDb!.withPlatform(
-        mintOperatorContext({
-          operatorId: writeCtx.actor.id,
-          role: writeCtx.actor.role as PlatformRole,
-          purpose: 'config.write' as never,
-          operationClass: 'write',
-        }),
-        (tx) => upsertDomainConfigSetting(tx, next, new Date()),
-        {
-          audit: {
-            action: 'domains.config.update',
-            entity: 'PlatformSetting',
-            entityId: 'domains',
-            before: writeCtx.before,
-            after: next,
-          },
-        },
+    if (!writeCtx?.actor?.id || !writeCtx.actor.role) {
+      throw new BadRequestException(
+        'Operator identity with role is required for this write',
       );
-    } else {
-      await this.prisma.platformSetting.upsert({
-        where: { key: 'domains' },
-        update: { value: next as any },
-        create: { key: 'domains', value: next as any },
-      });
     }
+    await this.platformDb!.withPlatform(
+      mintOperatorContext({
+        operatorId: writeCtx.actor.id,
+        role: writeCtx.actor.role as PlatformRole,
+        purpose: 'config.write' as never,
+        operationClass: 'write',
+      }),
+      (tx) => upsertDomainConfigSetting(tx, next, new Date()),
+      {
+        audit: {
+          action: 'domains.config.update',
+          entity: 'PlatformSetting',
+          entityId: 'domains',
+          before: writeCtx.before,
+          after: next,
+        },
+      },
+    );
     this.config = next;
     this.logger.log(
       `Domains updated: primary=${next.primaryDomain} app=${next.appDomain ?? '(same as primary)'} base=[${next.baseDomains.join(
@@ -511,20 +487,14 @@ export class DomainConfigService implements OnModuleInit {
     const envConfig = this.fromEnv();
     try {
       // Boot load: no operator — system identity (D2) on SQL path.
-      const storedValue = this.readsEnabled()
-        ? await this.platformDb!.withPlatform(
+      const storedValue = (await this.platformDb!.withPlatform(
             mintSystemContext({
               job: 'domain-config-load',
               purpose: 'config.read' as never,
               operationClass: 'read',
             }),
             (tx) => domainConfigSettingValue(tx),
-          )
-        : (
-            await this.prisma.platformSetting.findUnique({
-              where: { key: 'domains' },
-            })
-          )?.value;
+          ));
       if (storedValue && typeof storedValue === 'object') {
         const stored = storedValue as Partial<DomainConfig>;
         // A stored row predating landingUrl/adminUrl must not inherit the

@@ -59,7 +59,7 @@ export class ClientReviewsService {
     // pass-throughs).
     
     @InjectPlatformDatabase()
-    private readonly platformDb: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     
   ) {}
 

@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { BillingModule } from '../billing/billing.module';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { DomainConfigModule } from '../config/domain-config.module';
@@ -23,7 +22,6 @@ import { TlsHealthService } from './tls-health.service';
   imports: [
     // jobs.writes dual-path (flag OFF = Prisma; lazy pool).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
     BillingModule,
     TenantsModule,
     PricingModule,

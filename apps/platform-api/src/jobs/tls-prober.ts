@@ -89,7 +89,7 @@ export class NodeTlsProber implements TlsProber {
           authorizationError: string | null;
         } | null,
       ) => {
-        if (settled) return;
+        
         settled = true;
         resolve(value);
       };
@@ -160,7 +160,7 @@ export class NodeTlsProber implements TlsProber {
     }>((resolve) => {
       let settled = false;
       const done = (value: { status: number | null; error: string | null }) => {
-        if (settled) return;
+        
         settled = true;
         resolve(value);
       };

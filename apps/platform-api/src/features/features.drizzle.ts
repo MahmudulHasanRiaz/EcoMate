@@ -1,4 +1,4 @@
-import { Prisma } from '../generated/prisma/client';
+import BigNumber from 'bignumber.js';
 import type { PlatformTx } from '../database';
 
 /**
@@ -18,7 +18,7 @@ import type { PlatformTx } from '../database';
  * pricing delegate stays Prisma-pinned (money).
  *
  * Decimals: AddOn.price / PlanVersion.price pinned ::text ->
- * Prisma.Decimal (accounting precedent), so Number(...) in present()
+ * BigNumber (accounting precedent), so Number(...) in present()
  * and the detail mapper sees the identical value/type as Prisma.
  * Dates: timestamp(3) wall time = UTC; `(col AT TIME ZONE 'UTC')` +
  * mapper normalisation (leads convention). No secret columns exist
@@ -40,7 +40,7 @@ export interface FeatureAddOnRow {
   id: string;
   slug: string;
   name: string;
-  price: Prisma.Decimal;
+  price: BigNumber;
   currency: string;
   isActive: boolean;
 }
@@ -67,7 +67,7 @@ export interface FeaturePlanVersionRow {
   id: string;
   planId: string;
   version: number;
-  price: Prisma.Decimal;
+  price: BigNumber;
   currency: string;
   plan: { id: string; name: string; slug: string; isActive: boolean };
 }
@@ -119,7 +119,7 @@ function mapFeatureRow(row: Record<string, unknown>): FeatureRow {
             id: row.addOn_id as string,
             slug: row.addOn_slug as string,
             name: row.addOn_name as string,
-            price: new Prisma.Decimal(row.addOn_price as string),
+            price: new BigNumber(row.addOn_price as string),
             currency: row.addOn_currency as string,
             isActive: row.addOn_isActive as boolean,
           },
@@ -196,7 +196,7 @@ export async function planVersionsWithFeature(
     id: row.id as string,
     planId: row.planId as string,
     version: row.version as number,
-    price: new Prisma.Decimal(row.price as string),
+    price: new BigNumber(row.price as string),
     currency: row.currency as string,
     plan: {
       id: row.plan_id as string,

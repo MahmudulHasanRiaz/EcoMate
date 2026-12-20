@@ -16,7 +16,6 @@ import { MfaChallengeDto } from './dto/mfa-challenge.dto';
 import { LegacyAuthOnlyGuard } from './legacy-auth-only.guard';
 import { MfaPendingGuard } from './mfa-pending.guard';
 import { MfaService } from './mfa.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
 
 function requestMeta(req: any) {
   return {
@@ -48,7 +47,7 @@ export class MfaController {
   constructor(
     private readonly mfa: MfaService,
     private readonly auth: AuthService,
-    private readonly prisma: PlatformPrismaService,
+    
   ) {}
 
   @Get('status')

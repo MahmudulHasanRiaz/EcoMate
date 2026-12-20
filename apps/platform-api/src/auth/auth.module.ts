@@ -1,7 +1,6 @@
 import { Global, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import {
-  ClosureFlagsModule,
   PlatformDatabaseModule,
 } from '../database';
 import { AuthController } from './auth.controller';
@@ -24,8 +23,7 @@ import { RolesGuard } from './roles.guard';
     JwtModule.register({}),
     // auth.writes dual-path (flag OFF = Prisma; lazy pool).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [AuthController, MfaController, PublicAuthModeController],
   providers: [
     AuthService,

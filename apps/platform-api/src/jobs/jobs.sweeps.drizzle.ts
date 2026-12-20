@@ -78,11 +78,7 @@ export const JOBS_SWEEPS_CLOSURE = 'jobs.sweeps' as const;
 
 /** Flag check, fail-to-Prisma (snapshot guard, P7/P8 shape). */
 export function jobsSweepsEnabled(deps: JobsDeps): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === (JOBS_SWEEPS_CLOSURE as string));
-  return known && deps.closureFlags.isEnabled(JOBS_SWEEPS_CLOSURE);
+  return !!deps.platformDb;
 }
 
 /** Run one jobs sweep write with its D1 audit descriptor. */

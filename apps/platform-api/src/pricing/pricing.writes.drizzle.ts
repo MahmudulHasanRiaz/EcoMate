@@ -1,16 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import BigNumber from 'bignumber.js';
-import {
-  mintOperatorContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformPurpose,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
-import { Prisma } from '../generated/prisma/client';
+import { mintOperatorContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformPurpose, type PlatformRole, type PlatformTx } from '../database';
 import type { AddOnRow } from './add-ons.drizzle';
 import type { CommercialConfigRow } from './commercial-config.drizzle';
 import type { PricingActor } from './pricing-reads';
@@ -79,7 +70,7 @@ import type { RateCardRow } from './rate-card.drizzle';
  * override value 4dp, pct/multiples 2dp, rate unit costs 6dp,
  * drift 4dp), then bound as text ::numeric — never float
  * arithmetic, never Number() on a DB decimal (returned via
- * Prisma.Decimal exactly like pricing.reads). Non-finite input
+ * BigNumber exactly like pricing.reads). Non-finite input
  * throws BadRequest (invalid-input-only divergence).
  *
  * Identity: operator writes require {id, role} threaded from the
@@ -111,7 +102,7 @@ export const PRICING_CONFIG_WRITE_PURPOSE =
 
 export interface PricingWriteDeps {
   platformDb?: PlatformDatabaseService;
-  closureFlags?: ClosureFlagsService;
+  
 }
 
 /** Flag check, fail-to-Prisma (billing.writes snapshot guard). */
@@ -119,11 +110,7 @@ export function pricingWritesEnabled(
   deps: PricingWriteDeps,
   closure: string,
 ): boolean {
-  if (!deps.platformDb || !deps.closureFlags) return false;
-  const known = deps.closureFlags
-    .snapshot()
-    .some((state) => state.key === closure);
-  return known && deps.closureFlags.isEnabled(closure as never);
+  return !!deps.platformDb;
 }
 
 /** Run one pricing write closure with its D1 audit descriptor. */
@@ -221,10 +208,10 @@ function toDateOrNull(value: unknown): Date | null {
   return value === null || value === undefined ? null : toDate(value);
 }
 
-function decOrNull(value: unknown): Prisma.Decimal | null {
+function decOrNull(value: unknown): BigNumber | null {
   return value === null || value === undefined
     ? null
-    : new Prisma.Decimal(value as string);
+    : new BigNumber(value as string);
 }
 
 /** Tenant {id, slug} guard read inside the write tx. */
@@ -257,7 +244,7 @@ function mapAddOn(row: Record<string, unknown>): AddOnRow {
     slug: row.slug as string,
     name: row.name as string,
     description: row.description as string | null,
-    price: new Prisma.Decimal(row.price as string),
+    price: new BigNumber(row.price as string),
     currency: row.currency as string,
     interval: row.interval as string,
     intervalDays: row.intervalDays as number | null,
@@ -407,7 +394,7 @@ function mapOverride(row: Record<string, unknown>): PricingOverrideRow {
     id: row.id as string,
     tenantId: row.tenantId as string,
     key: row.key as string,
-    value: new Prisma.Decimal(row.value as string),
+    value: new BigNumber(row.value as string),
     note: row.note as string | null,
     createdBy: row.createdBy as string | null,
     updatedBy: row.updatedBy as string | null,
@@ -590,7 +577,7 @@ const CONFIG_RETURNING =
   '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
 
 function mapConfig(row: Record<string, unknown>): CommercialConfigRow {
-  const dec = (name: string) => new Prisma.Decimal(row[name] as string);
+  const dec = (name: string) => new BigNumber(row[name] as string);
   return {
     id: row.id as string,
     version: row.version as number,
@@ -803,7 +790,7 @@ function mapEntry(row: Record<string, unknown>): RateCardRow['entries'][number] 
     id: row.id as string,
     rateCardId: row.rateCardId as string,
     meterKey: row.meterKey as string,
-    unitCost: new Prisma.Decimal(row.unitCost as string),
+    unitCost: new BigNumber(row.unitCost as string),
     mcIdle: decOrNull(row.mcIdle),
     mcSat: decOrNull(row.mcSat),
     variableSharePct: decOrNull(row.variableSharePct),
@@ -983,7 +970,7 @@ export interface ProviderPriceRow {
   id: string;
   provider: string;
   specKey: string;
-  amountBdt: Prisma.Decimal;
+  amountBdt: BigNumber;
   currency: string;
   source: string;
   fetchedAt: Date | null;
@@ -1039,7 +1026,7 @@ export async function insertProviderPrice(
     id: row.id as string,
     provider: row.provider as string,
     specKey: row.specKey as string,
-    amountBdt: new Prisma.Decimal(row.amountBdt as string),
+    amountBdt: new BigNumber(row.amountBdt as string),
     currency: row.currency as string,
     source: row.source as string,
     fetchedAt: toDateOrNull(row.fetchedAt),

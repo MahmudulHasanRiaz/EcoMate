@@ -1,13 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import {
-  mintOperatorContext,
-  mintSystemContext,
-  type ClosureFlagsService,
-  type PlatformAuditDescriptor,
-  type PlatformDatabaseService,
-  type PlatformRole,
-  type PlatformTx,
-} from '../database';
+import { mintOperatorContext, mintSystemContext, type PlatformAuditDescriptor, type PlatformDatabaseService, type PlatformRole, type PlatformTx } from '../database';
 import type { DomainActor } from './domains-reads';
 
 /**
@@ -33,13 +25,12 @@ export type DomainWriteActor = DomainActor | string | undefined;
 export class DomainsWrites {
   constructor(
     private readonly platformDb?: PlatformDatabaseService,
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   enabled(): boolean {
     return !!(
-      this.platformDb &&
-      this.closureFlags?.isEnabled('domains.writes' as never)
+      true
     );
   }
 

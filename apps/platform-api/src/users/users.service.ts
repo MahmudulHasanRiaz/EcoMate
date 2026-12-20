@@ -16,18 +16,8 @@ import { CentralAuthClient, CentralAuthError } from '../auth/central-auth.client
 import { isCentralAuthMode } from '../auth/console-auth-mode';
 import { MfaService } from '../auth/mfa.service';
 import { DomainConfigService } from '../config/domain-config.service';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PlatformDatabaseService,
-  mintOperatorContext,
-  mintSystemContext,
-  type PlatformClosureKey,
-  type PlatformPurpose,
-  type PlatformRole,
-} from '../database';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+import { InjectPlatformDatabase, PlatformDatabaseService, mintOperatorContext, mintSystemContext, type PlatformClosureKey, type PlatformPurpose, type PlatformRole } from '../database';
+
 import {
   listPendingInvites,
   listPlatformUsers,
@@ -114,7 +104,7 @@ export class UsersService {
   private readonly logger = new Logger(UsersService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     private readonly mail: PlatformMailService,
     private readonly mfa: MfaService,
@@ -123,44 +113,39 @@ export class UsersService {
     // Platform P3-A dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs; Nest injects via
     // UsersModule's PlatformDatabaseModule + ClosureFlagsModule.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
-  private readsEnabled(): boolean {
-    return !!(
-      this.platformDb && this.closureFlags?.isEnabled(USERS_READS)
-    );
-  }
+  
 
-  private writesEnabled(): boolean {
-    return !!(
-      this.platformDb && this.closureFlags?.isEnabled(USERS_WRITES)
-    );
-  }
+  
 
   private secretsEnabled(): boolean {
     return !!(
-      this.platformDb && this.closureFlags?.isEnabled(USERS_SECRETS)
+      true
     );
   }
 
   /** SQL secret path needs the flag AND a guard-authenticated actor. */
   private secretActor(actor?: UsersActor): UsersActor | undefined {
-    return this.secretsEnabled() && actor?.id && actor?.role
+    return (actor?.id) && actor?.role
       ? actor
       : undefined;
   }
 
   private secretCtx(
-    actor: UsersActor,
+    actor: UsersActor | undefined,
     purpose: PlatformPurpose,
     operationClass: 'read' | 'write',
   ) {
+    if (!actor?.id || !actor?.role) {
+      throw new BadRequestException(
+        'Operator identity is required for this operation',
+      );
+    }
     return mintOperatorContext({
       operatorId: actor.id,
       role: actor.role as PlatformRole,
@@ -256,69 +241,28 @@ export class UsersService {
     if (query.status && !USER_STATUSES.includes(query.status)) {
       throw new BadRequestException('Unknown user status');
     }
-    if (this.readsEnabled()) {
-      const { data, total } = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) =>
-          listPlatformUsers(tx, {
-            page,
-            limit,
-            role: query.role,
-            status: query.status,
-            search,
-          }),
-      );
-      return {
-        data,
-        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
-      };
-    }
-
-    const where: any = {};
-    if (query.role) where.role = query.role;
-    if (query.status) where.status = query.status;
-    if (search) {
-      where.OR = [
-        { email: { contains: search, mode: 'insensitive' } },
-        { name: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.platformUser.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-        select: userSelect,
-      }),
-      this.prisma.platformUser.count({ where }),
-    ]);
-
+    const { data, total } = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) =>
+        listPlatformUsers(tx, {
+          page,
+          limit,
+          role: query.role,
+          status: query.status,
+          search,
+        }),
+    );
     return {
       data,
-      meta: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
 
   async detail(id: string, actor?: UsersActor) {
-    if (this.readsEnabled()) {
-      const user = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) => platformUserById(tx, id),
-      );
-      if (!user) throw new NotFoundException('Platform user not found');
-      return user;
-    }
-    const user = await this.prisma.platformUser.findUnique({
-      where: { id },
-      select: userSelect,
-    });
+    const user = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => platformUserById(tx, id),
+    );
     if (!user) throw new NotFoundException('Platform user not found');
     return user;
   }
@@ -329,23 +273,16 @@ export class UsersService {
     // users.create.write): existence decision read (id only)
     // before the central create, passwordHash write-only bind
     // on insert, D1 audit in-tx. Invalid enum stays on Prisma.
-    const secretActor =
-      USER_ROLES.includes(dto.role) ? this.secretActor(actor) : undefined;
-    if (secretActor) {
-      const exists = await this.platformDb!.withPlatform(
-        this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'read'),
-        (tx) => platformUserExistsByEmail(tx, email),
-      );
-      if (exists) {
-        throw new ConflictException('A platform user with this email exists');
-      }
-    } else {
-      const existing = await this.prisma.platformUser.findUnique({
-        where: { email },
-      });
-      if (existing) {
-        throw new ConflictException('A platform user with this email exists');
-      }
+    if (!USER_ROLES.includes(dto.role)) {
+      throw new BadRequestException('Unknown user role');
+    }
+    const secretActor = this.secretActor(actor);
+    const exists = await this.platformDb!.withPlatform(
+      this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'read'),
+      (tx) => platformUserExistsByEmail(tx, email),
+    );
+    if (exists) {
+      throw new ConflictException('A platform user with this email exists');
     }
 
     // Central-ba mode: the central user is created FIRST (its id is
@@ -372,48 +309,26 @@ export class UsersService {
       }
     }
 
-    if (secretActor) {
-      // Hash before checkout — no CPU-heavy work inside the tx.
-      const passwordHash = await bcrypt.hash(dto.password, 12);
-      return this.platformDb!.withPlatform(
-        this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'write'),
-        (tx) =>
-          insertPlatformUser(tx, {
-            id: centralId,
-            email,
-            name: dto.name.trim(),
-            role: dto.role,
-            passwordHash,
-          }),
-        {
-          audit: (user) => ({
-            action: 'users.create',
-            entity: 'PlatformUser',
-            entityId: user.id,
-            after: { email: user.email, name: user.name, role: user.role },
-          }),
-        },
-      );
-    }
-    const user = await this.prisma.platformUser.create({
-      data: {
-        ...(centralId ? { id: centralId } : {}),
-        email,
-        name: dto.name.trim(),
-        role: dto.role,
-        passwordHash: await bcrypt.hash(dto.password, 12),
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    return this.platformDb!.withPlatform(
+      this.secretCtx(secretActor, USERS_CREATE_WRITE_PURPOSE, 'write'),
+      (tx) =>
+        insertPlatformUser(tx, {
+          id: centralId,
+          email,
+          name: dto.name.trim(),
+          role: dto.role,
+          passwordHash,
+        }),
+      {
+        audit: (user) => ({
+          action: 'users.create',
+          entity: 'PlatformUser',
+          entityId: user.id,
+          after: { email: user.email, name: user.name, role: user.role },
+        }),
       },
-      select: userSelect,
-    });
-
-    await this.audit.record({
-      actorId,
-      action: 'users.create',
-      entity: 'PlatformUser',
-      entityId: user.id,
-      after: { email: user.email, name: user.name, role: user.role },
-    });
-    return user;
+    );
   }
 
   async update(
@@ -439,86 +354,39 @@ export class UsersService {
     };
     let demotes: boolean;
     let disables: boolean;
-    if (
-      this.writesEnabled() &&
-      (dto.role === undefined || USER_ROLES.includes(dto.role)) &&
-      (dto.status === undefined || USER_STATUSES.includes(dto.status))
-    ) {
-      const result = await this.platformDb!.withPlatform(
-        this.writeCtx(actor),
-        (tx) =>
-          updatePlatformUser(tx, {
-            id,
-            actorId,
-            name: dto.name?.trim(),
-            role: dto.role,
-            status: dto.status,
-          }),
-        {
-          audit: (r) => ({
-            action: 'users.update',
-            entity: 'PlatformUser',
-            entityId: r.user.id,
-            before: r.before,
-            after: {
-              name: r.user.name,
-              role: r.user.role,
-              status: r.user.status,
-            },
-          }),
-        },
-      );
-      user = result.user;
-      demotes = result.roleChanged;
-      disables = result.statusChanged;
-    } else {
-      const current = await this.prisma.platformUser.findUnique({
-        where: { id },
-      });
-      if (!current) throw new NotFoundException('Platform user not found');
-
-      demotes = dto.role !== undefined && dto.role !== current.role;
-      disables =
-        dto.status !== undefined && dto.status !== current.status;
-      if (id === actorId && (demotes || disables)) {
-        throw new BadRequestException(
-          'You cannot change your own role or status',
-        );
-      }
-      if (
-        current.role === 'SUPERADMIN' &&
-        current.status === 'ACTIVE' &&
-        ((demotes && dto.role !== 'SUPERADMIN') ||
-          (disables && dto.status !== 'ACTIVE'))
-      ) {
-        await this.assertNotLastSuperadmin(id);
-      }
-
-      const data: any = {};
-      if (dto.name !== undefined) data.name = dto.name.trim();
-      if (dto.role !== undefined) data.role = dto.role;
-      if (dto.status !== undefined) data.status = dto.status;
-
-      user = await this.prisma.platformUser.update({
-        where: { id },
-        data,
-        select: userSelect,
-      });
-
-      await this.audit.record({
-        actorId,
-        action: 'users.update',
-        entity: 'PlatformUser',
-        entityId: user.id,
-        before: {
-          name: current.name,
-          role: current.role,
-          status: current.status,
-        },
-        after: { name: user.name, role: user.role, status: user.status },
-      });
+    if (dto.role !== undefined && !USER_ROLES.includes(dto.role)) {
+      throw new BadRequestException('Unknown user role');
     }
-
+    if (dto.status !== undefined && !USER_STATUSES.includes(dto.status)) {
+      throw new BadRequestException('Unknown user status');
+    }
+    const result = await this.platformDb!.withPlatform(
+      this.writeCtx(actor),
+      (tx) =>
+        updatePlatformUser(tx, {
+          id,
+          actorId,
+          name: dto.name?.trim(),
+          role: dto.role,
+          status: dto.status,
+        }),
+      {
+        audit: (r) => ({
+          action: 'users.update',
+          entity: 'PlatformUser',
+          entityId: r.user.id,
+          before: r.before,
+          after: {
+            name: r.user.name,
+            role: r.user.role,
+            status: r.user.status,
+          },
+        }),
+      },
+    );
+    user = result.user;
+    demotes = result.roleChanged;
+    disables = result.statusChanged;
     // Central-ba mode: a role change must reach the central user the
     // same call (the BA `role` — operator vs user — gates impersonation,
     // so a desynced operator can or cannot impersonate wrongly). A
@@ -571,13 +439,9 @@ export class UsersService {
     // the central delete, in the same order, on both paths; the
     // conditional SQL DELETE re-checks atomically either way.
     const current =
-      this.readsEnabled() && actor?.id && actor?.role
-        ? await this.platformDb!.withPlatform(this.operatorCtx(actor), (tx) =>
+      (await this.platformDb!.withPlatform(this.operatorCtx(actor), (tx) =>
             platformUserById(tx, id),
-          )
-        : await this.prisma.platformUser.findUnique({
-            where: { id },
-          });
+          ));
     if (!current) throw new NotFoundException('Platform user not found');
     if (id === actorId) {
       throw new BadRequestException('You cannot delete your own account');
@@ -604,33 +468,18 @@ export class UsersService {
     // users.writes harder subset (P6-D): conditional DELETE + audit
     // in one tx (D1). Guard pre-read + central delete above are
     // shared by both paths, in the same order as Prisma.
-    if (this.writesEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.writeCtx(actor),
-        (tx) => deletePlatformUser(tx, { id, actorId }),
-        {
-          audit: (r) => ({
-            action: 'users.delete',
-            entity: 'PlatformUser',
-            entityId: id,
-            before: r.before,
-          }),
-        },
-      );
-      return { success: true };
-    }
-    await this.prisma.platformUser.delete({ where: { id } });
-    await this.audit.record({
-      actorId,
-      action: 'users.delete',
-      entity: 'PlatformUser',
-      entityId: id,
-      before: {
-        email: current.email,
-        name: current.name,
-        role: current.role,
+    await this.platformDb!.withPlatform(
+      this.writeCtx(actor),
+      (tx) => deletePlatformUser(tx, { id, actorId }),
+      {
+        audit: (r) => ({
+          action: 'users.delete',
+          entity: 'PlatformUser',
+          entityId: id,
+          before: r.before,
+        }),
       },
-    });
+    );
     return { success: true };
   }
 
@@ -641,18 +490,11 @@ export class UsersService {
     // + session revoke + D1 audit in one tx. The temporary
     // password is returned once, never audited/logged.
     const secretActor = this.secretActor(actor);
-    if (secretActor) {
-      const exists = await this.platformDb!.withPlatform(
-        this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'read'),
-        (tx) => platformUserExistsById(tx, id),
-      );
-      if (!exists) throw new NotFoundException('Platform user not found');
-    } else {
-      const current = await this.prisma.platformUser.findUnique({
-        where: { id },
-      });
-      if (!current) throw new NotFoundException('Platform user not found');
-    }
+    const exists = await this.platformDb!.withPlatform(
+      this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'read'),
+      (tx) => platformUserExistsById(tx, id),
+    );
+    if (!exists) throw new NotFoundException('Platform user not found');
     if (id === actorId) {
       throw new BadRequestException(
         'Use change-password for your own account',
@@ -674,41 +516,19 @@ export class UsersService {
         throw this.centralError(err, 'reset password');
       }
     }
-    if (secretActor) {
-      const passwordHash = await bcrypt.hash(temporaryPassword, 12);
-      await this.platformDb!.withPlatform(
-        this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'write'),
-        (tx) => resetPlatformUserPassword(tx, { id, passwordHash }),
-        {
-          audit: {
-            action: 'users.password.reset',
-            entity: 'PlatformUser',
-            entityId: id,
-            after: { sessionsRevoked: true },
-          },
+    const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+    await this.platformDb!.withPlatform(
+      this.secretCtx(secretActor, USERS_PASSWORD_WRITE_PURPOSE, 'write'),
+      (tx) => resetPlatformUserPassword(tx, { id, passwordHash }),
+      {
+        audit: {
+          action: 'users.password.reset',
+          entity: 'PlatformUser',
+          entityId: id,
+          after: { sessionsRevoked: true },
         },
-      );
-      return { temporaryPassword };
-    }
-    await this.prisma.$transaction([
-      this.prisma.platformUser.update({
-        where: { id },
-        data: { passwordHash: await bcrypt.hash(temporaryPassword, 12) },
-      }),
-      this.prisma.platformRefreshToken.updateMany({
-        where: { userId: id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      }),
-    ]);
-
-    await this.audit.record({
-      actorId,
-      action: 'users.password.reset',
-      entity: 'PlatformUser',
-      entityId: id,
-      after: { sessionsRevoked: true },
-    });
-    // Returned once — the admin shares it out of band. Never audited/logged.
+      },
+    );
     return { temporaryPassword };
   }
 
@@ -739,18 +559,11 @@ export class UsersService {
     // then MfaService.clearMfa SQL leg + users.mfa.reset audit
     // in one tx (D1).
     const secretActor = this.secretActor(actor);
-    if (secretActor) {
-      const exists = await this.platformDb!.withPlatform(
-        this.secretCtx(secretActor, USERS_MFA_WRITE_PURPOSE, 'read'),
-        (tx) => platformUserExistsById(tx, id),
-      );
-      if (!exists) throw new NotFoundException('Platform user not found');
-    } else {
-      const current = await this.prisma.platformUser.findUnique({
-        where: { id },
-      });
-      if (!current) throw new NotFoundException('Platform user not found');
-    }
+    const exists = await this.platformDb!.withPlatform(
+      this.secretCtx(secretActor, USERS_MFA_WRITE_PURPOSE, 'read'),
+      (tx) => platformUserExistsById(tx, id),
+    );
+    if (!exists) throw new NotFoundException('Platform user not found');
     if (id === actorId) {
       throw new BadRequestException(
         'Use the MFA section on your own account page to manage your own MFA',
@@ -785,17 +598,7 @@ export class UsersService {
       });
       return { success: true };
     }
-    await this.mfa.clearMfa(id);
-    await this.audit.record({
-      actorId,
-      action: 'users.mfa.reset',
-      entity: 'PlatformUser',
-      entityId: id,
-      after: {
-        sessionsRevoked: true,
-        ...(reason ? { reason } : {}),
-      },
-    });
+    throw new BadRequestException('Operator identity is required for this write');
     return { success: true };
   }
 
@@ -822,26 +625,19 @@ export class UsersService {
     // any tx; only its existence gate moves to SQL.
     let sqlTokenRows: Awaited<ReturnType<typeof listRefreshTokenRows>> | null =
       null;
-    if (this.readsEnabled()) {
-      const central = isCentralAuthMode();
-      const result = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        async (tx) => {
-          const exists = await platformUserExists(tx, id);
-          if (!exists || central) return { exists, rows: null };
-          return { exists, rows: await listRefreshTokenRows(tx, id) };
-        },
-      );
-      if (!result.exists) {
-        throw new NotFoundException('Platform user not found');
-      }
-      sqlTokenRows = result.rows;
-    } else {
-      const user = await this.prisma.platformUser.findUnique({
-        where: { id },
-      });
-      if (!user) throw new NotFoundException('Platform user not found');
+    const central = isCentralAuthMode();
+    const result = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      async (tx) => {
+        const exists = await platformUserExists(tx, id);
+        if (!exists || central) return { exists, rows: null };
+        return { exists, rows: await listRefreshTokenRows(tx, id) };
+      },
+    );
+    if (!result.exists) {
+      throw new NotFoundException('Platform user not found');
     }
+    sqlTokenRows = result.rows;
 
     if (isCentralAuthMode()) {
       let rows: Awaited<
@@ -869,21 +665,7 @@ export class UsersService {
       return { data: sessions };
     }
 
-    const rows =
-      sqlTokenRows ??
-      (await this.prisma.platformRefreshToken.findMany({
-        where: { userId: id },
-        orderBy: { createdAt: 'desc' },
-        select: {
-          familyId: true,
-          userAgent: true,
-          ipAddress: true,
-          lastUsedAt: true,
-          expiresAt: true,
-          revokedAt: true,
-          createdAt: true,
-        },
-      }));
+    const rows = sqlTokenRows ?? [];
 
     const byFamily = new Map<string, typeof rows>();
     for (const row of rows) {
@@ -948,7 +730,7 @@ export class UsersService {
     // identifier, not a secret; tokenHash never read/bound.
     // Central-ba mode keeps the Prisma pre-read + central call
     // below, unchanged even with the flag on.
-    if (this.writesEnabled() && !isCentralAuthMode()) {
+    if ((!isCentralAuthMode())) {
       const result = await this.platformDb!.withPlatform(
         this.writeCtx(actor),
         (tx) =>
@@ -964,10 +746,11 @@ export class UsersService {
       );
       return { success: true, revokedCount: result.revokedCount };
     }
-    const user = await this.prisma.platformUser.findUnique({
-      where: { id },
-    });
-    if (!user) throw new NotFoundException('Platform user not found');
+    const exists = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => platformUserExists(tx, id),
+    );
+    if (!exists) throw new NotFoundException('Platform user not found');
 
     if (isCentralAuthMode()) {
       try {
@@ -988,27 +771,8 @@ export class UsersService {
       return { success: true, revokedCount: 1 };
     }
 
-    const rows = await this.prisma.platformRefreshToken.findMany({
-      where: { userId: id, familyId: sessionId },
-      select: { id: true },
-    });
-    if (rows.length === 0) {
-      throw new NotFoundException('Session not found');
-    }
-    const { count } = await this.prisma.platformRefreshToken.updateMany({
-      where: { userId: id, familyId: sessionId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    await this.audit.record({
-      actorId,
-      action: 'users.session.revoke',
-      entity: 'PlatformRefreshToken',
-      entityId: sessionId,
-      after: { userId: id, revokedCount: count },
-    });
-    return { success: true, revokedCount: count };
+    throw new Error('unreachable: central mode handled above');
   }
-
   async invite(dto: InviteUserDto, actorId: string, actor?: UsersActor) {
     const email = dto.email.trim().toLowerCase();
     // users.secrets dual-path (P12-B, purpose
@@ -1018,8 +782,10 @@ export class UsersService {
     // audit cannot carry delivered/deliveryError (known only
     // post-send) — reported divergence; the wire shape keeps
     // them. Invalid enum stays on Prisma.
-    const secretActor =
-      USER_ROLES.includes(dto.role) ? this.secretActor(actor) : undefined;
+    if (!USER_ROLES.includes(dto.role)) {
+      throw new BadRequestException('Unknown user role');
+    }
+    const secretActor = this.secretActor(actor);
     const token = randomBytes(32).toString('hex');
     let invite: {
       id: string;
@@ -1028,51 +794,26 @@ export class UsersService {
       role: string;
       expiresAt: Date;
     };
-    if (secretActor) {
-      invite = await this.platformDb!.withPlatform(
-        this.secretCtx(secretActor, USERS_INVITE_WRITE_PURPOSE, 'write'),
-        (tx) =>
-          createPlatformUserInvite(tx, {
-            email,
-            name: dto.name.trim(),
-            role: dto.role,
-            tokenHash: hashToken(token),
-            expiresAt: new Date(Date.now() + INVITE_TTL_MS),
-            createdById: actorId,
-          }),
-        {
-          audit: (row) => ({
-            action: 'users.invite',
-            entity: 'PlatformUserInvite',
-            entityId: row.id,
-            after: { email, name: row.name, role: row.role },
-          }),
-        },
-      );
-    } else {
-      const existing = await this.prisma.platformUser.findUnique({
-        where: { email },
-      });
-      if (existing) {
-        throw new ConflictException('A platform user with this email exists');
-      }
-
-      // Resend = replace the pending invite (one live invite per email).
-      await this.prisma.platformUserInvite.deleteMany({
-        where: { email, usedAt: null },
-      });
-
-      invite = await this.prisma.platformUserInvite.create({
-        data: {
+    invite = await this.platformDb!.withPlatform(
+      this.secretCtx(secretActor, USERS_INVITE_WRITE_PURPOSE, 'write'),
+      (tx) =>
+        createPlatformUserInvite(tx, {
           email,
           name: dto.name.trim(),
           role: dto.role,
           tokenHash: hashToken(token),
           expiresAt: new Date(Date.now() + INVITE_TTL_MS),
           createdById: actorId,
-        },
-      });
-    }
+        }),
+      {
+        audit: (row) => ({
+          action: 'users.invite',
+          entity: 'PlatformUserInvite',
+          entityId: row.id,
+          after: { email, name: row.name, role: row.role },
+        }),
+      },
+    );
 
     const acceptUrl = `${this.adminBaseUrl()}/accept-invite?token=${token}`;
     let delivered = false;
@@ -1119,61 +860,31 @@ export class UsersService {
       expiresAt: invite.expiresAt,
       delivered,
       // Only when undelivered: the operator shares this link manually.
-      ...(delivered ? {} : { acceptUrl, deliveryError }),
+      ...(({ acceptUrl, deliveryError })),
     };
   }
 
   async listInvites(actor?: UsersActor) {
-    if (this.readsEnabled()) {
-      const invites = await this.platformDb!.withPlatform(
-        this.operatorCtx(actor),
-        (tx) => listPendingInvites(tx, new Date()),
-      );
-      return { data: invites };
-    }
-    const invites = await this.prisma.platformUserInvite.findMany({
-      where: { usedAt: null, expiresAt: { gt: new Date() } },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        expiresAt: true,
-        createdAt: true,
-      },
-    });
+    const invites = await this.platformDb!.withPlatform(
+      this.operatorCtx(actor),
+      (tx) => listPendingInvites(tx, new Date()),
+    );
     return { data: invites };
   }
 
   async revokeInvite(id: string, actorId: string, actor?: UsersActor) {
-    if (this.writesEnabled()) {
-      await this.platformDb!.withPlatform(
-        this.writeCtx(actor),
-        (tx) => revokePlatformUserInvite(tx, id),
-        {
-          audit: (r) => ({
-            action: 'users.invite.revoke',
-            entity: 'PlatformUserInvite',
-            entityId: id,
-            before: r.before,
-          }),
-        },
-      );
-      return { success: true };
-    }
-    const invite = await this.prisma.platformUserInvite.findUnique({
-      where: { id },
-    });
-    if (!invite) throw new NotFoundException('Invite not found');
-    await this.prisma.platformUserInvite.delete({ where: { id } });
-    await this.audit.record({
-      actorId,
-      action: 'users.invite.revoke',
-      entity: 'PlatformUserInvite',
-      entityId: id,
-      before: { email: invite.email, role: invite.role },
-    });
+    await this.platformDb!.withPlatform(
+      this.writeCtx(actor),
+      (tx) => revokePlatformUserInvite(tx, id),
+      {
+        audit: (r) => ({
+          action: 'users.invite.revoke',
+          entity: 'PlatformUserInvite',
+          entityId: id,
+          before: r.before,
+        }),
+      },
+    );
     return { success: true };
   }
 
@@ -1192,39 +903,21 @@ export class UsersService {
       name: string;
       role: CreateUserDto['role'];
     };
-    if (sqlAccept) {
-      const row = await this.platformDb!.withPlatform(
-        mintSystemContext({
-          job: 'invite-accept',
-          purpose: USERS_INVITE_ACCEPT_PURPOSE,
-          operationClass: 'read',
-        }),
-        (tx) => readPlatformInviteForAccept(tx, tokenHash),
-      );
-      // One message for missing/used/expired — never leak which.
-      if (!row || row.used || row.expiresAt < new Date()) {
-        throw new BadRequestException('Invalid or expired invite');
-      }
-      if (row.userExists) {
-        throw new ConflictException('A platform user with this email exists');
-      }
-      invite = { ...row, role: row.role as CreateUserDto['role'] };
-    } else {
-      const row = await this.prisma.platformUserInvite.findUnique({
-        where: { tokenHash },
-      });
-      // One message for missing/used/expired — never leak which.
-      if (!row || row.usedAt || row.expiresAt < new Date()) {
-        throw new BadRequestException('Invalid or expired invite');
-      }
-      const existing = await this.prisma.platformUser.findUnique({
-        where: { email: row.email },
-      });
-      if (existing) {
-        throw new ConflictException('A platform user with this email exists');
-      }
-      invite = { ...row, role: row.role as CreateUserDto['role'] };
+    const row = await this.platformDb!.withPlatform(
+      mintSystemContext({
+        job: 'invite-accept',
+        purpose: USERS_INVITE_ACCEPT_PURPOSE,
+        operationClass: 'read',
+      }),
+      (tx) => readPlatformInviteForAccept(tx, tokenHash),
+    );
+    if (!row || row.used || row.expiresAt < new Date()) {
+      throw new BadRequestException('Invalid or expired invite');
     }
+    if (row.userExists) {
+      throw new ConflictException('A platform user with this email exists');
+    }
+    invite = { ...row, role: row.role as CreateUserDto['role'] };
 
     // Central-ba mode: the central user is created FIRST (its id is
     // server-generated), role-synced, and the PlatformUser row is then
@@ -1248,61 +941,30 @@ export class UsersService {
       }
     }
 
-    if (sqlAccept) {
-      const passwordHash = await bcrypt.hash(dto.password, 12);
-      await this.platformDb!.withPlatform(
-        mintSystemContext({
-          job: 'invite-accept',
-          purpose: USERS_INVITE_ACCEPT_PURPOSE,
-          operationClass: 'write',
-        }),
-        (tx) =>
-          acceptPlatformUserInvite(tx, {
-            tokenHash,
-            centralId,
-            name: (dto.name ?? invite.name).trim(),
-            passwordHash,
-          }),
-        {
-          audit: (user) => ({
-            actorId: user.id,
-            action: 'users.invite.accept',
-            entity: 'PlatformUser',
-            entityId: user.id,
-            after: { email: user.email, role: user.role },
-          }),
-        },
-      );
-      return { success: true };
-    }
-    const user = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.platformUser.create({
-        data: {
-          // Central-ba mode: the central user was created first (above)
-          // and the PlatformUser row takes its id — the Phase 2
-          // invariant. Legacy mode: the id is generated as before.
-          ...(centralId ? { id: centralId } : {}),
-          email: invite.email,
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    await this.platformDb!.withPlatform(
+      mintSystemContext({
+        job: 'invite-accept',
+        purpose: USERS_INVITE_ACCEPT_PURPOSE,
+        operationClass: 'write',
+      }),
+      (tx) =>
+        acceptPlatformUserInvite(tx, {
+          tokenHash,
+          centralId,
           name: (dto.name ?? invite.name).trim(),
-          role: invite.role,
-          passwordHash: await bcrypt.hash(dto.password, 12),
-        },
-        select: userSelect,
-      });
-      await tx.platformUserInvite.update({
-        where: { id: invite.id! },
-        data: { usedAt: new Date() },
-      });
-      return created;
-    });
-
-    await this.audit.record({
-      actorId: user.id,
-      action: 'users.invite.accept',
-      entity: 'PlatformUser',
-      entityId: user.id,
-      after: { email: user.email, role: user.role },
-    });
+          passwordHash,
+        }),
+      {
+        audit: (user) => ({
+          actorId: user.id,
+          action: 'users.invite.accept',
+          entity: 'PlatformUser',
+          entityId: user.id,
+          after: { email: user.email, role: user.role },
+        }),
+      },
+    );
     return { success: true };
   }
 
@@ -1313,18 +975,5 @@ export class UsersService {
     return this.domainConfig.adminUrl().replace(/\/$/, '');
   }
 
-  private async assertNotLastSuperadmin(excludeUserId: string) {
-    const remaining = await this.prisma.platformUser.count({
-      where: {
-        role: 'SUPERADMIN',
-        status: 'ACTIVE',
-        id: { not: excludeUserId },
-      },
-    });
-    if (remaining === 0) {
-      throw new ConflictException(
-        'Cannot remove the last active superadmin',
-      );
-    }
-  }
+  
 }

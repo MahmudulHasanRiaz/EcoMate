@@ -34,7 +34,6 @@ import {
   type PlatformRole,
   type PlatformTx,
 } from '../database';
-import { Prisma } from '../generated/prisma/client';
 import type { CommercialConfigRow } from './commercial-config.drizzle';
 import {
   effectiveFloor,
@@ -532,7 +531,7 @@ export function runCascade(input: RunCascadeInput): CascadeReport {
 // createdAt/id DESC; due configs effectiveFrom/version ASC.
 
 export type PricingConfigMoneyIdentity =
-  | { actor: PricingActor }
+  | { actor?: PricingActor }
   | { systemJob: string };
 
 /**
@@ -571,8 +570,8 @@ export async function runPricingConfigMoney<T>(
           operationClass: 'money',
         })
       : mintOperatorContext({
-          operatorId: identity.actor.id,
-          role: identity.actor.role as PlatformRole,
+          operatorId: identity.actor!.id,
+          role: identity.actor!.role as PlatformRole,
           purpose: 'pricing-config.money' as PlatformPurpose,
           operationClass: 'money',
         });
@@ -664,11 +663,11 @@ const CONFIG_COLUMNS =
   '("updatedAt" AT TIME ZONE \'UTC\') AS "updatedAt"';
 
 function mapConfigRow(row: Record<string, unknown>): CommercialConfigRow {
-  const dec = (name: string) => new Prisma.Decimal(row[name] as string);
+  const dec = (name: string) => new BigNumber(row[name] as string);
   const decOrNull = (name: string) =>
     row[name] === null || row[name] === undefined
       ? null
-      : new Prisma.Decimal(row[name] as string);
+      : new BigNumber(row[name] as string);
   return {
     id: row.id as string,
     version: row.version as number,

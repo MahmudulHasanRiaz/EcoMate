@@ -54,7 +54,7 @@ export class CaseStudiesService {
     // purpose (registry + purpose tables + env pass-throughs).
     
     @InjectPlatformDatabase()
-    private readonly platformDb: PlatformDatabaseService,
+    private readonly platformDb?: PlatformDatabaseService,
     
   ) {}
 

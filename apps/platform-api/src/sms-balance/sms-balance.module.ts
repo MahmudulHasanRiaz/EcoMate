@@ -1,6 +1,6 @@
 import { forwardRef, Module } from "@nestjs/common";
 import { BillingModule } from "../billing/billing.module";
-import { ClosureFlagsModule, PlatformDatabaseModule } from "../database";
+import { PlatformDatabaseModule } from "../database";
 import { SmsGatewayModule } from "../sms-gateway/sms-gateway.module";
 import {
   SmsBalanceController,
@@ -19,8 +19,7 @@ import { SmsBalanceService } from "./sms-balance.service";
     SmsGatewayModule,
     // sms-balance.reads dual-path (flag OFF = Prisma; pool lazy).
     PlatformDatabaseModule,
-    ClosureFlagsModule,
-  ],
+    ],
   controllers: [SmsBalanceController, SmsBalanceOverviewController],
   providers: [SmsBalanceService],
   exports: [SmsBalanceService],

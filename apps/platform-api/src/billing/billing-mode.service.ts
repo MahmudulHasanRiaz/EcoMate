@@ -1,53 +1,13 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  Optional,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit.service';
-import { PlatformPrismaService } from '../prisma/prisma.service';
+
 import { isMeterKey } from '../pricing/pricing-document';
-import {
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformDatabase,
-  PLATFORM_PURPOSE_SYSTEM_JOBS,
-  PlatformDatabaseService,
-} from '../database';
-import {
-  billingReadsEnabled,
-  hasActivePostpaidGrant,
-  listPostpaidGrants,
-  registryBillingRows,
-  trustedStatusRows,
-  withBillingRead,
-  type BillingActor,
-  type BillingReadDeps,
-} from './billing.drizzle';
-import {
-  billingWritesEnabled,
-  disableTrustedWholeOpRow,
-  grantPostpaidWholeOpRow,
-  revokePostpaidWholeOpRow,
-  runBillingWrite,
-} from './billing.writes.drizzle';
-import {
-  NoDepositApplyError,
-  TrustedNotEnabledError,
-  applyPaidDepositWholeOpRow,
-  applyUnappliedPaidDepositsRow,
-  billingMoneyEnabled,
-  enableTrustedWholeOpRow,
-  monthEndTopUpWholeOpRow,
-  runBillingMoney,
-  type ApplyPaidDepositWholeOpResult,
-  type BillingMoneyIdentity,
-  type MissingGrantApply,
-} from './billing.money.drizzle';
+import { InjectPlatformDatabase, PLATFORM_PURPOSE_SYSTEM_JOBS, PlatformDatabaseService } from '../database';
+import { hasActivePostpaidGrant, listPostpaidGrants, registryBillingRows, trustedStatusRows, withBillingRead, type BillingActor, type BillingReadDeps } from './billing.drizzle';
+import { disableTrustedWholeOpRow, grantPostpaidWholeOpRow, revokePostpaidWholeOpRow, runBillingWrite } from './billing.writes.drizzle';
+import { NoDepositApplyError, TrustedNotEnabledError, applyPaidDepositWholeOpRow, applyUnappliedPaidDepositsRow, enableTrustedWholeOpRow, monthEndTopUpWholeOpRow, runBillingMoney, type ApplyPaidDepositWholeOpResult, type BillingMoneyIdentity, type MissingGrantApply } from './billing.money.drizzle';
 import { InvoiceService } from './invoice.service';
-import { computeTrustedMonthEnd, round2 } from './trusted-postpaid';
+import { round2 } from './trusted-postpaid';
 
 export interface TrustedPostpaidStatus {
   /** True only with an ACTIVE '*' grant — console-enabled, never self-service. */
@@ -91,7 +51,7 @@ export class BillingModeService {
   private readonly logger = new Logger(BillingModeService.name);
 
   constructor(
-    private readonly prisma: PlatformPrismaService,
+    
     private readonly audit: AuditService,
     // Same module, acyclic: InvoiceService depends only on prisma /
     // audit / settings. @Optional so older specs constructing this
@@ -100,16 +60,14 @@ export class BillingModeService {
     @Optional() private readonly invoices?: InvoiceService,
     // billing.reads dual-path (flag OFF = Prisma byte-identical).
     // Optional for direct-construction specs / unwired modules.
-    @Optional()
+    
     @InjectPlatformDatabase()
     private readonly platformDb?: PlatformDatabaseService,
-    @Optional()
-    @InjectClosureFlags()
-    private readonly closureFlags?: ClosureFlagsService,
+    
   ) {}
 
   private readDeps(): BillingReadDeps {
-    return { platformDb: this.platformDb, closureFlags: this.closureFlags };
+    return { platformDb: this.platformDb,  };
   }
 
   /**
@@ -120,15 +78,19 @@ export class BillingModeService {
    */
   private moneyIdentity(
     identity?: BillingMoneyIdentity,
-  ): BillingMoneyIdentity | null {
-    if (!identity || !billingMoneyEnabled(this.readDeps())) return null;
+  ): BillingMoneyIdentity {
+    if (!identity) return { systemJob: 'billing-paid-effects' };
     if ('systemJob' in identity) {
       const jobs = PLATFORM_PURPOSE_SYSTEM_JOBS[
         'billing.money'
       ] as readonly string[];
-      return jobs.includes(identity.systemJob) ? identity : null;
+      return jobs.includes(identity.systemJob)
+        ? identity
+        : { systemJob: 'billing-paid-effects' };
     }
-    return identity.actor?.id && identity.actor?.role ? identity : null;
+    return identity.actor?.id && identity.actor?.role
+      ? identity
+      : { systemJob: 'billing-paid-effects' };
   }
 
   /** True when the tenant has an ACTIVE (unrevoked) postpaid grant for the meter (or '*'). */
@@ -137,33 +99,15 @@ export class BillingModeService {
     metric: string,
     actor?: BillingActor,
   ): Promise<boolean> {
-    if (billingReadsEnabled(this.readDeps())) {
-      return withBillingRead(this.readDeps(), actor, 'isPostpaid', (tx) =>
-        hasActivePostpaidGrant(tx, tenantId, metric),
-      );
-    }
-    const grants = await this.prisma.postpaidGrant.findMany({
-      where: {
-        tenantId,
-        revokedAt: null,
-        OR: [{ metric }, { metric: '*' }],
-      },
-      select: { id: true },
-    });
-    return grants.length > 0;
+    return withBillingRead(this.readDeps(), actor, 'isPostpaid', (tx) =>
+      hasActivePostpaidGrant(tx, tenantId, metric),
+    );
   }
 
   async listGrants(tenantId?: string, actor?: BillingActor) {
-    if (billingReadsEnabled(this.readDeps())) {
-      return withBillingRead(this.readDeps(), actor, 'listGrants', (tx) =>
-        listPostpaidGrants(tx, tenantId),
-      );
-    }
-    return this.prisma.postpaidGrant.findMany({
-      where: tenantId ? { tenantId } : {},
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-    });
+    return withBillingRead(this.readDeps(), actor, 'listGrants', (tx) =>
+      listPostpaidGrants(tx, tenantId),
+    );
   }
 
   /**
@@ -184,80 +128,33 @@ export class BillingModeService {
         `Unknown meter "${metric}" — grant a known meter key or "*"`,
       );
     }
-    if (billingWritesEnabled(this.readDeps())) {
-      // Packet60-E whole-op: grant FOR UPDATE narrowed cols (no
-      // reason/grantedById/revokedById pre-read; COALESCE
-      // fallbacks in the claim), exact held/peak texts
-      // row=audit before/after in one tx (fail-closed). Prisma
-      // leg below unchanged.
-      const { grant } = await runBillingWrite(
-        this.readDeps(),
-        { actor },
-        (result) => ({
-          tenantId,
-          action: 'billing.postpaid.granted',
-          entity: 'PostpaidGrant',
-          entityId: result.grant.id,
-          before: {
-            metric,
-            active: false,
-            reactivated: result.reactivated,
-            depositHeldAmount: result.depositHeldText,
-            peakMonthlyAmount: result.peakMonthlyText,
-          },
-          after: {
-            metric,
-            reason: reason ?? null,
-            active: true,
-            reactivated: result.reactivated,
-            depositHeldAmount: result.depositHeldText,
-            peakMonthlyAmount: result.peakMonthlyText,
-          },
-        }),
-        (tx) =>
-          grantPostpaidWholeOpRow(tx, tenantId, metric, grantedById, reason),
-      );
-      return grant;
-    }
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    const existing = await this.prisma.postpaidGrant.findUnique({
-      where: { tenantId_metric: { tenantId, metric } },
-    });
-    if (existing && !existing.revokedAt) {
-      throw new ConflictException(
-        `Tenant already has an active postpaid grant for "${metric}"`,
-      );
-    }
-    const grant = existing
-      ? await this.prisma.postpaidGrant.update({
-          where: { id: existing.id },
-          data: {
-            revokedAt: null,
-            revokedById: null,
-            grantedById: grantedById ?? existing.grantedById,
-            reason: reason ?? existing.reason,
-          },
-        })
-      : await this.prisma.postpaidGrant.create({
-          data: {
-            tenantId,
-            metric,
-            grantedById: grantedById ?? null,
-            reason: reason ?? null,
-          },
-        });
-    await this.audit.record({
-      actorId: grantedById,
-      tenantId,
-      action: 'billing.postpaid.granted',
-      entity: 'PostpaidGrant',
-      entityId: grant.id,
-      after: { metric, reason: reason ?? null },
-    });
+    const { grant } = await runBillingWrite(
+      this.readDeps(),
+      { actor },
+      (result) => ({
+        tenantId,
+        action: 'billing.postpaid.granted',
+        entity: 'PostpaidGrant',
+        entityId: result.grant.id,
+        before: {
+          metric,
+          active: false,
+          reactivated: result.reactivated,
+          depositHeldAmount: result.depositHeldText,
+          peakMonthlyAmount: result.peakMonthlyText,
+        },
+        after: {
+          metric,
+          reason: reason ?? null,
+          active: true,
+          reactivated: result.reactivated,
+          depositHeldAmount: result.depositHeldText,
+          peakMonthlyAmount: result.peakMonthlyText,
+        },
+      }),
+      (tx) =>
+        grantPostpaidWholeOpRow(tx, tenantId, metric, grantedById, reason),
+    );
     return grant;
   }
 
@@ -268,56 +165,29 @@ export class BillingModeService {
     revokedById?: string,
     actor?: BillingActor,
   ) {
-    if (billingWritesEnabled(this.readDeps())) {
-      // Packet59-E whole-op: grant FOR UPDATE narrowed cols (no
-      // reason/grantedById/revokedById), exact held/peak texts
-      // row=audit before/after in one tx (fail-closed). Prisma
-      // leg below unchanged.
-      const { grant } = await runBillingWrite(
-        this.readDeps(),
-        { actor },
-        (result) => ({
-          tenantId,
-          action: 'billing.postpaid.revoked',
-          entity: 'PostpaidGrant',
-          entityId: result.grant.id,
-          before: {
-            metric,
-            active: true,
-            depositHeldAmount: result.depositHeldText,
-            peakMonthlyAmount: result.peakMonthlyText,
-          },
-          after: {
-            metric,
-            active: false,
-            depositHeldAmount: result.depositHeldText,
-            peakMonthlyAmount: result.peakMonthlyText,
-          },
-        }),
-        (tx) => revokePostpaidWholeOpRow(tx, tenantId, metric, revokedById),
-      );
-      return grant;
-    }
-    const existing = await this.prisma.postpaidGrant.findUnique({
-      where: { tenantId_metric: { tenantId, metric } },
-    });
-    if (!existing || existing.revokedAt) {
-      throw new NotFoundException(
-        `No active postpaid grant for "${metric}" on this tenant`,
-      );
-    }
-    const grant = await this.prisma.postpaidGrant.update({
-      where: { id: existing.id },
-      data: { revokedAt: new Date(), revokedById: revokedById ?? null },
-    });
-    await this.audit.record({
-      actorId: revokedById,
-      tenantId,
-      action: 'billing.postpaid.revoked',
-      entity: 'PostpaidGrant',
-      entityId: grant.id,
-      after: { metric },
-    });
+    const { grant } = await runBillingWrite(
+      this.readDeps(),
+      { actor },
+      (result) => ({
+        tenantId,
+        action: 'billing.postpaid.revoked',
+        entity: 'PostpaidGrant',
+        entityId: result.grant.id,
+        before: {
+          metric,
+          active: true,
+          depositHeldAmount: result.depositHeldText,
+          peakMonthlyAmount: result.peakMonthlyText,
+        },
+        after: {
+          metric,
+          active: false,
+          depositHeldAmount: result.depositHeldText,
+          peakMonthlyAmount: result.peakMonthlyText,
+        },
+      }),
+      (tx) => revokePostpaidWholeOpRow(tx, tenantId, metric, revokedById),
+    );
     return grant;
   }
 
@@ -330,93 +200,43 @@ export class BillingModeService {
   // example). Deposit money is held, not revenue: never taxed,
   // refundable on closure after all dues are settled.
 
-  private trustedGrant(tenantId: string, client: any = this.prisma) {
-    return client.postpaidGrant.findUnique({
-      where: { tenantId_metric: { tenantId, metric: '*' } },
-    });
-  }
 
-  /**
-   * Deposit amounts invoiced but not yet held: OPEN invoices whose
-   * metadata carries a trustedDepositAmount that has not been
-   * applied. Counts toward covering the required deposit so an
-   * unpaid top-up is never charged twice.
-   */
-  private async unpaidDepositDue(
-    tenantId: string,
-    client: any = this.prisma,
-  ): Promise<number> {
-    const open = await client.invoice.findMany({
-      where: {
-        tenantId,
-        status: 'OPEN',
-        OR: [
-          { metadata: { path: ['trustedDepositKind'], equals: 'initial' } },
-          { metadata: { path: ['trustedDepositKind'], equals: 'topup' } },
-        ],
-      },
-      select: { metadata: true },
-    });
-    return round2(
-      open.reduce((sum: number, row: { metadata: unknown }) => {
-        const meta = (row.metadata ?? {}) as Record<string, unknown>;
-        if (meta.trustedDepositAppliedAt) return sum;
-        return sum + Math.max(0, Number(meta.trustedDepositAmount) || 0);
-      }, 0),
-    );
-  }
+  
 
   async getTrustedStatus(
     tenantId: string,
     actor?: BillingActor,
   ): Promise<TrustedPostpaidStatus> {
-    if (billingReadsEnabled(this.readDeps())) {
-      const { grant, openMetadata } = await withBillingRead(
-        this.readDeps(),
-        actor,
-        'getTrustedStatus',
-        (tx) => trustedStatusRows(tx, tenantId),
-      );
-      const peakMonthly = round2(Number(grant?.peakMonthlyAmount ?? 0));
-      return {
-        enabled: !!grant && !grant.revokedAt,
-        depositHeld: round2(Number(grant?.depositHeldAmount ?? 0)),
-        peakMonthly,
-        requiredDeposit: peakMonthly,
-        // Same arithmetic as unpaidDepositDue, on the rows fetched
-        // in the read tx above.
-        unpaidDepositDue: grant
-          ? round2(
-              openMetadata.reduce((sum: number, metadata: unknown) => {
-                const meta = (metadata ?? {}) as Record<string, unknown>;
-                if (meta.trustedDepositAppliedAt) return sum;
-                return (
-                  sum + Math.max(0, Number(meta.trustedDepositAmount) || 0)
-                );
-              }, 0),
-            )
-          : 0,
-        currency: 'BDT',
-        reason: grant?.reason ?? null,
-        grantedAt: grant?.createdAt ?? null,
-      };
-    }
-    const grant = await this.trustedGrant(tenantId);
+    const { grant, openMetadata } = await withBillingRead(
+      this.readDeps(),
+      actor,
+      'getTrustedStatus',
+      (tx) => trustedStatusRows(tx, tenantId),
+    );
     const peakMonthly = round2(Number(grant?.peakMonthlyAmount ?? 0));
     return {
       enabled: !!grant && !grant.revokedAt,
       depositHeld: round2(Number(grant?.depositHeldAmount ?? 0)),
       peakMonthly,
       requiredDeposit: peakMonthly,
+      // Same arithmetic as unpaidDepositDue, on the rows fetched
+      // in the read tx above.
       unpaidDepositDue: grant
-        ? await this.unpaidDepositDue(tenantId)
+        ? round2(
+            openMetadata.reduce((sum: number, metadata: unknown) => {
+              const meta = (metadata ?? {}) as Record<string, unknown>;
+              if (meta.trustedDepositAppliedAt) return sum;
+              return (
+                sum + Math.max(0, Number(meta.trustedDepositAmount) || 0)
+              );
+            }, 0),
+          )
         : 0,
       currency: 'BDT',
       reason: grant?.reason ?? null,
       grantedAt: grant?.createdAt ?? null,
     };
   }
-
 
   /**
    * Batched registry billing state (audit P1 N+1, 2026-12-20): the
@@ -434,40 +254,12 @@ export class BillingModeService {
   ): Promise<Map<string, RegistryBillingState>> {
     const ids = [...new Set(tenantIds)];
     if (ids.length === 0) return new Map();
-    if (billingReadsEnabled(this.readDeps())) {
-      const { grants, openInvoices } = await withBillingRead(
-        this.readDeps(),
-        undefined,
-        'registryBillingState',
-        (tx) => registryBillingRows(tx, ids, metric),
-      );
-      return this.buildRegistryBillingState(ids, metric, grants, openInvoices);
-    }
-    const grants = await this.prisma.postpaidGrant.findMany({
-      where: {
-        tenantId: { in: ids },
-        metric: { in: [...new Set([metric, '*'])] },
-      },
-    });
-    const starTenantIds = [
-      ...new Set(
-        grants.filter((g: any) => g.metric === '*').map((g: any) => g.tenantId),
-      ),
-    ];
-    const openInvoices =
-      starTenantIds.length === 0
-        ? []
-        : await this.prisma.invoice.findMany({
-            where: {
-              tenantId: { in: starTenantIds },
-              status: 'OPEN',
-              OR: [
-                { metadata: { path: ['trustedDepositKind'], equals: 'initial' } },
-                { metadata: { path: ['trustedDepositKind'], equals: 'topup' } },
-              ],
-            },
-            select: { tenantId: true, metadata: true },
-          });
+    const { grants, openInvoices } = await withBillingRead(
+      this.readDeps(),
+      undefined,
+      'registryBillingState',
+      (tx) => registryBillingRows(tx, ids, metric),
+    );
     return this.buildRegistryBillingState(ids, metric, grants, openInvoices);
   }
 
@@ -541,151 +333,34 @@ export class BillingModeService {
     // depositDue texts shared by grant/invoice rows and the
     // D1 audit in one tx (fail-closed). Prisma leg below
     // unchanged.
-    if (billingMoneyEnabled(this.readDeps())) {
-      const result = await runBillingMoney(
-        this.readDeps(),
-        { actor },
-        (result) => ({
-          tenantId,
-          action: 'billing.trusted_postpaid.enabled',
-          entity: 'PostpaidGrant',
-          entityId: result.grantId,
-          after: {
-            initialDeposit: result.initialDepositText,
-            depositDue: result.depositDueText,
-            invoiceId: result.invoice?.id ?? null,
-            reason: reason ?? null,
-          },
-        }),
-        (tx) =>
-          enableTrustedWholeOpRow(tx, {
-            tenantId,
-            initialDeposit,
-            actorId,
-            reason,
-          }),
-      );
-      this.logMissingGrantApplies(result.missingGrantApplies);
-      return {
-        status: result.status,
-        depositDue: result.depositDue,
-        invoice: result.invoice,
-      };
-    }
-    const estimate = round2(initialDeposit);
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true },
-    });
-    if (!tenant) throw new NotFoundException('Tenant not found');
-    // Self-heal first: a deposit invoice paid but never applied
-    // (interrupted apply) must land in `held` before we compute
-    // what is still due, or it would be invoiced a second time.
-    await this.applyUnappliedPaidDeposits(tenantId);
-
-    const existing = await this.trustedGrant(tenantId);
-    const peakMonthly = round2(
-      Math.max(Number(existing?.peakMonthlyAmount ?? 0), estimate),
-    );
-    const grant = existing
-      ? await this.prisma.postpaidGrant.update({
-          where: { id: existing.id },
-          data: {
-            revokedAt: null,
-            revokedById: null,
-            grantedById: actorId ?? existing.grantedById,
-            reason: reason ?? existing.reason,
-            peakMonthlyAmount: peakMonthly,
-          },
-        })
-      : await this.prisma.postpaidGrant.create({
-          data: {
-            tenantId,
-            metric: '*',
-            grantedById: actorId ?? null,
-            reason: reason ?? null,
-            peakMonthlyAmount: peakMonthly,
-          },
-        });
-
-    const held = round2(Number(grant.depositHeldAmount ?? 0));
-    const unpaid = await this.unpaidDepositDue(tenantId);
-    const due = round2(Math.max(0, estimate - held - unpaid));
-    let invoice: {
-      id: string;
-      number: string;
-      total: unknown;
-      status: string;
-    } | null = null;
-    if (due > 0) {
-      if (!this.invoices) {
-        throw new Error(
-          'InvoiceService is not wired into BillingModeService — cannot invoice the initial trusted deposit',
-        );
-      }
-      invoice = await this.invoices.createInvoice(
-        {
-          tenantId,
-          kind: 'MANUAL',
-          taxRatePercent: 0,
-          lines: [
-            {
-              description:
-                'Trusted postpaid security deposit (held — refundable on closure after all dues are settled)',
-              quantity: 1,
-              unitPrice: due,
-            },
-          ],
-          metadata: {
-            trustedDepositAmount: due,
-            trustedDepositKind: 'initial',
-            requiredDeposit: estimate,
-          },
-          notes:
-            'Security deposit for trusted postpaid billing. Held, not revenue: it always equals your highest monthly bill and is refundable on closure after all dues are settled.',
+    const result = await runBillingMoney(
+      this.readDeps(),
+      { actor },
+      (result) => ({
+        tenantId,
+        action: 'billing.trusted_postpaid.enabled',
+        entity: 'PostpaidGrant',
+        entityId: result.grantId,
+        after: {
+          initialDeposit: result.initialDepositText,
+          depositDue: result.depositDueText,
+          invoiceId: result.invoice?.id ?? null,
+          reason: reason ?? null,
         },
-        actorId,
-        undefined,
-        // Packet39-F census: last standalone createInvoice without
-        // a dual-path identity. This Prisma fallback branch runs
-        // only while billing.money is OFF (identity then ignored,
-        // byte-identical); threading { actor } keeps every
-        // standalone leg identity-complete if the gate ever moves.
-        // Actorless keeps Prisma — never SYSTEM on operator money.
-        { actor },
-      );
-      if (invoice!.status === 'PAID') {
-        // Settled at creation (open credit covered it): the deposit
-        // is held from this moment.
-        await this.prisma.$transaction((tx: any) =>
-          this.applyPaidDeposit(tx, invoice!.id),
-        );
-      }
-    }
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: 'billing.trusted_postpaid.enabled',
-      entity: 'PostpaidGrant',
-      entityId: grant.id,
-      after: {
-        initialDeposit: estimate,
-        depositDue: due,
-        invoiceId: invoice?.id ?? null,
-        reason: reason ?? null,
-      },
-    });
+      }),
+      (tx) =>
+        enableTrustedWholeOpRow(tx, {
+          tenantId,
+          initialDeposit,
+          actorId,
+          reason,
+        }),
+    );
+    this.logMissingGrantApplies(result.missingGrantApplies);
     return {
-      status: await this.getTrustedStatus(tenantId),
-      depositDue: due,
-      invoice: invoice
-        ? {
-            id: invoice.id,
-            number: invoice.number,
-            total: Number(invoice.total),
-            status: invoice.status,
-          }
-        : null,
+      status: result.status,
+      depositDue: result.depositDue,
+      invoice: result.invoice,
     };
   }
 
@@ -700,50 +375,22 @@ export class BillingModeService {
     actorId?: string,
     actor?: BillingActor,
   ) {
-    if (billingWritesEnabled(this.readDeps())) {
-      // Packet49-E whole-op: conditional revoke + exact status
-      // snapshot in the same tx as the D1 audit (fail-closed);
-      // no second getTrustedStatus leg (which fell to Prisma
-      // when billing.reads was OFF). Prisma leg below unchanged.
-      const result = await runBillingWrite(
-        this.readDeps(),
-        { actor },
-        (r) => ({
-          tenantId,
-          action: 'billing.trusted_postpaid.disabled',
-          entity: 'PostpaidGrant',
-          entityId: r.grant.id,
-          after: {
-            depositHeld: Number(r.depositHeldText),
-            peakMonthly: Number(r.peakMonthlyText),
-          },
-        }),
-        (tx) => disableTrustedWholeOpRow(tx, tenantId, actorId),
-      );
-      return result.status;
-    }
-    const existing = await this.trustedGrant(tenantId);
-    if (!existing || existing.revokedAt) {
-      throw new NotFoundException(
-        'Tenant does not have trusted postpaid enabled',
-      );
-    }
-    const grant = await this.prisma.postpaidGrant.update({
-      where: { id: existing.id },
-      data: { revokedAt: new Date(), revokedById: actorId ?? null },
-    });
-    await this.audit.record({
-      actorId,
-      tenantId,
-      action: 'billing.trusted_postpaid.disabled',
-      entity: 'PostpaidGrant',
-      entityId: grant.id,
-      after: {
-        depositHeld: round2(Number(grant.depositHeldAmount ?? 0)),
-        peakMonthly: round2(Number(grant.peakMonthlyAmount ?? 0)),
-      },
-    });
-    return this.getTrustedStatus(tenantId);
+    const result = await runBillingWrite(
+      this.readDeps(),
+      { actor },
+      (r) => ({
+        tenantId,
+        action: 'billing.trusted_postpaid.disabled',
+        entity: 'PostpaidGrant',
+        entityId: r.grant.id,
+        after: {
+          depositHeld: Number(r.depositHeldText),
+          peakMonthly: Number(r.peakMonthlyText),
+        },
+      }),
+      (tx) => disableTrustedWholeOpRow(tx, tenantId, actorId),
+    );
+    return result.status;
   }
 
   /** SQL-path parity for applyPaidDeposit's no-grant error log. */
@@ -780,82 +427,27 @@ export class BillingModeService {
     // converted SQL callers compose applyPaidDepositRow.
     if (!tx) {
       const money = this.moneyIdentity(identity);
-      if (money) {
-        try {
-          const result = await runBillingMoney(
-            this.readDeps(),
-            money,
-            (r: ApplyPaidDepositWholeOpResult) => ({
-              action: 'billing.trusted_postpaid.deposit_applied',
-              entity: 'Invoice',
-              entityId: invoiceId,
-              tenantId: r.tenantId ?? undefined,
-              after: { applied: r.applied },
-            }),
-            (sqlTx) => applyPaidDepositWholeOpRow(sqlTx, invoiceId),
-          );
-          this.logMissingGrantApplies(result.missingGrantApplies);
-          return { applied: result.applied };
-        } catch (err) {
-          if (err instanceof NoDepositApplyError) return { applied: 0 };
-          throw err;
-        }
+      try {
+        const result = await runBillingMoney(
+          this.readDeps(),
+          money,
+          (r: ApplyPaidDepositWholeOpResult) => ({
+            action: 'billing.trusted_postpaid.deposit_applied',
+            entity: 'Invoice',
+            entityId: invoiceId,
+            tenantId: r.tenantId ?? undefined,
+            after: { applied: r.applied },
+          }),
+          (sqlTx) => applyPaidDepositWholeOpRow(sqlTx, invoiceId),
+        );
+        this.logMissingGrantApplies(result.missingGrantApplies);
+        return { applied: result.applied };
+      } catch (err) {
+        if (err instanceof NoDepositApplyError) return { applied: 0 };
+        throw err;
       }
-      const applied = await this.prisma.$transaction((ptx: any) =>
-        this.applyPaidDeposit(ptx, invoiceId),
-      );
-      if (applied.applied > 0) {
-        const invoice = await this.prisma.invoice.findUnique({
-          where: { id: invoiceId },
-          select: { tenantId: true },
-        });
-        await this.audit.record({
-          actorId:
-            identity && 'actor' in identity ? identity.actor?.id : undefined,
-          tenantId: invoice?.tenantId,
-          action: 'billing.trusted_postpaid.deposit_applied',
-          entity: 'Invoice',
-          entityId: invoiceId,
-          after: { applied: applied.applied },
-        });
-      }
-      return applied;
     }
-    const invoice = await tx.invoice.findUnique({
-      where: { id: invoiceId },
-      select: { id: true, tenantId: true, status: true, metadata: true },
-    });
-    if (!invoice) return { applied: 0 };
-    const meta = (invoice.metadata ?? {}) as Record<string, unknown>;
-    const amount = round2(Math.max(0, Number(meta.trustedDepositAmount) || 0));
-    if (amount <= 0 || meta.trustedDepositAppliedAt) return { applied: 0 };
-    // Only paid money is held. An OPEN invoice's deposit is still
-    // just due (it counts via unpaidDepositDue, never as held).
-    if (invoice.status !== 'PAID') return { applied: 0 };
-    await tx.invoice.update({
-      where: { id: invoice.id },
-      data: {
-        metadata: {
-          ...meta,
-          trustedDepositAppliedAt: new Date().toISOString(),
-        } as any,
-      },
-    });
-    const grant = await this.trustedGrant(invoice.tenantId, tx);
-    if (!grant) {
-      // Deposit invoice without a grant row should be impossible
-      // (the grant is created first); never roll back a payment over
-      // deposit bookkeeping — flag it applied and shout in the log.
-      this.logger.error(
-        `Trusted deposit ${amount} on invoice ${invoice.id} has no '*' grant for tenant ${invoice.tenantId} — flagged applied without a held increment`,
-      );
-      return { applied: amount };
-    }
-    await tx.postpaidGrant.update({
-      where: { id: grant.id },
-      data: { depositHeldAmount: { increment: amount } },
-    });
-    return { applied: amount };
+    throw new Error('caller-tx Prisma primitive removed; compose applyPaidDepositRow');
   }
 
   /**
@@ -868,48 +460,25 @@ export class BillingModeService {
     // billing.money standalone sweep (P9-D): one tx, SYSTEM
     // identity, gated audit (nothing applied = no audit, return 0).
     // Flag OFF = Prisma per-invoice txs byte-identical.
-    if (billingMoneyEnabled(this.readDeps())) {
-      try {
-        const result = await runBillingMoney(
-          this.readDeps(),
-          { systemJob: 'billing.trusted-deposit-sweep' },
-          (r) => ({
-            tenantId,
-            action: 'billing.trusted_postpaid.deposit_applied',
-            entity: 'Tenant',
-            entityId: tenantId,
-            after: { applied: r.applied },
-          }),
-          (tx) => applyUnappliedPaidDepositsRow(tx, tenantId),
-        );
-        this.logMissingGrantApplies(result.missingGrantApplies);
-        return result.applied;
-      } catch (err) {
-        if (err instanceof NoDepositApplyError) return 0;
-        throw err;
-      }
-    }
-    const paid = await this.prisma.invoice.findMany({
-      where: {
-        tenantId,
-        status: 'PAID',
-        OR: [
-          { metadata: { path: ['trustedDepositKind'], equals: 'initial' } },
-          { metadata: { path: ['trustedDepositKind'], equals: 'topup' } },
-        ],
-      },
-      select: { id: true, metadata: true },
-    });
-    let applied = 0;
-    for (const row of paid) {
-      const meta = (row.metadata ?? {}) as Record<string, unknown>;
-      if (meta.trustedDepositAppliedAt) continue;
-      const result = await this.prisma.$transaction((tx: any) =>
-        this.applyPaidDeposit(tx, row.id),
+    try {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { systemJob: 'billing.trusted-deposit-sweep' },
+        (r) => ({
+          tenantId,
+          action: 'billing.trusted_postpaid.deposit_applied',
+          entity: 'Tenant',
+          entityId: tenantId,
+          after: { applied: r.applied },
+        }),
+        (tx) => applyUnappliedPaidDepositsRow(tx, tenantId),
       );
-      applied = round2(applied + result.applied);
+      this.logMissingGrantApplies(result.missingGrantApplies);
+      return result.applied;
+    } catch (err) {
+      if (err instanceof NoDepositApplyError) return 0;
+      throw err;
     }
-    return applied;
   }
 
   /**
@@ -928,64 +497,42 @@ export class BillingModeService {
     // identity (billing-jobs caller). No active grant rolls back
     // via sentinel and returns null with no audit row, as Prisma.
     // Prisma leg below unchanged.
-    if (billingMoneyEnabled(this.readDeps())) {
-      try {
-        const result = await runBillingMoney(
-          this.readDeps(),
-          { systemJob: 'billing-trusted-month-end' },
-          (result) => ({
-            tenantId,
-            action: 'billing.trusted_postpaid.month_end',
-            entity: 'PostpaidGrant',
-            entityId: result.grantId,
-            after: {
-              monthBill: result.monthBillText,
-              requiredDeposit: result.requiredDepositText,
-              depositTopUpDue: result.depositTopUpDueText,
-              newPeak: result.requiredDepositText,
-              depositHeld: result.depositHeldText,
-              unpaidDepositDue: result.unpaidDepositDueText,
-            },
-          }),
-          (tx) => monthEndTopUpWholeOpRow(tx, tenantId, monthBill),
-        );
-        this.logMissingGrantApplies(result.missingGrantApplies);
-        const {
-          grantId: _grantId,
-          missingGrantApplies: _missing,
-          monthBillText: _monthBillText,
-          requiredDepositText: _requiredDepositText,
-          depositTopUpDueText: _depositTopUpDueText,
-          totalDueText: _totalDueText,
-          depositHeldText: _depositHeldText,
-          unpaidDepositDueText: _unpaidDepositDueText,
-          ...calc
-        } = result;
-        return calc;
-      } catch (err) {
-        if (err instanceof TrustedNotEnabledError) return null;
-        throw err;
-      }
+    try {
+      const result = await runBillingMoney(
+        this.readDeps(),
+        { systemJob: 'billing-trusted-month-end' },
+        (result) => ({
+          tenantId,
+          action: 'billing.trusted_postpaid.month_end',
+          entity: 'PostpaidGrant',
+          entityId: result.grantId,
+          after: {
+            monthBill: result.monthBillText,
+            requiredDeposit: result.requiredDepositText,
+            depositTopUpDue: result.depositTopUpDueText,
+            newPeak: result.requiredDepositText,
+            depositHeld: result.depositHeldText,
+            unpaidDepositDue: result.unpaidDepositDueText,
+          },
+        }),
+        (tx) => monthEndTopUpWholeOpRow(tx, tenantId, monthBill),
+      );
+      this.logMissingGrantApplies(result.missingGrantApplies);
+      const {
+        grantId: _grantId,
+        missingGrantApplies: _missing,
+        monthBillText: _monthBillText,
+        requiredDepositText: _requiredDepositText,
+        depositTopUpDueText: _depositTopUpDueText,
+        totalDueText: _totalDueText,
+        depositHeldText: _depositHeldText,
+        unpaidDepositDueText: _unpaidDepositDueText,
+        ...calc
+      } = result;
+      return calc;
+    } catch (err) {
+      if (err instanceof TrustedNotEnabledError) return null;
+      throw err;
     }
-    const grant = await this.trustedGrant(tenantId);
-    if (!grant || grant.revokedAt) return null;
-    await this.applyUnappliedPaidDeposits(tenantId);
-    const fresh = await this.trustedGrant(tenantId);
-    const depositHeld = round2(Number(fresh?.depositHeldAmount ?? 0));
-    const peakMonthly = round2(Number(fresh?.peakMonthlyAmount ?? 0));
-    const unpaidDepositDue = await this.unpaidDepositDue(tenantId);
-    const calc = computeTrustedMonthEnd({
-      monthBill,
-      depositHeld,
-      peakMonthly,
-      unpaidDepositDue,
-    });
-    if (calc.newPeak > peakMonthly) {
-      await this.prisma.postpaidGrant.update({
-        where: { id: grant.id },
-        data: { peakMonthlyAmount: calc.newPeak },
-      });
-    }
-    return { ...calc, depositHeld, unpaidDepositDue };
   }
 }
