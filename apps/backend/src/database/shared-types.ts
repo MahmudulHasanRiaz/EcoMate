@@ -1039,3 +1039,339 @@ export const Decimal = Object.assign(DecimalImpl, {
   ROUND_HALF_CEIL: BigNumber.ROUND_HALF_CEIL,
   ROUND_HALF_FLOOR: BigNumber.ROUND_HALF_FLOOR,
 }) as unknown as DecimalConstructor;
+
+/**
+ * Prisma-removal STEP5 (chunk A): namespace replacements.
+ *
+ * Everything below replaces a `Prisma.*` / model-type use from
+ * `@prisma/client` in apps/backend so those files no longer import
+ * the package. Runtime behaviour is pinned to what the Drizzle
+ * legs already do today:
+ * - TransactionClient is the delegate-client shape the pinned
+ *   repositories and Lane-D client already expose (index signature,
+ *   delegates any-typed — the pinned surface is any by construction).
+ * - KnownRequestError + isKnownRequestError duck-type on the
+ *   P#### code: pinned legs throw plain coded Errors, so the old
+ *   `instanceof Prisma.PrismaClientKnownRequestError` checks never
+ *   matched them. Legacy Prisma errors match by code too.
+ * - sql/join produce the { strings, values } fragment shape the
+ *   pinned repositories' flattenSql already consumes.
+ * - DbNull/JsonNull are sentinel singletons whose class names are
+ *   exactly 'DbNull'/'JsonNull', so every pinned isDbNull/isJsonNull
+ *   constructor-name check recognises them (and still recognises
+ *   legacy Prisma sentinels flowing in from specs).
+ * - Where/Select/Include/... query-shape types are index-signature
+ *   bags: the values are only ever handed to any-typed pinned
+ *   delegates, so field-level checking was already absent at the
+ *   delegate boundary; the named aliases keep call-site intent.
+ * - The four model row types are the schema.prisma scalar sets.
+ */
+
+// --- TransactionClient -------------------------------------------------
+
+/**
+ * Delegate-client shape passed around as `tx`: the pinned
+ * repositories, the Lane-D client and $transaction callbacks all
+ * produce it. Index signature (delegates are any-typed, exactly as
+ * LaneDPinnedClient) — an explicit delegate list would reject the
+ * Lane-D client, and a legacy PrismaService is only ever passed
+ * where the parameter type already unions it in explicitly.
+ */
+export interface TransactionClient {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  [delegate: string]: any;
+  // Raw escape hatches. Method syntax (bivariant) so pinned and
+  // Lane-D clients satisfy this interface; tagged-template,
+  // fragment and string forms all fit.
+  $queryRaw<T = any>(sql: unknown, ...values: unknown[]): Promise<T>;
+  $executeRaw(sql: unknown, ...values: unknown[]): Promise<number>;
+  $queryRawUnsafe<T = any>(sql: string, ...values: unknown[]): Promise<T>;
+  $executeRawUnsafe(sql: string, ...values: unknown[]): Promise<number>;
+  $transaction<T>(
+    fn: (tx: TransactionClient) => Promise<T>,
+    options?: unknown,
+  ): Promise<T>;
+  $transaction<T>(operations: Promise<T>[]): Promise<T[]>;
+}
+
+// --- Known request errors (P2002/P2003/P2025/...) -----------------------
+
+export interface KnownRequestErrorOptions {
+  code: string;
+  clientVersion?: string;
+  meta?: Record<string, unknown>;
+}
+
+/** Replacement for `Prisma.PrismaClientKnownRequestError` construction. */
+export class KnownRequestError extends Error {
+  readonly code: string;
+  readonly clientVersion?: string;
+  readonly meta?: Record<string, unknown>;
+
+  constructor(message: string, options: KnownRequestErrorOptions) {
+    super(message);
+    this.name = 'KnownRequestError';
+    this.code = options.code;
+    this.clientVersion = options.clientVersion;
+    this.meta = options.meta;
+  }
+}
+
+/** Structural view of any coded database error (ours, pinned, legacy). */
+export interface CodedDbError extends Error {
+  code: string;
+  meta?: Record<string, unknown>;
+  clientVersion?: string;
+}
+
+const DB_ERROR_CODE = /^P\d{4}$/;
+
+/**
+ * Duck-type replacement for
+ * `err instanceof Prisma.PrismaClientKnownRequestError`: true for
+ * KnownRequestError, for the plain coded Errors the pinned Drizzle
+ * legs throw, and for legacy Prisma errors — all carry a P#### code.
+ * pg SQLSTATEs (23505) and Node errno codes (ENOENT) never match.
+ */
+export function isKnownRequestError(
+  err: unknown,
+  code?: string,
+): err is CodedDbError {
+  if (err instanceof KnownRequestError) {
+    return code === undefined || err.code === code;
+  }
+  if (!(err instanceof Error)) return false;
+  const errCode = (err as { code?: unknown }).code;
+  if (typeof errCode !== 'string' || !DB_ERROR_CODE.test(errCode)) {
+    return false;
+  }
+  return code === undefined || errCode === code;
+}
+
+/** True when `err` is a coded database error with one of `codes`. */
+export function hasDbErrorCode(err: unknown, ...codes: string[]): boolean {
+  return codes.some((code) => isKnownRequestError(err, code));
+}
+
+// --- Parameterized SQL fragments (Prisma.sql / Prisma.join) -------------
+
+/**
+ * Fragment shape consumed by every pinned repository's flattenSql:
+ * interleaved literal strings and bound values. `text`/`parameters`
+ * mirror sql-template-tag for any other consumer.
+ */
+export class SqlFragment {
+  readonly strings: readonly string[];
+  readonly values: readonly unknown[];
+
+  constructor(strings: readonly string[], values: readonly unknown[]) {
+    this.strings = strings;
+    this.values = values;
+  }
+
+  get text(): string {
+    let out = '';
+    this.strings.forEach((s, i) => {
+      out += i === 0 ? s : `$${i}${s}`;
+    });
+    return out;
+  }
+
+  get parameters(): readonly unknown[] {
+    return this.values;
+  }
+}
+
+/** Replacement for the `Prisma.sql` tagged template. */
+export function sql(
+  strings: TemplateStringsArray,
+  ...values: unknown[]
+): SqlFragment {
+  return new SqlFragment([...strings], values);
+}
+
+/** Replacement for `Prisma.join(values, separator)`. */
+export function join(
+  values: readonly unknown[],
+  separator: string | SqlFragment = ', ',
+): SqlFragment {
+  const strings: string[] = [''];
+  const bound: unknown[] = [];
+  values.forEach((value, i) => {
+    if (i > 0) {
+      if (typeof separator === 'string') {
+        strings[strings.length - 1] += separator;
+      } else {
+        // Splice the separator fragment in as a nested value; the
+        // pinned flatteners recurse into nested fragments.
+        bound.push(separator);
+        strings.push('');
+      }
+    }
+    bound.push(value);
+    strings.push('');
+  });
+  return new SqlFragment(strings, bound);
+}
+
+// --- JSON null sentinels (Prisma.DbNull / Prisma.JsonNull) ---------------
+
+/** SQL NULL for a Json column. Class name is load-bearing (see header). */
+export class DbNull {
+  private static readonly instance = new DbNull();
+  static get value(): DbNull {
+    return DbNull.instance;
+  }
+}
+
+/** JSON 'null' for a Json column. Class name is load-bearing. */
+export class JsonNull {
+  private static readonly instance = new JsonNull();
+  static get value(): JsonNull {
+    return JsonNull.instance;
+  }
+}
+
+/** Sentinel singletons, drop-in for `Prisma.DbNull` / `Prisma.JsonNull`. */
+export const dbNull: DbNull = DbNull.value;
+export const jsonNull: JsonNull = JsonNull.value;
+
+/**
+ * Recognises our sentinel and a legacy Prisma.DbNull (constructor
+ * name), for pinned-repository write/where handling.
+ */
+export function isDbNullValue(value: unknown): boolean {
+  return (
+    value === dbNull ||
+    (value !== null &&
+      typeof value === 'object' &&
+      (value as { constructor?: { name?: string } }).constructor?.name ===
+        'DbNull')
+  );
+}
+
+export function isJsonNullValue(value: unknown): boolean {
+  return (
+    value === jsonNull ||
+    (value !== null &&
+      typeof value === 'object' &&
+      (value as { constructor?: { name?: string } }).constructor?.name ===
+        'JsonNull')
+  );
+}
+
+// --- Query-shape types (Prisma.*WhereInput / Select / Include / ...) -----
+
+/** Delegate argument bag; see header for why this is an index signature. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type WhereInput = { [key: string]: any };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type SelectInput = { [key: string]: any };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type IncludeInput = { [key: string]: any };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type CreateInput = { [key: string]: any };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type UpdateInput = { [key: string]: any };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type FindManyArgs = { [key: string]: any };
+
+export type AttendanceDeviceWhereUniqueInput = WhereInput;
+export type AttendanceDeviceCreateInput = CreateInput;
+export type PaymentWhereInput = WhereInput;
+export type OrderWhereInput = WhereInput;
+export type OrderItemWhereInput = WhereInput;
+export type OrderItemListRelationFilter = WhereInput;
+export type OrderSelect = SelectInput;
+export type CommissionLedgerV2WhereInput = WhereInput;
+export type CourierSettlementInvoiceWhereInput = WhereInput;
+export type DispatchWhereInput = WhereInput;
+export type EmployeeInclude = IncludeInput;
+export type AttendanceDayInclude = IncludeInput;
+export type AttendanceDayUpdateInput = UpdateInput;
+export type ProductSelect = SelectInput;
+export type ManagedStockLedgerWhereInput = WhereInput;
+export type SystemSettingFindManyArgs = FindManyArgs;
+export type RefundWhereInput = WhereInput;
+export type OrderItemSelect = SelectInput;
+export type ProductVariantSelect = SelectInput;
+export type OrderItemInclude = IncludeInput;
+export type ShipmentWhereInput = WhereInput;
+export type TrackingSnapshotWhereInput = WhereInput;
+
+// --- Model row types (schema.prisma scalar sets) --------------------------
+
+export interface CourierSettlementInvoice {
+  tenantId: string;
+  id: string;
+  displayId: string;
+  courier: string;
+  provider: string | null;
+  credentialSetId: string | null;
+  invoiceNo: string | null;
+  invoiceDate: Date;
+  rowCount: number;
+  fileStorageId: string | null;
+  fileOriginalName: string | null;
+  fileSha256: string | null;
+  fileMime: string | null;
+  fileSize: number | null;
+  rawTotals: JsonValue | null;
+  sourceHeaders: JsonValue | null;
+  effectiveTotals: JsonValue | null;
+  isRevision: boolean;
+  revisionOfId: string | null;
+  supersedesInvoiceId: string | null;
+  state: CourierSettlementInvoiceState;
+  importProgress: number;
+  importStage: string | null;
+  finalizingToken: string | null;
+  finalizingStartedAt: Date | null;
+  finalizedAt: Date | null;
+  finalizedBy: string | null;
+  journalEntryId: string | null;
+  accountingStatus: CourierSettlementAccountingStatus;
+  accountingError: string | null;
+  accountingAttemptedAt: Date | null;
+  accountingAttemptedBy: string | null;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UserPermissionOverride {
+  tenantId: string;
+  id: string;
+  betterAuthUserId: string;
+  overridePermissions: string[];
+  deniedPermissions: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface FinancialPeriod {
+  tenantId: string;
+  id: string;
+  name: string;
+  startDate: Date;
+  endDate: Date;
+  isClosed: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface TrackingContext {
+  tenantId: string;
+  id: string;
+  ctxId: string;
+  externalId: string;
+  ip: string | null;
+  userAgent: string | null;
+  url: string | null;
+  referrer: string | null;
+  identifiers: JsonValue;
+  firstSeenAt: Date;
+  lastSeenAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}

@@ -16,7 +16,10 @@ import { OrdersEventService } from '../orders/orders-event.service';
 import { CacheService } from '../cache/cache.service';
 import { normalizeInvoiceForCompare } from '../courier-manager/courier-settle-guard';
 import { dhakaDateParts } from '../common/utils/dhaka-time';
-import { Prisma } from '@prisma/client';
+import {
+  isKnownRequestError,
+  type TransactionClient,
+} from '../database/shared-types';
 import { CreateExchangeOrderDto } from './dto/create-exchange-order.dto';
 import { assertNoManualLines } from '../returns/return-guard';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -698,10 +701,7 @@ export class ExchangeService {
         };
       }
     } catch (err) {
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002'
-      ) {
+      if (isKnownRequestError(err, 'P2002')) {
         throw new ConflictException(
           'Could not allocate a unique exchange order number. Please retry.',
         );
@@ -726,7 +726,7 @@ export class ExchangeService {
    * staff assignment or the next exchange.
    */
   private async linkUnmatchedDispatches(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     original: { id: string; displayId: string },
     exchangeOrderId: string,
   ): Promise<void> {
@@ -764,7 +764,7 @@ export class ExchangeService {
   }
 
   private async settle(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     original: { id: string; displayId: string },
     exchangeTotal: number,
     exchangeId: string,

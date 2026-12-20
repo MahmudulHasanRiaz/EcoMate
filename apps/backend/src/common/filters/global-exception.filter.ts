@@ -6,7 +6,10 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import {
+  isKnownRequestError,
+  type CodedDbError,
+} from '../../database/shared-types';
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { ServerResponse } from 'node:http';
 import { captureError } from '../../observability/sentry';
@@ -27,7 +30,7 @@ const PRISMA_USER_MESSAGES: Record<string, string> = {
   P2039: 'A required database relation is missing. Please contact support.',
 };
 
-function parsePrismaError(exception: Prisma.PrismaClientKnownRequestError): {
+function parsePrismaError(exception: CodedDbError): {
   status: number;
   message: string;
 } {
@@ -93,8 +96,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<FastifyReply | ServerResponse>();
     const request = ctx.getRequest<FastifyRequest>();
 
-    // Handle Prisma errors with user-friendly messages
-    if (exception instanceof Prisma.PrismaClientKnownRequestError) {
+    // Handle coded database errors (P2002/P2025/...) with
+    // user-friendly messages. Duck-typed on the P#### code: the
+    // pinned Drizzle legs throw plain coded Errors, which the old
+    // instanceof check never matched (they fell through to 500).
+    if (isKnownRequestError(exception)) {
       const { status, message } = parsePrismaError(exception);
       const body = {
         message,
@@ -104,7 +110,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       };
 
       this.logger.warn(
-        `Prisma error ${exception.code} at ${request.method} ${request.url.split('?')[0]}: ${exception.message}`,
+        `Database error ${exception.code} at ${request.method} ${request.url.split('?')[0]}: ${exception.message}`,
       );
 
       sendResponse(response, status, body);

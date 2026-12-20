@@ -26,7 +26,7 @@ import {
   Optional,
   Inject,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { CustomersService } from '../customers/customers.service';
@@ -900,7 +900,7 @@ private async resolveCanonicalLead(
 
   private async fireOfflinePurchase(
     order: any,
-    tx?: Prisma.TransactionClient,
+    tx?: TransactionClient,
   ) {
     try {
       let email = '';

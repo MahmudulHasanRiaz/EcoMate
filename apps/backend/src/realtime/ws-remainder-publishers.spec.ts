@@ -12,7 +12,7 @@ installTenantContext();
  * an action-only payload. Tenant comes from ALS only (fail closed).
  */
 import { Test, TestingModule } from '@nestjs/testing';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../database/shared-types';
 import { StockService } from '../stock/stock.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { StockRouterService } from '../stock/stock-router.service';
@@ -347,7 +347,7 @@ describe('WS remainder publishers (stock + expenses)', () => {
           create: jest.fn(async ({ data }: any) => {
             const key = `${data.sourceType}|${data.sourceId}`;
             if (seen.has(key)) {
-              throw new Prisma.PrismaClientKnownRequestError('unique', {
+              throw new KnownRequestError('unique', {
                 code: 'P2002',
                 clientVersion: 'test',
               });

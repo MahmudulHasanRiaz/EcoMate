@@ -8,7 +8,7 @@ import {
   selectReferralsWrites,
 } from './referrals-drizzle.repository';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
-import type { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePhone, phoneVariants } from '../common/utils/phone-utils';
@@ -519,7 +519,7 @@ function couponCodeFromDescription(description: string | null): string | null {
 }
 
 async function uniqueCouponCode(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   leadId: string,
   kind: string,
 ): Promise<string> {

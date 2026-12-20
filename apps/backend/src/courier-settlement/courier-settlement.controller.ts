@@ -18,7 +18,7 @@ import {
   Res,
 } from '@nestjs/common';
 import * as fastify from 'fastify';
-import { Prisma } from '@prisma/client';
+import type { CourierSettlementInvoiceWhereInput } from '../database/shared-types';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
@@ -349,7 +349,7 @@ export class CourierSettlementController {
   async reconciliationQueue(@Query() query: InvoiceListQueryDto) {
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 25));
-    const where: Prisma.CourierSettlementInvoiceWhereInput = {
+    const where: CourierSettlementInvoiceWhereInput = {
       state: { notIn: ['DISCARDED', 'UPLOADED', 'ANALYZED'] },
     };
     if (query.courier) where.courier = query.courier;

@@ -15,7 +15,7 @@ import { DispatchService } from '../dispatch/dispatch.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { StockService } from '../stock/stock.service';
 import { CacheService } from '../cache/cache.service';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../database/shared-types';
 
 /** Stock primitives RtnService calls directly (removed-line hold release). */
 const STOCK_STUB = {
@@ -114,7 +114,7 @@ function makePrismaFake(state: {
       },
       create: async ({ data }: any) => {
         if (state.failOnRtnCreate) {
-          const err: any = new Prisma.PrismaClientKnownRequestError(
+          const err: any = new KnownRequestError(
             'Unique constraint failed',
             { code: 'P2002', clientVersion: '5.0.0' } as any,
           );

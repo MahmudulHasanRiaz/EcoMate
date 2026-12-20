@@ -17,7 +17,7 @@ import {
   selectDispatchCancelConfirm,
   selectDispatchCancelEvaluate,
 } from './dispatch-cancel-drizzle.repository';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
 import { DispatchCancelEvaluation, courierLabel, evaluateDispatchCancelEligibility, formatCollectedAt, isPanelCancelPending } from './dispatch-cancel-eligibility';
@@ -305,7 +305,7 @@ export class DispatchCancelService {
    * has nothing to cancel in the panel, so it is confirmed immediately.
    */
   async apply(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     plan: DispatchCancelPlan,
     actor?: string,
   ): Promise<void> {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../database/shared-types';
 import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
@@ -661,7 +661,7 @@ const WRITE_OPTIONS = {
 
 const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
 function codedError(code: string, message: string): Error {
-  return new Prisma.PrismaClientKnownRequestError(message, {
+  return new KnownRequestError(message, {
     code,
     clientVersion: 'packet19e',
   });

@@ -1,6 +1,9 @@
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { Decimal } from '../database/shared-types';
+import {
+  Decimal,
+  isKnownRequestError,
+  type TransactionClient,
+} from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantEventsService } from '../realtime/tenant-events.service';
 import { publishTenantTopics } from '../realtime/publish-tenant-topic';
@@ -91,7 +94,7 @@ export class CompensationExpenseService {
 
   async postCompensationExpense(
     input: PostCompensationExpenseInput,
-    tx?: Prisma.TransactionClient | PrismaService,
+    tx?: TransactionClient | PrismaService,
   ): Promise<void> {
     const db = tx ?? this.db;
     const categoryId = await this.resolveCategory(input.categorySlug, db);
@@ -120,7 +123,7 @@ export class CompensationExpenseService {
 
   async reverseCompensationExpense(
     input: ReverseCompensationExpenseInput,
-    tx?: Prisma.TransactionClient | PrismaService,
+    tx?: TransactionClient | PrismaService,
   ): Promise<void> {
     const db = tx ?? this.db;
 
@@ -154,7 +157,7 @@ export class CompensationExpenseService {
 
   private async resolveCategory(
     slug: CompensationCategorySlug,
-    db: Prisma.TransactionClient | LaneDPinnedClient,
+    db: TransactionClient | LaneDPinnedClient | PrismaService,
   ): Promise<string> {
     const existing = await db.expenseCategory.findFirst({
       where: { slug },
@@ -199,7 +202,5 @@ function round2(value: number): number {
 }
 
 function isUniqueViolation(err: unknown): boolean {
-  return (
-    err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
-  );
+  return isKnownRequestError(err, 'P2002');
 }

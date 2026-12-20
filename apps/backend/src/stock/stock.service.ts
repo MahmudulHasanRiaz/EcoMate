@@ -11,7 +11,7 @@ import type {
   LaneDPinnedClient,
 } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import type { MovementDirection, ManagedStockMovementType } from '../database/shared-types';
 import { Decimal } from '../database/shared-types';
 import { ReferenceEntity } from '../database/shared-types';
 import { CacheService } from '../cache/cache.service';
@@ -591,7 +591,7 @@ export class StockService {
   private async logPhysicalInventoryLedger(params: {
     snapshots: PhysicalChangeSnapshot[];
     warehouseId: string;
-    direction: Prisma.$PhysicalInventoryLedgerPayload['scalars']['direction'];
+    direction: MovementDirection;
     type: string;
     reference: string;
     performedBy: string | undefined;
@@ -652,9 +652,9 @@ export class StockService {
 
   private async logManagedStockLedger(
     targets: StockTarget[],
-    direction: Prisma.$ManagedStockLedgerPayload['scalars']['direction'],
-    type: Prisma.$ManagedStockLedgerPayload['scalars']['type'],
-    referenceType: Prisma.$ManagedStockLedgerPayload['scalars']['referenceType'],
+    direction: MovementDirection,
+    type: ManagedStockMovementType,
+    referenceType: ReferenceEntity,
     referenceId: string | undefined,
     performedBy: string | undefined,
     note: string | undefined,
@@ -1292,8 +1292,8 @@ export class StockService {
         await this.logManagedStockLedger(
           movedTargets,
           'IN',
-          (params.ledgerType as Prisma.$ManagedStockLedgerPayload['scalars']['type']) || 'MANUAL_ADD',
-          (params.referenceType as Prisma.$ManagedStockLedgerPayload['scalars']['referenceType']) || 'MANUAL',
+          (params.ledgerType as ManagedStockMovementType) || 'MANUAL_ADD',
+          (params.referenceType as ReferenceEntity) || 'MANUAL',
           params.referenceId ?? params.reference,
           params.performedBy,
           `Added via ${params.reference}`,
@@ -1320,7 +1320,7 @@ export class StockService {
         await this.logManagedStockLedger(
           movedTargets,
           'OUT',
-          (params.ledgerType as Prisma.$ManagedStockLedgerPayload['scalars']['type']) || 'MANUAL_REMOVE',
+          (params.ledgerType as ManagedStockMovementType) || 'MANUAL_REMOVE',
           'MANUAL',
           params.reference,
           params.performedBy,

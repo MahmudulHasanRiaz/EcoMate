@@ -181,7 +181,7 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
   /**
    * 90d — drop the raw payload from old snapshots. The envelope
    * (eventId/eventType/eventTime/orderId/ctxId) survives for joins and the
-   * 2-year archive pass. `Prisma.JsonNull` (not SQL NULL) is stored because the
+   * 2-year archive pass. JSON 'null' (not SQL NULL) is stored because the
    * column is NOT NULL; the predicate re-checks JSON-null so an already-nulled
    * row is not visited twice.
    */

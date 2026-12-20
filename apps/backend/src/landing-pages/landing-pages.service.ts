@@ -7,7 +7,7 @@ import {
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { isKnownRequestError } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateLandingPageDto,
@@ -167,11 +167,7 @@ export class LandingPagesService {
 
   private handlePrismaError(e: unknown, slug?: string): never {
     // Coded P2002 from the Drizzle leg maps identically to Prisma's.
-    if (
-      (e instanceof Prisma.PrismaClientKnownRequestError &&
-        e.code === 'P2002') ||
-      (e as { code?: string } | null)?.code === 'P2002'
-    ) {
+    if (isKnownRequestError(e, 'P2002')) {
       throw new ConflictException(`Slug "${slug}" is already in use`);
     }
     throw e;

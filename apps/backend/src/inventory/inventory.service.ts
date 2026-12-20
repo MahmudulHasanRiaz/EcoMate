@@ -8,8 +8,15 @@ import { StockRouterService } from '../stock/stock-router.service';
 import { CostingLotService, CostingLotShortfallError } from '../stock/costing-lot.service';
 import { CacheService } from '../cache/cache.service';
 import { ManagedStockLedgerService } from './managed-stock-ledger.service';
-import { Prisma } from '@prisma/client';
-import { Decimal } from '../database/shared-types';
+import {
+  Decimal,
+  isKnownRequestError,
+  type AvailabilityMode,
+  type CodedDbError,
+  type JsonValue,
+  type ProductSelect,
+  type TransactionClient,
+} from '../database/shared-types';
 import { randomUUID } from 'crypto';
 import { ValuationQueryDto, StockTransferDto } from './dto/valuation.dto';
 import { LedgerQueryDto } from './dto/ledger-query.dto';
@@ -58,11 +65,28 @@ const PRODUCT_LOOKUP_SELECT = {
       },
     },
   },
-} satisfies Prisma.ProductSelect;
+} satisfies ProductSelect;
 
-type ProductLookupRow = Prisma.ProductGetPayload<{
-  select: typeof PRODUCT_LOOKUP_SELECT;
-}>;
+/** Product lookup projection, mirroring PRODUCT_LOOKUP_SELECT. */
+interface ProductLookupRow {
+  id: string;
+  name: string;
+  sku: string | null;
+  type: string;
+  images: JsonValue | null;
+  availabilityMode: AvailabilityMode;
+  managedStockQuantity: number;
+  reservedStock: number;
+  variants: {
+    id: string;
+    sku: string;
+    managedStockQuantity: number;
+    reservedStock: number;
+    attributeValues: {
+      attributeValue: { value: string } | null;
+    }[];
+  }[];
+}
 
 @Injectable()
 export class InventoryService {
@@ -1017,7 +1041,7 @@ export class InventoryService {
         },
       },
       _count: { select: { orderItems: true } },
-    } satisfies Prisma.ProductSelect;
+    } satisfies ProductSelect;
 
     let data: any[];
     let total: number;
@@ -2143,7 +2167,7 @@ export class InventoryService {
   async transfer(
     dto: StockTransferDto,
     performedBy?: string,
-    tx?: Prisma.TransactionClient,
+    tx?: TransactionClient,
   ) {
     if (!tx) {
       const drizzleTransfer = this.drizzleHarderWrite('inventory.transfer');
@@ -2162,7 +2186,7 @@ export class InventoryService {
       }
     }
     // Caller-tx leg only: without tx the transfer repo above handled it.
-    const prisma = tx as Prisma.TransactionClient;
+    const prisma = tx as TransactionClient;
 
     const [product, sourceWarehouse, destWarehouse] = await Promise.all([
       prisma.product.findFirst({
@@ -2253,8 +2277,7 @@ export class InventoryService {
       // race. The winner's transfer IS the answer — return it rather than
       // reporting a failure for a movement that already happened.
       if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002' &&
+        isKnownRequestError(err, 'P2002') &&
         this.isStockTransferIdempotencyConflict(err)
       ) {
         const winner = await prisma.stockTransfer.findFirst({
@@ -2271,7 +2294,7 @@ export class InventoryService {
    * some other constraint failing in the same transaction)?
    */
   private isStockTransferIdempotencyConflict(
-    err: Prisma.PrismaClientKnownRequestError,
+    err: CodedDbError,
   ): boolean {
     const target = (err.meta as { target?: unknown } | undefined)?.target;
     const fields = Array.isArray(target) ? target.map(String) : [String(target ?? '')];
@@ -2284,7 +2307,7 @@ export class InventoryService {
     sourceWarehouse: { id: string; name: string },
     destWarehouse: { id: string; name: string },
     performedBy: string | undefined,
-    prisma: Prisma.TransactionClient,
+    prisma: TransactionClient,
   ) {
     // Create StockTransfer header
     const transfer = await prisma.stockTransfer.create({

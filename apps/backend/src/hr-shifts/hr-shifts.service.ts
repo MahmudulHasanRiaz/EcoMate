@@ -6,7 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { isKnownRequestError } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -294,11 +294,7 @@ export class ShiftService {
   }
 
   private translateUnique(err: unknown, name?: string, code?: string) {
-    if (
-      (err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002') ||
-      (err as { code?: string } | null)?.code === 'P2002'
-    ) {
+    if (isKnownRequestError(err, 'P2002')) {
       return new ConflictException(
         'A shift preset with that name or code already exists',
       );

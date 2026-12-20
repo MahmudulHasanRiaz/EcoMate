@@ -4073,7 +4073,7 @@ class Ops {
       });
       return this.run(text, params);
     }
-    // Prisma.sql template: { strings, values } (Sql object).
+    // sql`` fragment: { strings, values } (SqlFragment).
     const s = sqlObj as { strings?: string[]; values?: unknown[]; text?: string; sql?: string };
     if (Array.isArray(s?.strings)) {
       let text = '';

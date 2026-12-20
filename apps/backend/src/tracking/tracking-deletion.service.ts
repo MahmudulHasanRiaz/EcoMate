@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import type { TrackingSnapshotWhereInput } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingSnapshotPayload } from './tracking-snapshot.types';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -130,7 +130,7 @@ export class DeletionService {
    * JSON null) are skipped. Returns the number of payloads updated.
    */
   private async anonymizeSnapshots(
-    where: Prisma.TrackingSnapshotWhereInput,
+    where: TrackingSnapshotWhereInput,
   ): Promise<number> {
     const dw = this.drizzleWrite();
     {

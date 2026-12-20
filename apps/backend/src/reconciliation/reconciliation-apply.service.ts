@@ -14,7 +14,7 @@ import {
   selectReconciliationRunClaim,
   selectReconciliationWrites,
 } from './reconciliation-drizzle.repository';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -515,7 +515,7 @@ export class ReconciliationApplyService {
    * collide with — or renumber — an existing return.
    */
   private async generateBackfillDisplayId(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     date: Date,
   ): Promise<string> {
     const { year, month, day } = dhakaDateParts(date);
@@ -876,7 +876,7 @@ export class ReconciliationApplyService {
    * exist for that warehouse.
    */
   private async restorePhysicalIntoAllocations(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     params: {
       orderId: string;
       returnId: string;

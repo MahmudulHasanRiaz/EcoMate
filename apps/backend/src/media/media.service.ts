@@ -19,7 +19,7 @@ import {
   Inject,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { dbNull } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   MediaPinnedDrizzleRepository,
@@ -1254,7 +1254,7 @@ export class MediaService {
       data: {
         processingStatus: 'UPLOADED',
         processingError: null,
-        derivativeManifest: Prisma.DbNull,
+        derivativeManifest: dbNull,
         blurUrl: null,
         updatedAt: new Date(),
       },
@@ -1277,7 +1277,7 @@ export class MediaService {
         data: {
           processingStatus: 'UPLOADED',
           processingError: null,
-          derivativeManifest: Prisma.DbNull,
+          derivativeManifest: dbNull,
           blurUrl: null,
           updatedAt: new Date(),
         },

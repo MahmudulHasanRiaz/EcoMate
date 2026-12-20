@@ -45,8 +45,10 @@ import {
   GatewayPublicListPresenceDrizzleRepository,
   selectGatewayPublicListPresence,
 } from './gateway-public-list-presence-drizzle.repository';
-import { Prisma } from '@prisma/client';
-import { PaymentOptionType } from '../database/shared-types';
+import {
+  PaymentOptionType,
+  isKnownRequestError,
+} from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { Public } from '../common/decorators/public.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
@@ -873,11 +875,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
           type,
         );
     } catch (err) {
-      if (
-        (err instanceof Prisma.PrismaClientKnownRequestError ||
-          (err as { code?: string })?.code === 'P2025') &&
-        (err as { code?: string }).code === 'P2025'
-      )
+      if (isKnownRequestError(err, 'P2025'))
         throw new NotFoundException(
           `Product override not found for product ${productId}, type ${type}`,
         );
@@ -935,11 +933,7 @@ export class GatewayConfigController implements OnApplicationBootstrap {
           type,
         );
     } catch (err) {
-      if (
-        (err instanceof Prisma.PrismaClientKnownRequestError ||
-          (err as { code?: string })?.code === 'P2025') &&
-        (err as { code?: string }).code === 'P2025'
-      )
+      if (isKnownRequestError(err, 'P2025'))
         throw new NotFoundException(
           `Combo override not found for combo ${comboId}, type ${type}`,
         );

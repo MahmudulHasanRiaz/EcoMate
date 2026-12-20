@@ -12,7 +12,7 @@
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import type { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import {
   addressFingerprint,
   addressSyncCandidates,
@@ -81,7 +81,7 @@ export class CustomerAddressService {
    * records with identical contents — intentional, not a duplicate. See the
    * CustomerAddress model comment.
    */
-  async syncFromOrder(tx: Prisma.TransactionClient, input: SyncFromOrderInput): Promise<number> {
+  async syncFromOrder(tx: TransactionClient, input: SyncFromOrderInput): Promise<number> {
     const { customerProfileId } = input;
     if (!customerProfileId) return 0;
 

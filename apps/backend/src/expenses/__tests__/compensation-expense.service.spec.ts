@@ -1,8 +1,8 @@
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../../database/shared-types';
 import { CompensationExpenseService } from '../compensation-expense.service';
 
 function dupError() {
-  return new Prisma.PrismaClientKnownRequestError('unique', {
+  return new KnownRequestError('unique', {
     code: 'P2002',
     clientVersion: 'test',
   });

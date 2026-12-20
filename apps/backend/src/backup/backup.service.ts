@@ -13,7 +13,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
-import { Prisma } from '@prisma/client';
+import { sql, dbNull, type TransactionClient } from '../database/shared-types';
 import { Queue, type JobType } from 'bullmq';
 import { Client } from 'pg';
 import { CronExpressionParser } from 'cron-parser';
@@ -339,7 +339,7 @@ export class BackupService implements OnModuleInit {
   ): Promise<void> {
     if (phase === 'preparing') {
       const inserted = await this.pinnedClient().$executeRaw(
-        Prisma.sql`
+        sql`
           INSERT INTO "ecomate_control"."backup_restore_operation"
             ("operation_id", "phase", "execution_role", "updated_at")
           VALUES (
@@ -360,7 +360,7 @@ export class BackupService implements OnModuleInit {
     }
 
     const updated = await this.pinnedClient().$executeRaw(
-      Prisma.sql`
+      sql`
         UPDATE "ecomate_control"."backup_restore_operation"
         SET
           "phase" = ${phase},
@@ -380,7 +380,7 @@ export class BackupService implements OnModuleInit {
     RestoreControlOperation[]
   > {
     return this.pinnedClient().$queryRaw<RestoreControlOperation[]>(
-      Prisma.sql`
+      sql`
         SELECT
           "operation_id" AS "operationId",
           "phase",
@@ -397,7 +397,7 @@ export class BackupService implements OnModuleInit {
     operationId: string,
   ): Promise<RestoreControlOperation | null> {
     const rows = await this.pinnedClient().$queryRaw<RestoreControlOperation[]>(
-      Prisma.sql`
+      sql`
         SELECT
           "operation_id" AS "operationId",
           "phase",
@@ -421,13 +421,13 @@ export class BackupService implements OnModuleInit {
     // "no active restore" — not a backup failure. Same to_regclass guard
     // as main.ts and media-queue.service.ts use for this table.
     const exists = await (client.$queryRaw as <T>(...args: any[]) => Promise<T>)<Array<{ exists: boolean }>>(
-      Prisma.sql`SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
+      sql`SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
     );
     if (!exists[0]?.exists) return null;
     const rows = await (client.$queryRaw as <T>(...args: any[]) => Promise<T>)<
       Array<{ operationId: string; phase: RestoreControlPhase }>
     >(
-      Prisma.sql`
+      sql`
         SELECT
           "operation_id" AS "operationId",
           "phase"
@@ -447,7 +447,7 @@ export class BackupService implements OnModuleInit {
     const sourceJson = JSON.stringify(sourceSnapshot);
     const catalogJson = JSON.stringify(catalogSnapshots);
     const updated = await this.pinnedClient().$executeRaw(
-      Prisma.sql`
+      sql`
         UPDATE "ecomate_control"."backup_restore_operation"
         SET
           "source_snapshot" = ${sourceJson}::jsonb,
@@ -467,7 +467,7 @@ export class BackupService implements OnModuleInit {
     operationId: string,
   ): Promise<void> {
     await this.pinnedClient().$executeRaw(
-      Prisma.sql`
+      sql`
         DELETE FROM "ecomate_control"."backup_restore_operation"
         WHERE "operation_id" = ${operationId}
       `,
@@ -659,7 +659,7 @@ export class BackupService implements OnModuleInit {
    * PostgreSQL lock protects the shared database without schema changes.
    */
   private async withLifecycleLock<T>(
-    action: (tx: Prisma.TransactionClient) => Promise<T>,
+    action: (tx: TransactionClient) => Promise<T>,
     timeoutMs = 30_000,
   ): Promise<T> {
     return this.pinnedClient().$transaction(
@@ -1398,7 +1398,7 @@ export class BackupService implements OnModuleInit {
     const estimatedRows = await this.pinnedClient().$queryRaw<
       Array<{ bytes: string }>
     >(
-      Prisma.sql`
+      sql`
         SELECT COALESCE(SUM(pg_table_size(c.oid)), 0)::text AS "bytes"
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -3641,7 +3641,7 @@ export class BackupService implements OnModuleInit {
             data: {
               processingStatus: 'FAILED',
               processingError: originalError,
-              derivativeManifest: Prisma.DbNull,
+              derivativeManifest: dbNull,
               blurUrl: null,
               updatedAt: new Date(),
             },
@@ -3728,7 +3728,7 @@ export class BackupService implements OnModuleInit {
             data: {
               processingStatus: 'UPLOADED',
               processingError: null,
-              derivativeManifest: Prisma.DbNull,
+              derivativeManifest: dbNull,
               blurUrl: null,
               updatedAt: new Date(),
             },

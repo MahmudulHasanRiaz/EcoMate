@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { Prisma } from '@prisma/client';
+import { sql } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DlqService, DlqStats } from './dlq.service';
 import { DispatchStatus, DISPATCH_STATUS } from './tracking.constants';
@@ -946,7 +946,7 @@ export class MonitoringService {
   ): Promise<ReconciliationOrderRow[]> {
     const tenantId = getTenantContext()?.tenantId;
     if (tenantId && UUID_RE.test(tenantId)) {
-      const rows = await this.pinnedDb().$queryRaw<any[]>(Prisma.sql`
+      const rows = await this.pinnedDb().$queryRaw<any[]>(sql`
         SELECT o.id, o."displayId", o.source::text AS source,
           o."salesChannel"::text AS "salesChannel", o."sourcePlatform",
           o."sourceType", o."posSessionId", o."idempotencyKey",

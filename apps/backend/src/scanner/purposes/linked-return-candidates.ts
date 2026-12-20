@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import type { OrderItemSelect, ProductSelect, ProductVariantSelect } from '../../database/shared-types';
 import type { LaneDPinnedClient } from '../../common/lane-d-pinned-drizzle.repository';
 import { ITEM_PREVIEW_CAP, orderItemPreview } from '../scanner-resolver';
 import { ScanItemPreview, ScanLinkedCandidate } from '../scanner.types';
@@ -72,14 +72,14 @@ const ORDER_ITEM_SELECT = {
       },
     },
   },
-} satisfies Prisma.OrderItemSelect;
+} satisfies OrderItemSelect;
 
 const PRODUCT_SELECT = {
   id: true,
   name: true,
   sku: true,
   images: true,
-} satisfies Prisma.ProductSelect;
+} satisfies ProductSelect;
 
 const VARIANT_SELECT = {
   id: true,
@@ -94,7 +94,7 @@ const VARIANT_SELECT = {
       },
     },
   },
-} satisfies Prisma.ProductVariantSelect;
+} satisfies ProductVariantSelect;
 
 /**
  * Picker hygiene (2026-10-28): the scanner picker renders candidates

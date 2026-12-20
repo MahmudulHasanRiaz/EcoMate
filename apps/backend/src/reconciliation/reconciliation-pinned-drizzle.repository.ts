@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { isDbNullValue, isJsonNullValue } from '../database/shared-types';
 import { Decimal } from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import type { TenantTx } from '../database/database.types';
@@ -22,7 +22,7 @@ import { getTenantContext } from '../tenancy/tenant-context';
  *   writes bind ::numeric. BigInt ::text -> BigInt. TIMESTAMP(3)
  *   read AT TIME ZONE 'UTC', bound naive-UTC; @db.Date ::text ->
  *   UTC-midnight Date, bound ::date; enums ::text read, cast on
- *   write; JSON ::jsonb (Prisma.DbNull -> SQL NULL, plain null ->
+ *   write; JSON ::jsonb (DbNull sentinel -> SQL NULL, plain null ->
  *   JSON null, matching Prisma).
  * - The delegate surface (findFirst/findUnique/findMany/count/
  *   create/createMany/update/updateMany/upsert/delete/deleteMany/
@@ -108,14 +108,8 @@ function field(model: string, name: string): FieldSpec {
 function hasTenant(model: string): boolean {
   return spec(model).f.some((f) => f[0] === 'tenantId');
 }
-const isDbNull = (v: unknown): boolean =>
-  v !== null && typeof v === 'object' &&
-  ((v as object) === (Prisma as any).DbNull ||
-    (v as any)?.constructor?.name === 'DbNull');
-const isJsonNull = (v: unknown): boolean =>
-  v !== null && typeof v === 'object' &&
-  ((v as object) === (Prisma as any).JsonNull ||
-    (v as any)?.constructor?.name === 'JsonNull');
+const isDbNull = isDbNullValue;
+const isJsonNull = isJsonNullValue;
 
 function selectExpr(alias: string, f: FieldSpec): string {
   const [name, col, kind] = f;
@@ -377,7 +371,7 @@ function orderSql(model: string, alias: string, orderBy: unknown, params: unknow
   return parts.length ? ` ORDER BY ${parts.join(', ')}` : '';
 }
 
-/** Flatten Prisma.sql / join / raw fragments to text+params. */
+/** Flatten sql / join / raw fragments to text+params. */
 function flattenSql(input: unknown, params: unknown[]): string {
   if (typeof input === 'string') return input;
   const obj = input as Row;
@@ -395,7 +389,7 @@ function flattenValue(v: unknown, params: unknown[]): string {
   if (v !== null && typeof v === 'object' && Array.isArray((v as Row).strings))
     return flattenSql(v, params);
   if (Array.isArray(v)) {
-    // Prisma.join: values already carry separators as fragments
+    // join(): values already carry separators as fragments
     return v.map((item) => flattenValue(item, params)).join('');
   }
   params.push(Decimal.isDecimal(v) ? String(v) : v);

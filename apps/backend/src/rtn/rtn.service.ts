@@ -15,7 +15,10 @@ import { DispatchService } from '../dispatch/dispatch.service';
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { StockService } from '../stock/stock.service';
 import { CacheService } from '../cache/cache.service';
-import { Prisma } from '@prisma/client';
+import {
+  isKnownRequestError,
+  type TransactionClient,
+} from '../database/shared-types';
 import { CreateReturnOrderDto } from './dto/create-return-order.dto';
 import {
   generateReturnDisplayId,
@@ -689,11 +692,7 @@ export class RtnService {
     } catch (err) {
       // Database-level enforcement of the one-OPEN-RTN-per-original rule: the
       // partial unique index rejects the second concurrent creator.
-      if (
-        (err instanceof Prisma.PrismaClientKnownRequestError &&
-          err.code === 'P2002') ||
-        (err as { code?: string })?.code === 'P2002'
-      ) {
+      if (isKnownRequestError(err, 'P2002')) {
         throw new ConflictException(
           'An open Return Order already exists for this order.',
         );
@@ -1256,7 +1255,7 @@ export class RtnService {
    * the stock movement. Creates the row when the courier flow had none.
    */
   private async persistDispatchDamage(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     input: {
       orderId: string;
       dispatch: { consignmentId: string | null; courier: string };
@@ -1396,7 +1395,7 @@ export class RtnService {
    * CONSUMED/RELEASED reservation and on an already-zero counter).
    */
   private async releaseHoldsForRemovedLine(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     orderId: string,
     cycleId: string | null,
     item: {
@@ -1468,7 +1467,7 @@ export class RtnService {
   }
 
   private async releaseManagedHold(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     product:
       { availabilityMode: string; manageStock: boolean } | null | undefined,
     productId: string,

@@ -15,7 +15,7 @@ import {
 import { CancelReturnStockService } from '../stock/cancel-return-stock.service';
 import { restoreForOrderInTx } from '../stock/cancel-return-stock-drizzle.repository';
 
-import { Prisma } from '@prisma/client';
+import type { RefundWhereInput } from '../database/shared-types';
 import { CreateRefundDto, UpdateRefundStatusDto } from './dto/refund.dto';
 import {
   requireConfiguredGateway,
@@ -206,7 +206,7 @@ export class RefundsService {
   }) {
     const page = Math.max(1, query.page || 1);
     const perPage = Math.max(1, Math.min(100, query.perPage || 10));
-    const where: Prisma.RefundWhereInput = {};
+    const where: RefundWhereInput = {};
     if (query.status) where.status = query.status;
     if (query.orderId) where.orderId = query.orderId;
 

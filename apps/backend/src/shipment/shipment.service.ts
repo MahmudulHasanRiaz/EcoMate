@@ -1,6 +1,6 @@
 import { Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import type { ShipmentWhereInput } from '../database/shared-types';
 import { CreateOrUpdateShipmentDto, getAllowedTransitions } from './dto/shipment.dto';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -105,7 +105,7 @@ export class ShipmentService {
       100,
       Math.max(1, Math.floor(query.perPage ?? 10) || 10),
     );
-    const where: Prisma.ShipmentWhereInput = {};
+    const where: ShipmentWhereInput = {};
 
     if (query.search) {
       where.OR = [

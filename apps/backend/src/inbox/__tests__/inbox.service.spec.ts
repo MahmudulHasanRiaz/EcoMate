@@ -148,7 +148,7 @@ function mockPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue({ id: 'user-1' }),
     },
-    // Response-time badge (list, Prisma.sql via $queryRaw) + staff
+    // Response-time badge (list, sql fragment via $queryRaw) + staff
     // first-response aggregate ($queryRawUnsafe).
     $queryRaw: jest.fn().mockResolvedValue([]),
     $queryRawUnsafe: jest.fn().mockResolvedValue([]),

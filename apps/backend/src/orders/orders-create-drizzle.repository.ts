@@ -1,5 +1,5 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../database/shared-types';
 import { Decimal } from '../database/shared-types';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseService } from '../database/database.service';
@@ -338,7 +338,7 @@ const minMoney = (a: MoneyValue, b: MoneyValue): MoneyValue =>
 const ZERO = money('0');
 
 function codedError(code: string, message: string): Error {
-  return new Prisma.PrismaClientKnownRequestError(message, {
+  return new KnownRequestError(message, {
     code,
     clientVersion: 'packet26d',
   });

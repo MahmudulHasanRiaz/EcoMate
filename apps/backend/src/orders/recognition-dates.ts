@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import {
   findDeliveredTransition,
   resolveRevenueEvent,
@@ -142,7 +142,7 @@ export function recognitionPatchFromTimeline(
  * derived values equal the stored ones.
  */
 export async function refreshOrderRecognition(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   orderId: string,
 ): Promise<void> {
   const order = await tx.order.findFirst({

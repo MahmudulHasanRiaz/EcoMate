@@ -11,7 +11,7 @@
  * performs its own `systemSetting.findMany` (inside its tx where relevant)
  * and parses via `parsePaymentSettings`.
  */
-import type { Prisma } from '@prisma/client';
+import type { SystemSettingFindManyArgs } from '../database/shared-types';
 
 export const PAYMENT_SETTING_KEYS = [
   'payments.staffAutoVerified',
@@ -60,7 +60,7 @@ export function parsePaymentSettings(
 export async function readPaymentSettings(db: {
   systemSetting: {
     findMany: (
-      args?: Prisma.SystemSettingFindManyArgs,
+      args?: SystemSettingFindManyArgs,
     ) => Promise<Array<{ key: string; value: string }>>;
   };
 }): Promise<PaymentSettings> {

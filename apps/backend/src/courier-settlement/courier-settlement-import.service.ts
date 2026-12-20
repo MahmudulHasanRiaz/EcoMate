@@ -20,9 +20,8 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { createHash } from 'crypto';
-import { CourierSettlementInvoice } from '@prisma/client';
+import type { CourierSettlementInvoice } from '../database/shared-types';
 import { CourierSettlementInvoiceState } from '../database/shared-types';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CourierSettlementPinnedDrizzleRepository,

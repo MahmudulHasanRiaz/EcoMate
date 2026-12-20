@@ -5,7 +5,7 @@ import {
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../../database/shared-types';
 import { WarehousesService } from '../warehouses.service';
 
 /**
@@ -138,7 +138,7 @@ describe('WarehousesService — bin moves + warehouse delete', () => {
   it('maps an FK-constrained warehouse delete to a clear BadRequest', async () => {
     prisma.warehouse.findFirst.mockResolvedValue({ id: 'wh-1', binLocations: [] });
     prisma.warehouse.delete.mockRejectedValue(
-      new Prisma.PrismaClientKnownRequestError(
+      new KnownRequestError(
         'Foreign key constraint violated',
         { code: 'P2003', clientVersion: 'test' } as any,
       ),

@@ -11,7 +11,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { Prisma, UserPermissionOverride } from '@prisma/client';
+import type { EmployeeInclude, TransactionClient, UserPermissionOverride } from '../database/shared-types';
 import {
   AttendanceMethod,
   AttendanceModeSetting,
@@ -169,7 +169,7 @@ export interface EmployeeListQuery {
   sortOrder?: 'asc' | 'desc';
 }
 
-const EMPLOYEE_DETAIL_INCLUDE: Prisma.EmployeeInclude = {
+const EMPLOYEE_DETAIL_INCLUDE: EmployeeInclude = {
   department: { select: { id: true, name: true, slug: true } },
   designation: { select: { id: true, name: true, slug: true, level: true } },
   // Preset permissions + custom access ride along so the HR edit dialog can
@@ -1555,7 +1555,7 @@ export class EmployeesService {
       });
     }
 
-    const guard = async (tx: Prisma.TransactionClient) => {
+    const guard = async (tx: TransactionClient) => {
       const flags = await Promise.all(
         DELETE_GUARD_MODELS.map(async (model) => {
           const count = await (tx as any)[model].count({

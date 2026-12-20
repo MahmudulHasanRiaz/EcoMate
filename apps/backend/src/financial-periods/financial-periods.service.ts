@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateFinancialPeriodDto } from './dto/create-financial-period.dto';
-import { FinancialPeriod } from '@prisma/client';
+import type { FinancialPeriod } from '../database/shared-types';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import {

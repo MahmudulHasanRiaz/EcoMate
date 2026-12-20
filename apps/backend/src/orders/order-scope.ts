@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import type { OrderWhereInput } from '../database/shared-types';
 
 /**
  * The revenue scope: orders that represent money actually sold.
@@ -23,7 +23,7 @@ import type { Prisma } from '@prisma/client';
 export const SALE_ORDER_KIND = 'SALE' as const;
 
 /** Predicate for Prisma queries: only real sales. */
-export function saleOrderOnlyWhere(): Prisma.OrderWhereInput {
+export function saleOrderOnlyWhere(): OrderWhereInput {
   return { kind: SALE_ORDER_KIND };
 }
 

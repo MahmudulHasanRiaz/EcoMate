@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -98,7 +98,7 @@ export class CommissionEngineService {
    */
   async recordTransition(
     input: RecordTransitionInput,
-    tx?: Prisma.TransactionClient,
+    tx?: TransactionClient,
   ): Promise<QualificationOutcome> {
     // packet22-D 'commissions.engine' (flag OFF): whole closure in
     // one withTenant tx. A caller-supplied Prisma tx stays Prisma —
@@ -276,7 +276,7 @@ export class CommissionEngineService {
    * backstop: a P2002 on the first-claim retries once as non-first.
    */
   private async insertTransitionRow(
-    client: Prisma.TransactionClient | PrismaService,
+    client: TransactionClient | PrismaService,
     row: {
       orderId: string;
       fromStatus: string | null;
@@ -349,7 +349,7 @@ export class CommissionEngineService {
    * Evaluate every active rule for this employee and purpose against the order.
    */
   private async qualifyForActor(
-    client: Prisma.TransactionClient | PrismaService,
+    client: TransactionClient | PrismaService,
     orderId: string,
     purpose: string,
     transitionId: string,
@@ -515,7 +515,7 @@ export class CommissionEngineService {
   }
 
   private async resolveEmployeeId(
-    client: Prisma.TransactionClient | PrismaService,
+    client: TransactionClient | PrismaService,
     actorUserId: string,
   ): Promise<string | null> {
     // The actor is a UserProfile.id (payload.sub). Resolve it to the linked

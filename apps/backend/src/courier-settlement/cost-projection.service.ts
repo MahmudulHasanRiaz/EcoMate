@@ -5,7 +5,7 @@
 // recorded on the order timeline and activity so the override is visible.
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CourierSettlementPinnedDrizzleRepository,
@@ -19,9 +19,9 @@ import { projectOrderCost, shippingCostWrite } from './cost-projection';
 import { FINALIZED_INVOICE_STATES } from './cost-projection';
 
 interface Tx {
-  order: Prisma.TransactionClient['order'];
-  courierSettlementRow: Prisma.TransactionClient['courierSettlementRow'];
-  courierSettlementException: Prisma.TransactionClient['courierSettlementException'];
+  order: TransactionClient['order'];
+  courierSettlementRow: TransactionClient['courierSettlementRow'];
+  courierSettlementException: TransactionClient['courierSettlementException'];
 }
 
 export interface WriteBackResult {

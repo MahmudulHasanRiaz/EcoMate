@@ -6,7 +6,7 @@ import {
   ScannerDrizzleRepository,
   selectScannerReads,
 } from '../scanner-drizzle.repository';
-import { Prisma } from '@prisma/client';
+import type { OrderItemInclude } from '../../database/shared-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RtnService } from '../../rtn/rtn.service';
 import {
@@ -340,7 +340,7 @@ export class ReturnPurpose implements ScanPurposeHandler {
           },
         },
       },
-    } satisfies Prisma.OrderItemInclude;
+    } satisfies OrderItemInclude;
 
     const [orders, rtns] = await Promise.all([
       this.db.order.findMany({

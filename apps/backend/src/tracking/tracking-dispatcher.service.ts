@@ -1,7 +1,7 @@
 import type { TenantJobData } from '../tenancy/tenant-job';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { TrackingContext } from '@prisma/client';
+import type { TrackingContext } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';

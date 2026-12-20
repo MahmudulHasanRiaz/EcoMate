@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../database/shared-types';
 import { randomUUID } from 'node:crypto';
 import {
   addMoney,
@@ -158,7 +158,7 @@ const ZERO = money('0');
 const EPS = money('0.005');
 
 function codedError(code: string, message: string): Error {
-  return new Prisma.PrismaClientKnownRequestError(message, {
+  return new KnownRequestError(message, {
     code,
     clientVersion: 'packet28b',
   });

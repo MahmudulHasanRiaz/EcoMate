@@ -26,7 +26,7 @@ import {
   mapCourierReturnSignal,
   mapCourierStatusToDispatchStatus,
 } from '../courier-manager/courier-status-mapper';
-import { Prisma } from '@prisma/client';
+import type { DispatchWhereInput } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
 import {
@@ -304,8 +304,8 @@ export class DispatchService {
   /** Shared filter builder for the list AND the overview metrics, so the
    * overview always describes exactly the set the list is showing
    * (owner requirement, 2026-11-02). */
-  private buildWhere(query: DispatchQueryDto): Prisma.DispatchWhereInput {
-    const where: Prisma.DispatchWhereInput = {};
+  private buildWhere(query: DispatchQueryDto): DispatchWhereInput {
+    const where: DispatchWhereInput = {};
 
     if (query.orderId) where.orderId = query.orderId;
     if (query.unmatched === 'true') where.orderId = null;

@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import type { OrderItemSelect } from '../database/shared-types';
 import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import {
   DispatchPreview,
@@ -267,7 +267,7 @@ export async function resolveScanIdentifier(
         },
       },
     },
-  } satisfies Prisma.OrderItemSelect;
+  } satisfies OrderItemSelect;
 
   if (ORDER_NUMBER.test(identifier)) {
     const order: any = drizzle

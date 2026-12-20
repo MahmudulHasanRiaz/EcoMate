@@ -13,7 +13,7 @@ import { CreateGrnDto } from './dto/create-grn.dto';
 import { UpdatePurchaseDto } from './dto/update-purchase.dto';
 import { ShortClosePurchaseDto } from './dto/short-close-purchase.dto';
 import { CancelPurchaseDto } from './dto/cancel-purchase.dto';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import { Decimal, PurchaseStatus } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import { Inject, Optional } from '@nestjs/common';
@@ -188,7 +188,7 @@ export class PurchasesService {
   }
 
   private async recordEvent(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
     purchaseId: string,
     type: string,
     message: string,
@@ -216,7 +216,7 @@ export class PurchasesService {
 
   private async validateSupplier(
     supplierId: string,
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
   ) {
     const supplier = await tx.supplier.findFirst({
       where: { id: supplierId },

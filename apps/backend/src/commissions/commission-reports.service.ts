@@ -8,7 +8,7 @@ import {
   type LedgerFilter,
 } from './commissions-drizzle.repository';
 
-import { Prisma } from '@prisma/client';
+import type { CommissionLedgerV2WhereInput } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
 import {
@@ -328,8 +328,8 @@ export class CommissionReportsService {
     departmentId?: string;
     from?: string;
     to?: string;
-  }): Promise<Prisma.CommissionLedgerV2WhereInput> {
-    const where: Prisma.CommissionLedgerV2WhereInput = {};
+  }): Promise<CommissionLedgerV2WhereInput> {
+    const where: CommissionLedgerV2WhereInput = {};
 
     if (query.employeeId) {
       where.employeeId = query.employeeId;
@@ -348,7 +348,7 @@ export class CommissionReportsService {
   }
 
   private async applyDateRange(
-    where: Prisma.CommissionLedgerV2WhereInput,
+    where: CommissionLedgerV2WhereInput,
     from?: string,
     to?: string,
   ) {

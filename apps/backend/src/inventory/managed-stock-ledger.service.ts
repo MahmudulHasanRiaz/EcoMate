@@ -6,7 +6,7 @@ import {
   inventoryDrizzleManagedLedger,
 } from './managed-stock-ledger-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient, ManagedStockLedgerWhereInput } from '../database/shared-types';
 import {
   ManagedStockMovementType,
   MovementDirection,
@@ -39,7 +39,7 @@ export class ManagedStockLedgerService {
       reason?: string;
       performedById?: string;
     },
-    tx?: Prisma.TransactionClient,
+    tx?: TransactionClient,
   ) {
     if (!tx) {
       const dual = inventoryDrizzleManagedLedger(this.database, this.flags);
@@ -63,7 +63,7 @@ export class ManagedStockLedgerService {
         }) as never;
       }
     }
-    const client = tx as Prisma.TransactionClient;
+    const client = tx as TransactionClient;
     return client.managedStockLedger.create({
       data: {
         productId: params.productId ?? null,
@@ -96,7 +96,7 @@ export class ManagedStockLedgerService {
   }) {
     const page = params.page || 1;
     const perPage = Math.min(100, Math.max(1, Math.floor(params.perPage ?? 50) || 50));
-    const where: Prisma.ManagedStockLedgerWhereInput = {};
+    const where: ManagedStockLedgerWhereInput = {};
     if (params.productId) where.productId = params.productId;
     if (params.variantId) where.variantId = params.variantId;
     if (params.type) where.type = params.type as any;

@@ -6,7 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import type { AttendanceDeviceWhereUniqueInput, AttendanceDeviceCreateInput } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import * as net from 'net';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,7 +40,7 @@ import {
   type LaneDPinnedClient,
 } from '../common/lane-d-pinned-drizzle.repository';
 
-type DeviceWhereUniqueInput = Prisma.AttendanceDeviceWhereUniqueInput;
+type DeviceWhereUniqueInput = AttendanceDeviceWhereUniqueInput;
 
 
 
@@ -221,7 +221,7 @@ export class AttendanceDevicesService {
   }
 
   async createDevice(dto: CreateAttendanceDeviceDto, actorId?: string) {
-    const data: Prisma.AttendanceDeviceCreateInput = {
+    const data: AttendanceDeviceCreateInput = {
       name: dto.name,
       deviceType: dto.deviceType,
       vendor: dto.vendor,

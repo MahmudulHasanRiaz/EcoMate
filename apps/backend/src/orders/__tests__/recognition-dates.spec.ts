@@ -16,7 +16,7 @@
  *   (partial recognition stays a JS fallback in computePnl);
  * - an unparseable Delivered timestamp is ignored, never an invented date.
  */
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../../database/shared-types';
 import {
   resolveRevenueEvent,
   type TimelineEntry,
@@ -214,7 +214,7 @@ describe('recognition-dates (Chunk 1, Piece A)', () => {
         dispatch: {
           aggregate: jest.fn().mockResolvedValue({ _max: { deliveredAt: dispatchMax } }),
         },
-      } as unknown as Prisma.TransactionClient;
+      } as unknown as TransactionClient;
     }
 
     it('writes the full derivation from live timeline + dispatch MAX', async () => {

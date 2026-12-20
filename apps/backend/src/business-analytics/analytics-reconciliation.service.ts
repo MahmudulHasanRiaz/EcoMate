@@ -8,8 +8,13 @@
  * never a silent pass.
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { PaymentStatus } from '../database/shared-types';
+import {
+  PaymentStatus,
+  type Decimal,
+  type JsonValue,
+  type OrderSelect,
+  type PaymentOptionType,
+} from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
@@ -711,7 +716,8 @@ export const MARKETING_OVERLAP_RE =
 
 /**
  * Candidate-order projection for the partition / double-reversal / COD-leak
- * re-derivation. Typed via the Prisma select payload — no `any` rows.
+ * re-derivation. Explicit row type mirroring the select below — no
+ * `any` rows.
  */
 const reconciliationCandidateSelect = {
   id: true,
@@ -740,11 +746,37 @@ const reconciliationCandidateSelect = {
     },
   },
   dispatches: { select: { deliveredAt: true } },
-} satisfies Prisma.OrderSelect;
+} satisfies OrderSelect;
 
-export type ReconciliationCandidate = Prisma.OrderGetPayload<{
-  select: typeof reconciliationCandidateSelect;
-}>;
+export interface ReconciliationCandidate {
+  id: string;
+  status: { name: string };
+  timeline: JsonValue | null;
+  paymentOptionType: PaymentOptionType | null;
+  customerId: string | null;
+  customerPhone: string | null;
+  guestPhone: string | null;
+  customerCity: string | null;
+  customerState: string | null;
+  customerZip: string | null;
+  shippingCost: Decimal | null;
+  shippingCharge: Decimal;
+  shippingCostSource: string | null;
+  payments: {
+    amount: Decimal;
+    status: PaymentStatus;
+    gatewayCode: string;
+    createdAt: Date;
+  }[];
+  refunds: {
+    id: string;
+    amount: Decimal;
+    status: string;
+    processedAt: Date | null;
+    createdAt: Date;
+  }[];
+  dispatches: { deliveredAt: Date | null }[];
+}
 
 @Injectable()
 export class AnalyticsReconciliationService {

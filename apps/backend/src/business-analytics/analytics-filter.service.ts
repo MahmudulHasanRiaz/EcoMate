@@ -14,7 +14,7 @@ import {
   BadRequestException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import type { PaymentWhereInput, OrderWhereInput, OrderItemWhereInput, OrderItemListRelationFilter } from '../database/shared-types';
 import { PaymentStatus } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -155,7 +155,7 @@ export function customerKeyOf(order: {
 export function revenueWhere(range?: {
   start?: Date;
   end?: Date;
-}): Prisma.PaymentWhereInput {
+}): PaymentWhereInput {
   const createdAt =
     range?.start || range?.end
       ? {
@@ -229,11 +229,11 @@ export interface RecognisedCohortOptions {
  * periods' reversals out of the current P&L.
  */
 export function recognisedCohortWhere(
-  baseWhere: Prisma.OrderWhereInput,
+  baseWhere: OrderWhereInput,
   range: { start: Date; end: Date },
   opts: RecognisedCohortOptions = {},
-): Prisma.OrderWhereInput {
-  const clauses: Prisma.OrderWhereInput[] = [];
+): OrderWhereInput {
+  const clauses: OrderWhereInput[] = [];
   if (opts.includeLifetime) {
     clauses.push({ revenueDate: { lte: range.end } });
   } else {
@@ -280,9 +280,9 @@ export function recognisedCohortWhere(
       },
     });
   }
-  const and: Prisma.OrderWhereInput[] = [];
+  const and: OrderWhereInput[] = [];
   if (Array.isArray(baseWhere.AND)) and.push(...baseWhere.AND);
-  else if (baseWhere.AND) and.push(baseWhere.AND as Prisma.OrderWhereInput);
+  else if (baseWhere.AND) and.push(baseWhere.AND as OrderWhereInput);
   and.push({ OR: clauses });
   return { ...baseWhere, AND: and };
 }
@@ -367,11 +367,11 @@ export class AnalyticsFilterService {
   buildOrderWhere(
     filters: AnalyticsFilterDto,
     marketingOrderIds?: string[],
-  ): Prisma.OrderWhereInput {
+  ): OrderWhereInput {
     // Only real sales count as revenue. Return (RTN) and other non-sale kinds
     // must never pollute revenue, cohort, product, customer or fulfillment
     // analytics — see order-scope.ts for the full rationale.
-    const where: Prisma.OrderWhereInput = {
+    const where: OrderWhereInput = {
       trashedAt: null,
       ...saleOrderOnlyWhere(),
     };
@@ -388,7 +388,7 @@ export class AnalyticsFilterService {
     // widening the whole filter. The `channel: null` branch is what lets
     // un-backfilled historical rows match — NULL is the correct mapped value
     // for most of them, not an "unmapped" sentinel.
-    let canonicalChannelClause: Prisma.OrderWhereInput | null = null;
+    let canonicalChannelClause: OrderWhereInput | null = null;
     if (filters.channel) {
       const legacy = LEGACY_CHANNEL_TO_V2[filters.channel];
       canonicalChannelClause = {
@@ -428,7 +428,7 @@ export class AnalyticsFilterService {
       };
     }
 
-    const itemOr: Prisma.OrderItemWhereInput[] = [];
+    const itemOr: OrderItemWhereInput[] = [];
     if (filters.productId) {
       itemOr.push({ productId: filters.productId });
       itemOr.push({
@@ -456,7 +456,7 @@ export class AnalyticsFilterService {
     if (filters.warehouseId) {
       // Warehouse narrows the same item cohort (AND with the OR above).
       where.items = {
-        ...(where.items as Prisma.OrderItemListRelationFilter),
+        ...(where.items as OrderItemListRelationFilter),
         some: {
           ...((where.items as any)?.some ?? {}),
           sourceWarehouseId: filters.warehouseId,
@@ -481,7 +481,7 @@ export class AnalyticsFilterService {
     // dimensions (location × collection status × …) always narrows. A shared
     // where.OR across dimensions would widen instead (an order matching ANY
     // dimension would pass).
-    const and: Prisma.OrderWhereInput[] = [];
+    const and: OrderWhereInput[] = [];
     if (filters.location) {
       const q = filters.location;
       and.push({

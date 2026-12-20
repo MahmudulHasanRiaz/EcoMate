@@ -5,7 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import type { InputJsonValue } from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { appendOrderTimeline } from '../orders/order-timeline.util';
@@ -184,7 +184,7 @@ export class ReturnsService {
   async create(
     dto: CreateReturnInput,
     performedBy?: string,
-    tx?: Prisma.TransactionClient,
+    tx?: TransactionClient,
   ) {
     const shippingAdjustment = dto.shippingAdjustment ?? 0;
     const discountAdjustment = dto.discountAdjustment ?? 0;
@@ -272,12 +272,12 @@ export class ReturnsService {
   private async createInner(
     dto: CreateReturnInput,
     performedBy: string | undefined,
-    tx: Prisma.TransactionClient | undefined,
+    tx: TransactionClient | undefined,
     shippingAdjustment: number,
     discountAdjustment: number,
     hasAdjustments: boolean,
   ) {
-    const db = (tx ?? this.db) as Prisma.TransactionClient & {
+    const db = (tx ?? this.db) as TransactionClient & {
       order: { findUnique: (...args: any[]) => Promise<any> };
       orderStatus: { findUnique: (...args: any[]) => Promise<any> };
     };
@@ -1160,7 +1160,7 @@ export class ReturnsService {
    * atomic — no nested $transaction, which interactive tx clients forbid).
    */
   private async generateDisplayIdInTx(
-    tx: Prisma.TransactionClient,
+    tx: TransactionClient,
   ): Promise<string> {
     return generateReturnDisplayId(tx);
   }

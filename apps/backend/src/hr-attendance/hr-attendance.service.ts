@@ -6,8 +6,14 @@ import {
   ConflictException,
   Optional,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { AttendanceStatus } from '../database/shared-types';
+import {
+  AttendanceStatus,
+  type AttendanceDayInclude,
+  type AttendanceDayUpdateInput,
+  type AttendanceMethod,
+  type AttendanceSessionSource,
+  type TransactionClient,
+} from '../database/shared-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { ShiftService } from '../hr-shifts/hr-shifts.service';
 import { deriveDayMetrics } from './attendance-derivation';
@@ -64,11 +70,47 @@ const DAY_INCLUDE = {
     include: { breaks: true },
     orderBy: { checkInAt: 'asc' as const },
   },
-} satisfies Prisma.AttendanceDayInclude;
+} satisfies AttendanceDayInclude;
 
-type DayWithSessions = Prisma.AttendanceDayGetPayload<{
-  include: typeof DAY_INCLUDE;
-}>;
+/** AttendanceDay scalars + sessions/breaks, mirroring DAY_INCLUDE. */
+interface DayWithSessions {
+  tenantId: string;
+  id: string;
+  employeeId: string;
+  date: Date;
+  status: AttendanceStatus;
+  attendanceMethod: AttendanceMethod;
+  workedMinutes: number | null;
+  breakMinutes: number | null;
+  scheduledMinutes: number | null;
+  overtimeMinutes: number | null;
+  lateMinutes: number | null;
+  earlyLeaveMinutes: number | null;
+  outsideShift: boolean;
+  note: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  sessions: {
+    tenantId: string;
+    id: string;
+    dayId: string;
+    source: AttendanceSessionSource;
+    deviceId: string | null;
+    checkInAt: Date;
+    checkOutAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    breaks: {
+      tenantId: string;
+      id: string;
+      sessionId: string;
+      startedAt: Date;
+      endedAt: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+    }[];
+  }[];
+}
 
 const STATUS_VALUES: string[] = Object.values(AttendanceStatus);
 
@@ -80,7 +122,6 @@ type PunchSession = {
   breaks: { id: string; startedAt: Date; endedAt: Date | null }[];
 };
 
-type TransactionClient = Prisma.TransactionClient;
 
 export interface MachineEventInput {
   employeeId: string;
@@ -549,7 +590,7 @@ export class HrAttendanceService {
       at,
     );
 
-    const data: Prisma.AttendanceDayUpdateInput = {
+    const data: AttendanceDayUpdateInput = {
       workedMinutes,
       breakMinutes,
       scheduledMinutes: metrics.scheduledMinutes,

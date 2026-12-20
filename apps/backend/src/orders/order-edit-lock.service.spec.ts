@@ -3,7 +3,7 @@ import { DATABASE_SERVICE } from '../database/database.module';
 installTenantContext();
 import { Test } from '@nestjs/testing';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { KnownRequestError } from '../database/shared-types';
 import { OrderEditLockService } from './order-edit-lock.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -133,7 +133,7 @@ describe('OrderEditLockService', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(liveLock);
     prisma.orderEditLock.create.mockRejectedValue(
-      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      new KnownRequestError('Unique constraint failed', {
         code: 'P2002',
         clientVersion: '5.0.0',
       }),
@@ -154,7 +154,7 @@ describe('OrderEditLockService', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null);
     prisma.orderEditLock.create.mockRejectedValue(
-      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      new KnownRequestError('Unique constraint failed', {
         code: 'P2002',
         clientVersion: '5.0.0',
       }),

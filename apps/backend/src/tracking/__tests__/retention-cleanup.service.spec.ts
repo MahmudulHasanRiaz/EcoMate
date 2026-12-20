@@ -1,7 +1,7 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 installTenantContext();
 import { createHash } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { jsonNull } from '../../database/shared-types';
 import { RetentionCleanupService } from '../retention-cleanup.service';
 
 const DAY = 86_400_000;
@@ -437,7 +437,7 @@ describe('RetentionCleanupService — Phase 7 scheduled retention/anonymization 
             eventId: 'evt-9',
             eventType: 'Purchase',
             eventTime: 1_750_000_000n,
-            payload: Prisma.JsonNull,
+            payload: jsonNull,
             createdAt: NOW,
           },
         ])

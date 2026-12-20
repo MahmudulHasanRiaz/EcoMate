@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import type { TransactionClient } from '../database/shared-types';
 import { refreshOrderRecognition } from './recognition-dates';
 
 /**
@@ -26,7 +26,7 @@ import { refreshOrderRecognition } from './recognition-dates';
  * see recognitionPatchFromTimeline.
  */
 export async function appendOrderTimeline(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   orderId: string,
   entries: unknown[],
 ): Promise<void> {
