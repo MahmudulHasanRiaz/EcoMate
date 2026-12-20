@@ -7,6 +7,7 @@ import {
   Optional,
   Inject,
 } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, ReferenceEntity } from '@prisma/client';
 import { CacheService } from '../cache/cache.service';
@@ -46,7 +47,7 @@ export interface StockOperationParams {
   reference: string;
   performedBy?: string;
   unitCost?: number;
-  tx?: Prisma.TransactionClient;
+  tx?: LaneDPinnedClient;
   warehouseId?: string;
   ledgerType?: string;
   binLocationId?: string;
@@ -206,7 +207,7 @@ export class StockService {
     comboId: string,
     quantity: number,
     comboSelection: Record<string, string> | undefined,
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
   ): Promise<StockTarget[]> {
     const combo = await tx.combo.findFirst({
       where: { id: comboId },
@@ -224,7 +225,7 @@ export class StockService {
     });
   }
 
-  private async lockRows(targets: StockTarget[], tx: Prisma.TransactionClient) {
+  private async lockRows(targets: StockTarget[], tx: LaneDPinnedClient) {
     // ORDER BY id: an IN (...) list does not determine lock-acquisition
     // order, so two orders touching the same products could lock them in
     // opposite orders and deadlock. Sorted ids + ORDER BY make every
@@ -252,7 +253,7 @@ export class StockService {
 
   private async resolveTargets(
     params: StockOperationParams,
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
   ): Promise<StockTarget[]> {
     if (params.comboId) {
       return this.expandComboItems(
@@ -309,7 +310,7 @@ export class StockService {
     targets: StockTarget[],
     field: 'managedStockQuantity' | 'reservedStock',
     op: StockOp,
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     opts?: { guardAgainstReserved?: boolean },
   ): Promise<Set<string>> {
     const moved = new Set<string>();
@@ -331,7 +332,7 @@ export class StockService {
         reservedStock: true,
       },
     });
-    const productMap = new Map(products.map((p) => [p.id, p]));
+    const productMap = new Map<string, any>(products.map((p: any) => [p.id, p]));
 
     const variants =
       vIds.length > 0
@@ -345,7 +346,7 @@ export class StockService {
             },
           })
         : [];
-    const variantMap = new Map(variants.map((v) => [v.id, v]));
+    const variantMap = new Map<string, any>(variants.map((v: any) => [v.id, v]));
 
     const adjust = async (
       model: 'product' | 'productVariant',
@@ -498,7 +499,7 @@ export class StockService {
   private async deductCostingLots(
     targets: StockTarget[],
     params: StockOperationParams,
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
   ) {
     // One reference per operate() call: the caller's reference keeps the
     // consumption rows traceable, the suffix keeps the (referenceType,
@@ -549,7 +550,7 @@ export class StockService {
     type: string,
     reason: string,
     performedBy: string | undefined,
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
   ) {
     for (const t of targets) {
       await tx.inventoryLog.create({
@@ -589,7 +590,7 @@ export class StockService {
     reference: string;
     performedBy: string | undefined;
     unitCost?: number;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
   }) {
     const { tx } = params;
 
@@ -651,7 +652,7 @@ export class StockService {
     referenceId: string | undefined,
     performedBy: string | undefined,
     note: string | undefined,
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
   ) {
     for (const t of targets) {
       let currentStock = 0;
@@ -723,7 +724,7 @@ export class StockService {
     targets: PhysicalTarget[],
     op: 'increment' | 'decrement',
     field: 'quantity' | 'reservedQuantity',
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
   ): Promise<PhysicalChangeSnapshot[]> {
     const snapshots: PhysicalChangeSnapshot[] = [];
     const deduped = new Map<string, PhysicalTarget>();
@@ -905,7 +906,7 @@ export class StockService {
         'warehouseId required for physical inventory operations',
       );
     }
-    const exec = async (tx: Prisma.TransactionClient) => {
+    const exec = async (tx: LaneDPinnedClient) => {
       let targets = await this.resolveTargets(params, tx);
       let effectiveOperation = operation;
       let isNegative = false;
@@ -1077,7 +1078,7 @@ export class StockService {
     operation: 'reserve' | 'release' | 'deduct' | 'add' | 'scrap',
     params: StockOperationParams,
   ) {
-    const exec = async (tx: Prisma.TransactionClient) => {
+    const exec = async (tx: LaneDPinnedClient) => {
       let targets = await this.resolveTargets(params, tx);
       let effectiveOperation = operation;
 
@@ -1361,7 +1362,7 @@ export class StockService {
     return this.operate('scrap', params);
   }
 
-  async getAvailableStock(productId: string, variantId?: string, tx?: Prisma.TransactionClient) {
+  async getAvailableStock(productId: string, variantId?: string, tx?: LaneDPinnedClient) {
     // tx: callers inside an order transaction must read on the same
     // connection — a second pool connection per line both sees stale
     // state and can starve the tenant pool while the tx holds one.
@@ -1400,9 +1401,9 @@ export class StockService {
   private async getAvailableStockPrisma(
     productId: string,
     variantId?: string,
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
   ) {
-    const client = tx as Prisma.TransactionClient;
+    const client = tx as LaneDPinnedClient;
     if (variantId) {
       const v = await client.productVariant.findFirst({
         where: { id: variantId },
@@ -1488,9 +1489,9 @@ export class StockService {
     variantId?: string;
     warehouseId: string;
     quantity: number;
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }) {
-    const exec = async (tx: Prisma.TransactionClient) => {
+    const exec = async (tx: LaneDPinnedClient) => {
       let parent: any;
       if (params.comboComponentId) {
         parent = await tx.comboComponentPhysicalReservation.upsert({
@@ -1559,7 +1560,7 @@ export class StockService {
       const variantPredicate = params.variantId
         ? '"variantId" = $3'
         : '"variantId" IS NULL';
-      const eligible = await tx.$queryRawUnsafe<
+      const eligible = await (tx.$queryRawUnsafe as <T>(sql: string, ...params: unknown[]) => Promise<T>)<
         {
           id: string;
           binLocationId: string | null;
@@ -1664,7 +1665,7 @@ export class StockService {
     cycleId: string;
     orderItemId?: string;
     comboComponentId?: string;
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }) {
     if (!params.tx) {
       const drizzleRel = this.drizzleWrite('stock.physical-reservation');
@@ -1674,7 +1675,7 @@ export class StockService {
         return res;
       }
     }
-    const client = params.tx as Prisma.TransactionClient;
+    const client = params.tx as LaneDPinnedClient;
 
     let parent: any;
     if (params.comboComponentId) {
@@ -1734,7 +1735,7 @@ export class StockService {
     quantity: number;
     reference: string;
     performedBy?: string;
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }) {
     if (!params.tx) {
       const drizzleFul = this.drizzleWrite('stock.physical-reservation');
@@ -1745,7 +1746,7 @@ export class StockService {
         return;
       }
     }
-    const client = params.tx as Prisma.TransactionClient;
+    const client = params.tx as LaneDPinnedClient;
 
     let parent: any;
     if (params.comboComponentId) {
@@ -1883,7 +1884,7 @@ export class StockService {
     orderItemId?: string,
     comboComponentId?: string,
     cycleId?: string,
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
   ): Promise<boolean> {
     // tx: inside an order transaction this must read on the tx
     // connection — the pool client cannot see the tx's own uncommitted
@@ -1944,7 +1945,7 @@ export class StockService {
     unitCost: number;
     reference: string;
     /** Caller's transaction — costing writes must join it (see below). */
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }) {
     if (!params.tx) {
       const drizzleLot = this.drizzleWrite('stock.costing-fifo');
@@ -1953,7 +1954,7 @@ export class StockService {
       }
     }
     const lotNumber = `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await (params.tx as Prisma.TransactionClient).costingLot.create({
+    await (params.tx as LaneDPinnedClient).costingLot.create({
       data: {
         productId: params.productId,
         variantId: params.variantId,
@@ -1974,7 +1975,7 @@ export class StockService {
     warehouseId: string;
     quantity: number;
     /** Caller's transaction — costing writes must join it (see below). */
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }) {
     if (!params.tx) {
       const drizzleDed = this.drizzleWrite('stock.costing-fifo');

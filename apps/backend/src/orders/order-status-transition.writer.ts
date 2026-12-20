@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 
 /**
  * OrderStatusTransition writer — actor context for the DB trigger.
@@ -59,7 +60,7 @@ export function transitionActorTypeFor(
  * the GUCs are transaction-local.
  */
 export async function setTransitionActorContext(
-  tx: Prisma.TransactionClient,
+  tx: LaneDPinnedClient,
   ctx: TransitionActorContext,
 ): Promise<void> {
   // Unit-test tx doubles may not implement raw SQL; real Prisma clients do.
@@ -82,7 +83,7 @@ export async function setTransitionActorContext(
  * callers can fall back to the commission engine's own insert.
  */
 export async function latestTransitionId(
-  tx: Prisma.TransactionClient,
+  tx: LaneDPinnedClient,
   orderId: string,
   toStatus: string,
 ): Promise<string | null> {

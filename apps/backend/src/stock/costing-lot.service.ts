@@ -1,4 +1,5 @@
 import { Injectable, BadRequestException, Logger, Optional, Inject } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, CostingLotConsumptionType } from '@prisma/client';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -152,7 +153,7 @@ export class CostingLotService {
     type: CostingLotConsumptionType;
     referenceType: string;
     referenceId: string;
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
     allowShortfall?: boolean;
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
     if (!params.tx) {
@@ -198,7 +199,7 @@ export class CostingLotService {
     type: CostingLotConsumptionType;
     referenceType: string;
     referenceId: string;
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }): Promise<{ lotId: string; quantity: number; unitCost: Prisma.Decimal }[]> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
@@ -263,14 +264,14 @@ export class CostingLotService {
       type: CostingLotConsumptionType;
       referenceType: string;
       referenceId: string;
-      tx?: Prisma.TransactionClient;
+      tx?: LaneDPinnedClient;
     },
     aggregated: boolean,
   ): Promise<{
     consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[];
     remaining: number;
   }> {
-    const client = params.tx as Prisma.TransactionClient;
+    const client = params.tx as LaneDPinnedClient;
     const consumed: { lotId: string; quantity: number; unitCost: Prisma.Decimal }[] = [];
     let remaining = params.quantity;
     if (remaining <= 0) return { consumed, remaining: 0 };
@@ -346,7 +347,7 @@ export class CostingLotService {
       ORDER BY c."receivedAt", c."createdAt", c.id`;
 
     for (let pass = 0; pass < 1000 && remaining > 0; pass++) {
-      const rows = await client.$queryRawUnsafe<
+      const rows = await (client.$queryRawUnsafe as <T>(sql: string, ...params: unknown[]) => Promise<T>)<
         {
           lotId: string | null;
           quantity: number | null;
@@ -419,7 +420,7 @@ export class CostingLotService {
    */
   async getRestorableQuantity(
     consumptionId: string,
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
   ): Promise<number> {
     // Packet34-A 'stock.costing-restorable' no-tx form (flag OFF;
     // caller-tx stays Prisma).
@@ -427,7 +428,7 @@ export class CostingLotService {
       const read = selectStockCostingRestorable(this.flags, this.drizzleReads);
       return read.repository.restorableQuantity(read.tenantId, consumptionId);
     }
-    const client = tx as Prisma.TransactionClient;
+    const client = tx as LaneDPinnedClient;
     const consumption = await client.costingLotConsumption.findFirst({
       where: { id: consumptionId },
       include: { restorations: { select: { quantity: true } } },
@@ -462,7 +463,7 @@ export class CostingLotService {
     returnQty: number;
     orderItemIds?: string[];
     cycleId?: string;
-    tx?: Prisma.TransactionClient;
+    tx?: LaneDPinnedClient;
   }): Promise<void> {
     if (!params.tx) {
       const drizzle = this.drizzleWrite();
@@ -470,7 +471,7 @@ export class CostingLotService {
         return drizzle.repository.restoreForReturn(drizzle.tenantId, params);
       }
     }
-    const client = params.tx as Prisma.TransactionClient;
+    const client = params.tx as LaneDPinnedClient;
     const lotScope = {
       productId: params.productId,
       variantId: params.variantId ?? null,
@@ -493,8 +494,8 @@ export class CostingLotService {
     const alreadyRestored = priorForRef.reduce((sum, r) => sum + r.quantity, 0);
     let returnRemaining = params.returnQty - alreadyRestored;
     if (returnRemaining <= 0) return; // duplicate call — nothing left to do
-    const priorByConsumption = new Map(
-      priorForRef.map((r) => [r.consumptionId, r]),
+    const priorByConsumption = new Map<string, any>(
+      priorForRef.map((r: any) => [r.consumptionId, r]),
     );
 
     // Find all FULFILLMENT consumptions for this product/variant/warehouse, newest first

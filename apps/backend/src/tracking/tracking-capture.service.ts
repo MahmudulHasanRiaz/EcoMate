@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SCHEMA_VERSION } from './tracking.constants';
@@ -87,7 +88,7 @@ export class TrackingCaptureService {
    */
   async capture(
     input: TrackingCaptureInput,
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
   ): Promise<TrackingCaptureResult> {
     if (!tx) {
       const drizzle = selectTrackingCapture(this.flags, this.drizzleCapture);
@@ -96,7 +97,7 @@ export class TrackingCaptureService {
       }
     }
     const run = async (
-      client: Prisma.TransactionClient,
+      client: LaneDPinnedClient,
     ): Promise<TrackingCaptureResult> => {
       const { count } = await client.trackingSnapshot.createMany({
         data: [

@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
@@ -360,7 +361,7 @@ export class CancelReturnStockService {
   async releaseForCancellation(params: {
     orderId: string;
     performedBy?: string;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
   }): Promise<void> {
     await this.restoreForOrder({
       ...params,
@@ -372,7 +373,7 @@ export class CancelReturnStockService {
     orderId: string;
     referencePrefix: 'cancel' | 'return';
     performedBy?: string;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
   }): Promise<void> {
     const { orderId, referencePrefix, performedBy, tx } = params;
     const reference = `${referencePrefix}-${orderId}`;
@@ -546,7 +547,7 @@ export class CancelReturnStockService {
     }>;
     returnId: string;
     performedBy?: string;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
   }): Promise<{
     restored: Array<{ productId: string; variantId: string | null; quantity: number }>;
     unrestored: Array<{ productId: string; variantId: string | null; quantity: number }>;
@@ -797,7 +798,7 @@ export class CancelReturnStockService {
    * delegate → no evidence → claims start unsettled, as before.
    */
   private async loadSettledReturns(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     orderId: string,
     excludeReturnId?: string,
   ): Promise<any[]> {
@@ -824,7 +825,7 @@ export class CancelReturnStockService {
    * RESTORATION rows (reason = reference). Keys → per-layer good units.
    */
   private async loadOwnReturnApplied(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     reference: string,
   ): Promise<Map<string, { managed: number; physical: number }>> {
     const out = new Map<string, { managed: number; physical: number }>();
@@ -880,7 +881,7 @@ export class CancelReturnStockService {
     warehouseId?: string | null;
     reference: string;
     performedBy?: string;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
   }): Promise<{ managed: boolean; warehouseId: string | null }> {
     const { tx, productId, variantId, quantity, reference, performedBy } = params;
     if (!(quantity > 0)) {
@@ -974,7 +975,7 @@ export class CancelReturnStockService {
    * never restore (inventory audit 2026-11-02, item 4).
    */
   private async disarmClaim(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     claim: {
       kind: 'line' | 'snap';
       line: any;
@@ -1028,7 +1029,7 @@ export class CancelReturnStockService {
 
   /** Clear a claim's managed flags (line or combo snapshot). */
   private async clearClaimManagedFlags(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     claim: { kind: 'line' | 'snap'; line: any; snap?: any },
   ): Promise<void> {
     if (claim.kind === 'line') {
@@ -1053,7 +1054,7 @@ export class CancelReturnStockService {
    * on full cumulative settlement.
    */
   private async settleDamagedShareOfClaim(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     claim: {
       kind: 'line' | 'snap';
       line: any;
@@ -1151,7 +1152,7 @@ export class CancelReturnStockService {
    * here, only the reservation counter this order itself raised.
    */
   private async settleManagedClaimWithoutRestore(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     kind: 'line' | 'snap',
     holder: any,
     qty: number,
@@ -1216,7 +1217,7 @@ export class CancelReturnStockService {
    * cover fewer units). Managed-layer restores are exact by construction.
    */
   private async restoreReturnClaim(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     claim: {
       kind: 'line' | 'snap';
       line: any;
@@ -1375,7 +1376,7 @@ export class CancelReturnStockService {
    * instead of claiming a restore that never moved.
    */
   private async restorePhysicalForReturnLine(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     lookupId: string,
     componentId: string | null,
     cycleId: string,
@@ -1554,7 +1555,7 @@ export class CancelReturnStockService {
   async restoreForReturnOrder(params: {
     rtnOrderId: string;
     performedBy?: string;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
     /** productKey → damaged units (never restocked); quantity is capped per line. */
     damageByKey?: Map<string, number>;
   }): Promise<{
@@ -1767,7 +1768,7 @@ export class CancelReturnStockService {
    * settled via its counters only (Q6), never an add.
    */
   private async restoreManagedStock(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     product: any,
     variantId: string | undefined,
     quantity: number,
@@ -1837,7 +1838,7 @@ export class CancelReturnStockService {
    * not run) so the caller can keep stockRestored honest.
    */
   private async restorePhysicalStock(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     product: any,
     variantId: string | undefined,
     quantity: number,
@@ -2002,7 +2003,7 @@ export class CancelReturnStockService {
    * there and restores nothing.
    */
   private async restoreCostingLotsForRtn(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     rtn: any,
     cycleId: string,
     performedBy?: string,
@@ -2061,7 +2062,7 @@ export class CancelReturnStockService {
   }
 
   private async restoreCostingConsumption(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     cycleId: string,
     referenceType: string,
     referenceId: string,
@@ -2106,7 +2107,7 @@ export class CancelReturnStockService {
   // ---------------------------------------------------------------------------
 
   private async restoreComboItem(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     item: any,
     cycleId: string | null,
     imEnabled: boolean,
@@ -2235,7 +2236,7 @@ export class CancelReturnStockService {
   // ---------------------------------------------------------------------------
 
   private async restoreStandaloneItem(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     item: any,
     cycleId: string | null,
     imEnabled: boolean,
@@ -2345,7 +2346,7 @@ export class CancelReturnStockService {
    * ledger would be racy, the guarded decrement is the source of truth.
    */
   private async releaseHeldReservation(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     productId: string,
     variantId: string | undefined,
     quantity: number,
@@ -2373,7 +2374,7 @@ export class CancelReturnStockService {
   }
 
   private async restorePhysicalForItem(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     orderItemId: string,
     cycleId: string,
     referenceType: string,
@@ -2504,7 +2505,7 @@ export class CancelReturnStockService {
   // ---------------------------------------------------------------------------
 
   private async restorePhysicalForComponent(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     componentId: string,
     cycleId: string,
     referenceType: string,
@@ -2600,7 +2601,7 @@ export class CancelReturnStockService {
   // ---------------------------------------------------------------------------
 
   private async restoreCostingLotsForCycle(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     cycleId: string,
     referenceType: string,
     referenceId: string,
@@ -2652,7 +2653,7 @@ export class CancelReturnStockService {
   // ---------------------------------------------------------------------------
 
   private async restoreManagedFromItemFlags(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     item: any,
     reference: string,
     performedBy?: string,

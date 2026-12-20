@@ -1,4 +1,5 @@
 import { Injectable, Inject, Optional } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import type { Prisma } from '@prisma/client';
 import { DATABASE_SERVICE } from '../database/database.module';
@@ -51,7 +52,7 @@ export class StockRouterService {
   // (stock-read-drizzle.ts, orders.create leg 23 leaf, no key,
   // no live caller, flag OFF = this Prisma form).
   async isInventoryManagementEnabled(
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
   ): Promise<boolean> {
     // tx: order-transaction callers read the flag on their own
     // connection instead of taking a second pool connection mid-tx.

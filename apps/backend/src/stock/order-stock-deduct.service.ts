@@ -1,4 +1,5 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockService } from './stock.service';
 import { StockRouterService } from './stock-router.service';
@@ -80,7 +81,7 @@ export class OrderStockDeductService {
     orderId: string;
     reference: string;
     performedBy?: string;
-    tx: Prisma.TransactionClient;
+    tx: LaneDPinnedClient;
     strict?: boolean;
     skipManagedUnitIds?: Set<string>;
   }): Promise<DeductForOrderResult> {
@@ -137,7 +138,7 @@ export class OrderStockDeductService {
   }
 
   private async deductComboItem(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     oi: any,
     cycleId: string | null | undefined,
     imEnabled: boolean,
@@ -230,7 +231,7 @@ export class OrderStockDeductService {
   }
 
   private async deductStandaloneItem(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     oi: any,
     cycleId: string | null | undefined,
     imEnabled: boolean,
@@ -337,7 +338,7 @@ export class OrderStockDeductService {
   }
 
   private async deductManaged(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     productId: string,
     variantId: string | undefined,
     quantity: number,

@@ -116,6 +116,10 @@ import { OrderSmsService } from '../order-sms/order-sms.service';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
 import { getTenantContext, requireTenantId } from '../tenancy/tenant-context';
 import { DATABASE_SERVICE } from '../database/database.module';
+import {
+  laneDPinned,
+  type LaneDPinnedClient,
+} from '../common/lane-d-pinned-drizzle.repository';
 import { SHADOW_COMPARE, type ShadowCompareService } from '../database/shadow';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -476,7 +480,7 @@ export class OrdersService {
     // without those modules keep working on the Prisma path
     // (fail-to-Prisma). OrdersModule imports both; construction
     // never connects (lazy pool), so flag-off boot is unchanged.
-    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+    @Optional() @Inject(DATABASE_SERVICE) private database?: DatabaseService,
     @Optional()
     @Inject(CLOSURE_FLAGS)
     private flags?: ClosureFlagsService,
@@ -504,6 +508,21 @@ export class OrdersService {
 
   private pinned() {
     return selectOrdersPinned(this.drizzlePinned);
+  }
+
+  /**
+   * Lane D2: delegate-shaped pinned SQL client. The Returned
+   * closures below compose stock/return delegate legs
+   * (restoreForReturnItems, stock operate tx legs) that have no
+   * raw-SQL leaf; running them inside this client's $transaction
+   * executes every leg as parameterized SQL on ONE withTenant
+   * tx (lane-d pinned repository), instead of the old Prisma
+   * $transaction. DatabaseService unwired (unit constructions
+   * only; OrdersModule imports DatabaseModule) returns the
+   * injected double unchanged so specs keep their mocks.
+   */
+  private delegateClient(): LaneDPinnedClient {
+    return laneDPinned(this.database, this.prisma);
   }
 
   /**
@@ -3998,7 +4017,7 @@ export class OrdersService {
     dto: UpdateOrderStatusDto,
     userId: string,
     performedBy?: string,
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
     internalOpts?: { allowStaffPartialToDelivered?: boolean; courier?: string },
   ) {
     const pinned = this.pinned();
@@ -4319,13 +4338,12 @@ export class OrdersService {
       }
       return u;
     };
-    // BLOCKER: Returned target only. restoreStockForReturnTx ->
-    // CancelReturnStockService.restoreForReturnItems is Prisma-tx
-    // composed with no SQL leaf (stock lane refused); translating
-    // its claim/cumulative-settlement logic blind risks stock
-    // mismatch. This closure stays Prisma until that leaf lands.
-    const statusChangeReturnedLegacy = async (
-      client: Prisma.TransactionClient,
+    // Returned target: restoreStockForReturnTx ->
+    // CancelReturnStockService.restoreForReturnItems delegate legs
+    // run on the lane-D pinned SQL client (delegateClient()
+    // $transaction below; caller tx when supplied).
+    const statusChangeReturned = async (
+      client: LaneDPinnedClient,
     ) => {
       await setTransitionActorContext(client, {
         actorUserId: userId ?? null,
@@ -4465,8 +4483,8 @@ export class OrdersService {
       }
     } else if (newStatus.name === 'Returned') {
       updated = tx
-        ? await statusChangeReturnedLegacy(tx)
-        : await this.prisma.$transaction(statusChangeReturnedLegacy);
+        ? await statusChangeReturned(tx)
+        : await this.delegateClient().$transaction(statusChangeReturned);
     } else if (tx) {
       // Caller Prisma tx (packing): SQL legs join it via raw adapter
       // on the same connection — one unit of work preserved.
@@ -5918,7 +5936,7 @@ export class OrdersService {
     if (validIds.length > 0) {
       const bulkTx = async (
         tx: PinnedTx,
-        legacyTx?: Prisma.TransactionClient,
+        delegateTx?: LaneDPinnedClient,
       ) => {
         await tx.query(
           "SELECT set_config('app.transition_actor_user_id', $1, true), " +
@@ -5969,11 +5987,11 @@ export class OrdersService {
         }
 
         if (targetStatus.name === 'Returned') {
-          // BLOCKER: return-restore stock leg has no SQL leaf;
-          // legacyTx is the Prisma tx this closure runs inside.
+          // Return-restore stock legs run on delegateTx, the
+          // lane-D pinned delegate client bound to this tx.
           for (const returnOrderId of validIds) {
             await this.handleReturnedSideEffects(
-              legacyTx!,
+              delegateTx!,
               returnOrderId,
               userId,
             );
@@ -6083,12 +6101,12 @@ export class OrdersService {
         }
       };
       if (targetStatus.name === 'Returned') {
-        await this.prisma.$transaction(async (legacyTx) => {
+        await this.delegateClient().$transaction(async (delegateTx: LaneDPinnedClient) => {
           const adapter: PinnedTx = {
             query: (sql, params) =>
-              (legacyTx as any).$queryRawUnsafe(sql, ...(params ?? [])),
+              (delegateTx as any).$queryRawUnsafe(sql, ...(params ?? [])),
           };
-          await bulkTx(adapter, legacyTx);
+          await bulkTx(adapter, delegateTx);
         });
       } else {
         await pinned.repository.write(pinned.tenantId, (tx) => bulkTx(tx));
@@ -6850,7 +6868,7 @@ export class OrdersService {
     }
     const transitionTx = async (
       tx: PinnedTx,
-      legacyTx?: Prisma.TransactionClient,
+      delegateTx?: LaneDPinnedClient,
     ) => {
       const pinned = this.pinned();
       const order: any = await (async () => {
@@ -6926,8 +6944,8 @@ export class OrdersService {
       );
 
       if (newStatus === 'Returned') {
-        // BLOCKER: return-restore stock leg, legacy Prisma tx.
-        await this.handleReturnedSideEffects(legacyTx!, orderId, performedBy);
+        // Return-restore stock legs on the pinned delegate tx.
+        await this.handleReturnedSideEffects(delegateTx!, orderId, performedBy);
       } else {
         await this.executeTransitionSideEffects(
           tx,
@@ -6942,12 +6960,12 @@ export class OrdersService {
     };
     const result =
       newStatus === 'Returned'
-        ? await this.prisma.$transaction(async (legacyTx) => {
+        ? await this.delegateClient().$transaction(async (delegateTx: LaneDPinnedClient) => {
             const adapter: PinnedTx = {
               query: (sql, params) =>
-                (legacyTx as any).$queryRawUnsafe(sql, ...(params ?? [])),
+                (delegateTx as any).$queryRawUnsafe(sql, ...(params ?? [])),
             };
-            return transitionTx(adapter, legacyTx);
+            return transitionTx(adapter, delegateTx);
           })
         : await this.pinned().repository.write(
             this.pinned().tenantId,
@@ -7044,7 +7062,7 @@ export class OrdersService {
   }
 
   private async handleReturnedSideEffects(
-    tx: Prisma.TransactionClient,
+    tx: LaneDPinnedClient,
     orderId: string,
     performedBy?: string,
   ) {

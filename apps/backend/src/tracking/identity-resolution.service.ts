@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrackingSettingsService } from './tracking-settings.service';
@@ -92,7 +93,7 @@ export class IdentityResolutionService {
    */
   async ensureForCustomer(
     customerId: string,
-    tx?: Prisma.TransactionClient,
+    tx?: LaneDPinnedClient,
   ): Promise<string | null> {
     const client = tx ?? this.pinnedDb();
     const row = await client.customerProfile.findFirst({
