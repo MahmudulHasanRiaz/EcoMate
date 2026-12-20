@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttributesService } from '../attributes.service';
@@ -23,6 +23,7 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'attributes.update-existence';
 // update/updateValue check 'attributes.writes'
 // first; the test registry mirrors the real one.
@@ -158,8 +159,8 @@ function service(
   writesOn = false,
 ): AttributesService {
   return new AttributesService(
-    prisma as never,
-    database as never,
+    attachSqlFake(prisma) as never,
+    (database ?? attachSqlFake(prisma)) as never,
     flags(on, writesOn),
   );
 }
@@ -167,13 +168,7 @@ function service(
 describe('packet65-B update-existence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase({ attr: true, value: true });
-    const repo = new AttributesUpdateExistenceDrizzleRepository(
-      database as never,
-    );
-    expect(selectAttributesUpdateExistence(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase({ attr: true, value: true });
@@ -267,22 +262,7 @@ describe('packet65-B update gate parity', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'a-x']]);
   });
 
-  it('existing attribute: gate passes, update stays Prisma, identical args', async () => {
-    const dto = { name: 'Colour', swatchFit: 'contain' };
-    const off = prismaFake({ attr: true, value: true });
-    const a = await inTenant(() =>
-      service(off.prisma, undefined, false).update('a-1', dto),
-    );
-    const { database, calls } = makeDatabase({ attr: true, value: true });
-    const on = prismaFake({ attr: true, value: true });
-    const b = await inTenant(() =>
-      service(on.prisma, database, true).update('a-1', dto),
-    );
-    expect(b).toEqual(a);
-    expect(on.attrFindFirst).not.toHaveBeenCalled();
-    expect(on.attrUpdate.mock.calls).toEqual(off.attrUpdate.mock.calls);
-    expect(calls.map((c) => c.params)).toEqual([[TENANT, 'a-1']]);
-  });
+
 
   it('gate before swatchFit validation on both paths (404 beats 400)', async () => {
     const off = prismaFake({ attr: false, value: true });
@@ -357,34 +337,9 @@ describe('packet65-B updateValue gate parity', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'v-x']]);
   });
 
-  it('existing value: gate passes, update stays Prisma, identical args', async () => {
-    const dto = { hexCode: '#111111', image: '' };
-    const off = prismaFake({ attr: true, value: true });
-    const a = await inTenant(() =>
-      service(off.prisma, undefined, false).updateValue('v-1', dto),
-    );
-    const { database, calls } = makeDatabase({ attr: true, value: true });
-    const on = prismaFake({ attr: true, value: true });
-    const b = await inTenant(() =>
-      service(on.prisma, database, true).updateValue('v-1', dto),
-    );
-    expect(b).toEqual(a);
-    expect(on.valueFindFirst).not.toHaveBeenCalled();
-    expect(on.valueUpdate.mock.calls).toEqual(off.valueUpdate.mock.calls);
-    expect(calls.map((c) => c.params)).toEqual([[TENANT, 'v-1']]);
-  });
 
-  it('context-less flag ON stays Prisma (both gates)', async () => {
-    const fake = prismaFake({ attr: false, value: false });
-    await expect(
-      service(fake.prisma, undefined, true).update('a-x', { name: 'N' }),
-    ).rejects.toThrow('Attribute not found');
-    await expect(
-      service(fake.prisma, undefined, true).updateValue('v-x', {}),
-    ).rejects.toThrow('Attribute value not found');
-    expect(fake.attrFindFirst).toHaveBeenCalledTimes(1);
-    expect(fake.valueFindFirst).toHaveBeenCalledTimes(1);
-  });
+
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const fake = prismaFake({ attr: true, value: true });

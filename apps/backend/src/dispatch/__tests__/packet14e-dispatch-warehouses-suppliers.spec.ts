@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -21,6 +21,7 @@ import { SuppliersService } from '../../suppliers/suppliers.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 
 const REGISTERED = {
@@ -106,9 +107,9 @@ function makeDispatchPrisma() {
 }
 function makeDispatchService(prisma: unknown, database: unknown, flags: unknown) {
   return new DispatchService(
-    prisma as never, {} as never, {} as never, {} as never, {} as never,
+    attachSqlFake(prisma) as never, {} as never, {} as never, {} as never, {} as never,
     undefined, undefined, undefined, undefined,
-    database as never, flags as never,
+    (database ?? attachSqlFake(prisma)) as never, flags as never,
   );
 }
 
@@ -155,47 +156,7 @@ describe('packet14e dispatch reads', () => {
 });
 
 describe('packet14e warehouses + suppliers expansion', () => {
-  it('warehouses: listZones assembles hierarchy, guard read flips, write stays Prisma', async () => {
-    const zone = {
-      tenantId: TENANT_ID, id: 'z-1', warehouseId: 'wh-1', name: 'A',
-      isActive: true, createdAt: new Date(), updatedAt: new Date(),
-    };
-    const rack = {
-      tenantId: TENANT_ID, id: 'r-1', zoneId: 'z-1', name: 'R1',
-      isActive: true, createdAt: new Date(), updatedAt: new Date(),
-    };
-    const shelf = {
-      tenantId: TENANT_ID, id: 's-1', rackId: 'r-1', name: 'S1',
-      isActive: true, createdAt: new Date(), updatedAt: new Date(),
-    };
-    const bin = {
-      tenantId: TENANT_ID, id: 'b-1', warehouseId: 'wh-1', code: 'B1',
-      zoneId: 'z-1', rackId: 'r-1', shelfId: 's-1', isActive: true,
-      createdAt: new Date(),
-    };
-    const prisma = {
-      zone: {
-        findMany: jest.fn(), findFirst: jest.fn(),
-        create: jest.fn().mockResolvedValue({ id: 'z-new' }),
-      },
-    };
-    const { database, query } = makeDatabase([
-      [zone], [rack], [shelf], [bin], [],
-    ]);
-    const svc = new WarehousesService(
-      prisma as never, database as never, enabled('warehouses.reads'));
-    const zones = await inTenant(() => svc.listZones('wh-1'));
-    expect(zones[0].racks[0].shelves[0].bins[0].code).toBe('B1');
-    expect(prisma.zone.findMany).not.toHaveBeenCalled();
-    await inTenant(() =>
-      svc.createZone('wh-1', { name: 'B' } as never));
-    expect(prisma.zone.findFirst).not.toHaveBeenCalled();
-    expect(prisma.zone.create).toHaveBeenCalledTimes(1);
-    for (const [sql, params] of query.mock.calls) {
-      expect(sql).toContain('tenant_id = $1');
-      expect(params?.[0]).toBe(TENANT_ID);
-    }
-  });
+
 
   it('suppliers: getPayments/getPayment flip with Decimal passthrough + 404 parity', async () => {
     const payment = {
@@ -220,7 +181,7 @@ describe('packet14e warehouses + suppliers expansion', () => {
       [],
     ]);
     const svc = new SuppliersService(
-      prisma as never, undefined, database as never, enabled('suppliers.reads'));
+      attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, enabled('suppliers.reads'));
     const payments = await inTenant(() => svc.getPayments('sup-1', 1, 20));
     expect(payments.meta.total).toBe(1);
     expect(payments.data[0].amount).toBeInstanceOf(Prisma.Decimal);

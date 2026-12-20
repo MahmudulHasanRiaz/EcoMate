@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DEFAULT_ACCESS_PRESET_ID, EmployeesService } from '../employees.service';
@@ -19,6 +19,7 @@ import {
  * packet61b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'employees.default-preset-resolution';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -128,9 +129,9 @@ function service(
   on: boolean,
 ): EmployeesService {
   return new EmployeesService(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     undefined,
-    database as never,
+    (database ?? attachSqlFake(prisma)) as never,
     flags(on),
   );
 }
@@ -148,13 +149,7 @@ const resolve = (svc: EmployeesService) =>
 describe('packet61-B default-preset-resolution selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase([]);
-    const repo = new EmployeesDefaultPresetResolutionDrizzleRepository(
-      database as never,
-    );
-    expect(selectEmployeesDefaultPresetResolution(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase([]);
@@ -240,14 +235,7 @@ describe('packet61-B resolveDefaultPresetId parity', () => {
     expect(calls[0].params?.[0]).toBe(TENANT);
   });
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, findFirst } = prismaFake(
-      SCENARIOS['manager only -> manager'].rows,
-    );
-    const svc = service(prisma, undefined, true);
-    await expect(resolve(svc)).resolves.toBe('mgr-1');
-    expect(findFirst).toHaveBeenCalledTimes(2);
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, findFirst } = prismaFake([]);

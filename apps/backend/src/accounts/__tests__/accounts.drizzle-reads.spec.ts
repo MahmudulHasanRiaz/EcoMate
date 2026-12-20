@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -14,6 +13,7 @@ import { AccountsService } from '../accounts.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 const REGISTERED = {
   'accounts.reads': {
@@ -109,8 +109,8 @@ describe('AccountsService closure-flag selection', () => {
       [child],
     ]);
     const svc = new AccountsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const result = (await inTenant(() => svc.findAll('asset'))) as Record<
@@ -182,8 +182,8 @@ describe('AccountsService closure-flag selection', () => {
     });
     const { database, withTenant } = makeDatabase([]);
     const svc = new AccountsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     await expect(
@@ -195,7 +195,7 @@ describe('AccountsService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new AccountsService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new AccountsService(attachSqlFake(makePrisma() as never), undefined, enabled() as never);
     await expect(inTenant(() => svc.findAll())).rejects.toThrow(/not wired/);
   });
 });

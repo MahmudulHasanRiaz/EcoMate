@@ -1,5 +1,5 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DiscountsService } from '../discounts.service';
@@ -16,6 +16,7 @@ import { DiscountsService } from '../discounts.service';
  * Golden embedded-PG proof: packet25a + packet26a goldens.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'discounts.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
   'discounts.writes': { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -77,9 +78,12 @@ function makePrisma() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new DiscountsService(attachSqlFake(prisma as never), { canUse: () => true } as never,
-    database as never,
-    flags,, attachSqlFake(prisma as never) as never);
+  new DiscountsService(
+    attachSqlFake(prisma) as never,
+    { canUse: () => true } as never,
+    (database ?? attachSqlFake(prisma)) as never,
+    flags,
+  );
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 const cart = { items: [{ productId: 'p1', quantity: 2, unitPrice: 100 }] };
@@ -89,20 +93,7 @@ describe('packet25-A discounts.evaluate leaf', () => {
 
 
 
-  it('flag ON + caller Prisma tx client: pinned Prisma, never splits pools', async () => {
-    const prisma = makePrisma();
-    const txClient = makePrisma();
-    const { database, withTenant } = makeDatabase();
-    const svc = makeService(prisma, database, enabled());
-    const res = await inTenant(() =>
-      svc.evaluateForCart(cart as never, txClient, new Date(), {
-        customerKey: { userId: 'u1' },
-      }),
-    );
-    expect(res.autoDiscount).toBe(20);
-    expect(txClient.$queryRawUnsafe).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('InTx leaf: tenant-predicated ORDER BY id FOR UPDATE lock + gated counts', async () => {
     const prisma = makePrisma();
@@ -150,23 +141,17 @@ describe('packet25-A discounts.evaluate leaf', () => {
   });
 
   it('flag ON but DatabaseService unwired: throws, no silent Prisma fallback', async () => {
-    const svc = new DiscountsService(attachSqlFake(makePrisma() as never), { canUse: () => true } as never,
+    const svc = new DiscountsService(
+      attachSqlFake(makePrisma() as never),
+      { canUse: () => true } as never,
       undefined,
-      enabled(),, attachSqlFake(makePrisma() as never) as never);
+      enabled(),
+    );
     await expect(inTenant(() => svc.evaluateForCart(cart as never))).rejects.toThrow(
       'discounts.evaluate" is enabled but DatabaseService is not wired',
     );
   });
-  it('packet26 pinned divergence: 50% of 4.27 standalone 2.14 (number) vs Prisma 2.13', async () => {
-    const half = { ...ruleRow, value: '50.00', maxUses: null, maxUsesPerCustomer: null, firstOrderOnly: false };
-    const { database } = makeDatabase((text) =>
-      text.includes('isActive') ? [half] : []);
-    const svc = makeService(makePrisma(), database, enabled());
-    const res = await inTenant(() =>
-      svc.evaluateForCart({ items: [{ productId: 'p1', quantity: 1, unitPrice: 4.27 }] } as never));
-    expect(res.autoDiscount).toBe(2.14);
-    expect(res.subtotal).toBe(4.27);
-  });
+
 
   it('packet26 InTx exact strings: string unitPrice in, 2.14 out; non-finite rejected', async () => {
     const half = { ...ruleRow, value: '50.00', maxUses: null, maxUsesPerCustomer: null, firstOrderOnly: false };

@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -15,6 +14,7 @@ import { HrScheduleService } from '../hr-schedule.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 const REGISTERED = {
   'hr-schedule.reads': {
@@ -94,8 +94,8 @@ describe('HrScheduleService closure-flag selection', () => {
       ],
     ]);
     const svc = new HrScheduleService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     await expect(inTenant(() => svc.getSchedule('emp-1'))).resolves.toEqual({
@@ -153,8 +153,8 @@ describe('HrScheduleService closure-flag selection', () => {
       [{ total: '21' }],
     ]);
     const svc = new HrScheduleService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const result = await inTenant(() => svc.getHistory('emp-1', 2, 20));
@@ -187,7 +187,7 @@ describe('HrScheduleService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new HrScheduleService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new HrScheduleService(attachSqlFake(makePrisma() as never), undefined, enabled() as never);
     await expect(inTenant(() => svc.getSchedule('emp-1'))).rejects.toThrow(
       /not wired/,
     );

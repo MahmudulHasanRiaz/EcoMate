@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -19,6 +19,7 @@ import { ExpenseCategoriesService } from '../expense-categories.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 
 const rawRow = {
@@ -120,9 +121,9 @@ function makeService(
   return {
     cache,
     service: new ExpenseCategoriesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       cache as never,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       flags,
     ),
   };

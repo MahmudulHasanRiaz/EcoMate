@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -12,6 +11,7 @@ import { CodMismatchService } from '../cod-mismatch.service';
  * pinned — asserted below. Golden: packet18b (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'cod-mismatch.reads': { owner: 'd', description: 't', expiry: 't' },
   'cod-mismatch.writes': { owner: 'd', description: 't', expiry: 't' },
@@ -91,8 +91,8 @@ describe('cod-mismatch.writes dual-path', () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase(happy);
     const svc = new CodMismatchService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const res = await inTenant(() =>
@@ -142,7 +142,7 @@ describe('cod-mismatch.writes dual-path', () => {
 
 
   it('enabled but unwired throws instead of Prisma fallback', async () => {
-    const svc = new CodMismatchService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new CodMismatchService(attachSqlFake(makePrisma() as never), undefined, enabled() as never);
     await expect(
       inTenant(() => svc.resolve('alert-1', 'user-1')),
     ).rejects.toThrow('cod-mismatch.writes');

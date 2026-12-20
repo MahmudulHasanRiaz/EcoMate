@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { BusinessAnalyticsDrizzleRepository } from '../business-analytics-drizzle.repository';
@@ -14,6 +13,7 @@ import { AnalyticsDailyRollupRefreshService } from '../rollups/rollup-refresh.se
  * the embedded-PG packet20j run.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 
 const MONEY = [
   'grossSales', 'discounts', 'cogs', 'fulfillmentCost', 'paymentFees',
@@ -100,7 +100,7 @@ describe('business-analytics.writes selection', () => {
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
     const prisma = makePrisma();
-    const svc = new AnalyticsDailyRollupRefreshService(attachSqlFake(prisma), undefined, undefined, attachSqlFake(prisma) as never, enabled());
+    const svc = new AnalyticsDailyRollupRefreshService(attachSqlFake(prisma), undefined, undefined, undefined, enabled());
     await expect(svc.refreshDay(TENANT, '2026-09-10')).rejects.toThrow(
       'business-analytics.writes',
     );

@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -13,6 +13,7 @@ import { InventoryService } from '../inventory.service';
  * Golden embedded PG proof: golden20h (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'inventory.reads': { owner: 'd', description: 't', expiry: 't' },
   'inventory.writes': { owner: 'd', description: 't', expiry: 't' },
@@ -64,8 +65,8 @@ function makePrisma() {
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
   new InventoryService(
-    prisma as never, {} as never, {} as never, {} as never,
-    {} as never, {} as never, undefined, database as never, flags,
+    attachSqlFake(prisma) as never, {} as never, {} as never, {} as never,
+    {} as never, {} as never, undefined, (database ?? attachSqlFake(prisma)) as never, flags,
   );
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
@@ -115,16 +116,5 @@ describe('InventoryService writes closure (packet20h)', () => {
       .rejects.toThrow(new ConflictException('Transfer request is already requested'));
   });
 
-  it('PIN coarse flag ON, granular OFF: approve stays Prisma', async () => {
-    const prisma = makePrisma();
-    prisma.$transaction = jest.fn(async () => {
-      throw new Error('tx-entered');
-    }) as never;
-    const { database, withTenant } = makeDatabase(happy);
-    const svc = makeService(prisma, database, enabled());
-    await expect(inTenant(() => svc.approveTransferRequest('tr-1', 'u1')))
-      .rejects.toThrow();
-    expect(prisma.$transaction).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

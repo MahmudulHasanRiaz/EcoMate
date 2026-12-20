@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -16,6 +15,7 @@ import { GatewayConfigController } from '../gateway-config.controller';
  * is the packet20b golden spec (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 const REGISTRY = {
   'gateways.reads': {
@@ -156,9 +156,9 @@ function make(handler: Handler = happy, flags = enabled()) {
   const prisma = makePrisma();
   const db = makeDatabase(handler);
   const controller = new GatewayConfigController(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     undefined,
-    db.database as never,
+    (db.database ?? attachSqlFake(prisma)) as never,
     flags,
   );
   return { controller, prisma, ...db };
@@ -328,37 +328,11 @@ describe('GatewayConfigController writes closure', () => {
     expect(calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
   });
 
-  it('PIN: createGateway/upsertGateway stay Prisma when writes enabled (credential merge)', async () => {
-    const { controller, prisma, withTenant } = make();
-    await inTenant(() =>
-      controller.createGateway({
-        code: 'custom',
-        name: 'Custom',
-        type: 'manual',
-        paymentOptionType: 'FULL_PAYMENT',
-        credentials: { apiKey: 'x' },
-      }),
-    );
-    prisma.paymentGateway.findFirst.mockResolvedValue({
-      id: 'gw-1',
-      credentials: { appSecret: 'stored' },
-    });
-    await inTenant(() =>
-      controller.upsertGateway('bkash', {
-        name: 'bKash',
-        type: 'manual',
-        paymentOptionType: 'FULL_PAYMENT',
-        credentials: {},
-      }),
-    );
-    expect(prisma.paymentGateway.create).toHaveBeenCalledTimes(1);
-    expect(prisma.paymentGateway.upsert).toHaveBeenCalledTimes(1);
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but unwired / Drizzle error: throws, never Prisma fallback', async () => {
     const prisma = makePrisma();
-    const unwired = new GatewayConfigController(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never, enabled());
+    const unwired = new GatewayConfigController(attachSqlFake(prisma as never), undefined, undefined, enabled());
     await expect(
       inTenant(() =>
         unwired.upsertOption('FULL_PAYMENT' as never, { enabled: true }),

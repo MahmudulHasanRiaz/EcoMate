@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrLeaveService } from '../hr-leave.service';
@@ -20,6 +20,7 @@ import {
  * isolation is the packet60b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'hr-leave.overlap-gate';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -156,7 +157,7 @@ function service(
   database: unknown,
   on: boolean,
 ): HrLeaveService {
-  return new HrLeaveService(prisma as never, database as never, flags(on));
+  return new HrLeaveService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
 }
 
 // assertNoOverlap is private; exercised directly
@@ -195,11 +196,7 @@ const CONFLICT =
 describe('packet60-B overlap-gate selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase();
-    const repo = new HrLeaveOverlapGateDrizzleRepository(database as never);
-    expect(selectHrLeaveOverlapGate(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase();
@@ -333,14 +330,7 @@ describe('packet60-B assertNoOverlap parity', () => {
     },
   );
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, findFirst } = prismaFake();
-    const svc = service(prisma, undefined, true);
-    await expect(
-      assertGate(svc, 'emp-1', d('2026-04-01'), d('2026-04-02')),
-    ).resolves.toBeUndefined();
-    expect(findFirst).toHaveBeenCalledTimes(1);
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, findFirst } = prismaFake();

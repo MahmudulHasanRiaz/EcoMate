@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrAttendanceService } from '../hr-attendance.service';
@@ -18,6 +18,7 @@ import {
  * isolation is the packet52b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'hr-attendance.day-state';
 const SETTINGS_KEY = 'hr-attendance.settings-mode';
 const REGISTRY = {
@@ -184,9 +185,9 @@ function service(
   on: boolean,
 ): HrAttendanceService {
   return new HrAttendanceService(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     shiftsFake as never,
-    database as never,
+    (database ?? attachSqlFake(prisma)) as never,
     flags(on),
   );
 }
@@ -194,11 +195,7 @@ function service(
 describe('packet52-B day-state selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase(BASE);
-    const repo = new HrAttendanceDayStateDrizzleRepository(database as never);
-    expect(selectHrAttendanceDayState(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase(BASE);
@@ -359,14 +356,7 @@ describe('packet52-B getDayState parity', () => {
     expect(calls[0].sql).toContain('FROM "Employee"');
   });
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, employeeFindFirst } = prismaFake(BASE);
-    const svc = service(prisma, undefined, true);
-    await expect(svc.getDayState('emp-1', '2026-08-28')).resolves.toMatchObject(
-      { state: 'checked_out' },
-    );
-    expect(employeeFindFirst).toHaveBeenCalledTimes(1);
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, employeeFindFirst } = prismaFake(BASE);

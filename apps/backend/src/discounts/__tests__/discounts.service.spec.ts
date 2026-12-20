@@ -312,9 +312,9 @@ describe('DiscountsService campaign feature gate', () => {
     const prisma: any = {
       discount: { findMany: jest.fn().mockResolvedValue([{ id: 'd1' }]) },
     };
-    const service = new DiscountsService(prisma, {
+    const service = new DiscountsService(attachSqlFake(prisma), {
       canUse: (key: string) => key !== 'admin_discount_campaigns',
-    } as any);
+    } as any, attachSqlFake(prisma) as never);
     const res = await service.evaluateForCart({
       items: [{ productId: 'p1', quantity: 2, unitPrice: 100 }],
     } as any);

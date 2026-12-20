@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -16,6 +15,7 @@ import { AccountsService } from '../accounts.service';
  * Real-DB equivalence is the packet20b golden spec (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 const REGISTRY = {
   'accounts.reads': {
@@ -102,20 +102,20 @@ describe('AccountsService writes closure', () => {
     const { database, withTenant } = makeDatabase(happy);
     const dto = { code: '1000', name: 'Cash', type: 'asset' as never };
     const off = new AccountsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       makeFlags({}),
     );
     await inTenant(() => off.create(dto, 'user-1'));
     const masterOff = new AccountsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       makeFlags({ DRIZZLE_CLOSURES: 'accounts.writes' }),
     );
     await inTenant(() => masterOff.create(dto, 'user-1'));
     const cohort = new AccountsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       makeFlags({
         DRIZZLE_DATABASE_ENABLED: 'true',
         DRIZZLE_CLOSURES: 'accounts.writes',
@@ -134,8 +134,8 @@ describe('AccountsService writes closure', () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase(happy);
     const svc = new AccountsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled(),
     );
     await expect(
@@ -276,7 +276,7 @@ describe('AccountsService writes closure', () => {
 
   it('enabled but unwired / Drizzle error: throws, never Prisma fallback', async () => {
     const prisma = makePrisma();
-    const unwired = new AccountsService(attachSqlFake(prisma as never), attachSqlFake(prisma as never) as never, enabled());
+    const unwired = new AccountsService(attachSqlFake(prisma as never), undefined, enabled());
     await expect(
       inTenant(() =>
         unwired.create({ code: '1', name: 'x', type: 'asset' as never }),
@@ -286,8 +286,8 @@ describe('AccountsService writes closure', () => {
       throw new Error('boom');
     });
     const svc = new AccountsService(
-      prisma as never,
-      boom.database as never,
+      attachSqlFake(prisma) as never,
+      undefined,
       enabled(),
     );
     await expect(

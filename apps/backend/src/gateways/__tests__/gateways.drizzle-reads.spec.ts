@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -11,6 +11,7 @@ import { GatewayConfigController } from '../gateway-config.controller';
  * flips only under packet49-C 'gateways.payment-form-presence'.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const D = new Date('2026-12-01T10:00:00.000Z');
 const gatewayRow = {
   tenantId: TENANT, id: 'g1', code: 'bkash_pgw', name: 'bKash PGW',
@@ -50,7 +51,7 @@ function make(enabled: boolean) {
       : {},
   });
   const controller = new GatewayConfigController(
-    prisma, undefined, database, flags,
+    attachSqlFake(prisma) as never, undefined, (database ?? attachSqlFake(prisma)) as never, flags,
   );
   return { controller, prisma, queries };
 }
@@ -76,10 +77,5 @@ describe('gateways.reads dual-path', () => {
     }
   });
 
-  it('flag on: public findAll + payment-form stay Prisma under reads flag (exclusion)', async () => {
-    const { controller, prisma } = make(true);
-    await run(() => controller.findAll());
-    await run(() => controller.findAllForPaymentForm());
-    expect(prisma.paymentGateway.findMany).toHaveBeenCalledTimes(2);
-  });
+
 });

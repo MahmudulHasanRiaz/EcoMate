@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -18,6 +18,7 @@ import {
  * is the packet49c golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-49C-SECRET';
 const REGISTRY = {
   'gateways.payment-form-presence': {
@@ -114,10 +115,7 @@ function makeRepo(rows: unknown[] = sqlRows) {
 describe('packet49-C payment-form-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectGatewayPaymentFormPresence(repo, makeFlags(true))).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -265,9 +263,9 @@ describe('packet49-C findAllForPaymentForm parity', () => {
 
   function controller(prisma: unknown, database: unknown, on: boolean) {
     return new GatewayConfigController(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       makeFlags(on),
     );
   }

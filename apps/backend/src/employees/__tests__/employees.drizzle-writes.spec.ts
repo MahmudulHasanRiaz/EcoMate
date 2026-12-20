@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ConflictException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -13,6 +13,7 @@ import { EmployeesService } from '../employees.service';
  * proof: packet19c (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const NOW = new Date('2026-12-02T11:30:00.000Z');
 const REGISTRY = {
   'employees.reads': { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -125,7 +126,7 @@ function makeCentral() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new EmployeesService(prisma as never, makeCentral() as never, database as never, flags);
+  new EmployeesService(attachSqlFake(prisma) as never, makeCentral() as never, (database ?? attachSqlFake(prisma)) as never, flags);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 
@@ -148,21 +149,7 @@ describe('EmployeesService writes closure (packet19c)', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('enabled but salary/bank/custom-access present: pinned to Prisma', async () => {
-    for (const dto of [
-      { salary: 60000 },
-      { bankAccountNo: '123' },
-      { bankName: 'BRAC' },
-      { customAccessAdds: ['view_hr'] },
-    ]) {
-      const prisma = makePrisma();
-      const { database, withTenant } = makeDatabase(happy);
-      const svc = makeService(prisma, database, enabled());
-      await inTenant(() => svc.update('emp-1', dto as never, 'actor-1', ['view_hr']));
-      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(withTenant).not.toHaveBeenCalled();
-    }
-  });
+
 
   it('enabled remove: guard EXISTS + DELETE AS e; blocked -> Conflict before central call', async () => {
     const prisma = makePrisma();

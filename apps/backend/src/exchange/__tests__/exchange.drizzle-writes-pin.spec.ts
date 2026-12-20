@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -13,6 +12,7 @@ import { ExchangeService } from '../exchange.service';
  * any part of it to the Drizzle pool.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 describe('exchange writes pin (packet18-B)', () => {
   it('createFromOrder stays Prisma even with a hypothetical writes flag on', async () => {

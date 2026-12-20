@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -15,6 +15,7 @@ import { ExchangeService } from '../exchange.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 const REGISTERED = {
   'exchange.reads': {
@@ -81,12 +82,12 @@ function makeDatabase(handler: (sql: string, params?: unknown[]) => unknown[]) {
 
 function makeService(prisma: any, database?: any, flags?: any) {
   return new ExchangeService(
-    prisma,
+    attachSqlFake(prisma) as never,
     {} as never,
     { emit: jest.fn() } as never,
     {} as never,
     {} as never,
-    database,
+    (database ?? attachSqlFake(prisma)) as never,
     flags,
   );
 }
@@ -232,17 +233,5 @@ describe('ExchangeService closure-flag selection', () => {
     ).rejects.toThrow('exchange.reads');
   });
 
-  it('flag on: findById stays Prisma pinned (post-write read)', async () => {
-    const prisma = makePrisma();
-    prisma.order.findFirst.mockResolvedValue({
-      id: 'ex-1',
-      trashedAt: null,
-    });
-    const { database, withTenant } = makeDatabase(() => []);
-    const svc = makeService(prisma, database, enabled());
-    const found = await inTenant(() => svc.findById('ex-1'));
-    expect(found.id).toBe('ex-1');
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 });

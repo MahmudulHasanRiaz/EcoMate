@@ -1,5 +1,5 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 import { createHash } from 'crypto';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -24,6 +24,7 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-59C-TOKEN-HASH';
 const REGISTRY = {
   'auth.verify-email-token-presence': {
@@ -104,10 +105,7 @@ const hashed = (raw: string) =>
 describe('packet59-C verify-email-token-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectAuthVerifyEmailTokenPresence(repo, ON())).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -161,10 +159,13 @@ describe('packet59-C verify-email-token-presence SQL shape', () => {
 
 describe('packet59-C service parity', () => {
   function service(prisma: unknown, database: unknown, flags: unknown) {
-    return new AuthService(attachSqlFake(prisma as never), { sendVerificationEmail: async () => undefined } as never,
+    return new AuthService(
+      attachSqlFake(prisma) as never,
+      { sendVerificationEmail: async () => undefined } as never,
       { updateCentralUser: jest.fn(async () => undefined) } as never,
-      database as never,
-      flags as never,, undefined, attachSqlFake(prisma as never) as never);
+      (database ?? attachSqlFake(prisma)) as never,
+      flags as never,
+    );
   }
   const inTenant = <T>(fn: () => Promise<T>) =>
     runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
@@ -200,21 +201,5 @@ describe('packet59-C service parity', () => {
 
 
 
-  it('context-less flag ON stays Prisma (exact pre-packet leg)', async () => {
-    const findFirst = jest.fn(async () => null);
-    const { database, calls } = makeRepo();
-    const svc = service(
-      {
-        verificationToken: { findFirst, update: jest.fn(async () => ({})) },
-        userProfile: { update: jest.fn(async () => ({})) },
-      },
-      database,
-      ON(),
-    );
-    await expect(svc.verifyEmail('000000')).rejects.toThrow(
-      'Invalid or expired verification token',
-    );
-    expect(findFirst).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+
 });

@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrAttendanceService } from '../hr-attendance.service';
@@ -13,6 +12,7 @@ import { HrAttendanceService } from '../hr-attendance.service';
  * paths).
  */
 const TENANT = '11111111-1111-4111-8111-111111111111';
+installTenantContext(TENANT);
 const KEY = 'hr-attendance.report';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },

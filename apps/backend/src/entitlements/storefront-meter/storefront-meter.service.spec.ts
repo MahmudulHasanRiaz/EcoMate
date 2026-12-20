@@ -1,9 +1,9 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { dhakaDateString } from '../../common/utils/dhaka-time';
 import { StorefrontMeterService, dhakaDayRange } from './storefront-meter.service';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
+installTenantContext(TENANT);
 const OTHER = '22222222-2222-4222-8222-222222222222';
 
 function makeService() {

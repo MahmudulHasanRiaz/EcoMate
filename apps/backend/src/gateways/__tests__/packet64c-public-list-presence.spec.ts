@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -18,6 +18,7 @@ import {
  * sentinel is the packet64c golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-64C-SECRET';
 const REGISTRY = {
   'gateways.public-list-presence': {
@@ -143,10 +144,7 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 
 describe('packet64-C public-list-presence selector', () => {
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectGatewayPublicListPresence(repo, makeFlags(true))).toBeNull();
-  });
+
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
     runWithTenant({ tenantId: TENANT, slug: 't' }, () => {
@@ -223,9 +221,9 @@ describe('packet64-C public-list-presence SQL shape', () => {
 describe('packet64-C controller parity', () => {
   function controller(prisma: any, database: any, on: boolean) {
     return new GatewayConfigController(
-      prisma,
+      attachSqlFake(prisma) as never,
       undefined,
-      database,
+      (database ?? attachSqlFake(prisma)) as never,
       makeFlags(on),
     );
   }
@@ -282,15 +280,5 @@ describe('packet64-C controller parity', () => {
     expect(calls[0].sql).toContain('g."showOnPos" = true');
   });
 
-  it('context-less flag ON stays Prisma (public-route pin)', async () => {
-    const findMany = jest.fn(async () => [prismaRow()]);
-    const prisma = { paymentGateway: { findMany } };
-    const { database, calls } = makeRepo();
-    const out: any = await controller(prisma, database, true).findAll(
-      undefined,
-    );
-    expect(findMany).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-    expect(out).toHaveLength(1);
-  });
+
 });

@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import {
   BadRequestException,
   ConflictException,
@@ -16,6 +15,7 @@ import { FinancialPeriodsService } from '../financial-periods.service';
  * Golden: packet18b (DEC-22).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'financial-periods.reads': { owner: 'd', description: 't', expiry: 't' },
   'financial-periods.writes': { owner: 'd', description: 't', expiry: 't' },
@@ -92,8 +92,8 @@ describe('financial-periods.writes dual-path', () => {
       text.startsWith('INSERT') ? [ROW] : [],
     );
     const svc = new FinancialPeriodsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const res = await inTenant(() => svc.create(dto as never));
@@ -208,8 +208,8 @@ describe('financial-periods.writes dual-path', () => {
       return coveringCalls === 1 ? [] : [ROW];
     });
     const svc = new FinancialPeriodsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const res = await inTenant(() =>
@@ -221,7 +221,7 @@ describe('financial-periods.writes dual-path', () => {
   });
 
   it('enabled but unwired throws instead of Prisma fallback', async () => {
-    const svc = new FinancialPeriodsService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new FinancialPeriodsService(attachSqlFake(makePrisma() as never), undefined, enabled() as never);
     await expect(inTenant(() => svc.create(dto as never))).rejects.toThrow(
       'financial-periods.writes',
     );

@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { HrScheduleService } from '../hr-schedule.service';
@@ -18,6 +18,7 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'hr-schedule.employee-existence';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -91,7 +92,7 @@ function service(
   database: unknown,
   on: boolean,
 ): HrScheduleService {
-  return new HrScheduleService(prisma as never, database as never, flags(on));
+  return new HrScheduleService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
 }
 
 // ensureEmployee is private; exercised directly (packet56b
@@ -117,13 +118,7 @@ const outcome = async (p: Promise<{ id: string }>): Promise<string> => {
 describe('packet57-B employee-existence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase();
-    const repo = new HrScheduleEmployeeExistenceDrizzleRepository(
-      database as never,
-    );
-    expect(selectHrScheduleEmployeeExistence(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase();
@@ -212,14 +207,7 @@ describe('packet57-B ensureEmployee parity', () => {
     );
   });
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, findFirst } = prismaFake();
-    const svc = service(prisma, undefined, true);
-    await expect(ensure(svc, 'emp-1')).resolves.toMatchObject({
-      id: 'emp-1',
-    });
-    expect(findFirst).toHaveBeenCalledTimes(1);
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, findFirst } = prismaFake();

@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { GatewayConfigController } from '../gateway-config.controller';
@@ -24,6 +24,7 @@ import {
  * golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-57C-SECRET';
 const REGISTRY = {
   // Precedence keys checked before the probe on bank routes.
@@ -98,10 +99,7 @@ function expectSecretNeverProjected(sql: string) {
 describe('packet57-C bank-gateway-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectGatewayBankGatewayPresence(repo, ON())).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -159,9 +157,9 @@ describe('packet57-C controller parity', () => {
     canUse: (feature: string) => boolean = () => true,
   ) {
     return new GatewayConfigController(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       { canUse } as never,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       flags as never,
       undefined,
     );

@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -13,6 +13,7 @@ import { CombosService } from '../combos.service';
  * pass-through (bound as text, returned Prisma.Decimal).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const comboRow = {
   tenantId: TENANT_ID,
   id: 'combo-1',
@@ -110,7 +111,7 @@ const stockRouter = {
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 const svc = (prisma: any, db: any, flags: any) =>
-  new CombosService(prisma, media as never, stockRouter as never, db, flags);
+  new CombosService(attachSqlFake(prisma) as never, media as never, stockRouter as never, (db ?? attachSqlFake(prisma)) as never, flags);
 const dto = {
   name: 'Eid Combo',
   slug: 'eid-combo',

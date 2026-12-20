@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -15,6 +14,7 @@ import { CodMismatchService } from '../cod-mismatch.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 const REGISTERED = {
   'cod-mismatch.reads': {
@@ -104,8 +104,8 @@ describe('CodMismatchService closure-flag selection', () => {
       ],
     ]);
     const svc = new CodMismatchService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const rows = await inTenant(() => svc.listForOrder('order-1'));
@@ -161,7 +161,7 @@ describe('CodMismatchService closure-flag selection', () => {
   });
 
   it('flag on but unwired database: throws, no silent Prisma', async () => {
-    const svc = new CodMismatchService(attachSqlFake(makePrisma() as never), attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new CodMismatchService(attachSqlFake(makePrisma() as never), undefined, enabled() as never);
     await expect(inTenant(() => svc.listForOrder('order-1'))).rejects.toThrow(
       /not wired/,
     );

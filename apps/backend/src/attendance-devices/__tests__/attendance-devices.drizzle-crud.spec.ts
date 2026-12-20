@@ -1,5 +1,5 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
@@ -18,6 +18,7 @@ import { mapAttendanceDeviceRow } from '../attendance-devices-drizzle.repository
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 const deviceRow = {
   tenantId: TENANT_ID,
@@ -136,10 +137,13 @@ function makeService(
   database?: unknown,
   flags?: ClosureFlagsService,
 ) {
-  return new AttendanceDevicesService(attachSqlFake(prisma as never), { encrypt: jest.fn((p: string) => `enc:${p}`) } as never,
+  return new AttendanceDevicesService(
+    attachSqlFake(prisma) as never,
+    { encrypt: jest.fn((p: string) => `enc:${p}`) } as never,
     { ingestMachineEvent: jest.fn() } as never,
-    database as never,
-    flags,, undefined, attachSqlFake(prisma as never) as never);
+    (database ?? attachSqlFake(prisma)) as never,
+    flags,
+  );
 }
 
 function inTenant<T>(fn: () => Promise<T>): Promise<T> {
@@ -423,8 +427,8 @@ describe('AttendanceSettingsService Drizzle legs', () => {
     const prisma = makePrisma();
     const { database, calls } = makeDatabase(() => []);
     const service = new AttendanceSettingsService(
-      prisma as never,
-      database as never,
+      attachSqlFake(prisma) as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabledFlags(),
     );
     const result = await inTenant(() => service.getSettings());

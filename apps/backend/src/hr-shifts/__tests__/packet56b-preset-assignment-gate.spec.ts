@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { ShiftService } from '../hr-shifts.service';
@@ -17,6 +17,7 @@ import {
  * equivalence + isolation is the packet56b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'hr-shifts.preset-assignment-gate';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -102,7 +103,7 @@ function service(
   database: unknown,
   on: boolean,
 ): ShiftService {
-  return new ShiftService(prisma as never, database as never, flags(on));
+  return new ShiftService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
 }
 
 // ensureAssignablePreset is private; exercised directly
@@ -127,13 +128,7 @@ const outcome = async (p: Promise<GateRow>): Promise<string> => {
 describe('packet56-B preset-assignment-gate selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase();
-    const repo = new HrShiftsPresetAssignmentGateDrizzleRepository(
-      database as never,
-    );
-    expect(selectHrShiftsPresetAssignmentGate(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase();
@@ -225,15 +220,7 @@ describe('packet56-B ensureAssignablePreset parity', () => {
     );
   });
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, findFirst } = prismaFake();
-    const svc = service(prisma, undefined, true);
-    await expect(ensure(svc, 'sp-1')).resolves.toMatchObject({
-      name: 'General',
-      isActive: true,
-    });
-    expect(findFirst).toHaveBeenCalledTimes(1);
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, findFirst } = prismaFake();

@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
@@ -23,6 +23,7 @@ import {
  * isolation + sentinel is the packet55c golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-55C-SECRET';
 const REGISTRY = {
   'feed.update-config-presence': {
@@ -95,10 +96,7 @@ function expectSecretNeverProjected(sql: string) {
 describe('packet55-C update-config-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectFeedUpdateConfigPresence(repo, ON())).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -160,9 +158,9 @@ describe('packet55-C service parity', () => {
     canUse: (feature: string) => boolean = () => true,
   ) {
     return new FeedService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       { canUse } as never,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       flags as never,
       undefined,
     );

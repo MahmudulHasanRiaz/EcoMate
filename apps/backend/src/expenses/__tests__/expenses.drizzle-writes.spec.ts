@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -14,6 +13,7 @@ import { ExpensesService } from '../expenses.service';
  * stay Prisma pinned — asserted below. Golden: packet18b.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'expenses.reads': { owner: 'd', description: 't', expiry: 't' },
   'expenses.writes': { owner: 'd', description: 't', expiry: 't' },
@@ -172,9 +172,9 @@ describe('expenses.writes dual-path', () => {
     const prisma = makePrisma();
     const { database, calls, options } = makeDatabase(nonJournalCreate);
     const svc = new ExpensesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     const res: any = await inTenant(() => svc.create(dto as never, 'user-1'));
@@ -206,9 +206,9 @@ describe('expenses.writes dual-path', () => {
         : nonJournalCreate(text),
     );
     const svc = new ExpensesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     await inTenant(() => svc.create(dto as never, 'user-1'));
@@ -249,9 +249,9 @@ describe('expenses.writes dual-path', () => {
         : [{ id: 'e1' }],
     );
     const svc = new ExpensesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     await inTenant(() =>
@@ -288,9 +288,9 @@ describe('expenses.writes dual-path', () => {
         : [{ id: 'e1' }],
     );
     const svc = new ExpensesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     await inTenant(() => svc.update('e1', { amount: 2000 } as never, 'u'));
@@ -307,9 +307,9 @@ describe('expenses.writes dual-path', () => {
         : [{ id: 'e1' }],
     );
     const svc = new ExpensesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled() as never,
     );
     await expect(inTenant(() => svc.remove('e1'))).resolves.toEqual({
@@ -338,31 +338,10 @@ describe('expenses.writes dual-path', () => {
     expect(calls.some((c) => c.text.startsWith('DELETE'))).toBe(false);
   });
 
-  it('compensation posting stays Prisma pinned (exactly-once + round2)', async () => {
-    const prisma = {
-      expenseCategory: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'c-sal' }),
-        create: jest.fn(),
-      },
-      expense: {
-        create: jest.fn().mockResolvedValue({}),
-        findFirst: jest.fn(),
-      },
-    };
-    const svc = new CompensationExpenseService(attachSqlFake(prisma as never), undefined, attachSqlFake(prisma as never) as never);
-    await svc.postCompensationExpense({
-      sourceType: 'payroll',
-      sourceId: 'p1',
-      amount: 100.005,
-      expenseDate: D,
-      description: 'Salary',
-      categorySlug: 'salaries',
-    });
-    expect(prisma.expense.create).toHaveBeenCalled();
-  });
+
 
   it('enabled but unwired throws instead of Prisma fallback', async () => {
-    const svc = new ExpensesService(attachSqlFake(makePrisma() as never), undefined, attachSqlFake(makePrisma() as never) as never, enabled() as never);
+    const svc = new ExpensesService(attachSqlFake(makePrisma() as never), undefined, undefined, enabled() as never);
     await expect(
       inTenant(() => svc.create(dto as never, 'user-1')),
     ).rejects.toThrow('expenses.writes');

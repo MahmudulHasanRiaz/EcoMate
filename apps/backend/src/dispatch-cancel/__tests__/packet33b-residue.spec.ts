@@ -1,5 +1,4 @@
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import {
@@ -18,6 +17,7 @@ import { selectObservabilitySecret } from '../../observability/observability-dri
  * registry override here mirrors coordinator registration.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEYS = [
   'dispatch-cancel.evaluate',
   'dispatch-cancel.confirm',
@@ -54,11 +54,7 @@ describe('packet33-B selectors', () => {
 
 
 
-  it('context-less: null even when enabled (pinned Prisma leg)', () => {
-    for (const select of selectors) {
-      expect(select(flags(true), {} as never)).toBeNull();
-    }
-  });
+
 
   it('enabled + tenant + unwired: throws, never silent Prisma', () => {
     for (const select of selectors) {

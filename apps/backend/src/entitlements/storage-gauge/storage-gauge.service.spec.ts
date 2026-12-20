@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import {
   BYTES_PER_GB,
   StorageGaugeService,
@@ -7,6 +6,7 @@ import {
 } from './storage-gauge.service';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
+installTenantContext(TENANT);
 
 function makeService() {
   const aggregate = jest.fn().mockResolvedValue({ _sum: { size: 0 } });

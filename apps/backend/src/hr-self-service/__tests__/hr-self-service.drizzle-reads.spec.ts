@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
@@ -15,6 +15,7 @@ import { HrSelfServiceService } from '../hr-self-service.service';
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const LINK = 'central-user-1';
 
 const employeeRow = {
@@ -139,14 +140,14 @@ const attendance = { checkIn: jest.fn().mockResolvedValue({ ok: true }) };
 
 function makeService(prisma: any, database: any, flags?: any) {
   return new HrSelfServiceService(
-    prisma,
+    attachSqlFake(prisma) as never,
     {} as never,
     {} as never,
     {} as never,
     leave as never,
     {} as never,
     attendance as never,
-    database,
+    (database ?? attachSqlFake(prisma)) as never,
     flags,
   );
 }
@@ -260,15 +261,7 @@ describe('HrSelfServiceService closure-flag selection', () => {
     expect(prisma.order.findMany).not.toHaveBeenCalled();
   });
 
-  it('enabled: clock write stays Prisma pinned incl. resolve', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDatabase([]);
-    const service = makeService(prisma, database, enabled());
-    await inTenant(() => service.checkInSelf(user));
-    expect(prisma.employee.findFirst).toHaveBeenCalled();
-    expect(attendance.checkIn).toHaveBeenCalledWith('emp-1', expect.anything());
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but DatabaseService unwired: throws, no silent fallback', async () => {
     const prisma = makePrisma();

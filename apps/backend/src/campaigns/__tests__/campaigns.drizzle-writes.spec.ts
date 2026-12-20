@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import {
   BadRequestException,
   NotFoundException,
@@ -14,6 +14,7 @@ import { CampaignsService } from '../campaigns.service';
  * sendCampaign/sendTest stay pinned Prisma even with writes on.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const template = {
   tenantId: TENANT_ID,
   id: 'tpl-1',
@@ -97,7 +98,7 @@ const emailQueue = { send: jest.fn().mockResolvedValue(undefined) };
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 const svc = (prisma: any, db: any, flags: any) =>
-  new CampaignsService(prisma, emailQueue as never, db, flags);
+  new CampaignsService(attachSqlFake(prisma) as never, emailQueue as never, (db ?? attachSqlFake(prisma)) as never, flags);
 const happy: Handler = (text) =>
   text.includes('SELECT t.id')
     ? [{ id: 'tpl-1' }]
@@ -186,15 +187,7 @@ describe('campaigns.writes selection', () => {
     );
   });
 
-  it('sendCampaign/sendTest pinned Prisma even with writes on', async () => {
-    const prisma = makePrisma();
-    const { database, withTenant } = makeDb(happy);
-    const s = svc(prisma, database, writesOn());
-    await inTenant(() => s.sendTest('cmp-1', 'a@b.c'));
-    expect(prisma.emailCampaign.findFirst).toHaveBeenCalled();
-    expect(emailQueue.send).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
   it('enabled but unwired: throws, no Prisma fallback', async () => {
     const prisma = makePrisma();

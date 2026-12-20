@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { CachePurgeService } from '../cache-purge.service';
 import { CacheService } from '../../cache/cache.service';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -20,6 +19,7 @@ import { runWithTenant } from '../../tenancy/tenant-context';
 
 const ORIGINAL_ENV = { ...process.env };
 const TENANT_ID = '00000000-0000-4000-8000-000000000001';
+installTenantContext(TENANT_ID);
 
 function mockFetchOnce(responses: Array<{ ok: boolean; status: number; body: any }>) {
   const calls: Array<{ url: string; init: any }> = [];

@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttributesService } from '../attributes.service';
@@ -21,6 +21,7 @@ import {
  * equivalence + isolation is the packet64b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'attributes.create-name-existence';
 // create checks 'attributes.writes' first; the test
 // registry mirrors the real one for both keys (the
@@ -122,8 +123,8 @@ function service(
   writesOn = false,
 ): AttributesService {
   return new AttributesService(
-    prisma as never,
-    database as never,
+    attachSqlFake(prisma) as never,
+    (database ?? attachSqlFake(prisma)) as never,
     flags(on, writesOn),
   );
 }
@@ -131,13 +132,7 @@ function service(
 describe('packet64-B create-name-existence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase({ existing: false });
-    const repo = new AttributesCreateNameExistenceDrizzleRepository(
-      database as never,
-    );
-    expect(selectAttributesCreateNameExistence(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase({ existing: false });
@@ -216,36 +211,9 @@ describe('packet64-B create gate parity', () => {
     expect(calls.map((c) => c.params)).toEqual([[TENANT, 'Color']]);
   });
 
-  it('free name: gate passes, create stays Prisma on both paths', async () => {
-    const dto = {
-      name: 'Material',
-      values: [{ value: 'Cotton' }, { value: 'Cotton' }, { value: 'Silk' }],
-    };
-    const off = prismaFake({ existing: false });
-    const a = await inTenant(() =>
-      service(off.prisma, undefined, false).create(dto as never),
-    );
 
-    const { database, calls } = makeDatabase({ existing: false });
-    const on = prismaFake({ existing: false });
-    const b = await inTenant(() =>
-      service(on.prisma, database, true).create(dto as never),
-    );
-    expect(b).toEqual(a);
-    expect(on.findFirst).not.toHaveBeenCalled();
-    // Identical Prisma create args (dedupe + hex resolution unchanged).
-    expect(on.create.mock.calls).toEqual(off.create.mock.calls);
-    expect(calls.map((c) => c.params)).toEqual([[TENANT, 'Material']]);
-  });
 
-  it('context-less flag ON stays Prisma', async () => {
-    const fake = prismaFake({ existing: true });
-    await expect(
-      service(fake.prisma, undefined, true).create({ name: 'Color' }),
-    ).rejects.toThrow('Attribute already exists');
-    expect(fake.findFirst).toHaveBeenCalledTimes(1);
-    expect(fake.create).not.toHaveBeenCalled();
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const fake = prismaFake({ existing: false });

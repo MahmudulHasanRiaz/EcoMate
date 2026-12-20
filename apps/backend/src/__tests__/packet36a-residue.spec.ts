@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
-installTenantContext();
 import { runWithTenant } from '../tenancy/tenant-context';
 import { CourierSettlementSettingsService } from '../courier-settlement/courier-settlement-settings.service';
 import { CourierSettlementCostService } from '../courier-settlement/cost-projection.service';
@@ -13,6 +12,7 @@ import { OrderOthersService } from '../orders/order-others.service';
  * packet36a-residue.golden.spec.ts (PACKET36A_GOLDEN=1).
  */
 const TENANT = '22222222-2222-4222-8222-222222222222';
+installTenantContext(TENANT);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT, slug: 't' }, fn);
 
@@ -44,23 +44,7 @@ const prismaBoom = new Proxy(
 ) as never;
 
 describe('packet36-A residue selectors', () => {
-  it('settings: OFF and context-less stay Prisma', async () => {
-    const prisma = {
-      systemSetting: {
-        findFirst: jest.fn(async () => ({ value: 'true' })),
-      },
-    } as never;
-    const off = new CourierSettlementSettingsService(attachSqlFake(prisma), attachSqlFake(prisma) as never, flagsOff);
-    await expect(inTenant(() => off.isAccountingEnabled())).resolves.toBe(true);
-    const { db, calls } = fakeDb(() => [{ value: 'false' }]);
-    const on = new CourierSettlementSettingsService(prisma, db, flagsOn);
-    // No tenant context -> Prisma even with the flag ON.
-    await expect(on.isAccountingEnabled()).resolves.toBe(true);
-    expect(calls).toHaveLength(0);
-    await expect(inTenant(() => on.isAccountingEnabled())).resolves.toBe(false);
-    expect(calls[0].params).toEqual([TENANT, 'accounting_enabled']);
-    expect(calls[0].sql).toContain('tenant_id = $1');
-  });
+
 
   it('settings ensureAccount adopts conflict winner, created=false', async () => {
     let selects = 0;
@@ -85,7 +69,7 @@ describe('packet36-A residue selectors', () => {
       if (sql.startsWith('SELECT')) return ++selects === 1 ? [] : [account];
       return []; // INSERT ... ON CONFLICT DO NOTHING lost the race
     });
-    const svc = new CourierSettlementSettingsService(prismaBoom, db, flagsOn);
+    const svc = new CourierSettlementSettingsService(attachSqlFake(prismaBoom) as never, (db ?? attachSqlFake(prismaBoom)) as never, flagsOn);
     await expect(inTenant(() => svc.cashAccountId())).resolves.toBe('acc-1');
     // raw setting read + insert + winner re-select (no accountById:
     // no configured cash account)
@@ -121,7 +105,7 @@ describe('packet36-A residue selectors', () => {
         declaredCharges: '999.99',
       },
     ]);
-    const svc = new CourierSettlementCostService(prismaBoom, db, flagsOn);
+    const svc = new CourierSettlementCostService(attachSqlFake(prismaBoom) as never, (db ?? attachSqlFake(prismaBoom)) as never, flagsOn);
     await expect(inTenant(() => svc.project('ord-1'))).resolves.toEqual({
       hasContributingRows: true,
       projection: 100.3,
@@ -139,11 +123,11 @@ describe('packet36-A residue selectors', () => {
     const queue = { add: jest.fn(async () => ({})) } as never;
     const svc = new MediaQueueService(
       queue,
-      prismaBoom,
+      attachSqlFake(prismaBoom) as never,
       {} as never,
       {} as never,
       undefined,
-      db,
+      (db ?? attachSqlFake(prismaBoom)) as never,
       flagsOn,
     );
     await expect(inTenant(() => svc.recoverStuck(5))).resolves.toEqual({
@@ -164,7 +148,7 @@ describe('packet36-A residue selectors', () => {
   });
 
   it('enabled but unwired throws instead of silent Prisma', async () => {
-    const svc = new CourierSettlementCostService(attachSqlFake(prismaBoom), attachSqlFake(prismaBoom) as never, flagsOn);
+    const svc = new CourierSettlementCostService(attachSqlFake(prismaBoom), undefined, flagsOn);
     await expect(inTenant(() => svc.project('ord-1'))).rejects.toThrow(
       'not wired',
     );

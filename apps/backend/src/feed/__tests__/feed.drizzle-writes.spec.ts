@@ -1,11 +1,12 @@
-import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
+import { attachSqlFake } from '../../testing/sql-fake';
+import { installTenantContext } from '../../testing/sql-fake';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { FeedService } from '../feed.service';
 
 /** Packet20c 'feed.writes' (updateConfig/log/lastFetchedAt; token pinned). */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'feed.reads': { owner: 't', description: 't', expiry: 't' },
   'feed.writes': { owner: 't', description: 't', expiry: 't' },
@@ -42,9 +43,12 @@ function makeDatabase(handler: Handler) {
 const happy: Handler = (text) =>
   text.startsWith('SELECT platform') ? [{ platform: 'meta' }] : [rawConfig];
 function makeService(prisma: unknown, database: unknown, flags: ClosureFlagsService, canUse = true) {
-  return new FeedService(attachSqlFake(prisma as never), { canUse: () => canUse } as never,
-    database as never,
-    flags,, attachSqlFake(prisma as never) as never);
+  return new FeedService(
+    attachSqlFake(prisma) as never,
+    { canUse: () => canUse } as never,
+    (database ?? attachSqlFake(prisma)) as never,
+    flags,
+  );
 }
 
 describe('FeedService writes closure', () => {
@@ -83,7 +87,7 @@ describe('FeedService writes closure', () => {
   });
 
   it('enabled but unwired: throws, no Prisma fallback', async () => {
-    const svc = new FeedService(attachSqlFake({} as never), { canUse: () => true } as never, undefined, enabled(), attachSqlFake({} as never) as never);
+    const svc = new FeedService(attachSqlFake({} as never), { canUse: () => true } as never, undefined, enabled());
     await expect(
       inTenant(() => svc.updateConfig('cfg-1', { isActive: false })),
     ).rejects.toThrow('not wired into FeedModule');

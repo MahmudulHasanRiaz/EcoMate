@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { DispatchService } from '../dispatch.service';
@@ -9,6 +9,7 @@ import { DispatchService } from '../dispatch.service';
  * whole-tx twins (flag OFF; coordinator registers keys).
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const REGISTRY = {
   'dispatch.reads': { owner: 't', description: 't', expiry: 't' },
   'dispatch.writes': { owner: 't', description: 't', expiry: 't' },
@@ -47,7 +48,7 @@ function makeService(
   extra: { courierManager?: unknown; ordersService?: unknown } = {},
 ) {
   return new DispatchService(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     {} as never,
     {} as never,
     {} as never,
@@ -59,7 +60,7 @@ function makeService(
     extra.courierManager as never,
     undefined,
     undefined,
-    database as never,
+    (database ?? attachSqlFake(prisma)) as never,
     flags,
   );
 }

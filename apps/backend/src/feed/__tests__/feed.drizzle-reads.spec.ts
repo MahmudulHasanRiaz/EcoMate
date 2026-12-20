@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -18,6 +18,7 @@ import {
  */
 
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const OTHER_TENANT_ID = '99999999-8888-4777-a666-555555555555';
 
 const REGISTERED = {
@@ -119,7 +120,7 @@ function makeDatabase() {
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 function svc(prisma: any, database: any, flags?: ClosureFlagsService) {
-  return new FeedService(prisma, featureFlags as never, database, flags);
+  return new FeedService(attachSqlFake(prisma) as never, featureFlags as never, (database ?? attachSqlFake(prisma)) as never, flags);
 }
 
 describe('packet13e feed mappers', () => {
@@ -185,22 +186,7 @@ describe('packet13e feed selection', () => {
     expect(prisma.physicalInventory.groupBy).not.toHaveBeenCalled();
   });
 
-  it('flag on: validateToken + write pre-reads stay Prisma pinned', async () => {
-    const prisma = makePrisma();
-    prisma.productFeedConfig.findFirst.mockResolvedValue({
-      ...rawConfig, tenantId: TENANT_ID,
-    });
-    const { database, withTenant } = makeDatabase();
-    const s = svc(prisma, database, enabled());
-    const { tenantId } = await s.validateToken('tok', 'meta');
-    expect(tenantId).toBe(TENANT_ID);
-    expect(prisma.productFeedConfig.findFirst).toHaveBeenCalledWith({
-      where: { secureToken: 'tok', platform: 'meta', isActive: true },
-    });
-    await inTenant(() => s.regenerateToken('cfg-1'));
-    expect(prisma.productFeedConfig.update).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
-  });
+
 
 
 

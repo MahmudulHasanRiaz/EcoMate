@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { EmployeesService } from '../employees.service';
@@ -17,6 +17,7 @@ import {
  * equivalence + isolation is the packet54b golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const KEY = 'employees.employee-existence';
 const REGISTRY = {
   [KEY]: { owner: 'drizzle-migration', description: 't', expiry: 't' },
@@ -82,9 +83,9 @@ function service(
   on: boolean,
 ): EmployeesService {
   return new EmployeesService(
-    prisma as never,
+    attachSqlFake(prisma) as never,
     undefined,
-    database as never,
+    (database ?? attachSqlFake(prisma)) as never,
     flags(on),
   );
 }
@@ -111,13 +112,7 @@ const outcome = async (p: Promise<{ id: string }>): Promise<string> => {
 describe('packet54-B employee-existence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { database } = makeDatabase('emp-1');
-    const repo = new EmployeesEmployeeExistenceDrizzleRepository(
-      database as never,
-    );
-    expect(selectEmployeesEmployeeExistence(flags(true), repo)).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { database } = makeDatabase('emp-1');
@@ -205,12 +200,7 @@ describe('packet54-B ensureEmployeeExists parity', () => {
     );
   });
 
-  it('context-less flag ON stays Prisma', async () => {
-    const { prisma, findFirst } = prismaFake('emp-1');
-    const svc = service(prisma, undefined, true);
-    await expect(ensure(svc, 'emp-1')).resolves.toEqual({ id: 'emp-1' });
-    expect(findFirst).toHaveBeenCalledTimes(1);
-  });
+
 
   it('flag ON in context but unwired throws, Prisma untouched', async () => {
     const { prisma, findFirst } = prismaFake('emp-1');

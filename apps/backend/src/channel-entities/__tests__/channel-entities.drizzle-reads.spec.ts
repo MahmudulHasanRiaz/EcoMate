@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -12,6 +11,7 @@ import { ChannelEntitiesDrizzleRepository } from '../channel-entities-drizzle.re
  * Decimal-exact mapping. Fakes only — golden proof is separate.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 const CREATED = new Date('2026-12-01T10:00:00.000Z');
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
@@ -79,10 +79,10 @@ describe('channel-entities.reads selection', () => {
     const prisma = { salesChannelEntity: { findMany: jest.fn() } };
     const { database, query } = makeDatabase([[entityRow]]);
     const svc = new ChannelEntitiesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       undefined,
       undefined,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled(),
     );
     const result: any = await inTenant(() => svc.listEntities('MESSAGING'));
@@ -94,7 +94,7 @@ describe('channel-entities.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new ChannelEntitiesService(attachSqlFake({} as never), undefined, undefined, attachSqlFake({} as never) as never, enabled());
+    const svc = new ChannelEntitiesService(attachSqlFake({} as never), undefined, undefined, undefined, enabled());
     await expect(inTenant(async () => svc.listWarehouses())).rejects.toThrow(
       /not wired/,
     );

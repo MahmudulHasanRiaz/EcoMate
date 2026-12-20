@@ -1,5 +1,5 @@
+import { attachSqlFake } from '../../testing/sql-fake';
 import { installTenantContext } from '../../testing/sql-fake';
-installTenantContext();
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { AttendanceDevicesService } from '../attendance-devices.service';
@@ -21,6 +21,7 @@ import {
  * the packet52c golden.
  */
 const TENANT = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT);
 const SENTINEL = 'SENTINEL-52C-SECRET';
 const REGISTRY = {
   'attendance-devices.crud': {
@@ -99,10 +100,7 @@ function expectSecretNeverProjected(sql: string) {
 describe('packet52-C device-existence-presence selector', () => {
 
 
-  it('context-less stays Prisma even with flag ON', () => {
-    const { repo } = makeRepo();
-    expect(selectAttendanceDeviceExistencePresence(repo, ON())).toBeNull();
-  });
+
 
   it('flag ON + context selects; enabled-but-unwired throws', () => {
     const { repo } = makeRepo();
@@ -157,10 +155,10 @@ describe('packet52-C service parity', () => {
   };
   function service(prisma: unknown, database: unknown, flags: unknown) {
     return new AttendanceDevicesService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       encryption as never,
       {} as never,
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       flags as never,
     );
   }

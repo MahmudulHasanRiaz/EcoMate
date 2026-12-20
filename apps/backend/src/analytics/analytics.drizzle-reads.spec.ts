@@ -1,5 +1,4 @@
 import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
-installTenantContext();
 import { Prisma } from '@prisma/client';
 import { ClosureFlagsService } from '../database/flags';
 import { runWithTenant } from '../tenancy/tenant-context';
@@ -12,6 +11,7 @@ import { AnalyticsDrizzleRepository } from './analytics-drizzle.repository';
  * sums. Fakes only — golden is test/golden/packet12d*.spec.ts.
  */
 const TENANT_ID = '11111111-2222-4333-8444-555555555555';
+installTenantContext(TENANT_ID);
 
 function makeDatabase(responses: Record<string, unknown>[][] = [[]]) {
   const queue = [...responses];
@@ -58,9 +58,9 @@ describe('analytics.reads selection', () => {
       [{ amount: null }],
     ]);
     const svc = new AnalyticsService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       cache(),
-      database as never,
+      (database ?? attachSqlFake(prisma)) as never,
       enabled(),
     );
     const r = await inTenant(() => svc.getSalesKpi('2026-11-25', '2026-11-26'));
@@ -81,7 +81,7 @@ describe('analytics.reads selection', () => {
   });
 
   it('enabled but no DatabaseService wired: throws, never silent Prisma', async () => {
-    const svc = new AnalyticsService(attachSqlFake({} as never), cache(), attachSqlFake({} as never) as never, enabled());
+    const svc = new AnalyticsService(attachSqlFake({} as never), cache(), undefined, enabled());
     await expect(inTenant(() => svc.getTrafficSources())).rejects.toThrow(
       /not wired/,
     );
