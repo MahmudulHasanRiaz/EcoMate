@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { FeaturesService } from './features.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const FEATURE_ROW = {
   key: 'smtp_server',
@@ -42,11 +43,7 @@ function makeService() {
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const addOns = { convertFromFeature: jest.fn() };
-  const service = new FeaturesService(
-    prisma as any,
-    audit as any,
-    addOns as any,
-  );
+  const service = withActor(new FeaturesService(audit as any, addOns as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, audit, addOns };
 }
 
@@ -77,17 +74,11 @@ describe('FeaturesService.list', () => {
       search: 'smtp',
     });
 
-    expect(prisma.feature.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          kind: 'ADD_ON',
-          category: 'O: Infrastructure',
-          OR: expect.arrayContaining([
-            { key: { contains: 'smtp', mode: 'insensitive' } },
-          ]),
-        }),
-      }),
-    );
+    const call = prisma.__sqlCalls.find((c: any) => /FROM "Feature"/.test(c.sql));
+    expect(call.sql).toContain('f.kind = $1');
+    expect(call.sql).toContain('f.category = $2');
+    expect(call.sql).toContain('f.key ILIKE $3');
+    expect(call.params).toEqual(['ADD_ON', 'O: Infrastructure', '%smtp%']);
   });
 
   it('falls back to the content defaults when the row text is null', async () => {
@@ -141,16 +132,11 @@ describe('FeaturesService.detail', () => {
       expect.objectContaining({ version: 2, isLatest: false }),
       expect.objectContaining({ version: 1, isLatest: false }),
     ]);
-    expect(prisma.planVersion.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          OR: [
-            { features: { has: 'smtp_server' } },
-            { features: { has: '*' } },
-          ],
-        },
-      }),
+    const call = prisma.__sqlCalls.find((c: any) =>
+      /features @> ARRAY/.test(c.sql),
     );
+    expect(call.sql).toContain("OR v.features @> ARRAY['*']::text[]");
+    expect(call.params).toEqual(['smtp_server']);
   });
 
   it("includes wildcard ('*') plan versions — a '*' plan includes every feature", async () => {
@@ -184,13 +170,10 @@ describe('FeaturesService.detail', () => {
         isLatest: true,
       }),
     ]);
-    expect(prisma.planVersion.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          OR: expect.arrayContaining([{ features: { has: '*' } }]),
-        }),
-      }),
+    const call = prisma.__sqlCalls.find((c: any) =>
+      /features @> ARRAY/.test(c.sql),
     );
+    expect(call.sql).toContain("v.features @> ARRAY['*']::text[]");
   });
 
   it('404s for an unknown key', async () => {
@@ -206,12 +189,19 @@ describe('FeaturesService.detail', () => {
 describe('FeaturesService.update', () => {
   it('updates kind + text and audits a kind change', async () => {
     const { service, prisma, audit } = makeService();
-    prisma.feature.findUnique.mockResolvedValue({
-      ...FEATURE_ROW,
-      kind: 'INITIAL',
-      addOnId: null,
-      addOn: null,
-    });
+    prisma.feature.findUnique
+      .mockResolvedValueOnce({
+        ...FEATURE_ROW,
+        kind: 'INITIAL',
+        addOnId: null,
+        addOn: null,
+      })
+      .mockResolvedValue({
+        ...FEATURE_ROW,
+        kind: 'ADD_ON',
+        scope: 'New scope.',
+        addOn: null,
+      });
     prisma.feature.update.mockResolvedValue({
       ...FEATURE_ROW,
       kind: 'ADD_ON',
@@ -222,7 +212,7 @@ describe('FeaturesService.update', () => {
     const updated = await service.update(
       'smtp_server',
       { kind: 'add-on', scope: 'New scope.' },
-      'actor-1',
+      SQL_FAKE_ACTOR as any,
     );
 
     expect(updated.kind).toBe('add-on');
@@ -235,7 +225,7 @@ describe('FeaturesService.update', () => {
     );
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'actor-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'feature.kind.change',
         entity: 'Feature',
         entityId: 'smtp_server',
@@ -273,7 +263,7 @@ describe('FeaturesService.bulkKind', () => {
 
     const result = await service.bulkKind(
       { keys: ['pos_system', 'smtp_server'], kind: 'add-on' },
-      'actor-1',
+      SQL_FAKE_ACTOR as any,
     );
 
     expect(result).toEqual({
@@ -323,16 +313,14 @@ describe('FeaturesService.convertToAddOn', () => {
     const result = await service.convertToAddOn(
       'admin_email_campaigns',
       { price: 99, dryRun: true },
-      'actor-1',
+      SQL_FAKE_ACTOR as any,
     );
 
     expect(result).toEqual({ dryRun: true, featureKey: 'admin_email_campaigns' });
-    // Bare string actor: no mintable operator identity threaded
-    // (P11-B pricing.money legs are actor-conditional).
     expect(addOns.convertFromFeature).toHaveBeenCalledWith(
       { featureKey: 'admin_email_campaigns', price: 99, dryRun: true },
-      'actor-1',
-      undefined,
+      SQL_FAKE_ACTOR.id,
+      SQL_FAKE_ACTOR,
     );
   });
 

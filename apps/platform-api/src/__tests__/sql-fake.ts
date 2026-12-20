@@ -165,6 +165,31 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       else if (sql.includes(`"${alias}"`) && row[alias] === undefined)
         row[alias] = null;
     }
+    // Join-alias fallbacks from nested fixture relations:
+    // planVersion_pricing <- subscription.planVersion.pricing,
+    // blocking_mode <- blockingOverride.mode, etc.
+    for (const m2 of sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)) {
+      const alias = m2[1];
+      if (row[alias] !== undefined) continue;
+      const suffix = Object.keys(row).find((k) => k.endsWith(`_${alias}`));
+      if (suffix) { row[alias] = row[suffix]; continue; }
+      if (alias.startsWith('blocking_')) {
+        const field = alias.slice('blocking_'.length);
+        const key = `blockingOverride_${field}`;
+        if (row[key] !== undefined) row[alias] = row[key];
+        else if (field === 'tenantId' && row.blockingOverride) row[alias] = row.id;
+      }
+      if (alias.startsWith('planVersion_')) {
+        const key = `subscription_${alias}`;
+        if (row[key] !== undefined) row[alias] = row[key];
+        else if (alias === 'planVersion_id' && row.subscription_planVersion)
+          row[alias] = 'plan-version-1';
+      }
+      if (alias.startsWith('subscription_')) {
+        const key = alias;
+        if (row[key] !== undefined) row[alias] = row[key];
+      }
+    }
     const castAliasRe = /\)::text\s+AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
     while ((m = castAliasRe.exec(sql))) {
       const v = row[m[1]];
@@ -220,6 +245,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
   function whereObject(sql: string, params: unknown[]): Row {
     const where: Row = {};
     for (const [col, value] of equalities(sql, params)) where[col] = value;
+    const anyRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*ANY\(\$(\d+)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = anyRe.exec(sql))) {
+      const values = params[Number(m[2]) - 1];
+      if (Array.isArray(values)) where[m[1]] = { in: values };
+    }
     return where;
   }
 

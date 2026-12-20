@@ -1,5 +1,6 @@
 import { BadGatewayException, NotFoundException } from '@nestjs/common';
 import { PricingService } from './pricing.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const METERED_PRICING = {
   pricingVersion: 1,
@@ -27,6 +28,9 @@ function makeService() {
     tenantPurchase: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    subscriptionAddOn: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     emailBalanceLedger: {
       count: jest.fn().mockResolvedValue(0),
     },
@@ -46,7 +50,7 @@ function makeService() {
   const refresh = {
     pushRefresh: jest.fn().mockResolvedValue({ ok: true }),
   };
-  const service = new PricingService(prisma, audit as any, refresh as any);
+  const service = withActor(new PricingService(audit as any, refresh as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, audit, refresh };
 }
 
@@ -62,6 +66,9 @@ describe('PricingService.resolveForSubscription', () => {
     ]);
     prisma.tenantPurchase.findMany.mockResolvedValue([
       {
+        tenantId: 'tenant-1',
+        type: 'RATE_TIER',
+        status: 'APPLIED',
         feeKey: 'lifetime-pro',
         effect: { type: 'rate_tier', perOrderRate: 1.5 },
       },
@@ -104,22 +111,28 @@ describe('PricingService.resolveForSubscription', () => {
     const { service, prisma } = makeService();
     prisma.subscription.findUnique.mockResolvedValue({
       tenantId: 'tenant-1',
-      addOns: [
-        {
-          addOn: {
-            name: 'Extra Orders',
-            price: 0,
-            metering: {
-              metric: 'orders_per_month',
-              included: 100,
-              ratePerUnit: 5,
-              minimumMonthly: null,
-            },
-          },
-        },
-        { addOn: { name: 'Inbox', price: 500, metering: null } },
-      ],
+      addOns: [],
     });
+    prisma.subscriptionAddOn.findMany.mockResolvedValue([
+      {
+        subscriptionId: 'sub-1', trialGranted: false, confirmedAt: null,
+        quantity: 1, priceOverride: null, intervalOverride: null,
+        intervalDaysOverride: null, meteringOverride: null,
+        name: 'Extra Orders', price: 0,
+        metering: {
+          metric: 'orders_per_month', included: 100,
+          ratePerUnit: 5, minimumMonthly: null,
+        },
+        features: [], interval: null, intervalDays: null,
+      },
+      {
+        subscriptionId: 'sub-1', trialGranted: false, confirmedAt: null,
+        quantity: 1, priceOverride: null, intervalOverride: null,
+        intervalDaysOverride: null, meteringOverride: null,
+        name: 'Inbox', price: 500, metering: null,
+        features: [], interval: null, intervalDays: null,
+      },
+    ]);
 
     const resolved = await service.resolveForSubscription('sub-1', {
       id: 'v1',
@@ -158,27 +171,19 @@ describe('PricingService.resolveForSubscription', () => {
     const { service, prisma } = makeService();
     prisma.subscription.findUnique.mockResolvedValue({
       tenantId: 'tenant-1',
-      addOns: [
-        // Trial-granted, never confirmed: never billed.
-        {
-          trialGranted: true,
-          confirmedAt: null,
-          addOn: { name: 'Storefront', price: 999, metering: null },
-        },
-        // Trial-granted, confirmed at conversion: billed.
-        {
-          trialGranted: true,
-          confirmedAt: new Date('2026-11-22T00:00:00Z'),
-          addOn: { name: 'POS', price: 499, metering: null },
-        },
-        // Operator-attached (not trial-granted): billed as before.
-        {
-          trialGranted: false,
-          confirmedAt: null,
-          addOn: { name: 'Inbox', price: 500, metering: null },
-        },
-      ],
+      addOns: [],
     });
+    const base = {
+      subscriptionId: 'sub-1', quantity: 1, priceOverride: null,
+      intervalOverride: null, intervalDaysOverride: null,
+      meteringOverride: null, metering: null, features: [],
+      interval: null, intervalDays: null,
+    };
+    prisma.subscriptionAddOn.findMany.mockResolvedValue([
+      { ...base, trialGranted: true, confirmedAt: null, name: 'Storefront', price: 999 },
+      { ...base, trialGranted: true, confirmedAt: new Date('2026-11-22T00:00:00Z'), name: 'POS', price: 499 },
+      { ...base, trialGranted: false, confirmedAt: null, name: 'Inbox', price: 500 },
+    ]);
 
     const resolved = await service.resolveForSubscription('sub-1', {
       id: 'v1',
@@ -407,9 +412,9 @@ describe('PricingService overrides', () => {
 
     expect(prisma.tenantPricingOverride.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: {
+        where: expect.objectContaining({
           tenantId_key: { tenantId: 'tenant-1', key: 'per_order_rate' },
-        },
+        }),
         create: expect.objectContaining({ value: 2, note: 'VIP' }),
       }),
     );
