@@ -39,8 +39,8 @@ export interface RuleLike {
 }
 
 export interface OrderLike {
-  total: Decimal | number | string;
-  subtotal: Decimal | number | string;
+  total: Decimal | number | string | { toString(): string };
+  subtotal: Decimal | number | string | { toString(): string };
 }
 
 export interface CalculationResult {
@@ -49,8 +49,8 @@ export interface CalculationResult {
   capApplied: boolean;
 }
 
-const dec = (v: Decimal | number | string | null | undefined): Decimal =>
-  v === null || v === undefined ? new Decimal(0) : new Decimal(v);
+const dec = (v: Decimal | number | string | { toString(): string } | null | undefined): Decimal =>
+  v === null || v === undefined ? new Decimal(0) : new Decimal(v as never);
 
 /**
  * Read the canonical order figure for a rule's value basis.
