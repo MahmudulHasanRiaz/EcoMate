@@ -113,8 +113,7 @@ const expectGolden = (a: unknown, b: unknown) =>
 // ── Stores ─────────────────────────────────────────────────────
 
 function storesService(prisma: any, database?: any, flags?: any) {
-  return new StoresService(
-    prisma, {} as never, {} as never,
+  return new StoresService({} as never, {} as never,
     undefined, undefined, undefined, undefined, undefined, undefined,
     database, flags,
   );
@@ -303,12 +302,12 @@ describe('packet13f stores golden', () => {
     // intake helpers use prisma.storeWebhookFailure.count/findFirst
     prisma.storeWebhookFailure.findFirst = jest.fn().mockResolvedValue(null);
 
-    const distOff = new DistributionService(prisma, new StoreAvailabilityService());
+    const distOff = new DistributionService(new StoreAvailabilityService());
     const goldenAvail = await distOff.getAvailability('prod-1');
     const goldenRules = await distOff.listRules('store-1');
-    const failOff = new WebhookFailuresService(prisma, {} as never, {} as never);
+    const failOff = new WebhookFailuresService({} as never, {} as never);
     const goldenFailures = await failOff.listFailures('store-1', { status: 'OPEN' });
-    const healthOff = new StoreWebhookHealthService(prisma, {} as never);
+    const healthOff = new StoreWebhookHealthService({} as never);
     const goldenHealth = await healthOff.getHealth('store-1');
 
     const { database, calls } = makeDb((sql) => {
@@ -356,21 +355,18 @@ describe('packet13f stores golden', () => {
       if (sql.includes('"StoreSyncIssue"')) return [];
       return [];
     });
-    const distOn = new DistributionService(
-      prisma, new StoreAvailabilityService(), database as never,
+    const distOn = new DistributionService(new StoreAvailabilityService(), database as never,
       enabled('stores.reads'),
     );
     expectGolden(await inTenant(() => distOn.getAvailability('prod-1')), goldenAvail);
     expectGolden(await inTenant(() => distOn.listRules('store-1')), goldenRules);
-    const failOn = new WebhookFailuresService(
-      prisma, {} as never, {} as never, database as never, enabled('stores.reads'),
+    const failOn = new WebhookFailuresService({} as never, {} as never, database as never, enabled('stores.reads'),
     );
     expectGolden(
       await inTenant(() => failOn.listFailures('store-1', { status: 'OPEN' })),
       goldenFailures,
     );
-    const healthOn = new StoreWebhookHealthService(
-      prisma, {} as never, database as never, enabled('stores.reads'),
+    const healthOn = new StoreWebhookHealthService({} as never, database as never, enabled('stores.reads'),
     );
     expectGolden(await inTenant(() => healthOn.getHealth('store-1')), goldenHealth);
     assertSafeSql(calls);

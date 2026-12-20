@@ -33,7 +33,6 @@
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersService } from '../../orders/orders.service';
 import { SyncRunService } from '../sync/sync-run.service';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
@@ -231,7 +230,6 @@ export class StoreOrderIngestService {
   private readonly logger = new Logger(StoreOrderIngestService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     // Lazily resolved: StoresModule cannot statically import OrdersModule
     // (Stock/Inventory → Stores cycle). Injected directly in tests; in
     // production resolved from the container via ModuleRef on first use.
@@ -901,23 +899,13 @@ export class StoreOrderIngestService {
     // in-tx when the packet32-B leaf ran.)
     if (leafResult) {
       // in-tx mapping — nothing to do post-commit
-    } else if (drizzle) {
+    } else {
       await drizzle.repository.createOrderMapping(drizzle.tenantId, {
         storeId,
         externalOrderId: normalized.externalId,
         orderId: (order as any).id,
         lastExternalStatus: normalized.externalStatus,
         externalUpdatedAt: normalized.externalUpdatedAt,
-      });
-    } else {
-      await this.prisma.storeOrderMapping.create({
-        data: {
-          storeId,
-          externalOrderId: normalized.externalId,
-          orderId: (order as any).id,
-          lastExternalStatus: normalized.externalStatus,
-          externalUpdatedAt: normalized.externalUpdatedAt,
-        },
       });
     }
 

@@ -38,8 +38,14 @@
  * normalizeCodConfig/normalizeThankYouConfig exactly, so the app can
  * consume them without a second interpretation layer.
  */
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { BlockedEntriesService } from '../../blocked-entries/blocked-entries.service';
 import { CustomersService } from '../../customers/customers.service';
 import {
@@ -403,15 +409,30 @@ const MAX_ITEMS = 50;
 @Injectable()
 export class StoreBridgeCompanionService {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly blockedEntries: BlockedEntriesService,
     private readonly customers: CustomersService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
+
+  private pinned() {
+    return selectStoresPinned(this.pinnedRepo);
+  }
 
   async settings(): Promise<WordpressCompanionSettings> {
-    const row = await this.prisma.blockSettings.findFirst({
-      where: { id: 'singleton' },
-      select: { data: true },
+    const pinned = this.pinned();
+    const row = await pinned.repository.read(pinned.tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT b.data FROM "BlockSettings" b WHERE b.tenant_id = $1 ' +
+          "AND b.id = 'singleton' LIMIT 1",
+        [pinned.tenantId],
+      );
+      return rows[0] ?? null;
     });
     return normalizeWordpressCompanion(row?.data ?? {});
   }
@@ -467,24 +488,41 @@ export class StoreBridgeCompanionService {
     // snapshot; countPhoneOrders alone would miss those orders).
     const since = new Date(Date.now() - r.timeWindowMinutes * 60_000);
     if (normalized) {
-      const count = await this.prisma.order.count({
-        where: {
-          createdAt: { gte: since },
-          kind: 'SALE',
-          // All stored forms (+880…/880…/01…) — legacy rows use each.
-          OR: [
-            { customer: { phone: { in: phoneVariants(normalized) } } },
-            { guestPhone: { in: phoneVariants(normalized) } },
-            { customerPhone: { in: phoneVariants(normalized) } },
-          ],
+      const pinned = this.pinned();
+      const count = await pinned.repository.read(
+        pinned.tenantId,
+        async (tx) => {
+          const rows = await tx.query(
+            'SELECT COUNT(*)::int AS c FROM "Order" o ' +
+              'LEFT JOIN "CustomerProfile" cp ON cp.tenant_id = $1 ' +
+              'AND cp.id = o."customerId" ' +
+              'WHERE o.tenant_id = $1 AND o."createdAt" >= ' +
+              "($2::timestamptz AT TIME ZONE 'UTC') AND o.kind = 'SALE' " +
+              'AND (cp.phone = ANY($3::text[]) OR ' +
+              'o."guestPhone" = ANY($3::text[]) OR ' +
+              'o."customerPhone" = ANY($3::text[]))',
+            [pinned.tenantId, since.toISOString(), phoneVariants(normalized)],
+          );
+          return Number(rows[0]?.c ?? 0);
         },
-      });
+      );
       if (count >= r.maxOrders) return refuse('order_restriction');
     }
     if (ip) {
-      const ipCount = await this.prisma.order.count({
-        where: { createdAt: { gte: since }, kind: 'SALE', ipAddress: ip },
-      });
+      const pinned = this.pinned();
+      const ipCount = await pinned.repository.read(
+        pinned.tenantId,
+        async (tx) => {
+          const rows = await tx.query(
+            'SELECT COUNT(*)::int AS c FROM "Order" o ' +
+              'WHERE o.tenant_id = $1 AND o."createdAt" >= ' +
+              "($2::timestamptz AT TIME ZONE 'UTC') AND o.kind = 'SALE' " +
+              'AND o."ipAddress" = $3',
+            [pinned.tenantId, since.toISOString(), ip],
+          );
+          return Number(rows[0]?.c ?? 0);
+        },
+      );
       if (ipCount >= r.maxOrders) return refuse('ip_order_restriction');
     }
     return base;
@@ -512,15 +550,25 @@ export class StoreBridgeCompanionService {
 
     if (action === 'complete') {
       // Self-purchase: close matching PENDING leads as SUPERSEDED.
-      const where: Record<string, unknown>[] = [];
-      if (fingerprint) where.push({ fingerprint });
-      if (normalized) where.push({ phone: normalized });
-      if (!where.length) return { accepted: false, status: 'no_identity' };
-      const res = await this.prisma.checkoutLead.updateMany({
-        where: { status: 'PENDING', OR: where },
-        data: { status: 'SUPERSEDED' },
-      });
-      return { accepted: true, status: `superseded:${res.count}` };
+      if (!fingerprint && !normalized) {
+        return { accepted: false, status: 'no_identity' };
+      }
+      const pinned = this.pinned();
+      const count = await pinned.repository.write(
+        pinned.tenantId,
+        async (tx) => {
+          const rows = await tx.query(
+            'UPDATE "CheckoutLead" l SET status = $4, ' +
+              '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+              'WHERE l.tenant_id = $1 AND l.status = $5 AND ' +
+              '(($2::text IS NOT NULL AND l.fingerprint = $2) OR ' +
+              '($3::text IS NOT NULL AND l.phone = $3)) RETURNING l.id',
+            [pinned.tenantId, fingerprint, normalized, 'SUPERSEDED', 'PENDING'],
+          );
+          return rows.length;
+        },
+      );
+      return { accepted: true, status: `superseded:${count}` };
     }
     if (action !== 'capture') {
       throw new BadRequestException('Unknown action');
@@ -573,30 +621,56 @@ export class StoreBridgeCompanionService {
       ctxId: str(body.ctxId, 128) || null,
     };
 
+    const pinned = this.pinned();
+    const leadParams = [
+      data.phone,
+      data.name,
+      data.email,
+      JSON.stringify(data.address),
+      JSON.stringify(data.items),
+      JSON.stringify(data.payload),
+      data.paymentMethod,
+      data.ctxId,
+    ];
     if (fingerprint) {
-      const existing = await this.prisma.checkoutLead.findFirst({
-        where: { fingerprint, status: 'PENDING' },
-        select: { id: true },
-      });
+      const existing = await pinned.repository.read(
+        pinned.tenantId,
+        async (tx) => {
+          const rows = await tx.query(
+            'SELECT l.id FROM "CheckoutLead" l WHERE l.tenant_id = $1 ' +
+              'AND l.fingerprint = $2 AND l.status = $3 LIMIT 1',
+            [pinned.tenantId, fingerprint, 'PENDING'],
+          );
+          return rows[0] ?? null;
+        },
+      );
       if (existing) {
-        await this.prisma.checkoutLead.update({
-          where: { id: existing.id },
-          data: {
-            ...data,
-            lastSeenAt: new Date(),
-            occurrences: { increment: 1 },
-          },
+        await pinned.repository.write(pinned.tenantId, async (tx) => {
+          await tx.query(
+            'UPDATE "CheckoutLead" l SET phone = $3, name = $4, email = $5, ' +
+              'address = $6::jsonb, items = $7::jsonb, payload = $8::jsonb, ' +
+              '"paymentMethod" = $9, "ctxId" = $10, ' +
+              '"lastSeenAt" = (now() AT TIME ZONE \'UTC\'), ' +
+              'occurrences = l.occurrences + 1, ' +
+              '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+              'WHERE l.tenant_id = $1 AND l.id = $2',
+            [pinned.tenantId, existing.id, ...leadParams],
+          );
         });
         return { accepted: true, status: 'updated' };
       }
     }
-    await this.prisma.checkoutLead.create({
-      data: {
-        ...data,
-        fingerprint,
-        firstSeenAt: new Date(),
-        lastSeenAt: new Date(),
-      },
+    await pinned.repository.write(pinned.tenantId, async (tx) => {
+      await tx.query(
+        'INSERT INTO "CheckoutLead" (tenant_id, id, phone, name, email, ' +
+          'address, items, payload, "paymentMethod", "ctxId", fingerprint, ' +
+          'status, occurrences, "firstSeenAt", "lastSeenAt", "createdAt", ' +
+          '"updatedAt") VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, ' +
+          "$8::jsonb, $9, $10, $11, 'PENDING', 1, " +
+          "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'), " +
+          "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))",
+        [pinned.tenantId, randomUUID(), ...leadParams, fingerprint],
+      );
     });
     return { accepted: true, status: 'created' };
   }

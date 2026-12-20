@@ -108,9 +108,7 @@ function makeStores(
   database: unknown,
   flags: ClosureFlagsService,
 ) {
-  return new StoresService(
-    prisma as never,
-    {} as never,
+  return new StoresService({} as never,
     {} as never,
     undefined,
     undefined,
@@ -235,9 +233,7 @@ describe('DistributionService writes closure', () => {
       category: { findUnique: jest.fn() },
     };
     const { database, calls } = makeDatabase(handler);
-    const svc = new DistributionService(
-      prisma as never,
-      new StoreAvailabilityService(),
+    const svc = new DistributionService(new StoreAvailabilityService(),
       database as never,
       enabled(),
     );
@@ -312,9 +308,7 @@ describe('WebhookFailuresService writes closure', () => {
           ? []
           : [failureRow],
     );
-    const svc = new WebhookFailuresService(
-      prisma as never,
-      {} as never,
+    const svc = new WebhookFailuresService({} as never,
       {} as never,
       database as never,
       enabled(),
@@ -348,9 +342,7 @@ describe('WebhookFailuresService writes closure', () => {
       },
     };
     const { database, withTenant } = makeDatabase(() => [failureRow]);
-    const svc = new WebhookFailuresService(
-      prisma as never,
-      {} as never,
+    const svc = new WebhookFailuresService({} as never,
       {} as never,
       database as never,
       enabled(),
@@ -392,9 +384,7 @@ describe('Sync issue writes closure', () => {
     const { database, calls } = makeDatabase((text) =>
       text.includes('i.id, i.status::text') ? [] : [issueRow],
     );
-    const svc = new SyncRunService(
-      prisma as never,
-      undefined,
+    const svc = new SyncRunService(undefined,
       undefined,
       database as never,
       enabled(),
@@ -429,9 +419,7 @@ describe('Sync issue writes closure', () => {
     const { database, calls } = makeDatabase((text) =>
       text.includes('i."storeId" = $2') ? [issueRow, twin] : [issueRow],
     );
-    const controller = new SyncOpsController(
-      prisma as never,
-      {} as never,
+    const controller = new SyncOpsController({} as never,
       {} as never,
       {} as never,
       {} as never,

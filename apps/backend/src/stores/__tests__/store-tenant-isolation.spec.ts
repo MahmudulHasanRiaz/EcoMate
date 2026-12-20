@@ -54,7 +54,7 @@ describe('store tenant isolation (D12: A-only member vs B data)', () => {
     const encryption: any = {
       decrypt: jest.fn((v: string) => v),
     };
-    const service = new StoresService(prisma, encryption, {} as any);
+    const service = new StoresService(encryption, {} as any);
     return { service, prisma, encryption };
   }
 
@@ -100,9 +100,7 @@ describe('store tenant isolation (D12: A-only member vs B data)', () => {
         },
       };
       const imports: any = { importSummary: jest.fn() };
-      const controller = new SyncOpsController(
-        prisma,
-        {} as any,
+      const controller = new SyncOpsController({} as any,
         {} as any,
         {} as any,
         imports,

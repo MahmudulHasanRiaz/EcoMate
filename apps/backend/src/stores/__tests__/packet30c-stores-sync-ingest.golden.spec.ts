@@ -359,9 +359,7 @@ describeGolden('packet30-C stores sync/ingest golden', () => {
     };
     const a = await inA(() =>
       flow(
-        new CategorySyncService(
-          prismaA,
-          runs as never,
+        new CategorySyncService(runs as never,
           db as never,
           flags(false),
         ),
@@ -370,9 +368,7 @@ describeGolden('packet30-C stores sync/ingest golden', () => {
     );
     const b = await inB(() =>
       flow(
-        new CategorySyncService(
-          prismaA,
-          runs as never,
+        new CategorySyncService(runs as never,
           db as never,
           flags(true),
         ),
@@ -464,17 +460,13 @@ describeGolden('packet30-C stores sync/ingest golden', () => {
   it('retention twin: purge counts zero-diff, OPEN kept, audit finished', async () => {
     const now = new Date('2026-12-17T00:00:00Z');
     const a = await inA(() =>
-      new SyncRetentionService(
-        prismaA,
-        undefined,
+      new SyncRetentionService(undefined,
         db as never,
         flags(false),
       ).purge(now, 'corr-a'),
     );
     const b = await inB(() =>
-      new SyncRetentionService(
-        prismaA,
-        undefined,
+      new SyncRetentionService(undefined,
         db as never,
         flags(true),
       ).purge(now, 'corr-b'),

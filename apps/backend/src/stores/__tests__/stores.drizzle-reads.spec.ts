@@ -243,9 +243,7 @@ function makeController(
   database?: unknown,
   flags?: ClosureFlagsService,
 ): SyncOpsController {
-  return new SyncOpsController(
-    prisma as never,
-    { recordAttempt: jest.fn().mockResolvedValue(undefined) } as never,
+  return new SyncOpsController({ recordAttempt: jest.fn().mockResolvedValue(undefined) } as never,
     {} as never,
     {} as never,
     { importSummary: jest.fn().mockResolvedValue(undefined) } as never,

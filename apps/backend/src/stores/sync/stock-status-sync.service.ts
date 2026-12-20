@@ -65,7 +65,6 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { schedulersEnabled } from '../../common/worker-mode';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -291,7 +290,6 @@ export class StockStatusSyncService implements OnModuleInit {
   >();
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly registry: ProviderRegistryService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,

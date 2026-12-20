@@ -7,8 +7,6 @@ import {
   OrdersDrizzleRepository,
   selectOrdersWrites,
 } from './orders-drizzle.repository';
-import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
 import { dhakaStartOfDay } from '../hr-attendance/attendance-date';
 import {
   findDeliveredTransition,
@@ -104,7 +102,6 @@ export class OrderStaffPerformanceService {
   private readonly logger = new Logger(OrderStaffPerformanceService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     // Drizzle read path (packet10, same 'orders.reads'
     // closure as OrdersService). @Optional appended params:
     // flag-off / unwired keeps the Prisma path exactly.
@@ -167,40 +164,8 @@ export class OrderStaffPerformanceService {
    */
   async resolveEmployeeByUserId(userId: string): Promise<string | null> {
     if (!userId) return null;
-
-    // Check if userId is direct employee id
-    const directEmp = await this.prisma.employee.findFirst({
-      where: { id: userId },
-      select: { id: true },
-    });
-    if (directEmp) return directEmp.id;
-
-    // Check via UserProfile
-    const userProfile = await this.prisma.userProfile.findFirst({
-      where: { id: userId },
-      select: { betterAuthUserId: true },
-    });
-
-    const baId = userProfile?.betterAuthUserId ?? userId;
-    const emp = await this.prisma.employee.findFirst({
-      where: { betterAuthUserId: baId },
-      select: { id: true },
-    });
-    if (emp) return emp.id;
-
-    // Last resort: the actor was recorded as an email address.
-    // Emails live on UserProfile now — resolve the central id there,
-    // then the employee by that id.
-    const profileByEmail = await this.prisma.userProfile.findFirst({
-      where: { email: userId },
-      select: { betterAuthUserId: true },
-    });
-    if (!profileByEmail?.betterAuthUserId) return null;
-    const byEmail = await this.prisma.employee.findFirst({
-      where: { betterAuthUserId: profileByEmail.betterAuthUserId },
-      select: { id: true },
-    });
-    return byEmail?.id ?? null;
+    const dw = this.drizzleWrite();
+    return dw.repository.resolveEmployeeIdForActor(dw.tenantId, userId);
   }
 
   /**
@@ -208,17 +173,11 @@ export class OrderStaffPerformanceService {
    */
   async resolveUserIdByEmployeeId(employeeId: string): Promise<string | null> {
     if (!employeeId) return null;
-    const emp = await this.prisma.employee.findFirst({
-      where: { id: employeeId },
-      select: { betterAuthUserId: true },
-    });
-    if (!emp?.betterAuthUserId) return null;
-
-    const profile = await this.prisma.userProfile.findFirst({
-      where: { betterAuthUserId: emp.betterAuthUserId },
-      select: { id: true },
-    });
-    return profile?.id ?? null;
+    const drizzle = this.drizzleRead();
+    return drizzle.repository.resolveUserIdByEmployeeId(
+      drizzle.tenantId,
+      employeeId,
+    );
   }
 
   /**
@@ -236,20 +195,17 @@ export class OrderStaffPerformanceService {
       metadata?: any;
       createdAt?: Date;
     },
-    tx?: Prisma.TransactionClient,
+    _tx?: unknown,
   ) {
-    const client = tx || this.prisma;
     try {
-      const dw = tx ? null : this.drizzleWrite();
+      const dw = this.drizzleWrite();
       const employeeId =
         data.employeeId ||
-        (dw
-          ? await dw.repository.resolveEmployeeIdForActor(
-              dw.tenantId,
-              data.userId,
-            )
-          : await this.resolveEmployeeByUserId(data.userId));
-      if (dw) {
+        (await dw.repository.resolveEmployeeIdForActor(
+          dw.tenantId,
+          data.userId,
+        ));
+      {
         return await dw.repository.createStaffEvent(dw.tenantId, {
           orderId: data.orderId,
           userId: data.userId,
@@ -263,32 +219,6 @@ export class OrderStaffPerformanceService {
         });
       }
 
-      // No de-duplication here, deliberately.
-      //
-      // An earlier version guarded on (orderId, action='STATUS_CHANGED',
-      // toStatus). No code path has ever written the literal 'STATUS_CHANGED'
-      // (the writers use lowercase 'confirmed'/'delivered'/'status_change'),
-      // so the guard was dead code. Even had the literal matched it would have
-      // been wrong: it omitted the actor, so two different staff moving the
-      // same order to the same status would have lost one real event, and it
-      // was a check-then-act with no unique constraint behind it.
-      //
-      // The ledger is an append-only history, and every reader already
-      // de-duplicates by order (Set<orderId>) rather than by action, so
-      // duplicate rows cannot inflate any reported metric.
-      return await client.orderStaffEvent.create({
-        data: {
-          orderId: data.orderId,
-          userId: data.userId,
-          employeeId: employeeId ?? null,
-          action: data.action,
-          fromStatus: data.fromStatus ?? null,
-          toStatus: data.toStatus ?? null,
-          note: data.note ?? null,
-          metadata: data.metadata ?? {},
-          createdAt: data.createdAt ?? new Date(),
-        },
-      });
     } catch (err: any) {
       this.logger.warn(`Failed to record OrderStaffEvent: ${err.message}`);
       return null;
@@ -314,20 +244,17 @@ export class OrderStaffPerformanceService {
       note?: string | null;
       metadata?: any;
     },
-    tx?: Prisma.TransactionClient,
+    _tx?: unknown,
   ): Promise<number> {
     if (data.orderIds.length === 0) return 0;
-    const client = tx || this.prisma;
     try {
-      const dw = tx ? null : this.drizzleWrite();
-      const employeeId = dw
-        ? await dw.repository.resolveEmployeeIdForActor(
-            dw.tenantId,
-            data.userId,
-          )
-        : await this.resolveEmployeeByUserId(data.userId);
+      const dw = this.drizzleWrite();
+      const employeeId = await dw.repository.resolveEmployeeIdForActor(
+        dw.tenantId,
+        data.userId,
+      );
       const now = new Date();
-      if (dw) {
+      {
         return await dw.repository.createStaffEvents(
           dw.tenantId,
           data.orderIds.map((orderId) => ({
@@ -343,20 +270,6 @@ export class OrderStaffPerformanceService {
           })),
         );
       }
-      const res = await client.orderStaffEvent.createMany({
-        data: data.orderIds.map((orderId) => ({
-          orderId,
-          userId: data.userId,
-          employeeId: employeeId ?? null,
-          action: data.action,
-          fromStatus: data.fromStatus ?? null,
-          toStatus: data.toStatus ?? null,
-          note: data.note ?? null,
-          metadata: data.metadata ?? {},
-          createdAt: now,
-        })),
-      });
-      return res.count;
     } catch (err: any) {
       this.logger.warn(
         `Failed to record bulk OrderStaffEvents: ${err.message}`,
@@ -406,17 +319,6 @@ export class OrderStaffPerformanceService {
       ? new Date(dhakaStartOfDay(query.to).getTime() + 86400000)
       : new Date(now.getTime() + 86400000);
 
-    // Filter employees
-    const employeeWhere: Prisma.EmployeeWhereInput = {
-      status: 'active',
-    };
-    if (query.employeeId) {
-      employeeWhere.id = query.employeeId;
-    }
-    if (query.departmentId) {
-      employeeWhere.departmentId = query.departmentId;
-    }
-
     const drizzle = this.drizzleRead();
     const staffPage = (await drizzle.repository.staffEmployeesPage(
           drizzle.tenantId,
@@ -425,21 +327,10 @@ export class OrderStaffPerformanceService {
           page,
           perPage,
         ));
-    const [employees, totalEmployeesCount]: [any[], number] = staffPage
-      ? [staffPage.employees, staffPage.total]
-      : await Promise.all([
-          this.prisma.employee.findMany({
-            where: employeeWhere,
-            include: {
-              department: { select: { id: true, name: true } },
-              designation: { select: { id: true, name: true } },
-            },
-            orderBy: { createdAt: 'asc' },
-            skip: (page - 1) * perPage,
-            take: perPage,
-          }),
-          this.prisma.employee.count({ where: employeeWhere }),
-        ]);
+    const [employees, totalEmployeesCount]: [any[], number] = [
+      staffPage.employees,
+      staffPage.total,
+    ];
 
     // Gather all UserProfile IDs for these employees
     const baUserIds = employees.map((e) => e.betterAuthUserId).filter(Boolean);

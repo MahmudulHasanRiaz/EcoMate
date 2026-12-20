@@ -635,9 +635,7 @@ describe('orders.others-read getForOrder', () => {
       order: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const { database, withTenant } = databaseWith(async () => []);
-    const service = new OrderOthersService(
-      prisma as never,
-      database,
+    const service = new OrderOthersService(database,
       flagsOff(),
       shadowFor('orders.others-read', false),
     );

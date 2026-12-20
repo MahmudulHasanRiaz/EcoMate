@@ -9,7 +9,6 @@
  * 'unsupported' → CATEGORY_UNSUPPORTED notice, products proceed.
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -27,7 +26,6 @@ function slugify(name: string): string {
 @Injectable()
 export class CategorySyncService {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     // Packet30-C ('stores.category-sync', flag OFF): mapping/
     // chain legs dual-path; provider calls stay outside tx.

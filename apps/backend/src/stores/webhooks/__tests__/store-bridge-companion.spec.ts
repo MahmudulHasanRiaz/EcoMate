@@ -7,6 +7,7 @@ jest.mock('../../../customers/customers.service', () => ({
   CustomersService: class {},
 }));
 
+import { runWithTenant } from '../../../tenancy/tenant-context';
 import {
   StoreBridgeCompanionService,
   normalizeWordpressCompanion,
@@ -20,29 +21,37 @@ function makeSvc(opts: {
   blockedPhone?: boolean;
   leadExisting?: boolean;
 }) {
-  const prisma: any = {
-    blockSettings: {
-      findFirst: jest.fn(async () => ({ data: opts.blockData ?? {} })),
-    },
-    order: { count: jest.fn(async () => opts.orderCount ?? 0) },
-    checkoutLead: {
-      findFirst: jest.fn(async () =>
-        opts.leadExisting ? { id: 'lead1' } : null,
-      ),
-      create: jest.fn(async () => ({ id: 'lead2' })),
-      update: jest.fn(async () => ({ id: 'lead1' })),
-      updateMany: jest.fn(async () => ({ count: 2 })),
-    },
+  const calls: Array<{ sql: string; params: any[] }> = [];
+  const query = jest.fn(async (sql: string, params: any[] = []) => {
+    calls.push({ sql, params });
+    if (sql.includes('"BlockSettings"')) return [{ data: opts.blockData ?? {} }];
+    if (sql.includes('COUNT(*)')) return [{ c: opts.orderCount ?? 0 }];
+    if (sql.includes('SELECT l.id FROM "CheckoutLead"')) {
+      return opts.leadExisting ? [{ id: 'lead1' }] : [];
+    }
+    if (sql.includes("status = $4")) return [{ id: 'a' }, { id: 'b' }];
+    return [];
+  });
+  const db: any = {
+    withTenant: async (_t: string, fn: any) => fn({ query }),
   };
+  const prisma: any = { calls, query };
   const blocked: any = {
     findOrderBlockedIp: jest.fn(async () => null),
     findBlockedPhone: jest.fn(async () => (opts.blockedPhone ? {} : null)),
   };
   const customers: any = { isPhoneBlocked: jest.fn(async () => false) };
-  return {
-    svc: new StoreBridgeCompanionService(prisma, blocked, customers),
-    prisma,
-  };
+  const raw = new StoreBridgeCompanionService(blocked, customers, db);
+  const svc: any = raw;
+  for (const m of ['restrictionCheck', 'incompleteOrder', 'settings']) {
+    const orig = raw[m].bind(raw);
+    svc[m] = (...a: any[]) =>
+      runWithTenant(
+        { tenantId: '11111111-1111-4111-8111-111111111111', slug: 't', status: 'ACTIVE' },
+        () => orig(...a),
+      );
+  }
+  return { svc, prisma };
 }
 
 const GLOBAL_ON = {
@@ -87,9 +96,11 @@ describe('restrictionCheck', () => {
     expect(v.reason).toBe('order_restriction');
     expect(v.message).toBe('Wait please');
     // Global count covers customer link + guest + snapshot phone.
-    const where = prisma.order.count.mock.calls[0][0].where;
-    expect(where.OR).toHaveLength(3);
-    expect(where.kind).toBe('SALE');
+    const countCall = prisma.calls.find((c: any) => c.sql.includes('COUNT(*)'));
+    expect(countCall.sql).toContain('cp.phone = ANY');
+    expect(countCall.sql).toContain('o."guestPhone" = ANY');
+    expect(countCall.sql).toContain('o."customerPhone" = ANY');
+    expect(countCall.sql).toContain("o.kind = 'SALE'");
   });
   it('global: allows below max', async () => {
     const { svc } = makeSvc({ blockData: GLOBAL_ON, orderCount: 0 });
@@ -101,7 +112,7 @@ describe('restrictionCheck', () => {
     const { svc, prisma } = makeSvc({ blockData: data, orderCount: 99 });
     const v = await svc.restrictionCheck('01712345678', '');
     expect(v).toMatchObject({ allowed: true, deferToSite: true });
-    expect(prisma.order.count).not.toHaveBeenCalled();
+    expect(prisma.calls.some((c: any) => c.sql.includes('COUNT(*)'))).toBe(false);
   });
   it('manual block applies in site_only mode too', async () => {
     const data = JSON.parse(JSON.stringify(GLOBAL_ON));
@@ -127,10 +138,12 @@ describe('incompleteOrder', () => {
       items: [{ id: 'p1', quantity: 2, price: 100 }],
     });
     expect(r).toEqual({ accepted: true, status: 'created' });
-    const arg = prisma.checkoutLead.create.mock.calls[0][0].data;
-    expect(arg.fingerprint).toBe('wp:store-1:abc123');
-    expect(arg.phone).toContain('1712345678');
-    expect(arg.payload.source).toBe('wordpress_companion');
+    const insert = prisma.calls.find((c: any) =>
+      c.sql.includes('INSERT INTO "CheckoutLead"'),
+    );
+    expect(insert.params).toContain('wp:store-1:abc123');
+    expect(String(insert.params[2])).toContain('1712345678');
+    expect(JSON.parse(insert.params[7]).source).toBe('wordpress_companion');
   });
   it('capture updates existing pending lead', async () => {
     const { svc } = makeSvc({ leadExisting: true });
@@ -144,7 +157,7 @@ describe('incompleteOrder', () => {
     const { svc, prisma } = makeSvc({});
     const r = await svc.incompleteOrder('s', { phone: '123' });
     expect(r).toEqual({ accepted: false, status: 'invalid_phone' });
-    expect(prisma.checkoutLead.create).not.toHaveBeenCalled();
+    expect(prisma.calls.some((c: any) => c.sql.includes('INSERT INTO "CheckoutLead"'))).toBe(false);
   });
   it('complete supersedes pending leads (never CONVERTED)', async () => {
     const { svc, prisma } = makeSvc({});
@@ -153,9 +166,10 @@ describe('incompleteOrder', () => {
       phone: '01712345678',
     });
     expect(r.status).toBe('superseded:2');
-    expect(prisma.checkoutLead.updateMany.mock.calls[0][0].data).toEqual({
-      status: 'SUPERSEDED',
-    });
+    const upd = prisma.calls.find((c: any) =>
+      c.sql.includes('UPDATE "CheckoutLead"'),
+    );
+    expect(upd.params).toContain('SUPERSEDED');
   });
 });
 

@@ -33,7 +33,7 @@ function buildIngest(prisma: any) {
     upsertIssue: jest.fn().mockResolvedValue({}),
     finish: jest.fn().mockResolvedValue({}),
   } as any;
-  const svc = new StoreOrderIngestService(prisma, orders as any, runs, {} as any, {} as any);
+  const svc = new StoreOrderIngestService(orders as any, runs, {} as any, {} as any);
   return { svc, orders, runs, prisma };
 }
 

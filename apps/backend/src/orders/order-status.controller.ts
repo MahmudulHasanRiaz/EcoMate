@@ -16,7 +16,6 @@ import {
   OrdersDrizzleRepository,
   selectOrdersWrites,
 } from './orders-drizzle.repository';
-import { PrismaService } from '../prisma/prisma.service';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -28,7 +27,6 @@ export class OrderStatusController {
   private readonly drizzleReads?: OrdersDrizzleRepository;
 
   constructor(
-    private readonly prisma: PrismaService,
     // Packet19-E 'orders.writes' (flag OFF, @Optional appended).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional()
@@ -42,8 +40,9 @@ export class OrderStatusController {
 
   @Roles('superadmin', 'admin', 'employee')
   @Get()
-  findAll() {
-    return this.prisma.orderStatus.findMany({ orderBy: { sortOrder: 'asc' } });
+  async findAll() {
+    const dw = selectOrdersWrites(this.flags, this.drizzleReads);
+    return dw.repository.listOrderStatuses(dw.tenantId);
   }
 
   @Permissions('edit_orders')

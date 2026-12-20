@@ -47,7 +47,13 @@ import { SkipTenant } from '../../tenancy/skip-tenant.decorator';
 import { SkipSubscription } from '../../tenancy/skip-subscription.decorator';
 import { RateLimitPolicy } from '../../common/rate-limit/rate-limit-policy.decorator';
 import { runWithTenant } from '../../tenancy/tenant-context';
-import { PrismaService } from '../../prisma/prisma.service';
+import { Inject } from '@nestjs/common';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { ExternalStoreResolver } from '../../external-stores/external-store-resolver.service';
 import { StoresService } from '../stores.service';
 import { BlockedEntriesService } from '../../blocked-entries/blocked-entries.service';
@@ -79,7 +85,6 @@ function safeEqual(a: string, b: string): boolean {
 @RateLimitPolicy('store_webhook')
 export class StoreBridgeController {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly stores: StoresService,
     private readonly blockedEntries: BlockedEntriesService,
     private readonly customers: CustomersService,
@@ -88,7 +93,28 @@ export class StoreBridgeController {
     @Optional() private readonly resolver?: ExternalStoreResolver,
     @Optional() private readonly bridgeTracking?: StoreBridgeTrackingService,
     @Optional() private readonly companion?: StoreBridgeCompanionService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
+
+  private async storeKindStatus(
+    storeId: string,
+  ): Promise<{ kind: string; status: string } | null> {
+    const pinned = selectStoresPinned(this.pinnedRepo);
+    return pinned.repository.read(pinned.tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT s.kind::text AS kind, s.status::text AS status ' +
+          'FROM "Store" s WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+        [pinned.tenantId, storeId],
+      );
+      return (rows[0] ?? null) as { kind: string; status: string } | null;
+    });
+  }
 
   @Get('contact-check')
   async contactCheck(
@@ -249,7 +275,7 @@ export class StoreBridgeController {
     expectedFor: (secret: string) => string,
   ): Promise<void> {
     if (!signature) throw new UnauthorizedException('Unauthorized');
-    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
+    const store = await this.storeKindStatus(storeId);
     if (!store || (store as any).kind === 'NATIVE' || (store as any).status === 'DISCONNECTED') {
       throw new UnauthorizedException('Unauthorized');
     }
@@ -271,7 +297,7 @@ export class StoreBridgeController {
     // The public entry point already guards these; the private method
     // re-checks so it can never be called with an unverifiable request.
     if (!timestamp || !signature) throw new UnauthorizedException('Unauthorized');
-    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
+    const store = await this.storeKindStatus(storeId);
     if (!store || (store as any).kind === 'NATIVE' || (store as any).status === 'DISCONNECTED') {
       throw new UnauthorizedException('Unauthorized');
     }

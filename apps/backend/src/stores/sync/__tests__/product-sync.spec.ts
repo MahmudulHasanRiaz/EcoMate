@@ -242,14 +242,12 @@ function setup(ecoOverrides: Record<string, unknown> = {}, seedRemote: Record<st
   const fake = new FakeProvider();
   (prisma.product.findUnique as jest.Mock).mockResolvedValue(ecoProduct(ecoOverrides));
   const registry: any = { providerFor: () => fake };
-  const runs = new SyncRunService(prisma);
-  const svc = new ProductSyncService(
-    prisma,
-    registry,
+  const runs = new SyncRunService();
+  const svc = new ProductSyncService(registry,
     new FieldOwnershipService(),
-    new DistributionService(prisma, new StoreAvailabilityService()),
+    new DistributionService(new StoreAvailabilityService()),
     runs,
-    new CategorySyncService(prisma, runs),
+    new CategorySyncService(runs),
     undefined,
     stockStatus,
   );
@@ -286,7 +284,7 @@ function setupWithMedia(
     if (opts.headOk && !opts.headOk(url)) throw new Error('Remote server responded 404');
     return { statusCode: 200, contentType: 'image/jpeg', finalUrl: url };
   });
-  const runs = new SyncRunService(prisma);
+  const runs = new SyncRunService();
   const pushMedia = new PushMediaService(
       registry,
       runs,
@@ -294,13 +292,11 @@ function setupWithMedia(
       mockStorage() as any,
     );
   const registrySvc: any = { providerFor: () => fake };
-  const svc = new ProductSyncService(
-    prisma,
-    registrySvc,
+  const svc = new ProductSyncService(registrySvc,
     new FieldOwnershipService(),
-    new DistributionService(prisma, new StoreAvailabilityService()),
+    new DistributionService(new StoreAvailabilityService()),
     runs,
-    new CategorySyncService(prisma, runs),
+    new CategorySyncService(runs),
     undefined,
     undefined,
     pushMedia,
@@ -468,11 +464,10 @@ describe('product sync engine (P4)', () => {
     };
     (prisma.product.findUnique as jest.Mock).mockResolvedValue(ecoProduct());
     const registry: any = { providerFor: () => fake };
-    const runs = new SyncRunService(prisma);
-    const svc = new ProductSyncService(
-      prisma, registry, new FieldOwnershipService(),
-      new DistributionService(prisma, new StoreAvailabilityService()), runs,
-      new CategorySyncService(prisma, runs),
+    const runs = new SyncRunService();
+    const svc = new ProductSyncService(registry, new FieldOwnershipService(),
+      new DistributionService(new StoreAvailabilityService()), runs,
+      new CategorySyncService(runs),
     );
     const before = fake.calls.filter((c) => c.method === 'upsertProduct').length;
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-1');
@@ -906,7 +901,7 @@ describe('variant image staleness repair (2026-11-25)', () => {
       contentType: 'image/jpeg',
       finalUrl: url,
     }));
-    const runs = new SyncRunService(prisma);
+    const runs = new SyncRunService();
     const pushMedia = new PushMediaService(
       registry,
       runs,
@@ -917,13 +912,11 @@ describe('variant image staleness repair (2026-11-25)', () => {
     const storesStub: any = {
       storeWithSecrets: async () => buildStoreUnit('WOOCOMMERCE'),
     };
-    const svc = new ProductSyncService(
-      prisma,
-      registrySvc,
+    const svc = new ProductSyncService(registrySvc,
       new FieldOwnershipService(),
-      new DistributionService(prisma, new StoreAvailabilityService()),
+      new DistributionService(new StoreAvailabilityService()),
       runs,
-      new CategorySyncService(prisma, runs),
+      new CategorySyncService(runs),
       storesStub,
       undefined,
       pushMedia,
@@ -1090,11 +1083,10 @@ describe('category id resolution (Woo 400 fix, 2026-11-25)', () => {
     );
     mockCategories(prisma, { 'cat-1': 'Rule Test' });
     const registry: any = { providerFor: () => fake };
-    const runs = new SyncRunService(prisma);
-    const svc = new ProductSyncService(
-      prisma, registry, new FieldOwnershipService(),
-      new DistributionService(prisma, new StoreAvailabilityService()), runs,
-      new CategorySyncService(prisma, runs),
+    const runs = new SyncRunService();
+    const svc = new ProductSyncService(registry, new FieldOwnershipService(),
+      new DistributionService(new StoreAvailabilityService()), runs,
+      new CategorySyncService(runs),
     );
     const upsertsBefore = fake.calls.filter((c) => c.method === 'upsertProduct').length;
     await svc.syncProduct(STORE_ID, PRODUCT_ID, 'run-1');

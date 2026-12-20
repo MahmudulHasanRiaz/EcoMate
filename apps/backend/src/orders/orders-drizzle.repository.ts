@@ -164,10 +164,10 @@ import { phoneSpellings } from './order-search';
  * this repository is flag-agnostic.
  */
 
-type ColKind = 'v' | 'd' | 'D' | 't' | 'T' | 'j' | 'e';
-type ColSpec = readonly [field: string, column: string, kind: ColKind];
+export type ColKind = 'v' | 'd' | 'D' | 't' | 'T' | 'j' | 'e';
+export type ColSpec = readonly [field: string, column: string, kind: ColKind];
 
-function toDate(value: unknown): Date {
+export function toDate(value: unknown): Date {
   return value instanceof Date ? value : new Date(value as string);
 }
 
@@ -202,7 +202,7 @@ export function toNullablePrismaDecimal(value: unknown): Prisma.Decimal | null {
 }
 
 /** SELECT column list for alias, in spec (Prisma model) order. */
-function colsSql(alias: string, spec: readonly ColSpec[], prefix = ''): string {
+export function colsSql(alias: string, spec: readonly ColSpec[], prefix = ''): string {
   return spec
     .map(([field, column, kind]) => {
       const col = `${alias}."${column}"`;
@@ -260,17 +260,17 @@ const WRITE_OPTIONS = {
   operationClass: 'write',
 } as const;
 
-const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
-function wallTime(d: Date): string {
+export const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+export function wallTime(d: Date): string {
   return d.toISOString().replace('Z', '');
 }
-function codedError(code: string, message: string): Error {
+export function codedError(code: string, message: string): Error {
   return new Prisma.PrismaClientKnownRequestError(message, {
     code,
     clientVersion: 'packet19e',
   });
 }
-function rethrowMapped(err: unknown): never {
+export function rethrowMapped(err: unknown): never {
   const code = (err as { code?: string })?.code;
   if (code === '23505')
     throw codedError('P2002', 'Unique constraint failed (Orders)');
@@ -2548,6 +2548,19 @@ export class OrdersDrizzleRepository {
       );
       if (rows.length === 0)
         throw codedError('P2025', 'Record to update not found (Order)');
+    });
+  }
+
+  /** Order-status config list (sortOrder ASC, id tiebreaker). */
+  async listOrderStatuses(tenantId: string): Promise<Row[]> {
+    return this.read(tenantId, async (tx) => {
+      const rows = await tx.query(
+        `SELECT ${colsSql('s', ORDER_STATUS_SPEC)} ` +
+          'FROM "OrderStatus" AS s WHERE s.tenant_id = $1 ' +
+          'ORDER BY s."sortOrder" ASC, s.id ASC',
+        [tenantId],
+      );
+      return rows.map((r) => mapSpecRow(r, ORDER_STATUS_SPEC));
     });
   }
 

@@ -1,4 +1,3 @@
-import { tenantCompound } from '../tenancy/tenant-context';
 import {
   Injectable,
   NotFoundException,
@@ -28,12 +27,15 @@ import {
   transitionActorTypeFor,
 } from './order-status-transition.writer';
 import { recognitionPatchFromTimeline } from './recognition-dates';
-import { resolveEffectivePaymentSettings } from '../payments/payment-settings';
 import {
-  findConfiguredGateway,
-  requireConfiguredGateway,
-  resolvePaymentAccountId,
-} from '../payments/payment-account';
+  parsePaymentSettings,
+  PAYMENT_SETTING_KEYS,
+} from '../payments/payment-settings';
+import {
+  findConfiguredGatewayInTx,
+  requireConfiguredGatewayInTx,
+  resolvePaymentAccountIdInTx,
+} from '../payments/payment-account-drizzle';
 import { buildOrderSearchFilter } from './order-search';
 import { orderSnapshotCustomer } from './order-recipient';
 import { deriveOrderDue, type DuePayment } from '../common/finance/order-due';
@@ -100,8 +102,7 @@ import {
 import {
   assertNoCustomizedLines,
   assertNoManualLines,
-  assertNoDuplicateReturn,
-  assertReturnEligible,
+  canonicalReturnKey,
   generateReturnDisplayId,
   orderItemsSnapshotForClient,
   restoreStockForReturnTx,
@@ -124,6 +125,39 @@ import {
   selectOrdersWrites,
   type OrderListPlan,
 } from './orders-drizzle.repository';
+import {
+  OrdersPinnedDrizzleRepository,
+  orderItemsInTx,
+  orderRowInTx,
+  orderUpdateReturnInTx,
+  selectOrdersPinned,
+  assertNoDuplicateReturnSql,
+  assertReturnEligibleSql,
+  deductForOrderInTx,
+  nextReturnSeqSql,
+  updateOrderDataInTx,
+} from './orders-pinned-drizzle.repository';
+import type { PinnedTx } from './orders-pinned-drizzle.repository';
+import { captureTrackingInTx } from '../tracking/tracking-capture-drizzle.repository';
+import { restoreForOrderInTx } from '../stock/cancel-return-stock-drizzle.repository';
+import { applyDispatchCancelInTx } from '../dispatch-cancel/dispatch-cancel-drizzle.repository';
+import {
+  choosePhysicalWarehouseExact,
+  ensureActiveCycleInTx,
+  verifyStockForOrderInTx,
+} from '../stock/reserve-line-drizzle';
+import {
+  hasExistingPhysicalReservationInTx,
+  isInventoryManagementEnabledInTx,
+  physicalAvailabilityByWarehouseInTx,
+} from '../stock/stock-read-drizzle';
+import {
+  fulfillAllocatedInTx,
+  operateManagedInTx,
+  operatePhysicalInTx,
+  releaseAllocatedInTx,
+  reserveAllocatedInTx,
+} from '../stock/stock-write-drizzle.repository';
 import {
   OrdersCreateDrizzleRepository,
   selectOrdersCreate,
@@ -458,11 +492,19 @@ export class OrdersService {
     this.drizzleCancelReturn = database
       ? new CancelReturnStockDrizzleRepository(database)
       : undefined;
+    this.drizzlePinned = database
+      ? new OrdersPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: OrdersDrizzleRepository;
   private readonly drizzleCreate?: OrdersCreateDrizzleRepository;
   private readonly drizzleCancelReturn?: CancelReturnStockDrizzleRepository;
+  private readonly drizzlePinned?: OrdersPinnedDrizzleRepository;
+
+  private pinned() {
+    return selectOrdersPinned(this.drizzlePinned);
+  }
 
   /**
    * Dual-path read selection (packet10, products pattern):
@@ -590,10 +632,11 @@ export class OrdersService {
    */
   private async postJournalForOrderPayments(orderId: string): Promise<void> {
     if (!this.paymentJournal) return;
-    const payments = await this.prisma.payment.findMany({
-      where: { orderId },
-      select: { id: true, status: true },
-    });
+    const pinned = this.pinned();
+    const payments = await pinned.repository.paymentsForJournal(
+      pinned.tenantId,
+      orderId,
+    );
     for (const payment of payments) {
       if (payment.status === PaymentStatus.PAID) {
         await this.paymentJournal.tryPostOrderPayment(payment.id);
@@ -667,15 +710,11 @@ export class OrdersService {
   ): Promise<void> {
     if (!this.referralsService) return;
     try {
-      const order = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        select: {
-          guestPhone: true,
-          customerPhone: true,
-          total: true,
-          customer: { select: { phone: true } },
-        },
-      });
+      const pinned = this.pinned();
+      const order = await pinned.repository.referralOrder(
+        pinned.tenantId,
+        orderId,
+      );
       const phone =
         order?.guestPhone || order?.customerPhone || order?.customer?.phone;
       if (!order || !phone) return;
@@ -707,7 +746,7 @@ export class OrdersService {
     variantId: string | null | undefined,
     quantity: number,
     reference: string,
-    tx: Prisma.TransactionClient,
+    tx: PinnedTx,
     options?: {
       comboId?: string;
       comboSelection?: any;
@@ -719,12 +758,13 @@ export class OrdersService {
     },
   ) {
     return this.resolveAndApplyStock(
+      requireTenantId(),
+      tx,
       opType,
       productId,
       variantId,
       quantity,
       reference,
-      tx,
       options,
     );
   }
@@ -760,70 +800,14 @@ export class OrdersService {
   // Packet26-C: SQL InTx twin physicalAvailabilityByWarehouseInTx
   // (stock/stock-read-drizzle.ts, orders.create leg 23 leaf, no
   // key, no live caller, flag OFF = this Prisma form).
-  private async physicalAvailabilityByWarehouse(
-    tx: Prisma.TransactionClient,
-    productId: string,
-    variantId?: string | null,
-  ): Promise<{
-    rowCount: number;
-    totalAvailable: number;
-    byWarehouse: Map<string, number>;
-  }> {
-    // One grouped aggregate instead of loading every bin row of the
-    // product across all warehouses to sum in JS (Round 4). Same sums,
-    // same rowCount (via _count), same first-seen warehouse order is
-    // not guaranteed by GROUP BY — choosePhysicalWarehouse only relies
-    // on preferred-first, then any warehouse that covers the quantity;
-    // ties between covering warehouses were previously bin-row order,
-    // which was never a documented preference.
-    const groups = await tx.physicalInventory.groupBy({
-      by: ['warehouseId'],
-      where: { productId, variantId: variantId || null },
-      _sum: { quantity: true, reservedQuantity: true },
-      _count: { _all: true },
-    });
-    const byWarehouse = new Map<string, number>();
-    let rowCount = 0;
-    for (const g of groups) {
-      byWarehouse.set(
-        g.warehouseId,
-        (g._sum.quantity ?? 0) - (g._sum.reservedQuantity ?? 0),
-      );
-      rowCount += g._count._all;
-    }
-    return {
-      rowCount,
-      totalAvailable: [...byWarehouse.values()].reduce((sum, n) => sum + n, 0),
-      byWarehouse,
-    };
-  }
-
-  /**
-   * Pick the warehouse an allocation draws from: candidates in preference
-   * order (the pinned/product warehouse first, then the rest in first-seen
-   * order); the first whose SUMMED availability covers the full quantity
-   * wins. Returns null when no single warehouse can satisfy the line.
-   */
-  private choosePhysicalWarehouse(
-    byWarehouse: Map<string, number>,
-    preferredWarehouseId: string | null | undefined,
-    quantity: number,
-  ): string | null {
-    const candidates = [...byWarehouse.keys()].sort((a, b) =>
-      a === preferredWarehouseId ? -1 : b === preferredWarehouseId ? 1 : 0,
-    );
-    return (
-      candidates.find((w) => (byWarehouse.get(w) ?? 0) >= quantity) ?? null
-    );
-  }
-
   private async resolveAndApplyStock(
+    tenantId: string,
+    tx: PinnedTx,
     opType: 'reserve' | 'release' | 'deduct' | 'add',
     productId: string | null | undefined,
     variantId: string | null | undefined,
     quantity: number,
     reference: string,
-    tx: Prisma.TransactionClient,
     options?: {
       comboId?: string;
       comboSelection?: any;
@@ -835,15 +819,14 @@ export class OrdersService {
     },
   ) {
     if (!productId) return;
-    const product = await tx.product.findFirst({
-      where: { id: productId },
-      select: {
-        availabilityMode: true,
-        warehouseId: true,
-        syncManagedStock: true,
-      },
-    });
-    const imEnabled = await this.stockRouter.isInventoryManagementEnabled(tx);
+    const productRows = await tx.query(
+      'SELECT p."availabilityMode"::text AS "availabilityMode", ' +
+        'p."warehouseId", p."syncManagedStock" FROM "Product" p ' +
+        'WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1',
+      [tenantId, productId],
+    );
+    const product = productRows[0] as any;
+    const imEnabled = await isInventoryManagementEnabledInTx(tx, tenantId);
     const decision = this.stockRouter.resolve(
       product?.availabilityMode,
       opType,
@@ -852,21 +835,21 @@ export class OrdersService {
     );
     let wh = options?.warehouseId || product?.warehouseId;
     if (!wh && decision.pi !== 'skip') {
-      const firstStock = await tx.physicalInventory.findFirst({
-        where: {
-          productId,
-          variantId: variantId || null,
-        },
-        select: { warehouseId: true },
-      });
-      if (firstStock) wh = firstStock.warehouseId;
+      const firstStock = await tx.query(
+        'SELECT pi."warehouseId" FROM "PhysicalInventory" pi ' +
+          'WHERE pi.tenant_id = $1 AND pi."productId" = $2 ' +
+          'AND pi."variantId" IS NOT DISTINCT FROM $3 ' +
+          'ORDER BY pi.id ASC LIMIT 1',
+        [tenantId, productId, variantId || null],
+      );
+      if (firstStock[0]) wh = firstStock[0].warehouseId as string;
     }
 
     if (decision.ms !== 'skip') {
       const shouldApplyMs =
         !decision.msConditionalOnSync || product?.syncManagedStock;
       if (shouldApplyMs) {
-        await this.stockService.operate(decision.ms as any, {
+        await operateManagedInTx(tx, tenantId, decision.ms as any, {
           productId,
           variantId: variantId || undefined,
           comboId: options?.comboId,
@@ -874,36 +857,35 @@ export class OrdersService {
           quantity,
           reference,
           performedBy: options?.performedBy,
-          tx,
           ledgerType: options?.ledgerType,
         });
-
         if (options?.orderItemId) {
           if (decision.ms === 'reserve') {
-            await tx.orderItem.update({
-              where: { id: options.orderItemId },
-              data: { managedStockReserved: true },
-            });
+            await tx.query(
+              'UPDATE "OrderItem" oi SET "managedStockReserved" = true ' +
+                'WHERE oi.tenant_id = $1 AND oi.id = $2',
+              [tenantId, options.orderItemId],
+            );
           } else if (decision.ms === 'release' || decision.ms === 'deduct') {
-            await tx.orderItem.update({
-              where: { id: options.orderItemId },
-              data: { managedStockReserved: false },
-            });
+            await tx.query(
+              'UPDATE "OrderItem" oi SET "managedStockReserved" = false ' +
+                'WHERE oi.tenant_id = $1 AND oi.id = $2',
+              [tenantId, options.orderItemId],
+            );
           } else if (decision.ms === 'add') {
-            await tx.orderItem.update({
-              where: { id: options.orderItemId },
-              data: {
-                managedStockReserved: false,
-                managedStockDeducted: false,
-              },
-            });
+            await tx.query(
+              'UPDATE "OrderItem" oi SET "managedStockReserved" = false, ' +
+                '"managedStockDeducted" = false ' +
+                'WHERE oi.tenant_id = $1 AND oi.id = $2',
+              [tenantId, options.orderItemId],
+            );
           }
         }
       }
     }
 
     if (decision.pi === 'add' && wh) {
-      await this.stockService.addPhysical({
+      await operatePhysicalInTx(tx, tenantId, 'add', {
         productId,
         variantId: variantId || undefined,
         comboId: options?.comboId,
@@ -912,61 +894,38 @@ export class OrdersService {
         reference,
         performedBy: options?.performedBy,
         warehouseId: wh,
-        tx,
         ledgerType: options?.ledgerType,
       });
     }
 
-    // ── Physical reservation: allocate (reserve at order creation/revision) ──
     if (
       decision.pi === 'allocate' &&
       opType === 'reserve' &&
       options?.orderId &&
       options?.orderItemId
     ) {
-      let cycle = await tx.orderStockCycle.findFirst({
-        where: { orderId: options.orderId, status: 'ACTIVE' },
-      });
-      if (!cycle) {
-        cycle = await tx.orderStockCycle.create({
-          data: { orderId: options.orderId, status: 'ACTIVE' },
-        });
-      }
-
-      const alreadyReserved =
-        await this.stockService.hasExistingPhysicalReservation(
-          options.orderId,
-          options.orderItemId,
-          undefined,
-          cycle.id,
-          tx,
-        );
+      const cycleId = await ensureActiveCycleInTx(tx, tenantId, options.orderId);
+      const alreadyReserved = await hasExistingPhysicalReservationInTx(
+        tx,
+        tenantId,
+        options.orderId,
+        options.orderItemId,
+        undefined,
+        cycleId,
+      );
       if (!alreadyReserved) {
-        // Candidate warehouses, most-preferred first: the caller's/product's
-        // warehouse, then every other warehouse holding a row for this
-        // product+variant. Availability is SUMMED across all bin rows at a
-        // warehouse — reservePhysicalAllocated allocates across bins, so the
-        // check must aggregate the same way. Previously only the single
-        // pinned warehouse and a single row were consulted, so stock sitting
-        // in another warehouse (or split across bins) read as "Available: 0"
-        // and blocked orders/exchanges for products that were in stock.
-        const availability = await this.physicalAvailabilityByWarehouse(
+        const availability = await physicalAvailabilityByWarehouseInTx(
           tx,
+          tenantId,
           productId,
           variantId,
         );
         if (availability.rowCount === 0) {
-          // Zero physical records ANYWHERE for an IM-managed allocation is
-          // a hard failure — the router sent us here because physical stock
-          // is this line's selling layer, so silently reserving nothing
-          // would sell stock that does not exist. (Previously this threw
-          // only when a warehouse happened to be pinned/resolvable and
-          // silently skipped otherwise.)
           throw new BadRequestException(
             `Insufficient physical stock. No physical inventory record found.`,
           );
         }
-        const chosen = this.choosePhysicalWarehouse(
+        const chosen = choosePhysicalWarehouseExact(
           availability.byWarehouse,
           wh,
           quantity,
@@ -977,58 +936,57 @@ export class OrdersService {
           );
         }
         wh = chosen;
-        await this.stockService.reservePhysicalAllocated({
+        await reserveAllocatedInTx(tx, tenantId, {
           orderId: options.orderId,
-          cycleId: cycle.id,
+          cycleId,
           orderItemId: options.orderItemId,
-          productId: productId,
+          productId,
           variantId: variantId ?? undefined,
           warehouseId: wh,
           quantity,
-          tx,
         });
       }
     }
 
-    // ── Physical reservation: release (cancel/edit) ──
     if (
       decision.pi === 'release' &&
       opType === 'release' &&
       options?.orderId &&
       options?.orderItemId
     ) {
-      const cycle = await tx.orderStockCycle.findFirst({
-        where: { orderId: options.orderId, status: 'ACTIVE' },
-      });
-      if (cycle) {
-        await this.stockService.releasePhysicalAllocated({
-          orderId: options.orderId,
-          cycleId: cycle.id,
+      const cycle = await tx.query(
+        'SELECT osc.id FROM "OrderStockCycle" osc ' +
+          'WHERE osc.tenant_id = $1 AND osc."orderId" = $2 ' +
+          "AND osc.status = 'ACTIVE' LIMIT 1",
+        [tenantId, options.orderId],
+      );
+      if (cycle[0]) {
+        await releaseAllocatedInTx(tx, tenantId, {
+          cycleId: cycle[0].id as string,
           orderItemId: options.orderItemId,
-          tx,
         });
       }
     }
 
-    // ── Physical reservation: fulfill (deduct at dispatch/other) ──
     if (
       decision.pi === 'fulfill' &&
       opType === 'deduct' &&
       options?.orderId &&
       options?.orderItemId
     ) {
-      const cycle = await tx.orderStockCycle.findFirst({
-        where: { orderId: options.orderId, status: 'ACTIVE' },
-      });
-      if (cycle) {
-        await this.stockService.fulfillPhysicalReservation({
-          orderId: options.orderId,
-          cycleId: cycle.id,
+      const cycle = await tx.query(
+        'SELECT osc.id FROM "OrderStockCycle" osc ' +
+          'WHERE osc.tenant_id = $1 AND osc."orderId" = $2 ' +
+          "AND osc.status = 'ACTIVE' LIMIT 1",
+        [tenantId, options.orderId],
+      );
+      if (cycle[0]) {
+        await fulfillAllocatedInTx(tx, tenantId, {
+          cycleId: cycle[0].id as string,
           orderItemId: options.orderItemId,
           quantity,
           reference,
           performedBy: options?.performedBy,
-          tx,
         });
       }
     }
@@ -1179,26 +1137,6 @@ export class OrdersService {
    * creates never burn numbers. Minting in its own committed transaction
    * (the old generateDisplayId) burned one number per failed attempt.
    */
-  private async generateDisplayIdInTx(
-    tx: Prisma.TransactionClient,
-  ): Promise<string> {
-    const { year, month, day } = dhakaDateParts();
-    const yy = String(year).slice(2);
-    const mm = String(month).padStart(2, '0');
-    const dd = String(day).padStart(2, '0');
-    const dateStr = `${yy}${mm}${dd}`;
-    const prefix = `ORD-${dateStr}`;
-
-    const counter = await tx.orderCounter.upsert({
-      where: {
-        tenantId_date_family: tenantCompound({ date: dateStr, family: 'ORD' }),
-      },
-      create: { date: dateStr, family: 'ORD', seq: 1 },
-      update: { seq: { increment: 1 } },
-    });
-    return `${prefix}-${String(counter.seq).padStart(4, '0')}`;
-  }
-
   recalculate(
     items: { price: number; quantity: number; addonAmount?: number | null }[],
     shipping: number,
@@ -1540,153 +1478,14 @@ export class OrdersService {
     id: string,
     opts: { token?: string; userId?: string; role?: string } = {},
   ) {
-    // Shared detail include — the UUID lookup and the displayId fallback
-    // below must fetch the same shape; keep them on this one object so the
-    // two paths can never drift apart.
-    const include = {
-      customer: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          phone: true,
-        },
-      },
-      status: true,
-      shipment: true,
-      // P8: canonical showroom (additive; null when no showroom sale).
-      showroom: { select: { id: true, name: true } },
-      assignee: { select: { id: true, firstName: true, lastName: true } },
-      items: {
-        include: {
-          product: {
-            select: {
-              id: true,
-              name: true,
-              sku: true,
-              images: true,
-              slug: true,
-              customizations: true,
-              category: { select: { name: true } },
-            },
-          },
-          combo: { select: { id: true, name: true } },
-          variant: {
-            include: {
-              product: {
-                select: {
-                  id: true,
-                  variants: {
-                    where: { isActive: true },
-                    select: {
-                      id: true,
-                      image: true,
-                      images: true,
-                      attributeValues: {
-                        select: {
-                          attributeValue: {
-                            select: {
-                              value: true,
-                              hexCode: true,
-                              attribute: { select: { name: true } },
-                            },
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-              attributeValues: {
-                include: {
-                  attributeValue: {
-                    include: {
-                      attribute: { select: { name: true } },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-      payments: {
-        include: {
-          verifier: { select: { id: true, firstName: true, lastName: true } },
-        },
-      },
-      dispatchLogs: { orderBy: { createdAt: 'desc' } },
-      dispatches: { orderBy: { createdAt: 'desc' } },
-      // RTN relationship — both directions (original → RTN, RTN → original).
-      returnOfOrder: { include: { status: true } },
-      returnOrders: { include: { status: true } },
-      // Received Return rows: the order-due derivation subtracts their
-      // item value (D1 — the order total is never mutated). Summary fetch
-      // only; the returns module owns the full lifecycle.
-      returns: {
-        where: { status: { in: [...RECEIVED_RETURN_STATUSES] as any } },
-        select: {
-          id: true,
-          status: true,
-          receivedAt: true,
-          items: true,
-        },
-      },
-      // Include edit lock for staff detail view (stripped for customers).
-      editLock: {
-        include: { user: { select: { firstName: true, lastName: true } } },
-      },
-      // EXCHANGE children: the original order + its item snapshots ride on
-      // the SAME fetch (exchange detail needs old-vs-new). PUBLIC/CUSTOMER
-      // responses never see this — stripped below (another customer's data).
-      exchangeOfOrder: {
-        select: {
-          id: true,
-          displayId: true,
-          kind: true,
-          subtotal: true,
-          shippingCharge: true,
-          discount: true,
-          discountType: true,
-          total: true,
-          status: { select: { id: true, name: true, color: true } },
-          items: {
-            select: {
-              productId: true,
-              variantId: true,
-              quantity: true,
-              price: true,
-              product: {
-                select: { id: true, name: true, sku: true, images: true },
-              },
-              variant: {
-                select: { id: true, sku: true, image: true, images: true },
-              },
-            },
-          },
-        },
-      },
-    } satisfies Prisma.OrderInclude;
-
     // Packet14: deep detail dual-paths under 'orders.reads'
     // (id + displayId fallback inside the repository, same
     // shape); authorisation/lock/strip/transform below shared.
     const drizzleDetail = this.drizzleRead();
-    let order: any = (await drizzleDetail.repository.findOneDetail(drizzleDetail.tenantId, id));
-    if (!order && !drizzleDetail) {
-      // Display-id deep-link (admin detail opened by order number, e.g.
-      // /admin/op/orders/ORD-261112-0002): when no row has this UUID,
-      // fall back to an exact displayId lookup. displayId is @unique, so
-      // this can match at most one row, and the owner/token/role checks
-      // below still apply unchanged — a displayId alone grants nothing.
-      // This does NOT touch the public routes: findByDisplayId /
-      // findByViewToken keep their own "never treats the input as …"
-      // rules (see orders.controller.ts).
-      order = await this.prisma.order.findFirst({
-        where: { displayId: id },
-        include,
-      });
-    }
+    const order: any = await drizzleDetail.repository.findOneDetail(
+      drizzleDetail.tenantId,
+      id,
+    );
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
     const ownsOrder = opts.userId && order.customerId === opts.userId;
@@ -1958,9 +1757,11 @@ export class OrdersService {
 
   private async getDefaultOfficeNote(): Promise<string | null> {
     try {
-      const s = await this.prisma.systemSetting.findFirst({
-        where: { key: 'default_office_note' },
-      });
+      const pinned = this.pinned();
+      const s = await pinned.repository.systemSetting(
+        pinned.tenantId,
+        'default_office_note',
+      );
       return s?.value || null;
     } catch {
       return null;
@@ -1990,14 +1791,14 @@ export class OrdersService {
     // mint-after-validation).
     // P6 §8.5.2: initial-status override for external ingest; the default
     // path (initial flag lookup) is untouched.
+    const pinnedCreate = this.pinned();
     const initialStatus =
-      isExternalIngest && internal?.initialStatusName
-        ? await this.prisma.orderStatus.findFirst({
-            where: { name: internal.initialStatusName },
-          })
-        : await this.prisma.orderStatus.findFirst({
-            where: { isInitial: true },
-          });
+      await pinnedCreate.repository.orderStatusByNameOrInitial(
+        pinnedCreate.tenantId,
+        isExternalIngest && internal?.initialStatusName
+          ? internal.initialStatusName
+          : null,
+      );
     if (!initialStatus)
       throw new BadRequestException('No initial order status configured');
     // Born-terminal ingest (e.g. Woo refunded/returned/cancelled →
@@ -2052,18 +1853,14 @@ export class OrdersService {
       !isExternalIngest &&
       !internal?.skipGuestCheckoutValidation
     ) {
-      const settingRows = await this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'checkout_district_required',
-              'checkout_thana_required',
-              'checkout_email_required',
-            ],
-          },
-        },
-        select: { key: true, value: true },
-      });
+      const settingRows = await pinnedCreate.repository.systemSettings(
+        pinnedCreate.tenantId,
+        [
+          'checkout_district_required',
+          'checkout_thana_required',
+          'checkout_email_required',
+        ],
+      );
       const settingMap = new Map(settingRows.map((r) => [r.key, r.value]));
       const fieldError = guestCheckoutFieldError(
         {
@@ -2087,25 +1884,15 @@ export class OrdersService {
       );
       if (fieldError) throw new BadRequestException(fieldError);
 
-      const [paymentOptions, paymentGateways] = await Promise.all([
-        this.prisma.paymentOption.findMany({
-          select: { type: true, enabled: true },
-        }),
-        this.prisma.paymentGateway.findMany({
-          select: {
-            code: true,
-            enabled: true,
-            paymentOptionType: true,
-            type: true,
-            credentials: true,
-          },
-        }),
-      ]);
+      const { options: paymentOptions, gateways: paymentGateways } =
+        await pinnedCreate.repository.guestPaymentCatalog(
+          pinnedCreate.tenantId,
+        );
       const paymentError = guestPaymentError({
         paymentOptionType: dto.paymentOptionType,
         gatewayCode: dto.gatewayCode,
-        options: paymentOptions,
-        gateways: paymentGateways,
+        options: paymentOptions as any,
+        gateways: paymentGateways as any,
         canUseFeature: this.featureFlags
           ? (feature) => this.featureFlags!.canUse(feature)
           : undefined,
@@ -2263,16 +2050,10 @@ export class OrdersService {
     } | null = null;
 
     if (dto.customerId) {
-      linkedCustomer = await this.prisma.userProfile.findFirst({
-        where: { id: dto.customerId },
-        select: {
-          status: true,
-          phoneNumber: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-        },
-      });
+      linkedCustomer = await pinnedCreate.repository.linkedUserProfile(
+        pinnedCreate.tenantId,
+        dto.customerId,
+      );
       if (linkedCustomer?.status === 'suspended') {
         // P6 §8.5.1: external ingest never rejects on suspension — flag only.
         if (isExternalIngest) {
@@ -2305,29 +2086,16 @@ export class OrdersService {
           : 'Customer');
       const email = dto.guestEmail || linkedCustomer?.email || undefined;
       if (desiredPhone) {
-        // Phone is a unique key — don't clobber another customer's number.
-        let phone: string | undefined = desiredPhone;
-        if (dto.guestPhone) {
-          const phoneOwner = await this.prisma.customerProfile.findFirst({
-            where: { phone: dto.guestPhone, id: { not: dto.customerId } },
-            select: { id: true },
-          });
-          if (phoneOwner) phone = undefined; // conflict → keep existing profile phone
-        }
-        const existingProfile = await this.prisma.customerProfile.findFirst({
-          where: { id: dto.customerId },
-          select: { id: true },
-        });
-        if (!existingProfile) {
-          await this.prisma.customerProfile.create({
-            data: {
-              id: dto.customerId,
-              phone: phone || desiredPhone,
-              name,
-              ...(email ? { email } : {}),
-            },
-          });
-        }
+        await pinnedCreate.repository.ensureCustomerProfile(
+          pinnedCreate.tenantId,
+          {
+            id: dto.customerId,
+            guestPhone: dto.guestPhone,
+            desiredPhone,
+            name,
+            email,
+          },
+        );
       }
     }
 
@@ -2432,13 +2200,11 @@ export class OrdersService {
       .filter((i) => i.productId)
       .map((i) => i.productId!);
     if (itemProductIds.length > 0) {
-      const blockedProducts = await this.prisma.product.findMany({
-        where: {
-          id: { in: itemProductIds },
-          availabilityMode: 'ALWAYS_OUT_OF_STOCK',
-        },
-        select: { id: true, name: true },
-      });
+      const blockedProducts =
+        await pinnedCreate.repository.alwaysOutOfStockProducts(
+          pinnedCreate.tenantId,
+          itemProductIds,
+        );
       if (blockedProducts.length > 0) {
         const names = blockedProducts.map((p) => p.name).join(', ');
         if (allowStockShortfall) {
@@ -2482,16 +2248,10 @@ export class OrdersService {
     // (firePurchaseInstant and the OrderPlaced gate), so they always agree.
     let preloadedPurchaseSettings: Record<string, string> = {};
     try {
-      const purchaseSettings = await this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_meta_purchase_mode',
-              'tracking_tiktok_purchase_mode',
-            ],
-          },
-        },
-      });
+      const purchaseSettings = await pinnedCreate.repository.systemSettings(
+        pinnedCreate.tenantId,
+        ['tracking_meta_purchase_mode', 'tracking_tiktok_purchase_mode'],
+      );
       preloadedPurchaseSettings = Object.fromEntries(
         purchaseSettings.map((s: any) => [s.key, s.value]),
       );
@@ -2763,19 +2523,42 @@ export class OrdersService {
     dto: UpdateOrderDto,
     opts?: { userId?: string; performedBy?: string },
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id },
-      include: {
-        status: { select: { name: true } },
-        items: {
-          include: {
-            product: {
-              select: { id: true, name: true, availabilityMode: true },
-            },
-          },
-        },
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (tx) => {
+        const row = await orderRowInTx(tx, pinned.tenantId, id);
+        if (!row) return null;
+        const statusRows = await tx.query(
+          'SELECT s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        const items = await orderItemsInTx(tx, pinned.tenantId, id);
+        const productIds = [
+          ...new Set(items.map((i) => i.productId).filter(Boolean)),
+        ] as string[];
+        const products = productIds.length
+          ? await tx.query(
+              'SELECT p.id, p.name, p."availabilityMode"::text AS "availabilityMode" ' +
+                'FROM "Product" p WHERE p.tenant_id = $1 ' +
+                'AND p.id = ANY($2::text[])',
+              [pinned.tenantId, productIds],
+            )
+          : [];
+        const productMap = new Map(products.map((pr: any) => [pr.id, pr]));
+        return {
+          ...row,
+          status: statusRows[0] ? { name: statusRows[0].name } : null,
+          items: items.map((i) => ({
+            ...i,
+            product: i.productId
+              ? (productMap.get(i.productId) ?? null)
+              : null,
+          })),
+        };
       },
-    });
+    );
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
 
@@ -2896,7 +2679,7 @@ export class OrdersService {
       const changes: string[] = [];
       for (const newItem of dto.items) {
         const key = lineKeyOf(newItem);
-        const old = oldMap.get(key);
+        const old = oldMap.get(key) as any;
         if (!old) {
           changes.push(
             `Added: ${newItem.quantity}x ${lineLabelOf(newItem)} @ ৳${newItem.price}`,
@@ -2911,7 +2694,8 @@ export class OrdersService {
         }
         oldMap.delete(key);
       }
-      for (const [_, old] of oldMap) {
+      for (const [_, oldRaw] of oldMap) {
+        const old = oldRaw as any;
         changes.push(
           `Removed: ${old.productName || old.productId?.slice(0, 8)} (${old.quantity}x @ ৳${old.price})`,
         );
@@ -2955,21 +2739,29 @@ export class OrdersService {
       const variantParents = new Map<string, string>();
       const variantOnly = dto.items.filter((i) => !i.productId && i.variantId);
       if (variantOnly.length > 0) {
-        const vars = await this.prisma.productVariant.findMany({
-          where: { id: { in: variantOnly.map((i) => i.variantId!) } },
-          select: { id: true, productId: true },
-        });
+        const vars: any[] = await pinned.repository.read(
+          pinned.tenantId,
+          (tx) =>
+            tx.query(
+              'SELECT v.id, v."productId" FROM "ProductVariant" v ' +
+                'WHERE v.tenant_id = $1 AND v.id = ANY($2::text[])',
+              [pinned.tenantId, variantOnly.map((i) => i.variantId!)],
+            ),
+        );
         for (const v of vars) {
           variantParents.set(v.id, v.productId);
           defProductIds.add(v.productId);
         }
       }
-      const defProducts =
+      const defProducts: any[] =
         defProductIds.size > 0
-          ? await this.prisma.product.findMany({
-              where: { id: { in: [...defProductIds] } },
-              select: { id: true, name: true, customizations: true },
-            })
+          ? await pinned.repository.read(pinned.tenantId, (tx) =>
+              tx.query(
+                'SELECT p.id, p.name, p.customizations FROM "Product" p ' +
+                  'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])',
+                [pinned.tenantId, [...defProductIds]],
+              ),
+            )
           : [];
       const defMap = new Map(defProducts.map((p) => [p.id, p]));
       let customizationChanged = false;
@@ -3155,46 +2947,66 @@ export class OrdersService {
       return updated;
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const updated = await pinned.repository.money(
+      pinned.tenantId,
+      async (tx) => {
       if (dto.items !== undefined) {
         // Release old items via router
         for (const item of order.items) {
           if (item.comboId) {
             // Release managed stock from each combo component snapshot
-            const snapshots = await tx.orderItemComboComponent.findMany({
-              where: { orderItemId: item.id },
-              include: { product: true },
-            });
+            const snapshots: any[] = await tx.query(
+              'SELECT c.id, c."orderItemId", c."comboItemId", c."productId", ' +
+                'c."variantId", c."unitQuantity", c."totalQuantity", ' +
+                'c."managedStockReserved", c."managedStockDeducted" ' +
+                'FROM "OrderItemComboComponent" c ' +
+                'WHERE c.tenant_id = $1 AND c."orderItemId" = $2 ' +
+                'ORDER BY c."createdAt" ASC, c.id ASC',
+              [pinned.tenantId, item.id],
+            );
             for (const snap of snapshots) {
               if (snap.managedStockReserved && !snap.managedStockDeducted) {
-                await this.stockService.operate('release', {
+                await operateManagedInTx(tx, pinned.tenantId, 'release', {
                   productId: snap.productId,
                   variantId: snap.variantId ?? undefined,
                   quantity: snap.totalQuantity,
                   reference: `Order update release: ${order.displayId}`,
                   performedBy: 'system',
-                  tx,
                 });
               }
               // Physical reservation release (if any ACTIVE cycle reservation)
               // Cascade will delete ComboComponentPhysicalReservation when item is deleted,
               // but we must release the physicalInventory.reservedQuantity first
-              const activePhysRes =
-                await tx.comboComponentPhysicalReservation.findFirst({
-                  where: { componentId: snap.id, status: 'ACTIVE' },
-                  include: { allocations: true },
-                });
-              if (activePhysRes) {
-                for (const alloc of activePhysRes.allocations) {
-                  await tx.physicalInventory.update({
-                    where: { id: alloc.physicalInventoryId },
-                    data: { reservedQuantity: { decrement: alloc.quantity } },
-                  });
+              const activePhysRows = await tx.query(
+                'SELECT r.id FROM "ComboComponentPhysicalReservation" r ' +
+                  'WHERE r.tenant_id = $1 AND r."componentId" = $2 ' +
+                  "AND r.status = 'ACTIVE' ORDER BY r.id ASC LIMIT 1",
+                [pinned.tenantId, snap.id],
+              );
+              if (activePhysRows[0]) {
+                const allocations: any[] = await tx.query(
+                  'SELECT a."physicalInventoryId", a.quantity ' +
+                    'FROM "ComboComponentPhysicalReservationAllocation" a ' +
+                    'WHERE a.tenant_id = $1 AND a."reservationId" = $2 ' +
+                    'ORDER BY a.id ASC',
+                  [pinned.tenantId, activePhysRows[0].id],
+                );
+                for (const alloc of allocations) {
+                  await tx.query(
+                    'UPDATE "PhysicalInventory" pi SET ' +
+                      '"reservedQuantity" = pi."reservedQuantity" - $3, ' +
+                      "\"updatedAt\" = (now() AT TIME ZONE 'UTC') " +
+                      'WHERE pi.tenant_id = $1 AND pi.id = $2',
+                    [pinned.tenantId, alloc.physicalInventoryId, alloc.quantity],
+                  );
                 }
-                await tx.comboComponentPhysicalReservation.update({
-                  where: { id: activePhysRes.id },
-                  data: { status: 'RELEASED' },
-                });
+                await tx.query(
+                  'UPDATE "ComboComponentPhysicalReservation" r SET ' +
+                    "status = 'RELEASED', " +
+                    "\"updatedAt\" = (now() AT TIME ZONE 'UTC') " +
+                    'WHERE r.tenant_id = $1 AND r.id = $2',
+                  [pinned.tenantId, activePhysRows[0].id],
+                );
               }
             }
           } else {
@@ -3203,12 +3015,13 @@ export class OrdersService {
             // Physical reservation release (pi:'release') is safe either way — handles CONSUMED skip.
             if (!itemAny.managedStockDeducted) {
               await this.resolveAndApplyStock(
+                pinned.tenantId,
+                tx,
                 'release',
                 item.productId,
                 item.variantId,
                 item.quantity,
                 order.displayId,
-                tx,
                 {
                   orderId: id,
                   orderItemId: item.id,
@@ -3218,9 +3031,11 @@ export class OrdersService {
           }
         }
 
-        await tx.orderItem.deleteMany({ where: { orderId: id } });
-        await tx.orderItem.createMany({
-          data: dto.items.map((i) => {
+        await tx.query(
+          'DELETE FROM "OrderItem" oi WHERE oi.tenant_id = $1 AND oi."orderId" = $2',
+          [pinned.tenantId, id],
+        );
+        const newItemRows: any[] = dto.items.map((i) => {
             const resolved = editCustomizations.get(i);
             if (i.isManual) {
               // Manual line recreate (Workstream C): an explicit `cost` in
@@ -3274,17 +3089,50 @@ export class OrdersService {
               comboSelection: i.comboSelection || undefined,
               quantity: i.quantity,
               price: i.price,
-              customization: (resolved?.snapshot ?? undefined) as
-                Prisma.InputJsonValue | undefined,
+              customization: resolved?.snapshot ?? undefined,
               addonAmount: resolved?.addonAmount ?? undefined,
               addonCostAmount: resolved?.addonCostAmount ?? undefined,
             };
-          }),
         });
-
-        const newItems = await tx.orderItem.findMany({
-          where: { orderId: id },
-        });
+        for (const row of newItemRows) {
+          await tx.query(
+            'INSERT INTO "OrderItem" (tenant_id, id, "orderId", "productId", ' +
+              '"variantId", "comboId", "comboSelection", customization, ' +
+              '"addonAmount", "addonCostAmount", quantity, price, "isManual", ' +
+              '"manualName", "costSnapshot", "costType", "createdAt") VALUES ' +
+              "($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, " +
+              "$12, $13, $14, $15, $16, (now() AT TIME ZONE 'UTC'))",
+            [
+              pinned.tenantId,
+              randomUUID(),
+              id,
+              row.productId ?? null,
+              row.variantId ?? null,
+              row.comboId ?? null,
+              row.comboSelection === undefined
+                ? null
+                : JSON.stringify(row.comboSelection),
+              row.customization === undefined
+                ? null
+                : JSON.stringify(row.customization),
+              row.addonAmount === undefined
+                ? null
+                : String(row.addonAmount),
+              row.addonCostAmount === undefined
+                ? null
+                : String(row.addonCostAmount),
+              row.quantity,
+              String(row.price),
+              row.isManual ?? false,
+              row.manualName ?? null,
+              row.costSnapshot === undefined
+                ? null
+                : String(row.costSnapshot),
+              row.costType ?? null,
+            ],
+          );
+        }
+        const newItems = await orderItemsInTx(tx, pinned.tenantId, id);
 
         // Reserve stock for new items
         const newProductIds = Array.from(
@@ -3293,17 +3141,13 @@ export class OrdersService {
           ),
         );
         if (newProductIds.length > 0) {
-          const newProducts = await tx.product.findMany({
-            where: { id: { in: newProductIds } },
-            select: {
-              id: true,
-              availabilityMode: true,
-              name: true,
-              type: true,
-              managedStockQuantity: true,
-              reservedStock: true,
-            },
-          });
+          const newProducts: any[] = await tx.query(
+            'SELECT p.id, p."availabilityMode"::text AS "availabilityMode", ' +
+              'p.name, p.type, p.stock AS "managedStockQuantity", ' +
+              'p."reservedStock" FROM "Product" p ' +
+              'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])',
+            [pinned.tenantId, newProductIds],
+          );
           const outOfStock = newProducts.find(
             (p) => p.availabilityMode === 'ALWAYS_OUT_OF_STOCK',
           );
@@ -3323,14 +3167,12 @@ export class OrdersService {
           );
           const newVariants =
             newVariantIds.length > 0
-              ? await tx.productVariant.findMany({
-                  where: { id: { in: newVariantIds } },
-                  select: {
-                    id: true,
-                    managedStockQuantity: true,
-                    reservedStock: true,
-                  },
-                })
+              ? await tx.query(
+                  'SELECT v.id, v.stock AS "managedStockQuantity", ' +
+                    'v."reservedStock" FROM "ProductVariant" v ' +
+                    'WHERE v.tenant_id = $1 AND v.id = ANY($2::text[])',
+                  [pinned.tenantId, newVariantIds],
+                )
               : [];
           const newVariantMap = new Map(newVariants.map((v) => [v.id, v]));
           const newProductMap = new Map(newProducts.map((p) => [p.id, p]));
@@ -3345,7 +3187,7 @@ export class OrdersService {
             const p = newProductMap.get(item.productId ?? '');
             if (!p) continue;
             if (item.variantId) {
-              const v = newVariantMap.get(item.variantId);
+              const v = newVariantMap.get(item.variantId) as any;
               const total =
                 (managedDemand.get(`v:${item.variantId}`) ?? 0) + item.quantity;
               managedDemand.set(`v:${item.variantId}`, total);
@@ -3396,10 +3238,22 @@ export class OrdersService {
           const newItem = newItemQueues.get(key)?.shift();
 
           if (item.comboId && newItem) {
-            const combo = await tx.combo.findFirst({
-              where: { id: item.comboId },
-              include: { items: true },
-            });
+            const comboRows = await tx.query(
+              'SELECT c.id FROM "Combo" c WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+              [pinned.tenantId, item.comboId],
+            );
+            const combo: any = comboRows[0]
+              ? {
+                  id: comboRows[0].id,
+                  items: await tx.query(
+                    'SELECT ci.id, ci."comboId", ci."productId", ci."variantId", ' +
+                      'ci.quantity FROM "ComboItem" ci ' +
+                      'WHERE ci.tenant_id = $1 AND ci."comboId" = $2 ' +
+                      'ORDER BY ci."createdAt" ASC, ci.id ASC',
+                    [pinned.tenantId, item.comboId],
+                  ),
+                }
+              : null;
             if (combo) {
               for (const ci of combo.items) {
                 const resolvedVariantId =
@@ -3411,30 +3265,54 @@ export class OrdersService {
                 const unitQty = ci.quantity;
                 const totalQty = unitQty * item.quantity;
 
-                const snapshot = await tx.orderItemComboComponent.create({
-                  data: {
-                    orderItemId: newItem.id,
-                    comboItemId: ci.id,
-                    productId: ci.productId,
-                    variantId: resolvedVariantId,
-                    unitQuantity: unitQty,
-                    totalQuantity: totalQty,
-                    managedStockReserved: false,
-                    managedStockDeducted: false,
-                  },
-                  include: { product: true },
-                });
+                const snapshotId = randomUUID();
+                await tx.query(
+                  'INSERT INTO "OrderItemComboComponent" (tenant_id, id, ' +
+                    '"orderItemId", "comboItemId", "productId", "variantId", ' +
+                    '"unitQuantity", "totalQuantity", "managedStockReserved", ' +
+                    '"managedStockDeducted", "createdAt", "updatedAt") VALUES ' +
+                    "($1, $2, $3, $4, $5, $6, $7, $8, false, false, " +
+                    "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))",
+                  [
+                    pinned.tenantId,
+                    snapshotId,
+                    newItem.id,
+                    ci.id,
+                    ci.productId,
+                    resolvedVariantId,
+                    unitQty,
+                    totalQty,
+                  ],
+                );
+                const snapshotProductRows = await tx.query(
+                  'SELECT p.id, p.name, p."availabilityMode"::text AS "availabilityMode", ' +
+                    'p."manageStock", p.stock AS "managedStockQuantity", ' +
+                    'p."reservedStock", p."syncManagedStock", p."warehouseId" ' +
+                    'FROM "Product" p WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1',
+                  [pinned.tenantId, ci.productId],
+                );
+                const snapshot: any = {
+                  id: snapshotId,
+                  orderItemId: newItem.id,
+                  comboItemId: ci.id,
+                  productId: ci.productId,
+                  variantId: resolvedVariantId,
+                  unitQuantity: unitQty,
+                  totalQuantity: totalQty,
+                  product: snapshotProductRows[0] ?? null,
+                };
 
                 // variantId on combo components is a plain string (not an FK),
                 // so fetch the resolved variant for the managed-stock gate.
                 const compVariant = snapshot.variantId
-                  ? await tx.productVariant.findFirst({
-                      where: { id: snapshot.variantId },
-                      select: {
-                        managedStockQuantity: true,
-                        reservedStock: true,
-                      },
-                    })
+                  ? ((
+                      await tx.query(
+                        'SELECT v.stock AS "managedStockQuantity", ' +
+                          'v."reservedStock" FROM "ProductVariant" v ' +
+                          'WHERE v.tenant_id = $1 AND v.id = $2 LIMIT 1',
+                        [pinned.tenantId, snapshot.variantId],
+                      )
+                    )[0] ?? null)
                   : null;
 
                 if (
@@ -3456,26 +3334,30 @@ export class OrdersService {
                       0,
                     quantity: snapshot.totalQuantity,
                   });
-                  await this.stockService.operate('reserve', {
+                  await operateManagedInTx(tx, pinned.tenantId, 'reserve', {
                     productId: snapshot.productId,
                     variantId: snapshot.variantId ?? undefined,
                     quantity: snapshot.totalQuantity,
                     reference: `Order update reserve: ${order.displayId}`,
                     performedBy: 'system',
-                    tx,
                   });
-                  await tx.orderItemComboComponent.update({
-                    where: { id: snapshot.id },
-                    data: { managedStockReserved: true },
-                  });
+                  await tx.query(
+                    'UPDATE "OrderItemComboComponent" c SET ' +
+                      '"managedStockReserved" = true, ' +
+                      "\"updatedAt\" = (now() AT TIME ZONE 'UTC') " +
+                      'WHERE c.tenant_id = $1 AND c.id = $2',
+                    [pinned.tenantId, snapshot.id],
+                  );
                 }
 
                 // Physical reservation for INVENTORY_CONTROLLED combo components at order update
                 if (
                   snapshot.product.availabilityMode === 'INVENTORY_CONTROLLED'
                 ) {
-                  const imEnabled =
-                    await this.stockRouter.isInventoryManagementEnabled();
+                  const imEnabled = await isInventoryManagementEnabledInTx(
+                    tx,
+                    pinned.tenantId,
+                  );
                   if (imEnabled) {
                     const decision = this.stockRouter.resolve(
                       snapshot.product.availabilityMode,
@@ -3484,14 +3366,11 @@ export class OrdersService {
                       snapshot.product.syncManagedStock ?? undefined,
                     );
                     if (decision.pi === 'allocate') {
-                      let cycle = await tx.orderStockCycle.findFirst({
-                        where: { orderId: id, status: 'ACTIVE' },
-                      });
-                      if (!cycle) {
-                        cycle = await tx.orderStockCycle.create({
-                          data: { orderId: id, status: 'ACTIVE' },
-                        });
-                      }
+                      const cycleId = await ensureActiveCycleInTx(
+                        tx,
+                        pinned.tenantId,
+                        id,
+                      );
 
                       // Availability SUMMED across bin rows per warehouse,
                       // candidates in preference order (product warehouse
@@ -3501,12 +3380,13 @@ export class OrdersService {
                       // unavailable and silently skipped the reservation
                       // when the pinned warehouse had no row.
                       const availability =
-                        await this.physicalAvailabilityByWarehouse(
+                        await physicalAvailabilityByWarehouseInTx(
                           tx,
+                          pinned.tenantId,
                           snapshot.productId,
                           snapshot.variantId,
                         );
-                      const chosenWh = this.choosePhysicalWarehouse(
+                      const chosenWh = choosePhysicalWarehouseExact(
                         availability.byWarehouse,
                         snapshot.product.warehouseId,
                         snapshot.totalQuantity,
@@ -3516,15 +3396,14 @@ export class OrdersService {
                           `Insufficient physical stock for "${snapshot.product.name}" in combo. Available: ${availability.totalAvailable}, needed: ${snapshot.totalQuantity}.`,
                         );
                       }
-                      await this.stockService.reservePhysicalAllocated({
+                      await reserveAllocatedInTx(tx, pinned.tenantId, {
                         orderId: id,
-                        cycleId: cycle.id,
+                        cycleId,
                         comboComponentId: snapshot.id,
                         productId: snapshot.productId,
                         variantId: snapshot.variantId ?? undefined,
                         warehouseId: chosenWh,
                         quantity: snapshot.totalQuantity,
-                        tx,
                       });
                     }
                   }
@@ -3533,12 +3412,13 @@ export class OrdersService {
             }
           } else if (newItem) {
             await this.resolveAndApplyStock(
+              pinned.tenantId,
+              tx,
               'reserve',
               item.productId,
               item.variantId,
               item.quantity,
               order.displayId,
-              tx,
               {
                 orderId: id,
                 orderItemId: newItem.id,
@@ -3597,10 +3477,12 @@ export class OrdersService {
             if (!normalized) {
               throw new BadRequestException('Invalid phone number');
             }
-            const phoneOwner = await tx.customerProfile.findFirst({
-              where: { phone: normalized, id: { not: order.customerId } },
-              select: { id: true },
-            });
+            const phoneOwnerRows = await tx.query(
+              'SELECT c.id FROM "CustomerProfile" c ' +
+                'WHERE c.tenant_id = $1 AND c.phone = $2 AND c.id <> $3 LIMIT 1',
+              [pinned.tenantId, normalized, order.customerId],
+            );
+            const phoneOwner = phoneOwnerRows[0] ?? null;
             if (phoneOwner) {
               throw new ConflictException(
                 'This phone number is already registered to another customer.',
@@ -3613,10 +3495,20 @@ export class OrdersService {
             if (email) customerData.email = email;
           }
           if (Object.keys(customerData).length > 0) {
-            await tx.customerProfile.update({
-              where: { id: order.customerId },
-              data: customerData,
-            });
+            const sets: string[] = [];
+            const params: unknown[] = [pinned.tenantId, order.customerId];
+            for (const col of ['name', 'phone', 'email'] as const) {
+              if (customerData[col] !== undefined) {
+                params.push(customerData[col]);
+                sets.push(`"${col}" = $${params.length}`);
+              }
+            }
+            sets.push(`"updatedAt" = (now() AT TIME ZONE 'UTC')`);
+            await tx.query(
+              `UPDATE "CustomerProfile" c SET ${sets.join(', ')} ` +
+                'WHERE c.tenant_id = $1 AND c.id = $2',
+              params,
+            );
           }
         }
 
@@ -3661,23 +3553,30 @@ export class OrdersService {
             data.secondaryPhone = normalizedSecondary;
           }
           if (normalizedSecondary && order.customerId) {
-            const owner = await tx.customerPhone.findFirst({
-              where: { phone: normalizedSecondary },
-              select: { customerProfileId: true },
-            });
+            const ownerRows = await tx.query(
+              'SELECT cp."customerProfileId" FROM "CustomerPhone" cp ' +
+                'WHERE cp.tenant_id = $1 AND cp.phone = $2 LIMIT 1',
+              [pinned.tenantId, normalizedSecondary],
+            );
+            const owner = ownerRows[0] ?? null;
             if (owner && owner.customerProfileId !== order.customerId) {
               throw new ConflictException(
                 'This phone number is already linked to another customer.',
               );
             }
             if (!owner) {
-              await tx.customerPhone.create({
-                data: {
-                  customerProfileId: order.customerId,
-                  phone: normalizedSecondary,
-                  source: 'secondary',
-                },
-              });
+              await tx.query(
+                'INSERT INTO "CustomerPhone" (tenant_id, id, ' +
+                  '"customerProfileId", phone, source, "createdAt") ' +
+                  "VALUES ($1, $2, $3, $4, 'secondary', " +
+                  "(now() AT TIME ZONE 'UTC'))",
+                [
+                  pinned.tenantId,
+                  randomUUID(),
+                  order.customerId,
+                  normalizedSecondary,
+                ],
+              );
             }
           }
         }
@@ -3712,14 +3611,13 @@ export class OrdersService {
       // The editable surface is the outstanding balance row only.
       // (Test doubles predate the aggregate call — the optional chain keeps
       // them green; production Prisma always has aggregate.)
-      const paidAgg =
-        typeof tx.payment?.aggregate === 'function'
-          ? await tx.payment.aggregate({
-              _sum: { amount: true },
-              where: { orderId: id, status: PaymentStatus.PAID },
-            })
-          : null;
-      const collectedPaid = Number(paidAgg?._sum?.amount || 0);
+      const paidAggRows = await tx.query(
+        'SELECT COALESCE(SUM(pay.amount), 0)::text AS total ' +
+          'FROM "Payment" pay WHERE pay.tenant_id = $1 ' +
+          'AND pay."orderId" = $2 AND pay.status = $3',
+        [pinned.tenantId, id, PaymentStatus.PAID],
+      );
+      const collectedPaid = Number(paidAggRows[0]?.total || 0);
       const orderTotal = Number(data.total ?? order.total);
       if (dto.paymentOptionType) {
         // Effective advance for PARTIAL edits: an untouched amount field
@@ -3802,32 +3700,44 @@ export class OrdersService {
           // a supplied code against config and resolve the account to stamp
           // (explicit id wins; otherwise the gateway mapping).
           const gateway = dto.gatewayCode
-            ? await requireConfiguredGateway(tx as any, dto.gatewayCode)
-            : await findConfiguredGateway(tx as any, gatewayCode);
-          const nextAccountId = await resolvePaymentAccountId(tx as any, {
-            accountId: dto.accountId,
-            gatewayAccountId: gateway?.accountId,
-          });
+            ? await requireConfiguredGatewayInTx(
+                tx,
+                pinned.tenantId,
+                dto.gatewayCode,
+              )
+            : await findConfiguredGatewayInTx(tx, pinned.tenantId, gatewayCode);
+          const nextAccountId = await resolvePaymentAccountIdInTx(
+            tx,
+            pinned.tenantId,
+            {
+              accountId: dto.accountId,
+              gatewayAccountId: gateway?.accountId,
+            },
+          );
           // Update the earliest non-finalized payment row rather than piling
           // up duplicates; only create when the order has no payment row yet.
-          const existing = await tx.payment.findFirst({
-            where: {
-              orderId: id,
-              status: {
-                notIn: [
-                  PaymentStatus.PAID,
-                  PaymentStatus.PARTIAL_PAID,
-                  PaymentStatus.REFUNDED,
-                  PaymentStatus.PARTIAL_REFUNDED,
-                  PaymentStatus.CANCELLED,
-                  // D-C: legacy cash/UNPAID placeholders are VOID-marked, never
-                  // money — skip them like every other terminal row.
-                  PaymentStatus.VOID,
-                ],
-              },
-            },
-            orderBy: { createdAt: 'asc' },
-          });
+          const existingRows = await tx.query(
+            'SELECT pay.id, pay."gatewayCode", pay.amount::text AS amount, ' +
+              'pay."accountId", pay.status::text AS status FROM "Payment" pay ' +
+              'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+              'AND pay.status::text <> ALL($3::text[]) ' +
+              'ORDER BY pay."createdAt" ASC, pay.id ASC LIMIT 1',
+            [
+              pinned.tenantId,
+              id,
+              [
+                PaymentStatus.PAID,
+                PaymentStatus.PARTIAL_PAID,
+                PaymentStatus.REFUNDED,
+                PaymentStatus.PARTIAL_REFUNDED,
+                PaymentStatus.CANCELLED,
+                // D-C: legacy cash/UNPAID placeholders are VOID-marked, never
+                // money — skip them like every other terminal row.
+                PaymentStatus.VOID,
+              ],
+            ],
+          );
+          const existing = existingRows[0] ?? null;
           if (existing) {
             if (paymentAmount <= 0) {
               // Append-only ledger: NEVER delete. The lingering balance row
@@ -3835,19 +3745,26 @@ export class OrdersService {
               // the original) with a reason — an INSERT, so no S2 gate.
               const actor =
                 opts?.userId != null ? `staff:${opts.userId}` : null;
-              await tx.payment.create({
-                data: {
-                  orderId: id,
-                  gatewayCode: existing.gatewayCode,
-                  amount: -Number(existing.amount),
-                  accountId: existing.accountId,
-                  status: existing.status,
-                  notes: `Reversal of payment ${existing.id}: advance covers the full bill — auto-reversal entry, original row retained.`,
-                  recordedBy: actor,
-                  submittedBy: actor,
-                  recordedAt: new Date(),
-                },
-              });
+              await tx.query(
+                'INSERT INTO "Payment" (tenant_id, id, "orderId", ' +
+                  '"gatewayCode", amount, "accountId", status, notes, ' +
+                  '"recordedBy", "submittedBy", "recordedAt", "createdAt", ' +
+                  '"updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ' +
+                  "$10, (now() AT TIME ZONE 'UTC'), " +
+                  "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))",
+                [
+                  pinned.tenantId,
+                  randomUUID(),
+                  id,
+                  existing.gatewayCode,
+                  String(-Number(existing.amount)),
+                  existing.accountId ?? null,
+                  existing.status,
+                  `Reversal of payment ${existing.id}: advance covers the full bill — auto-reversal entry, original row retained.`,
+                  actor,
+                  actor,
+                ],
+              );
             } else {
               const amountChanged = Number(existing.amount) !== paymentAmount;
               const gatewayChanged = existing.gatewayCode !== gatewayCode;
@@ -3859,10 +3776,33 @@ export class OrdersService {
                 // forbidden — staff record a correction entry instead.
                 // D (owner-locked): resolve for the row's gateway — a
                 // per-gateway tri-state override wins over the global default.
-                const paymentSettings = await resolveEffectivePaymentSettings(
-                  tx as any,
-                  existing.gatewayCode,
-                );
+                const paymentSettings = await (async () => {
+                  const settingRows = await tx.query(
+                    'SELECT s.key, s.value FROM "SystemSetting" s ' +
+                      'WHERE s.tenant_id = $1 AND s.key = ANY($2::text[])',
+                    [pinned.tenantId, [...PAYMENT_SETTING_KEYS]],
+                  );
+                  const globalSettings = parsePaymentSettings(
+                    settingRows as Array<{ key: string; value: string }>,
+                  );
+                  const gwRows = existing.gatewayCode
+                    ? await tx.query(
+                        'SELECT g."staffAutoVerifiedOverride", ' +
+                          'g."editAllowedOverride" FROM "PaymentGateway" g ' +
+                          'WHERE g.tenant_id = $1 AND g.code = $2 LIMIT 1',
+                        [pinned.tenantId, existing.gatewayCode],
+                      )
+                    : [];
+                  const gw = gwRows[0] as any;
+                  return {
+                    ...globalSettings,
+                    staffAutoVerified:
+                      gw?.staffAutoVerifiedOverride ??
+                      globalSettings.staffAutoVerified,
+                    editAllowed:
+                      gw?.editAllowedOverride ?? globalSettings.editAllowed,
+                  };
+                })();
                 if (!paymentSettings.editAllowed) {
                   throw new ForbiddenException(
                     'Payment editing is disabled — record a correction entry instead',
@@ -3878,17 +3818,36 @@ export class OrdersService {
                   gatewayCode === 'cash'
                     ? PaymentStatus.UNPAID
                     : PaymentStatus.PENDING;
-                await tx.payment.update({
-                  where: { id: existing.id },
-                  data: {
-                    gatewayCode,
-                    amount: paymentAmount,
-                    status: newStatus,
-                    ...(gatewayChanged || dto.accountId !== undefined
-                      ? { accountId: nextAccountId }
-                      : {}),
-                  },
-                });
+                if (gatewayChanged || dto.accountId !== undefined) {
+                  await tx.query(
+                    'UPDATE "Payment" pay SET "gatewayCode" = $3, ' +
+                      'amount = $4, status = $5, "accountId" = $6, ' +
+                      "\"updatedAt\" = (now() AT TIME ZONE 'UTC') " +
+                      'WHERE pay.tenant_id = $1 AND pay.id = $2',
+                    [
+                      pinned.tenantId,
+                      existing.id,
+                      gatewayCode,
+                      String(paymentAmount),
+                      newStatus,
+                      nextAccountId,
+                    ],
+                  );
+                } else {
+                  await tx.query(
+                    'UPDATE "Payment" pay SET "gatewayCode" = $3, ' +
+                      'amount = $4, status = $5, ' +
+                      "\"updatedAt\" = (now() AT TIME ZONE 'UTC') " +
+                      'WHERE pay.tenant_id = $1 AND pay.id = $2',
+                    [
+                      pinned.tenantId,
+                      existing.id,
+                      gatewayCode,
+                      String(paymentAmount),
+                      newStatus,
+                    ],
+                  );
+                }
                 // S2-ON direct edits stay auditable: append old → new + by.
                 // The actor is the staff EMAIL (the timeline convention);
                 // the note no longer embeds the raw actor value — the
@@ -3919,9 +3878,13 @@ export class OrdersService {
               // untouched — no write, no audit, no 403.
             }
           } else {
-            const paidRows = await tx.payment.count({
-              where: { orderId: id, status: PaymentStatus.PAID },
-            });
+            const paidCountRows = await tx.query(
+              'SELECT COUNT(*)::int AS c FROM "Payment" pay ' +
+                'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+                'AND pay.status = $3',
+              [pinned.tenantId, id, PaymentStatus.PAID],
+            );
+            const paidRows = Number(paidCountRows[0]?.c ?? 0);
             if (paidRows > 0) {
               throw new BadRequestException(
                 'Payment was already completed — change the gateway via a refund instead of editing the order',
@@ -3935,33 +3898,10 @@ export class OrdersService {
         }
       }
 
-      return tx.order.update({
-        where: { id },
-        data,
-        include: {
-          customer: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              phone: true,
-            },
-          },
-          status: true,
-          shipment: true,
-          assignee: { select: { id: true, firstName: true, lastName: true } },
-          items: {
-            include: {
-              product: {
-                select: { id: true, name: true, images: true, slug: true },
-              },
-            },
-          },
-          payments: true,
-          dispatches: { orderBy: { createdAt: 'desc' } },
-        },
-      });
-    });
+      await updateOrderDataInTx(tx, pinned.tenantId, id, data);
+      return orderUpdateReturnInTx(tx, pinned.tenantId, id);
+      },
+    );
     await this.invalidateAnalytics();
     // Order edit changes the collectable (total/shipping/discount) — refresh
     // the post-dispatch COD alert (Feature A, resilient no-op if no dispatch).
@@ -4010,32 +3950,29 @@ export class OrdersService {
    */
   private async outstandingRefundableBalance(
     orderId: string,
-    client?: Prisma.TransactionClient,
+    tx?: PinnedTx,
   ): Promise<number> {
-    const db = client ?? this.prisma;
-    const [paidAgg, legacyAgg] = await Promise.all([
-      db.payment.aggregate({
-        where: { orderId, status: 'PAID' },
-        _sum: { amount: true },
-      }),
-      db.refund.aggregate({
-        where: {
-          orderId,
-          status: { in: ['approved', 'completed'] },
-          method: null,
-        },
-        _sum: { amount: true },
-      }),
-    ]);
-    const netPaid = Number((paidAgg as any)?._sum?.amount || 0);
-    const legacyRefunded = Number((legacyAgg as any)?._sum?.amount || 0);
-    return netPaid - legacyRefunded;
+    const pinned = this.pinned();
+    const run = async (client: PinnedTx) => {
+      const paidRows = await client.query(
+        'SELECT COALESCE(SUM(pay.amount), 0)::text AS total ' +
+          'FROM "Payment" pay WHERE pay.tenant_id = $1 ' +
+          'AND pay."orderId" = $2 AND pay.status = \'PAID\'',
+        [pinned.tenantId, orderId],
+      );
+      const legacyRows = await client.query(
+        'SELECT COALESCE(SUM(r.amount), 0)::text AS total ' +
+          'FROM "Refund" r WHERE r.tenant_id = $1 AND r."orderId" = $2 ' +
+          "AND r.status IN ('approved', 'completed') AND r.method IS NULL",
+        [pinned.tenantId, orderId],
+      );
+      return (
+        Number(paidRows[0]?.total || 0) - Number(legacyRows[0]?.total || 0)
+      );
+    };
+    return tx ? run(tx) : pinned.repository.read(pinned.tenantId, run);
   }
 
-  /**
-   * Stable client contract: the admin matches `code` — never the message
-   * text — to deep-link into the refund flow (see $id.tsx statusMut.onError).
-   */
   static readonly CANCEL_REQUIRES_REFUND_CODE = 'CANCEL_REQUIRES_REFUND';
 
   private cancelBlockedMessage(outstanding: number): string {
@@ -4064,16 +4001,34 @@ export class OrdersService {
     tx?: Prisma.TransactionClient,
     internalOpts?: { allowStaffPartialToDelivered?: boolean; courier?: string },
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id },
-      include: { status: true },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, id);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null };
+      },
+    );
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
 
-    const newStatus = await this.prisma.orderStatus.findFirst({
-      where: { id: dto.statusId },
-    });
+    const newStatus: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const rows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, dto.statusId],
+        );
+        return rows[0] ?? null;
+      },
+    );
     if (!newStatus) throw new NotFoundException('Status not found');
 
     // Task 5 (Fix 9, owner-locked Rule 15.4): the ONLY automated Partial →
@@ -4134,8 +4089,14 @@ export class OrdersService {
     if (newStatus.name === 'Cancelled') {
       const skipMoneyGate =
         dto.refundChoice === 'none' &&
-        (await this.prisma.dispatch.count({
-          where: { orderId: id, status: { not: 'CANCELLED' } },
+        (await pinned.repository.read(pinned.tenantId, async (client) => {
+          const rows = await client.query(
+            'SELECT COUNT(*)::int AS c FROM "Dispatch" d ' +
+              'WHERE d.tenant_id = $1 AND d."orderId" = $2 ' +
+              "AND d.status <> 'CANCELLED'",
+            [pinned.tenantId, id],
+          );
+          return Number(rows[0]?.c ?? 0);
         })) > 0;
       if (!skipMoneyGate) {
         await this.assertNoOutstandingForCancel(id);
@@ -4179,14 +4140,17 @@ export class OrdersService {
       isAutomatedActor(userId) &&
       !staffPartialBypass
     ) {
-      const db = this.prisma as any;
-      const openReturn =
-        typeof db?.return?.findFirst === 'function'
-          ? await db.return.findFirst({
-              where: { orderId: id, status: { not: 'CLOSED' } },
-              select: { id: true },
-            })
-          : null;
+      const openReturn = await pinned.repository.read(
+        pinned.tenantId,
+        async (client) => {
+          const rows = await client.query(
+            'SELECT r.id FROM "Return" r WHERE r.tenant_id = $1 ' +
+              'AND r."orderId" = $2 AND r.status <> $3 LIMIT 1',
+            [pinned.tenantId, id, 'CLOSED'],
+          );
+          return rows[0] ?? null;
+        },
+      );
       if (openReturn) {
         throw new BadRequestException(
           'Order has a return in progress or completed — automated processes cannot mark it Delivered. It must be resolved manually.',
@@ -4219,46 +4183,34 @@ export class OrdersService {
       },
     ];
 
-    // Runs inside either this method's own transaction or a caller-supplied one.
     let capturedTransitionId: string | null = null;
-    const statusChange = async (client: Prisma.TransactionClient) => {
-      // The DB trigger writes the OrderStatusTransition row in this same
-      // transaction; stamp the actor first so it is attributed, then read
-      // back its id for the commission engine (post-commit qualification).
-      await setTransitionActorContext(client, {
-        actorUserId: userId ?? null,
-        actorType: transitionActorTypeFor(userId, internalOpts?.courier),
-        note: dto.note || null,
-        source: 'orders.updateStatus',
-      });
-      const u = await client.order.update({
-        where: { id },
-        data: {
-          statusId: dto.statusId,
-          timeline: timeline as any,
-          // Chunk 1, Piece A: stamp the recognition columns in the SAME
-          // transaction as the timeline write. The patch is {} when the new
-          // timeline has no Delivered entry, so a dispatch-fallback value
-          // is never clobbered by a non-delivery status change.
-          ...recognitionPatchFromTimeline(timeline),
-          // First manual mutation takes ownership; an existing assignment is preserved.
-          ...(shouldAutoAssign(userId, order.assignedToId)
-            ? { assignedToId: userId, assignedAt: new Date() }
-            : {}),
-        },
-        include: {
-          status: true,
-          customer: { select: { id: true, name: true } },
-          payments: true,
-        },
-      });
-
-      capturedTransitionId = await latestTransitionId(
-        client,
-        id,
-        newStatus.name,
+    const stampActor = async (client: PinnedTx) => {
+      await client.query(
+        "SELECT set_config('app.transition_actor_user_id', $1, true), " +
+          "set_config('app.transition_actor_type', $2, true), " +
+          "set_config('app.transition_note', $3, true), " +
+          "set_config('app.transition_source', $4, true), " +
+          "set_config('app.transition_idempotency_key', $5, true)",
+        [
+          userId ?? '',
+          transitionActorTypeFor(userId, internalOpts?.courier),
+          dto.note || '',
+          'orders.updateStatus',
+          '',
+        ],
       );
-
+    };
+    const readTransitionId = async (client: PinnedTx) => {
+      const rows = await client.query(
+        'SELECT t.id FROM "OrderStatusTransition" t ' +
+          'WHERE t.tenant_id = $1 AND t."orderId" = $2 ' +
+          'AND t."toStatus" = $3 ' +
+          'ORDER BY t."occurredAt" DESC, t."createdAt" DESC, t.id DESC LIMIT 1',
+        [pinned.tenantId, id, newStatus.name],
+      );
+      return (rows[0]?.id as string | undefined) ?? null;
+    };
+    const recordStaff = async () => {
       if (this.staffPerformance && (performedBy || userId)) {
         const actor = performedBy || userId;
         const action =
@@ -4271,98 +4223,82 @@ export class OrdersService {
                 : newStatus.name === 'Cancelled'
                   ? 'cancelled'
                   : 'status_change';
-        await this.staffPerformance.recordStaffEvent(
-          {
-            orderId: id,
-            userId: actor,
-            action,
-            fromStatus: order.status.name,
-            toStatus: newStatus.name,
-            note: dto.note || '',
-          },
-          client,
-        );
+        await this.staffPerformance.recordStaffEvent({
+          orderId: id,
+          userId: actor,
+          action,
+          fromStatus: order.status.name,
+          toStatus: newStatus.name,
+          note: dto.note || '',
+        });
       }
-
+    };
+    // SQL closure for every target except Returned (return-restore
+    // stock leg has no SQL leaf yet — see legacy closure below).
+    const statusChangeSql = async (client: PinnedTx) => {
+      await stampActor(client);
+      await updateOrderDataInTx(client, pinned.tenantId, id, {
+        statusId: dto.statusId,
+        timeline,
+        ...recognitionPatchFromTimeline(timeline),
+        ...(shouldAutoAssign(userId, order.assignedToId)
+          ? { assignedToId: userId, assignedAt: new Date() }
+          : {}),
+      });
+      const u: any = await orderRowInTx(client, pinned.tenantId, id);
+      u.status = newStatus;
+      const custRows = u.customerId
+        ? await client.query(
+            'SELECT c.id, c.name FROM "CustomerProfile" c ' +
+              'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+            [pinned.tenantId, u.customerId],
+          )
+        : [];
+      u.customer = custRows[0] ?? null;
+      u.payments = await client.query(
+        'SELECT pay.id, pay."gatewayCode", pay.amount::text AS amount, ' +
+          'pay.status::text AS status FROM "Payment" pay ' +
+          'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+          'ORDER BY pay."createdAt" ASC, pay.id ASC',
+        [pinned.tenantId, id],
+      );
+      capturedTransitionId = await readTransitionId(client);
+      await recordStaff();
       if (newStatus.name === 'Confirmed') {
         await this.takeCostSnapshot(id, client);
         await this.verifyStockForOrder(id, client);
       }
-
-      // A cancelled order released its reservation; a Confirmed order's
-      // reservation may no longer be fully available. Hold must hold stock
-      // again (throws when stock is no longer available). Idempotent: only
-      // unreserved items are reserved, so a re-hold is a validation pass.
       if (
         newStatus.name === 'Hold' &&
         (order.status.name === 'Cancelled' || order.status.name === 'Confirmed')
       ) {
         await this.verifyStockForOrder(id, client);
       }
-
       if (newStatus.name === 'Cancelled') {
         await this.handleCancelledSideEffects(client, id, performedBy);
-        // The dispatch is cancelled with the courier in the SAME transaction
-        // as the order cancel (the courier push already succeeded above).
         if (dispatchPlan) {
-          await this.dispatchCancel!.apply(
+          await applyDispatchCancelInTx(
             client,
+            pinned.tenantId,
             dispatchPlan,
             performedBy || userId,
           );
         }
       }
-
       if (newStatus.name === 'Delivered') {
         await this.handleDeliveredSideEffects(client, u, performedBy || userId);
       }
-
-      if (newStatus.name === 'Returned') {
-        await this.handleReturnedSideEffects(client, id, performedBy);
-      }
-
       if (newStatus.name === 'Return Pending') {
-        // Business rule: 'Return Pending' never restores/releases stock and
-        // HOLDS the reservation/deduction. Re-establish the reservation hold
-        // consumed by the deduction (idempotent, RETURN_HOLD-ledged).
         await this.cancelReturnStock.holdReservationForReturnPending(id);
       }
-
-      // Capture purchase/refund snapshots inside the same transaction as the
-      // status update. firePurchaseValidated/fireRefundEvent self-gate on
-      // settings; the block is wrapped so a capture-side failure can never roll
-      // back the status change.
       try {
-        const withItems = await client.order.findFirst({
-          where: { id },
-          include: {
-            items: {
-              include: {
-                product: {
-                  select: {
-                    id: true,
-                    name: true,
-                    sku: true,
-                    category: { select: { name: true } },
-                  },
-                },
-                combo: { select: { id: true, name: true } },
-                variant: { select: { id: true, sku: true } },
-              },
-            },
-            customer: true,
-            payments: true,
-          },
-        });
+        const withItems = await this.orderWithTrackingItems(id, client);
         if (withItems) {
           await this.firePurchaseValidated(
             newStatus.name,
             withItems as any,
             client,
           );
-          // Order-lifecycle custom event for the genuine transition
-          // (prev != new is guaranteed by the transition map above; the fire
-          // method re-checks defensively). Unmapped statuses emit nothing.
           await this.fireOrderStatusLifecycleEvent(
             withItems as any,
             order.status.name,
@@ -4381,7 +4317,71 @@ export class OrdersService {
           err,
         );
       }
-
+      return u;
+    };
+    // BLOCKER: Returned target only. restoreStockForReturnTx ->
+    // CancelReturnStockService.restoreForReturnItems is Prisma-tx
+    // composed with no SQL leaf (stock lane refused); translating
+    // its claim/cumulative-settlement logic blind risks stock
+    // mismatch. This closure stays Prisma until that leaf lands.
+    const statusChangeReturnedLegacy = async (
+      client: Prisma.TransactionClient,
+    ) => {
+      await setTransitionActorContext(client, {
+        actorUserId: userId ?? null,
+        actorType: transitionActorTypeFor(userId, internalOpts?.courier),
+        note: dto.note || null,
+        source: 'orders.updateStatus',
+      });
+      const u = await client.order.update({
+        where: { id },
+        data: {
+          statusId: dto.statusId,
+          timeline: timeline as any,
+          ...recognitionPatchFromTimeline(timeline),
+          ...(shouldAutoAssign(userId, order.assignedToId)
+            ? { assignedToId: userId, assignedAt: new Date() }
+            : {}),
+        },
+        include: {
+          status: true,
+          customer: { select: { id: true, name: true } },
+          payments: true,
+        },
+      });
+      capturedTransitionId = await latestTransitionId(
+        client,
+        id,
+        newStatus.name,
+      );
+      await recordStaff();
+      await this.handleReturnedSideEffects(client, id, performedBy);
+      try {
+        const adapter: PinnedTx = {
+          query: (sql, params) =>
+            (client as any).$queryRawUnsafe(sql, ...(params ?? [])),
+        };
+        const withItems = await this.orderWithTrackingItems(id, adapter);
+        if (withItems) {
+          await this.firePurchaseValidated(
+            newStatus.name,
+            withItems as any,
+            adapter,
+          );
+          await this.fireOrderStatusLifecycleEvent(
+            withItems as any,
+            order.status.name,
+            newStatus.name,
+            adapter,
+          );
+          await this.fireRefundEvent(withItems as any, adapter);
+        }
+      } catch (err) {
+        this.logger.error(
+          `Failed to capture tracking snapshot for order ${id}:`,
+          err,
+        );
+      }
       return u;
     };
 
@@ -4463,10 +4463,22 @@ export class OrdersService {
           err,
         );
       }
-    } else {
+    } else if (newStatus.name === 'Returned') {
       updated = tx
-        ? await statusChange(tx)
-        : await this.prisma.$transaction(statusChange);
+        ? await statusChangeReturnedLegacy(tx)
+        : await this.prisma.$transaction(statusChangeReturnedLegacy);
+    } else if (tx) {
+      // Caller Prisma tx (packing): SQL legs join it via raw adapter
+      // on the same connection — one unit of work preserved.
+      const adapter: PinnedTx = {
+        query: (sql, params) =>
+          (tx as any).$queryRawUnsafe(sql, ...(params ?? [])),
+      };
+      updated = await statusChangeSql(adapter);
+    } else {
+      updated = await pinned.repository.write(pinned.tenantId, (client) =>
+        statusChangeSql(client),
+      );
     }
 
     this.events.emit({
@@ -4596,28 +4608,56 @@ export class OrdersService {
    *   confirmStaffPartialDelivered (the Return created above satisfies its
    *   staff-Return check). A later courier partial webhook is then a no-op.
    */
+  private async statusByName(name: string): Promise<any> {
+    const pinned = this.pinned();
+    return pinned.repository.read(pinned.tenantId, async (client) => {
+      const rows = await client.query(
+        'SELECT s.id, s.name FROM "OrderStatus" s ' +
+          'WHERE s.tenant_id = $1 AND s.name = $2 LIMIT 1',
+        [pinned.tenantId, name],
+      );
+      return rows[0] ?? null;
+    });
+  }
+
   async createStaffPartialReturn(
     orderId: string,
     dto: { items: unknown; reason?: string; instantDelivery?: boolean },
     actor: { userId: string; email?: string },
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: {
-        status: true,
-        items: {
-          select: {
-            productId: true,
-            variantId: true,
-            quantity: true,
-            customization: true,
-            isManual: true,
-            manualName: true,
-            product: { select: { name: true } },
-          },
-        },
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        const items = await orderItemsInTx(client, pinned.tenantId, orderId);
+        const productIds = [
+          ...new Set(items.map((i) => i.productId).filter(Boolean)),
+        ] as string[];
+        const products = productIds.length
+          ? await client.query(
+              'SELECT p.id, p.name FROM "Product" p ' +
+                'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])',
+              [pinned.tenantId, productIds],
+            )
+          : [];
+        const pMap = new Map(products.map((x: any) => [x.id, x]));
+        return {
+          ...row,
+          status: statusRows[0] ?? null,
+          items: items.map((i) => ({
+            ...i,
+            product: i.productId ? (pMap.get(i.productId) ?? null) : null,
+          })),
+        };
       },
-    });
+    );
     if (!order || (order as any).trashedAt) {
       throw new NotFoundException('Order not found');
     }
@@ -4664,24 +4704,56 @@ export class OrdersService {
     // second partial, and requested lines are capped at ordered − returned
     // (not just ordered). Courier-driven creation skips this on purpose (see
     // COURIER_GUARD_SKIP_REASON); staff creation never does.
-    await assertReturnEligible(this.prisma, orderId, {
-      type: 'PARTIAL',
-      items,
+    await pinned.repository.read(pinned.tenantId, async (client) => {
+      await assertReturnEligibleSql(client, pinned.tenantId, orderId, {
+        type: 'PARTIAL',
+        items,
+      });
+      await assertNoDuplicateReturnSql(
+        client,
+        pinned.tenantId,
+        orderId,
+        'PARTIAL',
+        items,
+        canonicalReturnKey,
+      );
     });
-    await assertNoDuplicateReturn(this.prisma, orderId, 'PARTIAL', items);
 
     const displayId = await this.generateStaffPartialDisplayId();
-    const ret = await (this.prisma as any).return.create({
-      data: {
-        orderId,
-        displayId,
-        type: 'PARTIAL',
-        status: 'REQUESTED',
-        source: 'STAFF',
-        items: items as unknown as Prisma.InputJsonValue,
-        reason: dto.reason?.trim() ? dto.reason.trim() : null,
+    const ret: any = await pinned.repository.write(
+      pinned.tenantId,
+      async (client) => {
+        const retId = randomUUID();
+        await client.query(
+          'INSERT INTO "Return" (tenant_id, id, "orderId", "displayId", ' +
+            'type, status, source, items, reason, "stockReconciled", ' +
+            '"createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, ' +
+            "$8::jsonb, $9, false, (now() AT TIME ZONE 'UTC'), " +
+            "(now() AT TIME ZONE 'UTC'))",
+          [
+            pinned.tenantId,
+            retId,
+            orderId,
+            displayId,
+            'PARTIAL',
+            'REQUESTED',
+            'STAFF',
+            JSON.stringify(items),
+            dto.reason?.trim() ? dto.reason.trim() : null,
+          ],
+        );
+        const rows = await client.query(
+          'SELECT r.id, r."orderId", r."displayId", r.type::text AS type, ' +
+            'r.status::text AS status, r.source::text AS source, r.items, ' +
+            'r.reason, r."stockReconciled", ' +
+            "(r.\"createdAt\" AT TIME ZONE 'UTC') AS \"createdAt\", " +
+            "(r.\"updatedAt\" AT TIME ZONE 'UTC') AS \"updatedAt\" " +
+            'FROM "Return" r WHERE r.tenant_id = $1 AND r.id = $2 LIMIT 1',
+          [pinned.tenantId, retId],
+        );
+        return rows[0];
       },
-    });
+    );
     this.logger.log(
       `Staff partial return ${displayId} created for order ${(order as any).displayId ?? orderId} ` +
         `by=${actor.email ?? actor.userId} (dispatch unchanged)`,
@@ -4690,9 +4762,7 @@ export class OrdersService {
     const performedBy = actor.email ?? actor.userId;
     if (dto.instantDelivery) {
       if (statusName === 'Shipping') {
-        const delivered = await this.prisma.orderStatus.findFirst({
-          where: { name: 'Delivered' },
-        });
+        const delivered = await this.statusByName('Delivered');
         if (!delivered) {
           throw new BadRequestException(
             'Order status configuration is incomplete',
@@ -4722,9 +4792,7 @@ export class OrdersService {
     }
 
     if (statusName === 'Shipping') {
-      const partial = await this.prisma.orderStatus.findFirst({
-        where: { name: 'Partial' },
-      });
+      const partial = await this.statusByName('Partial');
       if (!partial) {
         throw new BadRequestException(
           'Order status configuration is incomplete',
@@ -4756,11 +4824,16 @@ export class OrdersService {
         performedBy,
       },
     ];
-    const updated = await this.prisma.order.update({
-      where: { id: orderId },
-      data: { timeline: timeline as any },
-      include: { status: true },
-    });
+    const updated: any = await pinned.repository.write(
+      pinned.tenantId,
+      async (client) => {
+        await updateOrderDataInTx(client, pinned.tenantId, orderId, {
+          timeline,
+        });
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        return { ...row, status: order.status };
+      },
+    );
     return { return: ret, order: updated };
   }
 
@@ -4785,10 +4858,20 @@ export class OrdersService {
     performedByEmail?: string,
     internalOpts?: { courier?: string },
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { status: true },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null };
+      },
+    );
     if (!order || (order as any).trashedAt) {
       throw new NotFoundException('Order not found');
     }
@@ -4797,26 +4880,26 @@ export class OrdersService {
         'Only a Partial order can be confirmed Delivered through a staff partial return.',
       );
     }
-    const db = this.prisma as any;
-    const staffReturn =
-      typeof db?.return?.findFirst === 'function'
-        ? await db.return.findFirst({
-            where: {
-              orderId,
-              source: 'STAFF',
-              type: 'PARTIAL',
-              status: { not: 'CLOSED' },
-            },
-          })
-        : null;
+    const staffReturn = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const rows = await client.query(
+          'SELECT r.id, r."displayId" FROM "Return" r ' +
+            'WHERE r.tenant_id = $1 AND r."orderId" = $2 ' +
+            "AND r.source = 'STAFF' AND r.type = 'PARTIAL' " +
+            "AND r.status <> 'CLOSED' " +
+            'ORDER BY r."createdAt" ASC, r.id ASC LIMIT 1',
+          [pinned.tenantId, orderId],
+        );
+        return rows[0] ?? null;
+      },
+    );
     if (!staffReturn) {
       throw new BadRequestException(
         'Partial → Delivered requires an open staff-created partial return.',
       );
     }
-    const delivered = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Delivered' },
-    });
+    const delivered = await this.statusByName('Delivered');
     if (!delivered) {
       throw new BadRequestException('Order status configuration is incomplete');
     }
@@ -4919,14 +5002,11 @@ export class OrdersService {
     const dateStr = `${yy}${mm}${dd}`;
     const prefix = `RTN-${dateStr}`;
 
-    return this.prisma.$transaction(async (tx) => {
-      const counter = await tx.returnCounter.upsert({
-        where: { tenantId_date: tenantCompound({ date: dateStr }) },
-        create: { date: dateStr, seq: 1 },
-        update: { seq: { increment: 1 } },
-      });
-      return `${prefix}-${String(counter.seq).padStart(4, '0')}`;
-    });
+    const pinned = this.pinned();
+    const seq = await pinned.repository.write(pinned.tenantId, (client) =>
+      nextReturnSeqSql(client, pinned.tenantId, dateStr),
+    );
+    return `${prefix}-${String(seq).padStart(4, '0')}`;
   }
 
   async submitPaymentProof(
@@ -4934,10 +5014,20 @@ export class OrdersService {
     proofData: { transactionId?: string; screenshot?: string },
     opts?: { userId?: string; token?: string },
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { status: true },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null };
+      },
+    );
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
 
@@ -4957,9 +5047,7 @@ export class OrdersService {
       );
     }
 
-    const paymentVerifyingStatus = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Payment Verifying' },
-    });
+    const paymentVerifyingStatus = await this.statusByName('Payment Verifying');
 
     // Packet23-B 'orders.status-transition' (no stock leg).
     const drizzleProof = paymentVerifyingStatus
@@ -4993,25 +5081,34 @@ export class OrdersService {
       return result.order;
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await setTransitionActorContext(tx, {
-        actorUserId: opts?.userId ?? null,
-        actorType: 'customer',
-        source: 'orders.submitPaymentProof',
-      });
-      return tx.order.update({
-        where: { id: orderId },
-        data: {
+    const updated = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
+        await tx.query(
+          "SELECT set_config('app.transition_actor_user_id', $1, true), " +
+            "set_config('app.transition_actor_type', $2, true), " +
+            "set_config('app.transition_note', $3, true), " +
+            "set_config('app.transition_source', $4, true), " +
+            "set_config('app.transition_idempotency_key', $5, true)",
+          [opts?.userId ?? '', 'customer', '', 'orders.submitPaymentProof', ''],
+        );
+        await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
           statusId: paymentVerifyingStatus!.id,
           paymentStatus: 'PAYMENT_VERIFYING',
           paymentProof: proofData,
-        },
-        include: {
-          status: true,
-          payments: true,
-        },
-      });
-    });
+        });
+        const row: any = await orderRowInTx(tx, pinned.tenantId, orderId);
+        row.status = paymentVerifyingStatus;
+        row.payments = await tx.query(
+          'SELECT pay.id, pay."gatewayCode", pay.amount::text AS amount, ' +
+            'pay.status::text AS status FROM "Payment" pay ' +
+            'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+            'ORDER BY pay."createdAt" ASC, pay.id ASC',
+          [pinned.tenantId, orderId],
+        );
+        return row;
+      },
+    );
     await this.invalidateAnalytics();
     return updated;
   }
@@ -5023,23 +5120,27 @@ export class OrdersService {
    * PUT /payments/:id/verify endpoint instead of guessing.
    */
   private async applyVerificationFee(
-    tx: any,
+    tx: PinnedTx,
     orderId: string,
     feeAmount: number,
   ) {
-    const pending = await tx.payment.findMany({
-      where: { orderId, status: 'PENDING' },
-      orderBy: { createdAt: 'asc' },
-    });
+    const pending = await tx.query(
+      'SELECT pay.id FROM "Payment" pay WHERE pay.tenant_id = $1 ' +
+        'AND pay."orderId" = $2 AND pay.status = $3 ' +
+        'ORDER BY pay."createdAt" ASC, pay.id ASC',
+      [requireTenantId(), orderId, 'PENDING'],
+    );
     if (pending.length !== 1) {
       throw new BadRequestException(
         `Cannot record the fee on this order: found ${pending.length} PENDING payment rows. Record the fee per payment row via PUT /payments/:id/verify instead.`,
       );
     }
-    await tx.payment.update({
-      where: { id: pending[0].id },
-      data: { feeAmount },
-    });
+    await tx.query(
+      'UPDATE "Payment" pay SET "feeAmount" = $3, ' +
+        '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+        'WHERE pay.tenant_id = $1 AND pay.id = $2',
+      [requireTenantId(), pending[0].id, String(feeAmount)],
+    );
   }
 
   async verifyPayment(
@@ -5049,11 +5150,23 @@ export class OrdersService {
     feeAmount?: number,
     userId?: string,
   ) {
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({
-        where: { id: orderId },
-        include: { status: true },
-      });
+    const pinned = this.pinned();
+    const updated = await pinned.repository.money(
+      pinned.tenantId,
+      async (tx) => {
+      const orderRow = await orderRowInTx(tx, pinned.tenantId, orderId);
+      const order: any = orderRow
+        ? {
+            ...orderRow,
+            status: (
+              await tx.query(
+                'SELECT s.id, s.name FROM "OrderStatus" s ' +
+                  'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+                [pinned.tenantId, orderRow.statusId],
+              )
+            )[0] ?? null,
+          }
+        : null;
       if (!order || order.trashedAt)
         throw new NotFoundException('Order not found');
       if (order.paymentStatus !== 'PAYMENT_VERIFYING') {
@@ -5068,37 +5181,52 @@ export class OrdersService {
       // userId is optional (pre-Task-6 callers omit it) — without an actor
       // there is nobody to compare against, so the check is skipped.
       if (userId) {
-        const pending = await tx.payment.findMany({
-          where: { orderId, status: 'PENDING' },
-          select: { recordedBy: true },
-        });
+        const pending = await tx.query(
+          'SELECT pay."recordedBy" FROM "Payment" pay ' +
+            'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+            'AND pay.status = $3',
+          [pinned.tenantId, orderId, 'PENDING'],
+        );
         if (pending.some((p: any) => p.recordedBy === `staff:${userId}`)) {
           throw new ForbiddenException('Staff cannot approve their own entry');
         }
       }
 
       const targetStatusName = verified ? 'Confirmed' : 'Payment Pending';
-      const targetStatus = await tx.orderStatus.findFirst({
-        where: { name: targetStatusName },
-      });
+      const targetStatusRows = await tx.query(
+        'SELECT s.id, s.name FROM "OrderStatus" s ' +
+          'WHERE s.tenant_id = $1 AND s.name = $2 LIMIT 1',
+        [pinned.tenantId, targetStatusName],
+      );
+      const targetStatus: any = targetStatusRows[0] ?? null;
 
-      await setTransitionActorContext(tx, {
-        actorUserId: userId ?? null,
-        actorType: transitionActorTypeFor(userId),
-        note: note || null,
-        source: 'orders.verifyPayment',
+      await tx.query(
+        "SELECT set_config('app.transition_actor_user_id', $1, true), " +
+          "set_config('app.transition_actor_type', $2, true), " +
+          "set_config('app.transition_note', $3, true), " +
+          "set_config('app.transition_source', $4, true), " +
+          "set_config('app.transition_idempotency_key', $5, true)",
+        [
+          userId ?? '',
+          transitionActorTypeFor(userId),
+          note || '',
+          'orders.verifyPayment',
+          '',
+        ],
+      );
+      await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
+        paymentStatus: verified ? 'PAID' : 'PAYMENT_PENDING',
+        statusId: targetStatus!.id,
       });
-      const updated = await tx.order.update({
-        where: { id: orderId },
-        data: {
-          paymentStatus: verified ? 'PAID' : 'PAYMENT_PENDING',
-          statusId: targetStatus!.id,
-        },
-        include: {
-          status: true,
-          payments: true,
-        },
-      });
+      const updated: any = await orderRowInTx(tx, pinned.tenantId, orderId);
+      updated.status = targetStatus;
+      updated.payments = await tx.query(
+        'SELECT pay.id, pay."gatewayCode", pay.amount::text AS amount, ' +
+          'pay.status::text AS status FROM "Payment" pay ' +
+          'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+          'ORDER BY pay."createdAt" ASC, pay.id ASC',
+        [pinned.tenantId, orderId],
+      );
 
       // Analytics cost capture (P2 §3.2/§3.4): an optional gateway fee rides
       // the verification. F3-safe: it attaches to the single PENDING payment
@@ -5127,27 +5255,7 @@ export class OrdersService {
         // `tracking_meta_validated_status`), so the event fires only when the
         // configured validated status matches the status actually reached.
         try {
-          const withItems = await tx.order.findFirst({
-            where: { id: orderId },
-            include: {
-              items: {
-                include: {
-                  product: {
-                    select: {
-                      id: true,
-                      name: true,
-                      sku: true,
-                      category: { select: { name: true } },
-                    },
-                  },
-                  combo: { select: { id: true, name: true } },
-                  variant: { select: { id: true, sku: true } },
-                },
-              },
-              customer: true,
-              payments: true,
-            },
-          });
+          const withItems = await this.orderWithTrackingItems(orderId, tx);
           if (withItems) {
             await this.firePurchaseValidated(
               targetStatus!.name,
@@ -5179,23 +5287,30 @@ export class OrdersService {
       // order returns to 'Payment Pending' for re-verification, and the
       // per-row FAILED path stays the granular reject.
       if (verified) {
-        await tx.payment.updateMany({
-          where: { orderId, status: 'PENDING' },
-          data: {
-            status: 'PAID',
-            verifiedBy: userId ?? null,
-            verifiedAt: new Date(),
-            verificationSource: 'manual',
-          },
-        });
-        return tx.order.findFirst({
-          where: { id: orderId },
-          include: { status: true, payments: true },
-        });
+        await tx.query(
+          'UPDATE "Payment" pay SET status = $3, "verifiedBy" = $4, ' +
+            '"verifiedAt" = (now() AT TIME ZONE \'UTC\'), ' +
+            '"verificationSource" = \'manual\', ' +
+            '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+            'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+            "AND pay.status = 'PENDING'",
+          [pinned.tenantId, orderId, 'PAID', userId ?? null],
+        );
+        const fresh: any = await orderRowInTx(tx, pinned.tenantId, orderId);
+        fresh.status = targetStatus;
+        fresh.payments = await tx.query(
+          'SELECT pay.id, pay."gatewayCode", pay.amount::text AS amount, ' +
+            'pay.status::text AS status FROM "Payment" pay ' +
+            'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+            'ORDER BY pay."createdAt" ASC, pay.id ASC',
+          [pinned.tenantId, orderId],
+        );
+        return fresh;
       }
 
       return updated;
-    });
+      },
+    );
 
     await this.invalidateAnalytics();
     // Verification flips PAID status — the collectable changed (Feature A).
@@ -5221,16 +5336,55 @@ export class OrdersService {
     return updated;
   }
 
+  private async orderWithItemsProductSelect(
+    tx: PinnedTx,
+    tenantId: string,
+    orderId: string,
+  ): Promise<any> {
+    const order: any = await orderRowInTx(tx, tenantId, orderId);
+    const items = await orderItemsInTx(tx, tenantId, orderId);
+    const productIds = [
+      ...new Set(items.map((i) => i.productId).filter(Boolean)),
+    ] as string[];
+    const products = productIds.length
+      ? await tx.query(
+          'SELECT p.id, p.name, p.images, p.slug FROM "Product" p ' +
+            'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])',
+          [tenantId, productIds],
+        )
+      : [];
+    const pMap = new Map(products.map((x: any) => [x.id, x]));
+    order.items = items.map((i) => ({
+      ...i,
+      product: i.productId ? (pMap.get(i.productId) ?? null) : null,
+    }));
+    return order;
+  }
+
   async addItem(
     orderId: string,
     dto: UpdateOrderItemDto,
     userId?: string,
     performedBy?: string,
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { items: true, status: { select: { name: true } } },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return {
+          ...row,
+          items: await orderItemsInTx(client, pinned.tenantId, orderId),
+          status: statusRows[0] ?? null,
+        };
+      },
+    );
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
     this.assertItemsEditable(order.status?.name);
@@ -5289,16 +5443,19 @@ export class OrdersService {
       reservedStock?: number | null;
     } | null = null;
     if (dto.productId) {
-      addedProduct = await this.prisma.product.findFirst({
-        where: { id: dto.productId },
-        select: {
-          availabilityMode: true,
-          name: true,
-          customizations: true,
-          managedStockQuantity: true,
-          reservedStock: true,
+      addedProduct = (await pinned.repository.read(
+        pinned.tenantId,
+        async (client) => {
+          const rows = await client.query(
+            'SELECT p."availabilityMode"::text AS "availabilityMode", ' +
+              'p.name, p.customizations, p.stock AS "managedStockQuantity", ' +
+              'p."reservedStock" FROM "Product" p ' +
+              'WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1',
+            [pinned.tenantId, dto.productId],
+          );
+          return rows[0] ?? null;
         },
-      });
+      )) as any;
       if (addedProduct?.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
         throw new BadRequestException(
           `Product "${addedProduct.name}" is out of stock and cannot be ordered`,
@@ -5310,10 +5467,18 @@ export class OrdersService {
       // engine itself does not refuse an over-reservation. Variant lines
       // check the variant's counters, mirroring create.
       if (dto.variantId) {
-        const variant = await this.prisma.productVariant.findFirst({
-          where: { id: dto.variantId },
-          select: { managedStockQuantity: true, reservedStock: true },
-        });
+        const variant = await pinned.repository.read(
+          pinned.tenantId,
+          async (client) => {
+            const rows = await client.query(
+              'SELECT v.stock AS "managedStockQuantity", v."reservedStock" ' +
+                'FROM "ProductVariant" v WHERE v.tenant_id = $1 ' +
+                'AND v.id = $2 LIMIT 1',
+              [pinned.tenantId, dto.variantId],
+            );
+            return (rows[0] ?? null) as any;
+          },
+        );
         this.assertManagedAvailability({
           name: addedProduct?.name ?? dto.productId,
           availabilityMode: addedProduct?.availabilityMode,
@@ -5350,31 +5515,46 @@ export class OrdersService {
       });
     }
 
-    const added = await this.prisma.$transaction(async (tx) => {
-      const orderItem = await tx.orderItem.create({
-        data: {
+    const added = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
+      const orderItemId = randomUUID();
+      await tx.query(
+        'INSERT INTO "OrderItem" (tenant_id, id, "orderId", "productId", ' +
+          '"variantId", quantity, price, customization, "addonAmount", ' +
+          '"addonCostAmount", "createdAt") VALUES ($1, $2, $3, $4, $5, $6, ' +
+          "$7, $8::jsonb, $9, $10, (now() AT TIME ZONE 'UTC'))",
+        [
+          pinned.tenantId,
+          orderItemId,
           orderId,
-          productId: dto.productId,
-          variantId: dto.variantId,
-          quantity: dto.quantity,
-          price: dto.price,
-          customization: (addedCustomization?.snapshot ?? undefined) as
-            Prisma.InputJsonValue | undefined,
-          addonAmount: addedCustomization?.addonAmount ?? undefined,
-          addonCostAmount: addedCustomization?.addonCostAmount ?? undefined,
-        },
-      });
+          dto.productId,
+          dto.variantId ?? null,
+          dto.quantity,
+          String(dto.price),
+          addedCustomization?.snapshot
+            ? JSON.stringify(addedCustomization.snapshot)
+            : null,
+          addedCustomization?.addonAmount === undefined
+            ? null
+            : String(addedCustomization.addonAmount),
+          addedCustomization?.addonCostAmount === undefined
+            ? null
+            : String(addedCustomization.addonCostAmount),
+        ],
+      );
 
       await this.resolveAndApplyStock(
+        pinned.tenantId,
+        tx,
         'reserve',
         dto.productId,
         dto.variantId,
         dto.quantity,
         order.displayId,
-        tx,
         {
           orderId,
-          orderItemId: orderItem.id,
+          orderItemId,
         },
       );
 
@@ -5413,28 +5593,17 @@ export class OrdersService {
         },
       ];
 
-      return tx.order.update({
-        where: { id: orderId },
-        data: {
-          subtotal,
-          total,
-          timeline: timeline as any,
-          // First manual mutation takes ownership; an existing assignment is preserved.
-          ...(shouldAutoAssign(userId, order.assignedToId)
-            ? { assignedToId: userId, assignedAt: new Date() }
-            : {}),
-        },
-        include: {
-          items: {
-            include: {
-              product: {
-                select: { id: true, name: true, images: true, slug: true },
-              },
-            },
-          },
-        },
+      await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
+        subtotal,
+        total,
+        timeline,
+        ...(shouldAutoAssign(userId, order.assignedToId)
+          ? { assignedToId: userId, assignedAt: new Date() }
+          : {}),
       });
-    });
+      return this.orderWithItemsProductSelect(tx, pinned.tenantId, orderId);
+      },
+    );
     await this.invalidateAnalytics();
     await this.refreshCodAlert(orderId);
     return added;
@@ -5446,10 +5615,24 @@ export class OrdersService {
     userId?: string,
     performedBy?: string,
   ) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { items: true, status: { select: { name: true } } },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return {
+          ...row,
+          items: await orderItemsInTx(client, pinned.tenantId, orderId),
+          status: statusRows[0] ?? null,
+        };
+      },
+    );
     if (!order || order.trashedAt)
       throw new NotFoundException('Order not found');
     this.assertItemsEditable(order.status?.name);
@@ -5489,17 +5672,20 @@ export class OrdersService {
       }
     }
 
-    const removed = await this.prisma.$transaction(async (tx) => {
+    const removed = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
       const itemAny = removedItem as any;
       // Only release stock if not already deducted (avoids double-decrement of reservedStock)
       if (!itemAny.managedStockDeducted) {
         await this.resolveAndApplyStock(
+          pinned.tenantId,
+          tx,
           'release',
           removedItem.productId,
           removedItem.variantId,
           removedItem.quantity,
           order.displayId,
-          tx,
           {
             comboId: removedItem.comboId || undefined,
             comboSelection:
@@ -5511,7 +5697,10 @@ export class OrdersService {
         );
       }
 
-      await tx.orderItem.delete({ where: { id: itemId } });
+      await tx.query(
+        'DELETE FROM "OrderItem" i WHERE i.tenant_id = $1 AND i.id = $2',
+        [pinned.tenantId, itemId],
+      );
 
       const remaining = order.items
         .filter((i) => i.id !== itemId)
@@ -5538,28 +5727,17 @@ export class OrdersService {
         },
       ];
 
-      return tx.order.update({
-        where: { id: orderId },
-        data: {
-          subtotal,
-          total,
-          timeline: timeline as any,
-          // First manual mutation takes ownership; an existing assignment is preserved.
-          ...(shouldAutoAssign(userId, order.assignedToId)
-            ? { assignedToId: userId, assignedAt: new Date() }
-            : {}),
-        },
-        include: {
-          items: {
-            include: {
-              product: {
-                select: { id: true, name: true, images: true, slug: true },
-              },
-            },
-          },
-        },
+      await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
+        subtotal,
+        total,
+        timeline,
+        ...(shouldAutoAssign(userId, order.assignedToId)
+          ? { assignedToId: userId, assignedAt: new Date() }
+          : {}),
       });
-    });
+      return this.orderWithItemsProductSelect(tx, pinned.tenantId, orderId);
+      },
+    );
     await this.invalidateAnalytics();
     await this.refreshCodAlert(orderId);
     return removed;
@@ -5575,9 +5753,18 @@ export class OrdersService {
   }
 
   async bulkStatusChange(ids: string[], statusId: string, userId = 'system') {
-    const targetStatus = await this.prisma.orderStatus.findFirst({
-      where: { id: statusId },
-    });
+    const pinned = this.pinned();
+    const targetStatus: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const rows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, statusId],
+        );
+        return rows[0] ?? null;
+      },
+    );
     if (!targetStatus) throw new BadRequestException('Status not found');
 
     // 'Returned' restores stock — automated/system callers must never bulk-apply it.
@@ -5587,17 +5774,27 @@ export class OrdersService {
       );
     }
 
-    const orders = await this.prisma.order.findMany({
-      where: { id: { in: ids } },
-      select: {
-        id: true,
-        displayId: true,
-        timeline: true,
-        statusId: true,
-        assignedToId: true,
-        status: { select: { name: true } },
+    const orders: any[] = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const rows = await client.query(
+          'SELECT o.id, o."displayId", o.timeline, o."statusId", ' +
+            'o."assignedToId", s.name AS "statusName" FROM "Order" o ' +
+            'LEFT JOIN "OrderStatus" s ON s.tenant_id = $1 ' +
+            'AND s.id = o."statusId" WHERE o.tenant_id = $1 ' +
+            'AND o.id = ANY($2::text[])',
+          [pinned.tenantId, ids],
+        );
+        return rows.map((r: any) => ({
+          id: r.id,
+          displayId: r.displayId,
+          timeline: r.timeline,
+          statusId: r.statusId,
+          assignedToId: r.assignedToId,
+          status: { name: r.statusName },
+        }));
       },
-    });
+    );
 
     const foundIds = new Set(orders.map((o) => o.id));
     const missing = ids.filter((id) => !foundIds.has(id));
@@ -5647,27 +5844,32 @@ export class OrdersService {
       // Same gate math as outstandingRefundableBalance, batched: two
       // grouped aggregates for the whole batch instead of two aggregate
       // queries per order (500-order bulk = 1,000 queries -> 2).
-      const [paidGroups, legacyGroups] = await Promise.all([
-        this.prisma.payment.groupBy({
-          by: ['orderId'],
-          where: { orderId: { in: validIds }, status: 'PAID' },
-          _sum: { amount: true },
-        }),
-        this.prisma.refund.groupBy({
-          by: ['orderId'],
-          where: {
-            orderId: { in: validIds },
-            status: { in: ['approved', 'completed'] },
-            method: null,
-          },
-          _sum: { amount: true },
-        }),
-      ]);
+      const [paidGroups, legacyGroups] = await pinned.repository.read(
+        pinned.tenantId,
+        async (client) => {
+          const paid = await client.query(
+            'SELECT pay."orderId", COALESCE(SUM(pay.amount), 0)::text AS total ' +
+              'FROM "Payment" pay WHERE pay.tenant_id = $1 ' +
+              'AND pay."orderId" = ANY($2::text[]) AND pay.status = $3 ' +
+              'GROUP BY pay."orderId"',
+            [pinned.tenantId, validIds, 'PAID'],
+          );
+          const legacy = await client.query(
+            'SELECT r."orderId", COALESCE(SUM(r.amount), 0)::text AS total ' +
+              'FROM "Refund" r WHERE r.tenant_id = $1 ' +
+              'AND r."orderId" = ANY($2::text[]) ' +
+              "AND r.status IN ('approved', 'completed') AND r.method IS NULL " +
+              'GROUP BY r."orderId"',
+            [pinned.tenantId, validIds],
+          );
+          return [paid, legacy] as const;
+        },
+      );
       const paidByOrder = new Map(
-        paidGroups.map((g) => [g.orderId, Number(g._sum.amount || 0)]),
+        paidGroups.map((g: any) => [g.orderId, Number(g.total || 0)]),
       );
       const legacyByOrder = new Map(
-        legacyGroups.map((g) => [g.orderId, Number(g._sum.amount || 0)]),
+        legacyGroups.map((g: any) => [g.orderId, Number(g.total || 0)]),
       );
       const stillValid: string[] = [];
       for (const orderId of validIds) {
@@ -5714,18 +5916,24 @@ export class OrdersService {
     }
 
     if (validIds.length > 0) {
-      await this.prisma.$transaction(async (tx) => {
-        // Trigger writes one transition row per order actually changed
-        // (same-status rows are skipped by its distinct-status guard).
-        await setTransitionActorContext(tx, {
-          actorUserId: userId ?? null,
-          actorType: transitionActorTypeFor(userId),
-          source: 'orders.bulkStatusChange',
-        });
-        await tx.order.updateMany({
-          where: { id: { in: validIds } },
-          data: { statusId },
-        });
+      const bulkTx = async (
+        tx: PinnedTx,
+        legacyTx?: Prisma.TransactionClient,
+      ) => {
+        await tx.query(
+          "SELECT set_config('app.transition_actor_user_id', $1, true), " +
+            "set_config('app.transition_actor_type', $2, true), " +
+            "set_config('app.transition_note', $3, true), " +
+            "set_config('app.transition_source', $4, true), " +
+            "set_config('app.transition_idempotency_key', $5, true)",
+          [userId ?? '', transitionActorTypeFor(userId), '', 'orders.bulkStatusChange', ''],
+        );
+        await tx.query(
+          'UPDATE "Order" o SET "statusId" = $3, ' +
+            '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+            'WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])',
+          [pinned.tenantId, validIds, statusId],
+        );
 
         // First-mutation ownership: a bulk status change may ASSIGN only orders
         // that are currently unassigned — an existing assignment is preserved.
@@ -5735,10 +5943,13 @@ export class OrdersService {
             )
           : [];
         if (assignableIds.length > 0) {
-          await tx.order.updateMany({
-            where: { id: { in: assignableIds } },
-            data: { assignedToId: userId, assignedAt: new Date() },
-          });
+          await tx.query(
+            'UPDATE "Order" o SET "assignedToId" = $3, ' +
+              '"assignedAt" = (now() AT TIME ZONE \'UTC\'), ' +
+              '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+              'WHERE o.tenant_id = $1 AND o.id = ANY($2::text[])',
+            [pinned.tenantId, assignableIds, userId],
+          );
         }
 
         if (targetStatus.name === 'Cancelled') {
@@ -5746,7 +5957,7 @@ export class OrdersService {
             await this.handleCancelledSideEffects(tx, cancelOrderId, userId);
             const plan = bulkDispatchPlans.get(cancelOrderId);
             if (plan) {
-              await this.dispatchCancel!.apply(tx, plan, userId);
+              await applyDispatchCancelInTx(tx, pinned.tenantId, plan, userId);
             }
           }
         }
@@ -5758,8 +5969,14 @@ export class OrdersService {
         }
 
         if (targetStatus.name === 'Returned') {
+          // BLOCKER: return-restore stock leg has no SQL leaf;
+          // legacyTx is the Prisma tx this closure runs inside.
           for (const returnOrderId of validIds) {
-            await this.handleReturnedSideEffects(tx, returnOrderId, userId);
+            await this.handleReturnedSideEffects(
+              legacyTx!,
+              returnOrderId,
+              userId,
+            );
           }
         }
 
@@ -5787,14 +6004,9 @@ export class OrdersService {
               performedBy: userId,
             },
           ];
-          await tx.order.update({
-            where: { id: order.id },
-            data: {
-              timeline: tl as any,
-              // Chunk 1, Piece A: same-transaction recognition stamp (see
-              // updateStatus). {} when the bulk target is not Delivered.
-              ...recognitionPatchFromTimeline(tl),
-            },
+          await updateOrderDataInTx(tx, pinned.tenantId, order.id, {
+            timeline: tl,
+            ...recognitionPatchFromTimeline(tl),
           });
 
           if (this.staffPerformance && userId) {
@@ -5829,7 +6041,6 @@ export class OrdersService {
                 toStatus: targetStatus.name,
                 note: `Bulk status changed to ${targetStatus.name}`,
               },
-              tx,
             );
           }
         }
@@ -5841,27 +6052,7 @@ export class OrdersService {
         for (const order of orders) {
           if (!validIds.includes(order.id)) continue;
           try {
-            const withItems = await tx.order.findFirst({
-              where: { id: order.id },
-              include: {
-                items: {
-                  include: {
-                    product: {
-                      select: {
-                        id: true,
-                        name: true,
-                        sku: true,
-                        category: { select: { name: true } },
-                      },
-                    },
-                    combo: { select: { id: true, name: true } },
-                    variant: { select: { id: true, sku: true } },
-                  },
-                },
-                customer: true,
-                payments: true,
-              },
-            });
+            const withItems = await this.orderWithTrackingItems(order.id, tx);
             if (!withItems) continue;
             await this.firePurchaseValidated(
               targetStatus.name,
@@ -5890,7 +6081,18 @@ export class OrdersService {
             );
           }
         }
-      });
+      };
+      if (targetStatus.name === 'Returned') {
+        await this.prisma.$transaction(async (legacyTx) => {
+          const adapter: PinnedTx = {
+            query: (sql, params) =>
+              (legacyTx as any).$queryRawUnsafe(sql, ...(params ?? [])),
+          };
+          await bulkTx(adapter, legacyTx);
+        });
+      } else {
+        await pinned.repository.write(pinned.tenantId, (tx) => bulkTx(tx));
+      }
     }
 
     // Commission reversal hook (G-01): bulk-cancelled / bulk-returned orders
@@ -6255,16 +6457,24 @@ export class OrdersService {
 
   async cancelByCustomer(orderId: string, token: string) {
     if (!token) throw new ForbiddenException('View token is required');
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { status: true },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null };
+      },
+    );
     if (!order || order.trashedAt || order.viewToken !== token) {
       throw new NotFoundException('Order not found');
     }
-    const cancelled = await this.prisma.orderStatus.findFirst({
-      where: { name: 'Cancelled' },
-    });
+    const cancelled = await this.statusByName('Cancelled');
     if (!cancelled) {
       throw new BadRequestException('Cancelled status not configured');
     }
@@ -6285,18 +6495,23 @@ export class OrdersService {
         note: 'Cancelled by customer',
       },
     ];
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await setTransitionActorContext(tx, {
-        actorUserId: null,
-        actorType: 'customer',
-        note: 'Cancelled by customer',
-        source: 'orders.cancelByCustomer',
+    const updated = await pinned.repository.write(
+      pinned.tenantId,
+      async (tx) => {
+      await tx.query(
+        "SELECT set_config('app.transition_actor_user_id', $1, true), " +
+          "set_config('app.transition_actor_type', $2, true), " +
+          "set_config('app.transition_note', $3, true), " +
+          "set_config('app.transition_source', $4, true), " +
+          "set_config('app.transition_idempotency_key', $5, true)",
+        ['', 'customer', 'Cancelled by customer', 'orders.cancelByCustomer', ''],
+      );
+      await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
+        statusId: cancelled.id,
+        timeline,
       });
-      const u = await tx.order.update({
-        where: { id: orderId },
-        data: { statusId: cancelled.id, timeline: timeline as any },
-        include: { status: true },
-      });
+      const u: any = await orderRowInTx(tx, pinned.tenantId, orderId);
+      u.status = cancelled;
 
       await this.handleCancelledSideEffects(tx, orderId, 'customer');
 
@@ -6304,26 +6519,7 @@ export class OrdersService {
       // fireRefundEvent self-gates on settings; the block is wrapped so a
       // capture-side failure can never roll back the cancellation.
       try {
-        const refundOrder = await tx.order.findFirst({
-          where: { id: orderId },
-          include: {
-            items: {
-              include: {
-                product: {
-                  select: {
-                    id: true,
-                    name: true,
-                    sku: true,
-                    category: { select: { name: true } },
-                  },
-                },
-                combo: { select: { id: true, name: true } },
-                variant: { select: { id: true, sku: true } },
-              },
-            },
-            customer: true,
-          },
-        });
+        const refundOrder = await this.orderWithTrackingItems(orderId, tx);
         if (refundOrder) {
           await this.fireRefundEvent(refundOrder as any, tx);
           // Customer-initiated cancellation is a genuine Cancelled transition.
@@ -6342,7 +6538,8 @@ export class OrdersService {
       }
 
       return u;
-    });
+      },
+    );
 
     this.events.emit({
       type: 'order.status_changed',
@@ -6383,10 +6580,20 @@ export class OrdersService {
   }
 
   async trash(orderId: string, performedBy?: string) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { status: true },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null };
+      },
+    );
     if (!order) throw new NotFoundException('Order not found');
     if (order.trashedAt)
       throw new BadRequestException('Order is already trashed');
@@ -6439,17 +6646,14 @@ export class OrdersService {
         recognitionPatchFromTimeline(timeline),
       );
     } else
-      await this.prisma.$transaction(async (tx) => {
-        await tx.order.update({
-          where: { id: orderId },
-          data: {
+      await pinned.repository.write(pinned.tenantId, async (tx) => {
+        await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
             trashedAt: new Date(),
-            timeline: timeline as any,
+            timeline,
             // Chunk 1, Piece A: the trash entry carries status=current status
             // — on a Delivered order that entry IS a Delivered transition
             // under the contract (latest wins), so re-derive in the same tx.
             ...recognitionPatchFromTimeline(timeline),
-          },
         });
 
         if (!goodsAlreadyLeft) {
@@ -6467,10 +6671,20 @@ export class OrdersService {
   }
 
   async restore(orderId: string, performedBy?: string) {
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId },
-      include: { status: true },
-    });
+    const pinned = this.pinned();
+    const order: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (client) => {
+        const row = await orderRowInTx(client, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await client.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null };
+      },
+    );
     if (!order) throw new NotFoundException('Order not found');
     if (!order.trashedAt) throw new BadRequestException('Order is not trashed');
 
@@ -6508,13 +6722,10 @@ export class OrdersService {
         timeline,
       );
     } else
-      await this.prisma.$transaction(async (tx) => {
-        await tx.order.update({
-          where: { id: orderId },
-          data: {
-            trashedAt: null,
-            timeline: timeline as any,
-          },
+      await pinned.repository.write(pinned.tenantId, async (tx) => {
+        await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
+          trashedAt: null,
+          timeline,
         });
 
         if (mustReReserve) {
@@ -6578,10 +6789,20 @@ export class OrdersService {
       ? null
       : this.drizzleHarder('orders.status-transition');
     if (drizzleTransition) {
-      const order = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        include: { status: true },
-      });
+      const pinned = this.pinned();
+      const order: any = await pinned.repository.read(
+        pinned.tenantId,
+        async (client) => {
+          const row = await orderRowInTx(client, pinned.tenantId, orderId);
+          if (!row) return null;
+          const statusRows = await client.query(
+            'SELECT s.id, s.name FROM "OrderStatus" s ' +
+              'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+            [pinned.tenantId, row.statusId],
+          );
+          return { ...row, status: statusRows[0] ?? null };
+        },
+      );
       if (!order || order.trashedAt)
         throw new NotFoundException(`Order ${orderId} not found`);
       if (order.status.name === 'Partial' && isAutomatedActor(performedBy)) {
@@ -6597,9 +6818,7 @@ export class OrdersService {
         );
       }
       if (!(newStatus === 'Hold' && currentStatus === 'Cancelled')) {
-        const targetStatus = await this.prisma.orderStatus.findFirst({
-          where: { name: newStatus },
-        });
+        const targetStatus = await this.statusByName(newStatus);
         if (!targetStatus)
           throw new NotFoundException(`Status "${newStatus}" not found`);
         const transitioned =
@@ -6629,14 +6848,21 @@ export class OrdersService {
       }
       // Hold-from-Cancelled: stock re-hold, Prisma-pinned below.
     }
-    const result = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({
-        where: { id: orderId },
-        include: {
-          status: true,
-          items: { include: { product: true, variant: true } },
-        },
-      });
+    const transitionTx = async (
+      tx: PinnedTx,
+      legacyTx?: Prisma.TransactionClient,
+    ) => {
+      const pinned = this.pinned();
+      const order: any = await (async () => {
+        const row = await orderRowInTx(tx, pinned.tenantId, orderId);
+        if (!row) return null;
+        const statusRows = await tx.query(
+          'SELECT s.id, s.name FROM "OrderStatus" s ' +
+            'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, row.statusId],
+        );
+        return { ...row, status: statusRows[0] ?? null, items: [] };
+      })();
       if (!order || order.trashedAt)
         throw new NotFoundException(`Order ${orderId} not found`);
 
@@ -6663,20 +6889,31 @@ export class OrdersService {
         );
       }
 
-      const targetStatus = await tx.orderStatus.findFirst({
-        where: { name: newStatus },
-      });
+      const targetStatusRows = await tx.query(
+        'SELECT s.id, s.name FROM "OrderStatus" s ' +
+          'WHERE s.tenant_id = $1 AND s.name = $2 LIMIT 1',
+        [pinned.tenantId, newStatus],
+      );
+      const targetStatus: any = targetStatusRows[0] ?? null;
       if (!targetStatus)
         throw new NotFoundException(`Status "${newStatus}" not found`);
 
-      await setTransitionActorContext(tx, {
-        actorUserId: performedBy ?? null,
-        actorType: transitionActorTypeFor(performedBy),
-        source: 'orders.transitionOrderStatus',
-      });
-      await tx.order.update({
-        where: { id: orderId },
-        data: { statusId: targetStatus.id },
+      await tx.query(
+        "SELECT set_config('app.transition_actor_user_id', $1, true), " +
+          "set_config('app.transition_actor_type', $2, true), " +
+          "set_config('app.transition_note', $3, true), " +
+          "set_config('app.transition_source', $4, true), " +
+          "set_config('app.transition_idempotency_key', $5, true)",
+        [
+          performedBy ?? '',
+          transitionActorTypeFor(performedBy),
+          '',
+          'orders.transitionOrderStatus',
+          '',
+        ],
+      );
+      await updateOrderDataInTx(tx, pinned.tenantId, orderId, {
+        statusId: targetStatus.id,
       });
 
       // Lifecycle coverage for this (currently unused) transition path, so a
@@ -6688,16 +6925,34 @@ export class OrdersService {
         tx,
       );
 
-      await this.executeTransitionSideEffects(
-        tx,
-        order,
-        currentStatus,
-        newStatus,
-        performedBy,
-      );
+      if (newStatus === 'Returned') {
+        // BLOCKER: return-restore stock leg, legacy Prisma tx.
+        await this.handleReturnedSideEffects(legacyTx!, orderId, performedBy);
+      } else {
+        await this.executeTransitionSideEffects(
+          tx,
+          order,
+          currentStatus,
+          newStatus,
+          performedBy,
+        );
+      }
 
       return { success: true, from: currentStatus, to: newStatus };
-    });
+    };
+    const result =
+      newStatus === 'Returned'
+        ? await this.prisma.$transaction(async (legacyTx) => {
+            const adapter: PinnedTx = {
+              query: (sql, params) =>
+                (legacyTx as any).$queryRawUnsafe(sql, ...(params ?? [])),
+            };
+            return transitionTx(adapter, legacyTx);
+          })
+        : await this.pinned().repository.write(
+            this.pinned().tenantId,
+            (tx) => transitionTx(tx),
+          );
 
     // Commission reversal hook (G-01): a transition into cancelled/returned
     // reverses approved earnings on the order. Resilient — never breaks the
@@ -6733,7 +6988,7 @@ export class OrdersService {
   }
 
   private async executeTransitionSideEffects(
-    tx: Prisma.TransactionClient,
+    tx: PinnedTx,
     order: any,
     fromStatus: string,
     toStatus: string,
@@ -6754,8 +7009,13 @@ export class OrdersService {
         await this.handleCancelledSideEffects(tx, order.id, performedBy);
         break;
       case 'Returned':
-        await this.handleReturnedSideEffects(tx, order.id, performedBy);
-        break;
+        // BLOCKER (lane report): restoreForReturnItems has no SQL
+        // leaf; Returned closures stay on the Prisma path in
+        // updateStatus/transitionOrderStatus/bulkStatusChange and
+        // never reach this SQL dispatcher.
+        throw new BadRequestException(
+          'Returned transition requires the return-restore closure',
+        );
       case 'Delivered':
         await this.handleDeliveredSideEffects(tx, order, performedBy);
         break;
@@ -6763,7 +7023,7 @@ export class OrdersService {
   }
 
   private async handleConfirmedSideEffects(
-    tx: Prisma.TransactionClient,
+    tx: PinnedTx,
     orderId: string,
     performedBy?: string,
   ) {
@@ -6772,14 +7032,14 @@ export class OrdersService {
   }
 
   private async handleCancelledSideEffects(
-    tx: Prisma.TransactionClient,
+    tx: PinnedTx,
     orderId: string,
     performedBy?: string,
   ) {
-    await this.cancelReturnStock.releaseForCancellation({
+    await restoreForOrderInTx(tx, requireTenantId(), {
       orderId,
+      referencePrefix: 'cancel',
       performedBy,
-      tx,
     });
   }
 
@@ -6904,79 +7164,53 @@ export class OrdersService {
    * path — a return-leg query failure with nothing to gate on still passes.
    */
   private async assertExchangeReturnReady(id: string): Promise<void> {
-    const db = this.prisma as any;
-    if (typeof db?.order?.findMany !== 'function') return;
-    let children: any[];
-    try {
-      children =
-        (await db.order.findMany({
-          where: { exchangeOfOrderId: id, trashedAt: null },
-          select: { id: true, displayId: true },
-        })) ?? [];
-    } catch {
-      return;
-    }
-    // An order is never its own exchange child (also keeps arg-insensitive
-    // test doubles from false-positiving on the order row itself).
-    const exchanges = (children ?? []).filter((e) => e?.id !== id);
-    let exReturns: any[] = [];
-    if (typeof db?.return?.findMany === 'function') {
-      try {
-        exReturns =
-          (await db.return.findMany({
-            where: { orderId: id, type: 'EXCHANGE' },
-            select: { id: true, displayId: true, status: true },
-          })) ?? [];
-      } catch {
-        exReturns = [];
-      }
-    }
+    const pinned = this.pinned();
+    const { exchanges, exReturns, dispatches } =
+      await pinned.repository.read(pinned.tenantId, async (tx) => {
+        const children = await tx.query(
+          'SELECT o.id, o."displayId" FROM "Order" o ' +
+            'WHERE o.tenant_id = $1 AND o."exchangeOfOrderId" = $2 ' +
+            'AND o."trashedAt" IS NULL ORDER BY o."createdAt" ASC, o.id ASC',
+          [pinned.tenantId, id],
+        );
+        const exchanges = children.filter((e: any) => e?.id !== id);
+        const exReturns = await tx.query(
+          'SELECT r.id, r."displayId", r.status::text AS status ' +
+            'FROM "Return" r WHERE r.tenant_id = $1 AND r."orderId" = $2 ' +
+            "AND r.type = 'EXCHANGE' ORDER BY r.\"createdAt\" ASC, r.id ASC",
+          [pinned.tenantId, id],
+        );
+        const dispatches = exchanges.length
+          ? await tx.query(
+              'SELECT d."orderId", d.status::text AS status FROM "Dispatch" d ' +
+                'WHERE d.tenant_id = $1 AND d."orderId" = ANY($2::text[])',
+              [pinned.tenantId, exchanges.map((e: any) => e.id)],
+            )
+          : [];
+        return { exchanges, exReturns, dispatches };
+      });
     if (exchanges.length === 0 && exReturns.length === 0) return;
-
     if (exchanges.length > 0) {
-      // Fail-CLOSED: with known exchange children, an unknown delivery state
-      // must block — never silently allow Returned. (Zero-exchange orders
-      // keep the lenient path: nothing to gate on.)
-      if (typeof db?.dispatch?.findMany !== 'function') {
-        throw new BadRequestException(
-          'Cannot mark Returned yet — exchange delivery state is unknown. ' +
-            'Verify the exchange order delivery before confirming.',
-        );
-      }
-      let dispatches: any[];
-      try {
-        dispatches =
-          (await db.dispatch.findMany({
-            where: { orderId: { in: exchanges.map((e) => e.id) } },
-            select: { orderId: true, status: true },
-          })) ?? [];
-      } catch {
-        throw new BadRequestException(
-          'Cannot mark Returned yet — exchange delivery state is unknown. ' +
-            'Verify the exchange order delivery before confirming.',
-        );
-      }
       const delivered = new Set(
-        (dispatches ?? [])
-          .filter((d) => d?.status === 'DELIVERED')
-          .map((d) => d.orderId),
+        dispatches
+          .filter((d: any) => d?.status === 'DELIVERED')
+          .map((d: any) => d.orderId),
       );
-      const undelivered = exchanges.filter((e) => !delivered.has(e.id));
+      const undelivered = exchanges.filter((e: any) => !delivered.has(e.id));
       if (undelivered.length > 0) {
-        const first = undelivered[0];
+        const first: any = undelivered[0];
         throw new BadRequestException(
           `Cannot mark Returned yet — exchange order ${first.displayId ?? first.id} ` +
             `has not been delivered.`,
         );
       }
     }
-
     if (exReturns.length > 0) {
       const unarrived = exReturns.filter(
-        (r) => r?.status !== 'RECEIVED' && r?.status !== 'RESTOCKED',
+        (r: any) => r?.status !== 'RECEIVED' && r?.status !== 'RESTOCKED',
       );
       if (unarrived.length > 0) {
-        const first = unarrived[0];
+        const first: any = unarrived[0];
         throw new BadRequestException(
           `Cannot mark Returned yet — return ${first.displayId ?? first.id} ` +
             `has not arrived (needs RECEIVED or RESTOCKED).`,
@@ -6986,7 +7220,7 @@ export class OrdersService {
   }
 
   private async handleDeliveredSideEffects(
-    tx: Prisma.TransactionClient,
+    tx: PinnedTx,
     order: any,
     performedBy?: string,
   ) {
@@ -7004,23 +7238,22 @@ export class OrdersService {
     // Postgres transaction poisons it into a silent rollback — the API would
     // return the in-transaction Delivered object with HTTP 200 while the DB
     // still holds Shipping. Never catch around these writes.
-    const codPayment = await tx.payment.findFirst({
-      where: {
-        orderId: order.id,
-        gatewayCode: 'cash',
-        status: PaymentStatus.UNPAID,
-      },
-    });
-    if (codPayment) {
+    const pinned = this.pinned();
+    const codRows = await tx.query(
+      'SELECT pay.id FROM "Payment" pay WHERE pay.tenant_id = $1 ' +
+        'AND pay."orderId" = $2 AND pay."gatewayCode" = \'cash\' ' +
+        'AND pay.status = $3 ORDER BY pay."createdAt" ASC, pay.id ASC LIMIT 1',
+      [pinned.tenantId, order.id, PaymentStatus.UNPAID],
+    );
+    if (codRows[0]) {
       const verifierId = await this.resolvePaymentVerifierId(tx, performedBy);
-      await tx.payment.update({
-        where: { id: codPayment.id },
-        data: {
-          status: PaymentStatus.PAID,
-          verifiedBy: verifierId,
-          verifiedAt: new Date(),
-        },
-      });
+      await tx.query(
+        'UPDATE "Payment" pay SET status = $3, "verifiedBy" = $4, ' +
+          '"verifiedAt" = (now() AT TIME ZONE \'UTC\'), ' +
+          '"updatedAt" = (now() AT TIME ZONE \'UTC\') ' +
+          'WHERE pay.tenant_id = $1 AND pay.id = $2',
+        [pinned.tenantId, codRows[0].id, PaymentStatus.PAID, verifierId],
+      );
     }
 
     // Final stock deduction on delivery.
@@ -7034,13 +7267,17 @@ export class OrdersService {
     // status transaction rolls back, Delivered does not persist, and the
     // failure is loud (staff action / courier webhook retry) instead of
     // invisible. Same posture as the dispatch HANDED_OVER deduction.
-    await this.orderStockDeduct.deductForOrder({
-      orderId: order.id,
-      reference: `Order Delivered: ${order.displayId || order.id}`,
-      performedBy,
+    await deductForOrderInTx(
       tx,
-      strict: true,
-    });
+      pinned.tenantId,
+      (mode, op, imEnabled, sync) =>
+        this.stockRouter.resolve(mode, op, imEnabled, sync),
+      {
+        orderId: order.id,
+        reference: `Order Delivered: ${order.displayId || order.id}`,
+        performedBy,
+      },
+    );
   }
 
   /**
@@ -7051,52 +7288,46 @@ export class OrdersService {
    * A raw user id passes through untouched (verify-path pattern).
    */
   private async resolvePaymentVerifierId(
-    tx: Prisma.TransactionClient,
+    tx: PinnedTx,
     actor?: string,
   ): Promise<string | null> {
     if (!actor || isAutomatedActor(actor)) return null;
     if (actor.includes('@')) {
-      const user = await tx.userProfile.findFirst({
-        where: { email: actor },
-        select: { id: true },
-      });
-      return user?.id ?? null;
+      const rows = await tx.query(
+        'SELECT u.id FROM "User" u WHERE u.tenant_id = $1 ' +
+          'AND u.email = $2 LIMIT 1',
+        [requireTenantId(), actor],
+      );
+      return (rows[0]?.id as string | undefined) ?? null;
     }
     return actor;
   }
 
-  private async takeCostSnapshot(
-    orderId: string,
-    tx?: Prisma.TransactionClient,
-  ) {
-    const order = await (tx || this.prisma).order.findFirst({
-      where: { id: orderId },
-      include: {
-        items: {
-          include: {
-            product: { select: { standardCost: true, availabilityMode: true } },
-            variant: { select: { standardCost: true } },
-          },
-        },
-      },
-    });
-
-    if (!order) return;
-
-    for (const item of order.items) {
-      // Manual lines (Workstream C): their cost was frozen at creation from
-      // the staff-entered cost (or price, 'not_set') and is NEVER
-      // overwritten — no standardCost, no FIFO actual exists for them.
-      if ((item as any).isManual) continue;
-      const cost = item.variant?.standardCost ?? item.product?.standardCost;
+  private async takeCostSnapshot(orderId: string, tx: PinnedTx) {
+    const pinned = this.pinned();
+    const items = await tx.query(
+      'SELECT i.id, i."isManual", ' +
+        'p."standardCost"::text AS "productCost", ' +
+        'v."standardCost"::text AS "variantCost" ' +
+        'FROM "OrderItem" i ' +
+        'LEFT JOIN "Product" p ON p.tenant_id = $1 AND p.id = i."productId" ' +
+        'LEFT JOIN "ProductVariant" v ON v.tenant_id = $1 AND v.id = i."variantId" ' +
+        'WHERE i.tenant_id = $1 AND i."orderId" = $2 ' +
+        'ORDER BY i."createdAt" ASC, i.id ASC',
+      [pinned.tenantId, orderId],
+    );
+    for (const item of items) {
+      // Manual lines (Workstream C): cost frozen at creation, never
+      // overwritten.
+      if (item.isManual) continue;
+      const cost = item.variantCost ?? item.productCost;
       if (cost != null) {
-        await (tx || this.prisma).orderItem.update({
-          where: { id: item.id },
-          data: {
-            costSnapshot: cost,
-            costType: 'estimated',
-          },
-        });
+        await tx.query(
+          'UPDATE "OrderItem" i SET "costSnapshot" = $3, ' +
+            "\"costType\" = 'estimated' " +
+            'WHERE i.tenant_id = $1 AND i.id = $2',
+          [pinned.tenantId, item.id, String(cost)],
+        );
       }
     }
   }
@@ -7108,350 +7339,24 @@ export class OrdersService {
    * gets at confirm never happened for an exchange and delivery-time
    * deduction had nothing allocated to deduct.
    */
-  async verifyStockForOrder(orderId: string, tx: Prisma.TransactionClient) {
-    const order = await tx.order.findFirst({
-      where: { id: orderId },
-      include: {
-        items: {
-          include: {
-            product: {
-              select: {
-                id: true,
-                availabilityMode: true,
-                manageStock: true,
-                type: true,
-                warehouseId: true,
-                name: true,
-                syncManagedStock: true,
-              },
-            },
-            variant: { select: { id: true } },
-          },
-        },
-      },
-    });
-
-    if (!order) return;
-
-    // Resolve or create ACTIVE cycle
-    let cycle = await tx.orderStockCycle.findFirst({
-      where: { orderId, status: 'ACTIVE' },
-    });
-    if (!cycle) {
-      cycle = await tx.orderStockCycle.create({
-        data: { orderId, status: 'ACTIVE' },
-      });
-    }
-    const cycleId = cycle.id;
-
-    const imEnabled = await this.stockRouter.isInventoryManagementEnabled(tx);
-
-    for (const item of order.items) {
-      // ── 1. Combo Items ───────────────────────────────────────────────────────
-      if (item.comboId) {
-        const components = await tx.orderItemComboComponent.findMany({
-          where: { orderItemId: item.id },
-          include: { product: true },
-        });
-
-        for (const comp of components) {
-          const compProduct = comp.product;
-          if (compProduct.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-            throw new BadRequestException(
-              `Product "${compProduct.name}" in combo is out of stock and cannot be ordered`,
-            );
-          }
-
-          // A. Managed Stock reserve if not already reserved
-          if (
-            compProduct.availabilityMode === 'MANAGED_STOCK' &&
-            compProduct.manageStock
-          ) {
-            if (!comp.managedStockReserved) {
-              const avail = await this.stockService.getAvailableStock(
-                comp.productId,
-                comp.variantId ?? undefined,
-                tx,
-              );
-              if (avail.available < comp.totalQuantity) {
-                throw new BadRequestException(
-                  `Insufficient managed stock for combo component "${compProduct.name}". Available: ${avail.available}, needed: ${comp.totalQuantity}.`,
-                );
-              }
-              await this.stockService.operate('reserve', {
-                productId: comp.productId,
-                variantId: comp.variantId ?? undefined,
-                quantity: comp.totalQuantity,
-                reference: `Order Confirm Reserve: ${order.displayId}`,
-                performedBy: 'system',
-                tx,
-              });
-              await tx.orderItemComboComponent.update({
-                where: { id: comp.id },
-                data: { managedStockReserved: true },
-              });
-            }
-          }
-
-          // B. Physical Stock reserve if applicable and IM is ON
-          const decision = this.stockRouter.resolve(
-            compProduct.availabilityMode,
-            'allocate',
-            imEnabled,
-            compProduct.syncManagedStock ?? undefined,
-          );
-
-          if (decision.pi !== 'skip') {
-            // Availability SUMMED across bin rows per warehouse, candidates
-            // in preference order (product warehouse first) — the same
-            // shape as resolveAndApplyStock's allocate branch. The old
-            // pinned single-row check threw a false "insufficient" for
-            // stock split across bins/warehouses.
-            const availability = await this.physicalAvailabilityByWarehouse(
-              tx,
-              comp.productId,
-              comp.variantId,
-            );
-            if (availability.rowCount === 0) {
-              throw new BadRequestException(
-                `"${compProduct.name}" in combo has no physical stock record. Cannot confirm order without physical stock when Inventory Management is active.`,
-              );
-            }
-
-            const alreadyReserved =
-              await this.stockService.hasExistingPhysicalReservation(
-                orderId,
-                undefined,
-                comp.id,
-                cycleId,
-                tx,
-              );
-
-            if (!alreadyReserved) {
-              const chosenWh = this.choosePhysicalWarehouse(
-                availability.byWarehouse,
-                compProduct.warehouseId,
-                comp.totalQuantity,
-              );
-              if (!chosenWh) {
-                throw new BadRequestException(
-                  `Insufficient physical stock for combo component "${compProduct.name}". Available: ${availability.totalAvailable}, needed: ${comp.totalQuantity}.`,
-                );
-              }
-
-              await this.stockService.reservePhysicalAllocated({
-                orderId,
-                cycleId,
-                comboComponentId: comp.id,
-                productId: comp.productId,
-                variantId: comp.variantId ?? undefined,
-                warehouseId: chosenWh,
-                quantity: comp.totalQuantity,
-                tx,
-              });
-            }
-          }
-        }
-        continue;
-      }
-
-      // ── 2. Standalone Items ──────────────────────────────────────────────────
-      // Manual lines (Workstream C) are explicitly SKIPPED: product-less by
-      // construction, they must never block confirm or create stock work.
-      if ((item as any).isManual || !item.productId) continue;
-      const product = item.product;
-      if (!product) continue;
-      if (product.availabilityMode === 'ALWAYS_OUT_OF_STOCK') {
-        throw new BadRequestException(
-          `Product "${product.name}" is out of stock and cannot be ordered`,
-        );
-      }
-
-      if (product.availabilityMode === 'MANAGED_STOCK') {
-        if (product.manageStock) {
-          if (!item.managedStockReserved) {
-            const avail = await this.stockService.getAvailableStock(
-              item.productId!,
-              item.variantId ?? undefined,
-              tx,
-            );
-            if (avail.available < item.quantity) {
-              throw new BadRequestException(
-                `Insufficient stock for "${product.name}". Available: ${avail.available}, needed: ${item.quantity}.`,
-              );
-            }
-
-            await this.resolveAndApplyStock(
-              'reserve',
-              item.productId,
-              item.variantId ?? undefined,
-              item.quantity,
-              order.displayId,
-              tx,
-              {
-                orderId,
-                orderItemId: item.id,
-              },
-            );
-          }
-
-          const decision = this.stockRouter.resolve(
-            product.availabilityMode,
-            'allocate',
-            imEnabled,
-            product.syncManagedStock ?? undefined,
-          );
-
-          if (decision.pi !== 'skip') {
-            // Availability SUMMED across bin rows per warehouse, candidates
-            // in preference order (product warehouse first) — the same
-            // shape as resolveAndApplyStock's allocate branch. The old
-            // pinned single-row check threw a false "insufficient" for
-            // stock split across bins/warehouses.
-            const availability = await this.physicalAvailabilityByWarehouse(
-              tx,
-              item.productId!,
-              item.variantId,
-            );
-            if (availability.rowCount === 0) {
-              throw new BadRequestException(
-                `"${product.name}" এর Physical Inventory-তে কোনো Stock রেকর্ড নেই। ` +
-                  `Inventory Management চালু থাকলে Physical Stock ছাড়া Order Confirm করা যাবে না।`,
-              );
-            }
-
-            const alreadyReserved =
-              await this.stockService.hasExistingPhysicalReservation(
-                orderId,
-                item.id,
-                undefined,
-                cycleId,
-                tx,
-              );
-            if (!alreadyReserved) {
-              const chosenWh = this.choosePhysicalWarehouse(
-                availability.byWarehouse,
-                product.warehouseId,
-                item.quantity,
-              );
-              if (!chosenWh) {
-                throw new BadRequestException(
-                  `"${product.name}" এর Physical Stock অপর্যাপ্ত। ` +
-                    `Available: ${availability.totalAvailable}, Needed: ${item.quantity}। ` +
-                    `Inventory Management চালু থাকলে Physical Stock ছাড়া Order Confirm করা যাবে না।`,
-                );
-              }
-              await this.stockService.reservePhysicalAllocated({
-                orderId,
-                cycleId,
-                orderItemId: item.id,
-                productId: item.productId!,
-                variantId: item.variantId ?? undefined,
-                warehouseId: chosenWh,
-                quantity: item.quantity,
-                tx,
-              });
-            }
-          }
-        }
-      }
-
-      if (product.availabilityMode === 'INVENTORY_CONTROLLED') {
-        if (imEnabled) {
-          const alreadyReserved =
-            await this.stockService.hasExistingPhysicalReservation(
-              orderId,
-              item.id,
-              undefined,
-              cycleId,
-              tx,
-            );
-          if (!alreadyReserved) {
-            // Availability SUMMED across bin rows per warehouse, candidates
-            // in preference order (product warehouse first) — the same
-            // shape as resolveAndApplyStock's allocate branch. The old
-            // pinned single-row check threw a false "insufficient" for
-            // stock split across bins/warehouses, and the whole branch was
-            // silently skipped when no warehouse was resolvable.
-            const availability = await this.physicalAvailabilityByWarehouse(
-              tx,
-              item.productId!,
-              item.variantId,
-            );
-            if (availability.rowCount === 0) {
-              throw new BadRequestException(
-                `Insufficient physical stock for "${product.name}". No physical inventory record found.`,
-              );
-            }
-            const chosenWh = this.choosePhysicalWarehouse(
-              availability.byWarehouse,
-              product.warehouseId,
-              item.quantity,
-            );
-            if (!chosenWh) {
-              throw new BadRequestException(
-                `Insufficient physical stock for "${product.name}". Available: ${availability.totalAvailable}, needed: ${item.quantity}.`,
-              );
-            }
-            await this.stockService.reservePhysicalAllocated({
-              orderId,
-              cycleId,
-              orderItemId: item.id,
-              productId: item.productId!,
-              variantId: item.variantId ?? undefined,
-              warehouseId: chosenWh,
-              quantity: item.quantity,
-              tx,
-            });
-          } else {
-            // Already reserved: the hold must still be BACKED by the line
-            // quantity. availableStock at the reservation's warehouse
-            // excludes this line's own hold (it sits inside
-            // reservedQuantity), so the comparison is the warehouse's free
-            // availability PLUS this line's own allocated quantity against
-            // the line quantity. The old check (`availableStock < 0`) only
-            // fired after reservations already exceeded on-hand — a
-            // reservation whose allocations never landed (or whose stock
-            // was later adjusted away) passed silently.
-            const reservation = await tx.physicalReservation.findFirst({
-              where: { orderId, orderItemId: item.id, cycleId },
-              select: {
-                warehouseId: true,
-                allocations: { select: { quantity: true } },
-              },
-            });
-            const ownAllocated = (reservation?.allocations ?? []).reduce(
-              (s, a) => s + a.quantity,
-              0,
-            );
-            const availability = await this.physicalAvailabilityByWarehouse(
-              tx,
-              item.productId!,
-              item.variantId,
-            );
-            const availableStock = reservation?.warehouseId
-              ? (availability.byWarehouse.get(reservation.warehouseId) ?? 0)
-              : availability.totalAvailable;
-            if (availableStock + ownAllocated < item.quantity) {
-              throw new BadRequestException(
-                `Insufficient physical stock for "${product.name}". Available: ${availableStock}, needed: ${item.quantity}.`,
-              );
-            }
-          }
-        }
-      }
-    }
+  async verifyStockForOrder(orderId: string, tx: PinnedTx) {
+    await verifyStockForOrderInTx(
+      tx,
+      requireTenantId(),
+      (mode, op, imEnabled, sync) =>
+        this.stockRouter.resolve(mode, op, imEnabled, sync),
+      orderId,
+    );
   }
 
-  /**
-   * Fire the instant Purchase capture inside the order transaction. Settings
-   * are pre-loaded outside the tx (see create()) to avoid non-transactional
-   * reads. DB errors propagate to the caller → transaction rollback, ensuring
-   * a committed order always has a durable Purchase intent.
-   */
+  private async captureTracking(input: any, tx?: PinnedTx) {
+    if (tx) return captureTrackingInTx(tx, requireTenantId(), input);
+    return this.trackingCapture.capture(input);
+  }
+
   private async firePurchaseInstant(
     order: any,
-    tx?: Prisma.TransactionClient,
+    tx?: PinnedTx,
     preloadedSettings: Record<string, string> = {},
     precomputed?: PrecomputedOrderTracking,
   ) {
@@ -7460,7 +7365,7 @@ export class OrdersService {
       preloadedSettings,
       precomputed,
     );
-    if (input) await this.trackingCapture.capture(input, tx);
+    if (input) await this.captureTracking(input, tx);
   }
 
   /**
@@ -7530,41 +7435,106 @@ export class OrdersService {
    * transition via firePurchaseValidated. Exactly-once is the canonical
    * purchase_{orderId} snapshot ledger. Never throws into ingest.
    */
+  /** Order + items(product/combo/variant selects) + payments +
+   *  customer, SQL assembly for tracking capture inputs. */
+  private async orderWithTrackingItems(
+    orderId: string,
+    tx?: PinnedTx,
+  ): Promise<any> {
+    const pinned = this.pinned();
+    const run = async (client: PinnedTx) => {
+      const order = await orderRowInTx(client, pinned.tenantId, orderId);
+      if (!order) return null;
+      const items = await orderItemsInTx(client, pinned.tenantId, orderId);
+      const productIds = [
+        ...new Set(items.map((i) => i.productId).filter(Boolean)),
+      ] as string[];
+      const variantIds = [
+        ...new Set(items.map((i) => i.variantId).filter(Boolean)),
+      ] as string[];
+      const comboIds = [
+        ...new Set(items.map((i) => i.comboId).filter(Boolean)),
+      ] as string[];
+      const products = productIds.length
+        ? await client.query(
+            'SELECT p.id, p.name, p.sku, c.name AS "categoryName" ' +
+              'FROM "Product" p LEFT JOIN "Category" c ' +
+              'ON c.tenant_id = $1 AND c.id = p."categoryId" ' +
+              'WHERE p.tenant_id = $1 AND p.id = ANY($2::text[])',
+            [pinned.tenantId, productIds],
+          )
+        : [];
+      const variants = variantIds.length
+        ? await client.query(
+            'SELECT v.id, v.sku FROM "ProductVariant" v ' +
+              'WHERE v.tenant_id = $1 AND v.id = ANY($2::text[])',
+            [pinned.tenantId, variantIds],
+          )
+        : [];
+      const combos = comboIds.length
+        ? await client.query(
+            'SELECT cb.id, cb.name FROM "Combo" cb ' +
+              'WHERE cb.tenant_id = $1 AND cb.id = ANY($2::text[])',
+            [pinned.tenantId, comboIds],
+          )
+        : [];
+      const payments = await client.query(
+        'SELECT pay.id, pay."gatewayCode", pay.amount::text AS amount, ' +
+          'pay.status::text AS status FROM "Payment" pay ' +
+          'WHERE pay.tenant_id = $1 AND pay."orderId" = $2 ' +
+          'ORDER BY pay."createdAt" ASC, pay.id ASC',
+        [pinned.tenantId, orderId],
+      );
+      const customerRows = order.customerId
+        ? await client.query(
+            'SELECT c.id, c.name, c.email, c.phone FROM "CustomerProfile" c ' +
+              'WHERE c.tenant_id = $1 AND c.id = $2 LIMIT 1',
+            [pinned.tenantId, order.customerId],
+          )
+        : [];
+      const pMap = new Map(products.map((x: any) => [x.id, x]));
+      const vMap = new Map(variants.map((x: any) => [x.id, x]));
+      const cMap = new Map(combos.map((x: any) => [x.id, x]));
+      return {
+        ...order,
+        customer: customerRows[0] ?? null,
+        payments,
+        items: items.map((i) => ({
+          ...i,
+          product: i.productId
+            ? (() => {
+                const pr: any = pMap.get(i.productId);
+                return pr
+                  ? {
+                      id: pr.id,
+                      name: pr.name,
+                      sku: pr.sku ?? null,
+                      category: pr.categoryName
+                        ? { name: pr.categoryName }
+                        : null,
+                    }
+                  : null;
+              })()
+            : null,
+          combo: i.comboId ? (cMap.get(i.comboId) ?? null) : null,
+          variant: i.variantId ? (vMap.get(i.variantId) ?? null) : null,
+        })),
+      };
+    };
+    return tx ? run(tx) : pinned.repository.read(pinned.tenantId, run);
+  }
+
   async fireExternalStorePurchase(orderId: string): Promise<void> {
     try {
-      const settings = await this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_meta_purchase_mode',
-              'tracking_tiktok_purchase_mode',
-            ],
-          },
-        },
-      });
+      const pinned = this.pinned();
+      const settings = await pinned.repository.systemSettings(
+        pinned.tenantId,
+        ['tracking_meta_purchase_mode', 'tracking_tiktok_purchase_mode'],
+      );
       const map = Object.fromEntries(
         settings.map((s: any) => [s.key, s.value]),
       );
-      const order = await this.prisma.order.findFirst({
-        where: { id: orderId },
-        include: {
-          items: {
-            include: {
-              product: {
-                select: {
-                  id: true,
-                  name: true,
-                  sku: true,
-                  category: { select: { name: true } },
-                },
-              },
-              combo: { select: { id: true, name: true } },
-              variant: { select: { id: true, sku: true } },
-            },
-          },
-          payments: true,
-        },
-      });
+      const order = await this.orderWithTrackingItems(orderId);
       if (!order) return;
       await this.firePurchaseInstant(order as any, undefined, map);
     } catch (err) {
@@ -7578,21 +7548,19 @@ export class OrdersService {
   private async firePurchaseValidated(
     statusName: string,
     order: any,
-    tx?: Prisma.TransactionClient,
+    tx?: PinnedTx,
   ) {
     try {
-      const settings = await this.prisma.systemSetting.findMany({
-        where: {
-          key: {
-            in: [
-              'tracking_meta_purchase_mode',
-              'tracking_tiktok_purchase_mode',
-              'tracking_meta_validated_status',
-              'tracking_tiktok_validated_status',
-            ],
-          },
-        },
-      });
+      const pinned = this.pinned();
+      const settings = await pinned.repository.systemSettings(
+        pinned.tenantId,
+        [
+          'tracking_meta_purchase_mode',
+          'tracking_tiktok_purchase_mode',
+          'tracking_meta_validated_status',
+          'tracking_tiktok_validated_status',
+        ],
+      );
       const settingMap = Object.fromEntries(
         settings.map((s: any) => [s.key, s.value]),
       );
@@ -7897,7 +7865,7 @@ export class OrdersService {
   private async buildAndSendPurchaseEvent(
     order: any,
     mode: 'instant' | 'validated',
-    tx?: Prisma.TransactionClient,
+    tx?: PinnedTx,
     precomputed?: PrecomputedOrderTracking,
   ): Promise<
     { status: 'CAPTURED' | 'DEDUPED'; snapshotId?: string } | undefined
@@ -7914,7 +7882,7 @@ export class OrdersService {
       eventTimeSec,
       precomputed,
     });
-    return this.trackingCapture.capture(
+    return this.captureTracking(
       {
         eventId: `purchase_${order.id}`,
         eventType: 'Purchase',
@@ -7948,7 +7916,7 @@ export class OrdersService {
     order: any,
     fromStatusName: string | null | undefined,
     toStatusName: string,
-    tx?: Prisma.TransactionClient,
+    tx?: PinnedTx,
   ): Promise<void> {
     try {
       const mapping =
@@ -7975,7 +7943,7 @@ export class OrdersService {
       const base = await this.buildCanonicalOrderTrackingData(order, {
         eventTimeSec: Math.floor(Date.now() / 1000),
       });
-      await this.trackingCapture.capture(
+      await this.captureTracking(
         {
           eventId: `order_${mapping.stage}_${order.id}`,
           eventType: mapping.eventType,
@@ -8009,12 +7977,12 @@ export class OrdersService {
    */
   private async fireOrderPlacedEvent(
     order: any,
-    tx?: Prisma.TransactionClient,
+    tx?: PinnedTx,
     precomputed?: PrecomputedOrderTracking,
   ): Promise<void> {
     try {
       const input = await this.orderPlacedCaptureInput(order, precomputed);
-      if (input) await this.trackingCapture.capture(input, tx);
+      if (input) await this.captureTracking(input, tx);
     } catch (err) {
       this.logger.error(
         `Failed to capture OrderPlaced event for order ${order?.id}:`,
@@ -8066,7 +8034,7 @@ export class OrdersService {
     };
   }
 
-  private async fireRefundEvent(order: any, tx?: Prisma.TransactionClient) {
+  private async fireRefundEvent(order: any, tx?: PinnedTx) {
     try {
       // Check order source eligibility before capturing
       const eligibility = await this.eligibilityGate.checkOrderEvent(
@@ -8080,9 +8048,11 @@ export class OrdersService {
         return;
       }
 
-      const setting = await this.prisma.systemSetting.findFirst({
-        where: { key: 'tracking_refund_enabled' },
-      });
+      const pinned = this.pinned();
+      const setting = await pinned.repository.systemSetting(
+        pinned.tenantId,
+        'tracking_refund_enabled',
+      );
       if (setting?.value === 'false') return;
 
       const itemsList = (order.items as any[]) || [];
@@ -8101,21 +8071,35 @@ export class OrdersService {
       // purchase. Same eventId contract as every Purchase path
       // (`purchase_{order.id}` in orders/POS/checkout-leads), so one lookup
       // covers instant, validated, and offline captures.
-      const client = (tx ?? this.prisma) as Prisma.TransactionClient;
-      const purchaseSnapshot = await client.trackingSnapshot.findFirst({
-        where: { eventId: `purchase_${order.id}` },
-        select: { id: true },
-      });
+      const readSnapshot = async (client: PinnedTx) => {
+        const rows = await client.query(
+          'SELECT ts.id FROM "TrackingSnapshot" ts ' +
+            'WHERE ts.tenant_id = $1 AND ts."eventId" = $2 LIMIT 1',
+          [pinned.tenantId, `purchase_${order.id}`],
+        );
+        return rows[0] ?? null;
+      };
+      const purchaseSnapshot = tx
+        ? await readSnapshot(tx)
+        : await pinned.repository.read(pinned.tenantId, readSnapshot);
       if (!purchaseSnapshot) {
         this.logger.log(
           `Skipping refund event for order ${order.id}: no Purchase capture exists (purchase never sent)`,
         );
         return;
       }
-      const purchaseOutbox = await client.trackingOutbox.findFirst({
-        where: { snapshotId: purchaseSnapshot.id },
-        select: { status: true },
-      });
+      const readOutbox = async (client: PinnedTx) => {
+        const rows = await client.query(
+          'SELECT tob.status::text AS status FROM "TrackingOutbox" tob ' +
+            'WHERE tob.tenant_id = $1 AND tob."snapshotId" = $2 ' +
+            'ORDER BY tob."createdAt" ASC, tob.id ASC LIMIT 1',
+          [pinned.tenantId, purchaseSnapshot.id],
+        );
+        return rows[0] ?? null;
+      };
+      const purchaseOutbox = tx
+        ? await readOutbox(tx)
+        : await pinned.repository.read(pinned.tenantId, readOutbox);
       if (!purchaseOutbox || purchaseOutbox.status === 'DEAD') {
         this.logger.log(
           `Skipping refund event for order ${order.id}: Purchase never delivered to providers (outbox ${purchaseOutbox?.status ?? 'missing'})`,
@@ -8139,7 +8123,7 @@ export class OrdersService {
 
       const businessOrderId = order.displayId || order.id;
 
-      await this.trackingCapture.capture(
+      await this.captureTracking(
         {
           eventId: `refund_${order.id}`,
           eventType: 'Refund',

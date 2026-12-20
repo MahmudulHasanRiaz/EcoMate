@@ -298,14 +298,12 @@ function setup(variants: Array<{ id: string; sku: string }>) {
   const provider = new WooLikeProvider();
   (prisma.product.findUnique as jest.Mock).mockResolvedValue(variableProduct(variants));
   const registry: any = { providerFor: () => provider };
-  const runs = new SyncRunService(prisma);
-  const svc = new ProductSyncService(
-    prisma,
-    registry,
+  const runs = new SyncRunService();
+  const svc = new ProductSyncService(registry,
     new FieldOwnershipService(),
-    new DistributionService(prisma, new StoreAvailabilityService()),
+    new DistributionService(new StoreAvailabilityService()),
     runs,
-    new CategorySyncService(prisma, runs),
+    new CategorySyncService(runs),
   );
   const mappingExternalId = () =>
     (productMappings.get(`${STORE_ID}:${PRODUCT_ID}`) as any)?.externalId as string | undefined;

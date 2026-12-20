@@ -75,7 +75,7 @@ function buildService(opts: {
   const queues: any = {
     enqueueOrThrow: opts.enqueueOrThrowImpl ?? jest.fn().mockResolvedValue({ id: 'job-1' }),
   };
-  const svc = new WebhookFailuresService(prisma, runs, queues);
+  const svc = new WebhookFailuresService(runs, queues);
   return { svc, prisma, runs, queues };
 }
 

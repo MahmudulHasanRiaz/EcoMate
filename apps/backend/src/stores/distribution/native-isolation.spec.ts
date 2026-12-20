@@ -77,7 +77,7 @@ describe('P3 native isolation (BR-20)', () => {
       },
     };
     registry = new ProviderRegistryService({} as any, {} as any, {} as any);
-    const distribution = new DistributionService(prisma, new StoreAvailabilityService());
+    const distribution = new DistributionService(new StoreAvailabilityService());
     availability = new ProductStoreAvailabilityController(distribution);
     rules = new StoreAvailabilityRulesController(distribution);
     products = new ProductsService(

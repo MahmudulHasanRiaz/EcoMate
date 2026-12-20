@@ -6,8 +6,6 @@ import {
   Inject,
   Optional,
 } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
 import { DATABASE_SERVICE } from '../database/database.module';
 import type { DatabaseService } from '../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../database/flags';
@@ -45,7 +43,6 @@ export class OrderEditLockService {
   private readonly drizzleReads?: OrdersDrizzleRepository;
 
   constructor(
-    private readonly prisma: PrismaService,
     // Packet19-E 'orders.writes' (flag OFF, @Optional appended).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional()
@@ -155,10 +152,7 @@ export class OrderEditLockService {
     } catch (err) {
       // Benign race: another holder created the row between our read and our
       // create. Re-read to decide — never logger.error here.
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === 'P2002'
-      ) {
+      if ((err as { code?: string })?.code === 'P2002') {
         const raced = await findLock();
         if (!raced) {
           // Released again between the failed create and the re-read —

@@ -30,7 +30,10 @@
  * reconcile the constraint, not this call site.
  */
 import { Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type { OrderSyncSkipReason, ProductSyncSkipReason } from '../store-sync-scope';
+import type { StoresPinnedDrizzleRepository } from '../stores-pinned-drizzle.repository';
+import { getTenantContext } from '../../tenancy/tenant-context';
 
 const logger = new Logger('WebhookFailureRecorder');
 
@@ -57,31 +60,38 @@ export function buildSkipDeliveryKey(storeId: string, reason: WebhookSkipReason,
  * written, false when the table is unavailable or the write failed
  * (warned, never thrown).
  */
-export async function recordWebhookSkip(prisma: unknown, input: WebhookSkipInput): Promise<boolean> {
-  const delegate = (prisma as any)?.storeWebhookFailure;
-  if (!delegate?.upsert) {
+export async function recordWebhookSkip(
+  repository: StoresPinnedDrizzleRepository | undefined,
+  input: WebhookSkipInput,
+): Promise<boolean> {
+  const tenantId = input.tenantId ?? getTenantContext()?.tenantId;
+  if (!repository || !tenantId) {
     logger.warn(
-      `webhook skip not recorded (StoreWebhookFailure unavailable): store=${input.storeId} reason=${input.reason}`,
+      `webhook skip not recorded (no tenant/database): store=${input.storeId} reason=${input.reason}`,
     );
     return false;
   }
   const key = input.deliveryKey ?? buildSkipDeliveryKey(input.storeId, input.reason);
-  const now = new Date();
   try {
-    await delegate.upsert({
-      where: { deliveryKey: key },
-      create: {
-        ...(input.tenantId ? { tenantId: input.tenantId } : {}),
-        storeId: input.storeId,
-        deliveryKey: key,
-        topic: input.topic ?? null,
-        reason: input.reason,
-        status: 'IGNORED',
-        occurrences: 1,
-        firstSeenAt: now,
-        lastSeenAt: now,
-      },
-      update: { occurrences: { increment: 1 }, lastSeenAt: now },
+    await repository.write(tenantId, async (tx) => {
+      await tx.query(
+        'INSERT INTO "StoreWebhookFailure" (tenant_id, id, "storeId", ' +
+          '"deliveryKey", topic, reason, status, occurrences, "firstSeenAt", ' +
+          '"lastSeenAt") VALUES ($1, $2, $3, $4, $5, $6, $7, 1, ' +
+          "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')) " +
+          'ON CONFLICT ("deliveryKey") DO UPDATE SET ' +
+          'occurrences = "StoreWebhookFailure".occurrences + 1, ' +
+          "\"lastSeenAt\" = (now() AT TIME ZONE 'UTC')",
+        [
+          tenantId,
+          randomUUID(),
+          input.storeId,
+          key,
+          input.topic ?? null,
+          input.reason,
+          'IGNORED',
+        ],
+      );
     });
     return true;
   } catch (err) {

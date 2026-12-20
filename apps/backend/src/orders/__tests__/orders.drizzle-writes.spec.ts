@@ -253,9 +253,7 @@ describe('orders.writes closure', () => {
       }
       return [];
     });
-    const svc = new OrderEditLockService(
-      prisma as never,
-      database as never,
+    const svc = new OrderEditLockService(database as never,
       enabled(),
     );
     const acquired: any = await inTenant(() =>
@@ -291,9 +289,7 @@ describe('orders.writes closure', () => {
         ];
       return [];
     });
-    const ctl = new OrderStatusController(
-      prisma as never,
-      database as never,
+    const ctl = new OrderStatusController(database as never,
       enabled(),
     );
     const out: any = await inTenant(() =>
@@ -337,9 +333,7 @@ describe('orders.writes closure', () => {
         ];
       return [];
     });
-    const svc = new OrderStaffPerformanceService(
-      prisma as never,
-      database as never,
+    const svc = new OrderStaffPerformanceService(database as never,
       enabled(),
     );
     const evt: any = await inTenant(() =>

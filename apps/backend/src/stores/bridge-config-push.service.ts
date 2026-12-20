@@ -26,7 +26,6 @@
  * Percentage coupon values stay plain percents (10 = 10%).
  */
 import { forwardRef, Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
 import { ProviderRegistryService } from './providers/provider-registry.service';
 import { StoresService } from './stores.service';
 import { getTenantContext, runWithTenant } from '../tenancy/tenant-context';
@@ -38,6 +37,10 @@ import {
   StoresBridgeDistributionDrizzleRepository,
   storesBridgeConfigPush,
 } from './stores-bridge-distribution-drizzle.repository';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from './stores-pinned-drizzle.repository';
 import type { PushResult, RemoteRef } from './providers/provider.contract';
 
 /** Slice-A optional provider surface (not yet on provider.contract.ts). */
@@ -198,7 +201,6 @@ export class BridgeConfigPushService {
   private readonly logger = new Logger(BridgeConfigPushService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly registry: ProviderRegistryService,
     // Trailing @Optional + forwardRef: StoresService injects this
     // service for the test-connection trigger, so the pair is circular;
@@ -222,9 +224,17 @@ export class BridgeConfigPushService {
     this.drizzleRepo = database
       ? new StoresBridgeDistributionDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleRepo?: StoresBridgeDistributionDrizzleRepository;
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
+
+  private pinned() {
+    return selectStoresPinned(this.pinnedRepo);
+  }
 
   private drizzle(explicitTenantId?: string) {
     return storesBridgeConfigPush(this.flags, this.drizzleRepo, explicitTenantId);
@@ -260,10 +270,19 @@ export class BridgeConfigPushService {
   /** Push config to one store (connect/test-connection trigger). Never throws. */
   async pushConfigToStore(storeId: string): Promise<void> {
     try {
-      const store = await this.prisma.store.findUnique({
-        where: { id: storeId },
-        select: { id: true, kind: true, status: true, settings: true, tenantId: true },
-      });
+      const pinned = this.pinned();
+      const store: any = await pinned.repository.read(
+        pinned.tenantId,
+        async (tx) => {
+          const rows = await tx.query(
+            'SELECT s.id, s.kind::text AS kind, s.status::text AS status, ' +
+              's.settings, s.tenant_id AS "tenantId" FROM "Store" s ' +
+              'WHERE s.tenant_id = $1 AND s.id = $2 LIMIT 1',
+            [pinned.tenantId, storeId],
+          );
+          return rows[0] ?? null;
+        },
+      );
       if (!store || store.kind !== 'CUSTOM') return;
       await this.withTenant((store as any).tenantId, async () => {
         const payload = await this.buildPayload();
@@ -397,12 +416,7 @@ export class BridgeConfigPushService {
         );
         return;
       }
-      const stores =
-        drizzleStores ??
-        (await this.prisma.store.findMany({
-          where: { kind: 'CUSTOM' as any, status: 'CONNECTED' as any },
-          select: { id: true, kind: true, settings: true },
-        }));
+      const stores = drizzleStores ?? [];
       const payload = {
         id: String(review.id),
         product_sku: String(sku),

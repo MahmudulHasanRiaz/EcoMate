@@ -74,7 +74,7 @@ function build(provider: any, orderOverrides: Record<string, unknown> = {}) {
       .fn()
       .mockResolvedValue({ id: 's1', kind: 'CUSTOM', settings: {}, secrets: {} }),
   } as any;
-  const svc = new StoreOrderPushService(prisma, registry, runs, queues, stores);
+  const svc = new StoreOrderPushService(registry, runs, queues, stores);
   return { svc, prisma, runs, queues };
 }
 
@@ -255,9 +255,7 @@ describe('custom webhook ack — ecomate_order_number (dual-number)', () => {
       isReadOnly: jest.fn().mockReturnValue(false),
     };
     const failures: any = { recordFailureSafe: jest.fn().mockResolvedValue({}) };
-    const svc = new StoreWebhookService(
-      prisma,
-      registry,
+    const svc = new StoreWebhookService(registry,
       stores,
       runs,
       queues,

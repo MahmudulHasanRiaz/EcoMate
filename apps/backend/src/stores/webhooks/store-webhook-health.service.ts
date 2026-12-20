@@ -50,7 +50,10 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -161,7 +164,6 @@ export class StoreWebhookHealthService {
   private readonly logger = new Logger(StoreWebhookHealthService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     // Drizzle read path (packet13f, 'stores.reads'): getHealth
     // only; evaluateAndAlert (issue upsert) stays Prisma.
@@ -173,9 +175,13 @@ export class StoreWebhookHealthService {
     this.drizzleReads = database
       ? new StoresDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleReads?: StoresDrizzleRepository;
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
 
   async getHealth(storeId: string): Promise<StoreWebhookHealth> {
     const now = Date.now();
@@ -337,13 +343,24 @@ export class StoreWebhookHealthService {
     storeId: string,
   ): Promise<{ lastSeenAt: Date; reason: string } | null> {
     try {
-      const delegate = (this.prisma as any)?.storeWebhookFailure;
-      if (!delegate?.findFirst) return null;
-      return await delegate.findFirst({
-        where: { storeId, status: 'OPEN' },
-        orderBy: { lastSeenAt: 'desc' },
-        select: { lastSeenAt: true, reason: true },
-      });
+      const pinned = selectStoresPinned(this.pinnedRepo);
+      const rows = await pinned.repository.read(
+        pinned.tenantId,
+        (tx) =>
+          tx.query(
+            'SELECT (f."lastSeenAt" AT TIME ZONE \'UTC\') AS "lastSeenAt", ' +
+              'f.reason FROM "StoreWebhookFailure" f ' +
+              'WHERE f.tenant_id = $1 AND f."storeId" = $2 ' +
+              "AND f.status = 'OPEN' ORDER BY f.\"lastSeenAt\" DESC, f.id DESC LIMIT 1",
+            [pinned.tenantId, storeId],
+          ),
+      );
+      return rows[0]
+        ? {
+            lastSeenAt: new Date(rows[0].lastSeenAt as string),
+            reason: rows[0].reason as string,
+          }
+        : null;
     } catch (err) {
       this.logger.warn(`last intake failure lookup failed for store ${storeId}: ${err}`);
       return null;

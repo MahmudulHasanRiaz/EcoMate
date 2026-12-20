@@ -7,6 +7,7 @@
  */
 import { createHmac } from 'crypto';
 import { StoresService } from '../../stores.service';
+import { runWithTenant } from '../../../tenancy/tenant-context';
 import {
   isInstallTimestampFresh,
   verifyShopifyInstallHmac,
@@ -31,12 +32,43 @@ function signedQuery(over: Record<string, string> = {}) {
   };
 }
 
-function buildService(prisma: any) {
+function buildService(store: any) {
+  const db: any = {
+    withTenant: async (_t: string, fn: any) =>
+      fn({
+        query: async (sql: string) =>
+          sql.includes('"Store"') && store
+            ? [
+                {
+                  ...store,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                },
+              ]
+            : [],
+      }),
+  };
   const svc = new StoresService(
-    prisma as any,
     {} as any,
     { providerFor: jest.fn() } as any,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    db,
   );
+  const orig = svc.verifyInstallCallback.bind(svc);
+  svc.verifyInstallCallback = ((q: any) =>
+    runWithTenant(
+      {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        slug: 't',
+        status: 'ACTIVE',
+      },
+      () => orig(q),
+    )) as any;
   return svc;
 }
 
@@ -66,23 +98,15 @@ describe('StoresService.verifyInstallCallback', () => {
     domainNormalised: 'test-shop.myshopify.com',
   };
 
-  function prismaWith(store: any) {
-    return {
-      store: { findFirst: jest.fn().mockResolvedValue(store) },
-      storeCredential: {
-        findFirst: jest.fn().mockResolvedValue({ credentialsEnc: 'enc:unused' }),
-      },
-    };
-  }
 
   it('unknown shop → 404 generic', async () => {
-    const svc = buildService(prismaWith(null));
+    const svc = buildService(null);
     const err = await svc.verifyInstallCallback(signedQuery()).catch((e) => e);
     expect(err?.constructor?.name).toBe('NotFoundException');
   });
 
   it('bad signature → 401, stale timestamp → 401', async () => {
-    const svc = buildService(prismaWith(storeRow));
+    const svc = buildService(storeRow);
     // Stub secret loading: service decrypts via encryption — bypass with spy.
     jest.spyOn(svc as any, 'loadSecrets').mockResolvedValue({ clientSecret: SECRET });
     const forged = signedQuery();
@@ -96,7 +120,7 @@ describe('StoresService.verifyInstallCallback', () => {
   });
 
   it('valid query resolves shop identity with no secret echo', async () => {
-    const svc = buildService(prismaWith(storeRow));
+    const svc = buildService(storeRow);
     jest.spyOn(svc as any, 'loadSecrets').mockResolvedValue({ clientSecret: SECRET });
     const res = await svc.verifyInstallCallback(signedQuery());
     expect(res).toEqual({

@@ -33,7 +33,7 @@ describe('identity + native isolation (P4)', () => {
         create: jest.fn(),
       },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
     const err = await svc.connect({ kind: 'WOOCOMMERCE', name: 'Woo', domain: 'shop.example.test' } as any).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect(err.getResponse()).toMatchObject({ code: 'STORE_ALREADY_EXISTS', storeId: 'store-existing' });
@@ -51,7 +51,7 @@ describe('identity + native isolation (P4)', () => {
       storeProductMapping: { deleteMany: jest.fn() },
       productStoreFieldState: { deleteMany: jest.fn() },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
     const out = await svc.disconnect('store-1');
     expect(out.id).toBe('store-1');
     expect(prisma.storeProductMapping.deleteMany).not.toHaveBeenCalled();
@@ -70,7 +70,7 @@ describe('identity + native isolation (P4)', () => {
       },
       storeCredential: { create: jest.fn(async () => ({ rotatedAt: new Date() })) },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => `enc:${s}`, decrypt: (s: string) => s.slice(4) } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => `enc:${s}`, decrypt: (s: string) => s.slice(4) } as any, registry as any);
     const out = await svc.reconnect('store-1', { credentials: { consumerKey: 'k' } } as any);
     expect((out as any).id).toBe('store-1');
     expect(prisma.store.update).toHaveBeenCalledWith({
@@ -90,7 +90,7 @@ describe('identity + native isolation (P4)', () => {
       syncAttempt: { create: jest.fn(async () => ({})), count: jest.fn(async () => 0) },
       storeSyncIssue: { findUnique: jest.fn(async () => null), create: jest.fn(async () => ({})), update: jest.fn(async () => ({})) },
     };
-    const runs = new SyncRunService(prisma);
+    const runs = new SyncRunService();
     await runs.finish('run-1', { created: 0, updated: 0, failed: 0 });
     expect(updates[0].status).toBe('SUCCESS');
     await runs.finish('run-1', { created: 2, updated: 1, failed: 1 });
@@ -117,7 +117,7 @@ describe('identity + native isolation (P4)', () => {
         }),
       },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
     const err = await svc.connect({ kind: 'WOOCOMMERCE', name: 'Woo', domain: 'shop.example.test' } as any).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect(err.getResponse()).toMatchObject({ code: 'STORE_ALREADY_BOUND', message: 'This store is already registered.' });
@@ -137,7 +137,7 @@ describe('identity + native isolation (P4)', () => {
         }),
       },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
     const err = await svc.connect({ kind: 'WOOCOMMERCE', name: 'Woo', domain: 'shop.example.test' } as any).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect(err.getResponse()).toMatchObject({ code: 'STORE_ALREADY_EXISTS', storeId: 'store-raced' });
@@ -147,7 +147,7 @@ describe('identity + native isolation (P4)', () => {
     const prisma: any = {
       store: { updateMany: jest.fn(async () => ({ count: 1 })) },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
     const out = await svc.releaseIdentity('store-1');
     expect(out).toEqual({ released: true, storeId: 'store-1' });
     expect(prisma.store.updateMany).toHaveBeenCalledWith({
@@ -160,7 +160,7 @@ describe('identity + native isolation (P4)', () => {
     const prisma: any = {
       store: { updateMany: jest.fn(async () => ({ count: 0 })) },
     };
-    const svc = new StoresService(prisma, { encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
+    const svc = new StoresService({ encrypt: (s: string) => s, decrypt: (s: string) => s } as any, registry as any);
     const out = await svc.releaseIdentity('store-gone');
     expect(out).toEqual({ released: false, storeId: 'store-gone' });
   });

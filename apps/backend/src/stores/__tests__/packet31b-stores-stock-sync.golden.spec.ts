@@ -324,9 +324,7 @@ function makeService(on: boolean) {
     },
   };
   const registry = { providerFor: () => provider };
-  const svc = new StockStatusSyncService(
-    prismaA,
-    registry as never,
+  const svc = new StockStatusSyncService(registry as never,
     runs as never,
     queues as never,
     {} as never,

@@ -56,9 +56,7 @@ function buildIngest(prisma: any, overrides: Record<string, any> = {}) {
     updateStatus: jest.fn().mockResolvedValue({}),
     fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
   };
-  const svc = new StoreOrderIngestService(
-    prisma,
-    orders as any,
+  const svc = new StoreOrderIngestService(orders as any,
     mockRuns(),
     { providerFor: jest.fn() } as any,
     { storeWithSecrets: jest.fn() } as any,
@@ -343,9 +341,7 @@ describe('ingest-time Hold push (Boss 2026-11-24) — ingest notifies, push serv
       updateStatus: jest.fn().mockResolvedValue({}),
       fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
     };
-    const svc = new StoreOrderIngestService(
-      prisma,
-      orders as any,
+    const svc = new StoreOrderIngestService(orders as any,
       mockRuns(),
       { providerFor: jest.fn() } as any,
       { storeWithSecrets: jest.fn() } as any,
@@ -469,7 +465,7 @@ describe('P6 reconcile — 3-day window + widening bounds (BR-10)', () => {
     const stores = {
       storeWithSecrets: jest.fn().mockResolvedValue({ id: 's1', kind: 'CUSTOM', settings: {}, secrets: {} }),
     } as any;
-    const svc = new StoreOrderReconcileService(prisma, runs, { enqueue: jest.fn() } as any, ingest, stores);
+    const svc = new StoreOrderReconcileService(runs, { enqueue: jest.fn() } as any, ingest, stores);
     return { svc, prisma, runs, ingest, fake };
   }
 
@@ -782,9 +778,7 @@ describe('Woo order-ingest fixes (Boss 2026-11-25)', () => {
       updateStatus: jest.fn().mockResolvedValue({}),
       fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
     };
-    const svc = new StoreOrderIngestService(
-      prisma,
-      orders as any,
+    const svc = new StoreOrderIngestService(orders as any,
       mockRuns(),
       { providerFor: jest.fn() } as any,
       { storeWithSecrets: jest.fn() } as any,

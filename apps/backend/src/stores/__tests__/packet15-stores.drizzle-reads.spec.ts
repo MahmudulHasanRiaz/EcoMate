@@ -142,8 +142,7 @@ describe('packet15 stores drizzle reads', () => {
     );
     const prisma = storesPrisma();
     const db = aggregatesDb();
-    const on = new StoresService(
-      prisma, {} as never, {} as never,
+    const on = new StoresService({} as never, {} as never,
       undefined, undefined, undefined, undefined, undefined, undefined,
       db.database as never, enabled(),
     );
@@ -185,9 +184,8 @@ describe('packet15 stores drizzle reads', () => {
         return candidates.map(({ id, categoryId }) => ({ id, categoryId }));
       throw new Error(`unexpected SQL: ${sql}`);
     });
-    const off = new DistributionService(prisma, new StoreAvailabilityService());
-    const on = new DistributionService(
-      prisma, new StoreAvailabilityService(), db.database as never, enabled(),
+    const off = new DistributionService(new StoreAvailabilityService());
+    const on = new DistributionService(new StoreAvailabilityService(), db.database as never, enabled(),
     );
     const expected = await inTenant(() => off.ruleMatchedProductIds('store-1', 10));
     const actual = await inTenant(() => on.ruleMatchedProductIds('store-1', 10));
@@ -251,8 +249,7 @@ describe('packet15 stores drizzle reads', () => {
     };
     const stores: any = { detail: jest.fn().mockResolvedValue({ id: 'store-1' }) };
     const mk = (database?: any, flags?: any) =>
-      new StoreProductImportService(
-        prisma, stores, {} as never, runs, {} as never, {} as never,
+      new StoreProductImportService(stores, {} as never, runs, {} as never, {} as never,
         {} as never, {} as never, database, flags,
       );
     const db = makeDb((sql) => {

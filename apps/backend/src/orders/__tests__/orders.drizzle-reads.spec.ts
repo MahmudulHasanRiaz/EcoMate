@@ -833,9 +833,7 @@ describe('Staff performance Drizzle path', () => {
         },
       ],
     ]);
-    const svc = new OrderStaffPerformanceService(
-      prisma as never,
-      database as never,
+    const svc = new OrderStaffPerformanceService(database as never,
       enabledFlags(),
     );
     const result = await inTenant(() => svc.getStaffPerformance({}));
@@ -887,9 +885,7 @@ describe('Staff performance Drizzle path', () => {
         },
       ],
     ]);
-    const svc = new OrderStaffPerformanceService(
-      prisma as never,
-      database as never,
+    const svc = new OrderStaffPerformanceService(database as never,
       enabledFlags(),
     );
     const result = await inTenant(() =>

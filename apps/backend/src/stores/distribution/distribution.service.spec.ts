@@ -53,7 +53,7 @@ describe('DistributionService', () => {
       { id: 'cat-child', parentId: 'cat-parent', name: 'Child', slug: 'child' },
       { id: 'cat-parent', parentId: null, name: 'Parent', slug: 'parent' },
     ]);
-    svc = new DistributionService(prisma, new StoreAvailabilityService());
+    svc = new DistributionService(new StoreAvailabilityService());
   });
 
   describe('getAvailability', () => {

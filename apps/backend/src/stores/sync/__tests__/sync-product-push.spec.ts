@@ -210,9 +210,7 @@ describe('StoreProductSyncProcessor per-product push + D-4 sweep', () => {
     const distribution = {
       ruleMatchedProductIds: jest.fn(async () => opts.ruleIds ?? []),
     };
-    const processor = new StoreProductSyncProcessor(
-      prisma as any,
-      products as any,
+    const processor = new StoreProductSyncProcessor(products as any,
       runs as any,
       queues as any,
       breaker as any,
@@ -342,9 +340,7 @@ describe('StoreReconcileProcessor product safety net (D-4)', () => {
     const distribution = {
       ruleMatchedProductIds: jest.fn(async () => ['prod-rule-only']),
     };
-    const processor = new StoreReconcileProcessor(
-      prisma as any,
-      { syncProduct } as any,
+    const processor = new StoreReconcileProcessor({ syncProduct } as any,
       runs as any,
       queues as any,
       {} as any,
@@ -547,7 +543,7 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
     const head = jest.fn(async (url: string) => ({
       statusCode: 200, contentType: 'image/jpeg', finalUrl: url,
     }));
-    const runs = new SyncRunService(prisma);
+    const runs = new SyncRunService();
     const pushMedia = new PushMediaService(
       registry,
       runs,
@@ -558,20 +554,16 @@ describe('per-product job absolutizes images (P0 path through the processor)', (
         ),
       } as any,
     );
-    const svc = new ProductSyncService(
-      prisma,
-      { providerFor: () => fake } as any,
+    const svc = new ProductSyncService({ providerFor: () => fake } as any,
       new FieldOwnershipService(),
-      new DistributionService(prisma, new StoreAvailabilityService()),
+      new DistributionService(new StoreAvailabilityService()),
       runs,
-      new CategorySyncService(prisma, runs),
+      new CategorySyncService(runs),
       undefined,
       undefined,
       pushMedia,
     );
-    const processor = new StoreProductSyncProcessor(
-      prisma as any,
-      svc as any,
+    const processor = new StoreProductSyncProcessor(svc as any,
       runs as any,
       { serializeStore: (_s: string, fn: () => unknown) => fn() } as any,
       {

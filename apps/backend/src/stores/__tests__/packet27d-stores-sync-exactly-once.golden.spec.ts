@@ -181,12 +181,11 @@ describeGolden('packet27-D stores sync exactly-once golden', () => {
     pools.push(pool);
     prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
     const queues = { enqueue: async () => undefined, enqueueOrThrow: async () => ({}) };
-    runsA = new SyncRunService(prismaA, undefined, undefined, db as never, flags(false));
-    runsB = new SyncRunService(prismaA, undefined, undefined, db as never, flags(true));
-    failA = new WebhookFailuresService(prismaA, runsA, queues as never, db as never, flags(false));
-    failB = new WebhookFailuresService(prismaA, runsB, queues as never, db as never, flags(true));
-    retryB = new SyncRetryService(
-      prismaA, runsB, queues as never, {} as never, db as never, flags(true),
+    runsA = new SyncRunService(undefined, undefined, db as never, flags(false));
+    runsB = new SyncRunService(undefined, undefined, db as never, flags(true));
+    failA = new WebhookFailuresService(runsA, queues as never, db as never, flags(false));
+    failB = new WebhookFailuresService(runsB, queues as never, db as never, flags(true));
+    retryB = new SyncRetryService(runsB, queues as never, {} as never, db as never, flags(true),
     );
     for (const t of [TENANT_A, TENANT_B]) {
       await db.withTenant(t, (tx) =>

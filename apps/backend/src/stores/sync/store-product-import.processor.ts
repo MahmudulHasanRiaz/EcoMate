@@ -19,7 +19,6 @@
 import { Processor } from '@nestjs/bullmq';
 import { Inject, Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
-import { PrismaService } from '../../prisma/prisma.service';
 import { TenantRegistryService } from '../../tenancy/tenant-registry.service';
 import { TenantWorkerHost } from '../../tenancy/tenant-job';
 import { MediaService } from '../../media/media.service';
@@ -77,7 +76,6 @@ export class StoreProductImportProcessor extends TenantWorkerHost {
   private readonly logger = new Logger(StoreProductImportProcessor.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly imports: StoreProductImportService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
@@ -398,7 +396,6 @@ export class StoreProductImportImagesProcessor extends TenantWorkerHost {
   private readonly logger = new Logger(StoreProductImportImagesProcessor.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly media: MediaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
@@ -459,14 +456,7 @@ export class StoreProductImportImagesProcessor extends TenantWorkerHost {
         try {
           const urls = await this.media.syncEntityImages('product', data.productId, succeeded);
           const d = storesProductImport(this.flags, this.drizzleImportRepo);
-          if (d) {
-            await d.repository.setProductImages(d.tenantId, data.productId, urls);
-          } else {
-            await this.prisma.product.update({
-              where: { id: data.productId },
-              data: { images: urls },
-            });
-          }
+          await d.repository.setProductImages(d.tenantId, data.productId, urls);
         } catch (err) {
           this.logger.warn(
             `attaching images failed for product ${data.productId}: ${(err as Error)?.message ?? err}`,

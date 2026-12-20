@@ -6,9 +6,11 @@
  */
 import { buildSkipDeliveryKey, recordWebhookSkip } from '../webhook-failure-recorder';
 
-function fakePrisma(upsertImpl?: jest.Mock) {
+function fakeRepo(queryImpl?: jest.Mock) {
+  const query = queryImpl ?? jest.fn().mockResolvedValue([]);
   return {
-    storeWebhookFailure: { upsert: upsertImpl ?? jest.fn().mockResolvedValue({}) },
+    query,
+    write: async (_t: string, fn: any) => fn({ query }),
   } as any;
 }
 
@@ -36,8 +38,8 @@ describe('buildSkipDeliveryKey', () => {
 
 describe('recordWebhookSkip', () => {
   it('upserts by the real deliveryKey with reason + IGNORED status', async () => {
-    const prisma = fakePrisma();
-    const ok = await recordWebhookSkip(prisma, {
+    const repo = fakeRepo();
+    const ok = await recordWebhookSkip(repo, {
       tenantId: 'tenant-1',
       storeId: 'store-1',
       deliveryKey: 'abc123',
@@ -45,31 +47,36 @@ describe('recordWebhookSkip', () => {
       reason: 'AUTO_SYNC_DISABLED',
     });
     expect(ok).toBe(true);
-    expect(prisma.storeWebhookFailure.upsert).toHaveBeenCalledTimes(1);
-    const args = prisma.storeWebhookFailure.upsert.mock.calls[0][0];
-    expect(args.where).toEqual({ deliveryKey: 'abc123' });
-    expect(args.create).toMatchObject({
-      tenantId: 'tenant-1',
-      storeId: 'store-1',
-      deliveryKey: 'abc123',
-      topic: 'order.created',
-      reason: 'AUTO_SYNC_DISABLED',
-      status: 'IGNORED',
-      occurrences: 1,
-    });
-    expect(args.update).toEqual({ occurrences: { increment: 1 }, lastSeenAt: expect.any(Date) });
+    expect(repo.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = repo.query.mock.calls[0];
+    expect(sql).toContain('ON CONFLICT ("deliveryKey")');
+    expect(sql).toContain('occurrences = "StoreWebhookFailure".occurrences + 1');
+    expect(params).toEqual(
+      expect.arrayContaining([
+        'tenant-1',
+        'store-1',
+        'abc123',
+        'order.created',
+        'AUTO_SYNC_DISABLED',
+        'IGNORED',
+      ]),
+    );
   });
 
   it('uses the day-bucket key when no deliveryKey is available', async () => {
-    const prisma = fakePrisma();
-    await recordWebhookSkip(prisma, {
+    const repo = fakeRepo();
+    const ok = await recordWebhookSkip(repo, {
+      tenantId: 'tenant-1',
       storeId: 'store-1',
       reason: 'ORDER_SYNC_SCOPE_DISABLED',
     });
-    const args = prisma.storeWebhookFailure.upsert.mock.calls[0][0];
-    expect(args.where.deliveryKey).toMatch(/^skip:store-1:ORDER_SYNC_SCOPE_DISABLED:\d{4}-\d{2}-\d{2}$/);
-    expect(args.create.deliveryKey).toBe(args.where.deliveryKey);
-    expect(args.create).not.toHaveProperty('tenantId');
+    expect(ok).toBe(true);
+    const params = repo.query.mock.calls[0][1];
+    expect(params).toContainEqual(
+      expect.stringMatching(
+        /^skip:store-1:ORDER_SYNC_SCOPE_DISABLED:\d{4}-\d{2}-\d{2}$/,
+      ),
+    );
   });
 
   it('returns false (never throws) when the table has not landed yet', async () => {
@@ -77,7 +84,7 @@ describe('recordWebhookSkip', () => {
       recordWebhookSkip({} as any, { storeId: 'store-1', reason: 'AUTO_SYNC_DISABLED' }),
     ).resolves.toBe(false);
     await expect(
-      recordWebhookSkip({ storeWebhookFailure: {} } as any, {
+      recordWebhookSkip(undefined, {
         storeId: 'store-1',
         reason: 'AUTO_SYNC_DISABLED',
       }),
@@ -88,9 +95,13 @@ describe('recordWebhookSkip', () => {
   });
 
   it('returns false (never throws) when the upsert itself fails', async () => {
-    const prisma = fakePrisma(jest.fn().mockRejectedValue(new Error('db down')));
+    const repo = fakeRepo(jest.fn().mockRejectedValue(new Error('db down')));
     await expect(
-      recordWebhookSkip(prisma, { storeId: 'store-1', reason: 'AUTO_SYNC_DISABLED' }),
+      recordWebhookSkip(repo, {
+        tenantId: 'tenant-1',
+        storeId: 'store-1',
+        reason: 'AUTO_SYNC_DISABLED',
+      }),
     ).resolves.toBe(false);
   });
 });

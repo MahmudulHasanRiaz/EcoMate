@@ -15,7 +15,6 @@
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { PrismaService } from '../../prisma/prisma.service';
 import { SyncRunService } from './sync-run.service';
 import { SyncQueuesService } from './sync-queues.service';
 import { logSync, resolveCorrelationId } from './store-sync-logger';
@@ -51,7 +50,6 @@ export class SyncRetryService {
   private readonly logger = new Logger(SyncRetryService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     private readonly modules: ModuleRef,

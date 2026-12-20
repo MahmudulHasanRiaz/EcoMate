@@ -53,9 +53,7 @@ function buildPrisma(storeRow: any) {
 
 function buildService(prisma: any, provider: any, syncRuns?: any) {
   const registry: any = { providerFor: jest.fn(() => provider) };
-  const svc = new StoresService(
-    prisma as any,
-    encryption as any,
+  const svc = new StoresService(encryption as any,
     registry as any,
     undefined,
     undefined,

@@ -17,7 +17,6 @@
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -66,7 +65,6 @@ export class SyncRunService {
   private readonly lastIssueReportedAt = new Map<string, number>();
 
   constructor(
-    private readonly prisma: PrismaService,
     @Optional() private readonly notify?: SyncNotifyService,
     // SaaS §6.2: sync-report to the platform (console panel lastSyncAt /
     // lastError). Trailing @Optional so specs constructing the service

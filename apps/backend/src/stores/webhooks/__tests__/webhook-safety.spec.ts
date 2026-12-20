@@ -70,7 +70,7 @@ function buildIntake(storeRow: any = CONNECTED) {
     enqueueOrThrow: jest.fn().mockResolvedValue({ id: 'job-1' }),
     serializeStore: jest.fn((_: string, w: any) => w()),
   };
-  const svc = new StoreWebhookService(prisma, registry, stores, runs, queues);
+  const svc = new StoreWebhookService(registry, stores, runs, queues);
   return { svc, prisma, queues };
 }
 

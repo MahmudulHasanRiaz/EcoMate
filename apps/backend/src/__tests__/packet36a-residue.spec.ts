@@ -159,7 +159,7 @@ describe('packet36-A residue selectors', () => {
 
   it('order-others: missing order throws NotFound on Drizzle path', async () => {
     const { db } = fakeDb(() => []);
-    const svc = new OrderOthersService(prismaBoom, db, flagsOn);
+    const svc = new OrderOthersService(db, flagsOn);
     await expect(inTenant(() => svc.getForOrder('nope'))).rejects.toThrow(
       'Order not found',
     );

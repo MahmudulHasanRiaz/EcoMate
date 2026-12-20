@@ -61,7 +61,7 @@ function retryHarness(attemptRows: any[]) {
   };
   const queues: any = { enqueue: jest.fn(async (q: string, name: string, data: any) => { enqueued.push({ q, name, data }); }) };
   const modules: any = { get: jest.fn(() => null) };
-  const svc = new SyncRetryService(prisma, runs, queues, modules);
+  const svc = new SyncRetryService(runs, queues, modules);
   return { svc, prisma, runs, queues, enqueued, recordedAttempts, byId };
 }
 

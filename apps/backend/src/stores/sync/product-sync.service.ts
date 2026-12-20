@@ -19,7 +19,6 @@ import {
   Optional,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { PrismaService } from '../../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
 import { FieldOwnershipService } from '../distribution/field-ownership.service';
@@ -109,7 +108,6 @@ export class ProductSyncService {
   private readonly logger = new Logger(ProductSyncService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly registry: ProviderRegistryService,
     private readonly ownership: FieldOwnershipService,
     private readonly distribution: DistributionService,
@@ -1138,17 +1136,6 @@ export class ProductSyncService {
         // fall through to settings-only shape (tests / missing credentials)
       }
     }
-    // Packet32-B: flag-ON the dead credential read (result was
-    // always voided) is skipped — secrets are never selected
-    // on the Drizzle path; settings already carry only the
-    // non-secret subkeys requireStoreRow reconstructed.
-    if (!this.drizzle()) {
-      const creds = await this.prisma.storeCredential.findMany({
-        where: { storeId: store.id },
-        orderBy: { createdAt: 'desc' },
-      });
-      void creds;
-    }
     return {
       id: store.id,
       kind: store.kind,
@@ -1337,20 +1324,12 @@ export class ProductSyncService {
             uniqueImages,
           )
         ).map((mediaKey) => ({ mediaKey })));
-    const mappedKeys = mappedRows
-      ? new Set((mappedRows as any[]).map((r: any) => r.mediaKey))
-      : null;
+    const mappedKeys = new Set(
+      (mappedRows as any[]).map((r: any) => r.mediaKey),
+    );
     const unmapped: { src: string; hash: string }[] = [];
     for (const src of uniqueImages) {
-      if (mappedKeys) {
-        if (!mappedKeys.has(src)) unmapped.push({ src, hash: sha(src) });
-      } else {
-        // Delegate without findMany (unit-spec stubs): per-image read.
-        const existing = await this.prisma.storeMediaMapping.findUnique({
-          where: { storeId_mediaKey: { storeId, mediaKey: src } },
-        });
-        if (!existing) unmapped.push({ src, hash: sha(src) });
-      }
+      if (!mappedKeys.has(src)) unmapped.push({ src, hash: sha(src) });
     }
     // Never re-upload mapped media: only unmapped sources hit the provider.
     if (unmapped.length === 0) return;

@@ -97,9 +97,7 @@ function buildIntake(opts: {
   const webhookHeal: any = {
     maybeHealOnSignatureFailure: jest.fn().mockResolvedValue(undefined),
   };
-  const svc = new StoreWebhookService(
-    prisma,
-    registry,
+  const svc = new StoreWebhookService(registry,
     stores,
     runs,
     queues,

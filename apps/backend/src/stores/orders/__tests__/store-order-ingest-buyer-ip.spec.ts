@@ -51,9 +51,7 @@ function makeSvc() {
     upsertIssue: jest.fn(async () => undefined),
     recordItem: jest.fn(async () => undefined),
   };
-  const svc = new StoreOrderIngestService(
-    prisma,
-    orders,
+  const svc = new StoreOrderIngestService(orders,
     runs,
     {} as any,
     {} as any,

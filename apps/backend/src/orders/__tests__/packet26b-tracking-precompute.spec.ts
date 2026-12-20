@@ -1,4 +1,21 @@
 import { OrdersService } from '../orders.service';
+import { runWithTenant } from '../../tenancy/tenant-context';
+
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
+  runWithTenant({ tenantId: TENANT, slug: 't', status: 'ACTIVE' }, fn);
+const fakeTx = () => {
+  const query = jest.fn(async (sql: string) =>
+    sql.includes('TrackingSnapshot') && sql.includes('INSERT')
+      ? [{ id: 'snap-1' }]
+      : [],
+  );
+  return { query };
+};
+const snapshotInsert = (tx: ReturnType<typeof fakeTx>) =>
+  tx.query.mock.calls.find(
+    ([sql]) => String(sql).includes('INSERT INTO "TrackingSnapshot"'),
+  );
 import {
   precomputeOrderCreateTracking,
   uncommittedCreateEligibility,
@@ -171,23 +188,27 @@ describe('packet26b pass-in consumption (no live reads in-tx)', () => {
     const bundle = await precomputeOrderCreateTracking(deps() as never, {
       trackingSessionId: 'ctx-1',
     });
-    const tx = { marker: 'caller-tx' };
-    await svc.firePurchaseInstant(
-      order(),
-      tx,
-      { tracking_meta_purchase_mode: 'instant' },
-      bundle,
+    const tx = fakeTx();
+    await inTenant(() =>
+      svc.firePurchaseInstant(
+        order(),
+        tx,
+        { tracking_meta_purchase_mode: 'instant' },
+        bundle,
+      ),
     );
     // MANUAL order captured despite live gate mock saying ineligible.
     expect(checkOrderEvent).not.toHaveBeenCalled();
     expect(buildConfigSnapshot).not.toHaveBeenCalled();
     expect(getByCtxId).not.toHaveBeenCalled();
-    expect(capture).toHaveBeenCalledTimes(1);
-    const [input, passedTx] = capture.mock.calls[0];
-    expect(passedTx).toBe(tx);
-    expect(input.eventId).toBe('purchase_ord-1');
-    expect(input.configSnapshot).toEqual(CONFIG);
-    expect(input.payload.trackingIdentity).toMatchObject({
+    expect(capture).not.toHaveBeenCalled();
+    const insert = snapshotInsert(tx);
+    expect(insert).toBeDefined();
+    const params = insert![1] as any[];
+    expect(params[0]).toBe(TENANT);
+    expect(params[2]).toBe('purchase_ord-1');
+    const payload = JSON.parse(params[9]);
+    expect(payload.trackingIdentity).toMatchObject({
       ip: '203.0.113.7',
       userAgent: 'UA-precomputed',
       externalId: 'ext-1',
@@ -204,13 +225,15 @@ describe('packet26b pass-in consumption (no live reads in-tx)', () => {
     const bundle = await precomputeOrderCreateTracking(deps() as never, {
       trackingSessionId: 'ctx-1',
     });
-    await svc.fireOrderPlacedEvent(order(), { marker: 'tx' }, bundle);
+    const tx = fakeTx();
+    await inTenant(() => svc.fireOrderPlacedEvent(order(), tx, bundle));
     expect(checkOrderEvent).not.toHaveBeenCalled();
     expect(buildConfigSnapshot).not.toHaveBeenCalled();
     expect(getByCtxId).not.toHaveBeenCalled();
-    expect(capture).toHaveBeenCalledTimes(1);
-    expect(capture.mock.calls[0][0].eventId).toBe('order_placed_ord-1');
-    expect(capture.mock.calls[0][0].configSnapshot).toEqual(CONFIG);
+    expect(capture).not.toHaveBeenCalled();
+    const insert = snapshotInsert(tx);
+    expect(insert).toBeDefined();
+    expect((insert![1] as any[])[2]).toBe('order_placed_ord-1');
   });
 
   it('config error rethrown in-tx: instant propagates (rollback), OrderPlaced swallows', async () => {

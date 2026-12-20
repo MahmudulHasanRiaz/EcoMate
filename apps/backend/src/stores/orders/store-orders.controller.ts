@@ -15,7 +15,6 @@ import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { PrismaService } from '../../prisma/prisma.service';
 import { SyncRunService } from '../sync/sync-run.service';
 import { SyncQueuesService } from '../sync/sync-queues.service';
 import { WEBHOOK_PRIORITY } from '../sync/webhook-priority';
@@ -51,7 +50,6 @@ function gate(): void {
 @RequiresFeature('admin_stores')
 export class StoreOrdersController {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly ingest: StoreOrderIngestService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
@@ -74,9 +72,7 @@ export class StoreOrdersController {
   async mapSku(@Param('id') id: string, @Body() dto: MapSkuDto) {
     gate();
     const drizzle = storesOrderIngest(this.flags, this.drizzleRepo);
-    const store = drizzle
-      ? await drizzle.repository.storeGate(drizzle.tenantId, id)
-      : await this.prisma.store.findUnique({ where: { id } });
+    const store = await drizzle.repository.storeGate(drizzle.tenantId, id);
     if (!store) throw new NotFoundException('Unknown store');
     return this.ingest.mapSku(id, dto.sku, {
       productId: dto.productId,

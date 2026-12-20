@@ -98,9 +98,7 @@ function buildIntake(opts: {
     canUse: jest.fn().mockReturnValue(opts.canUseOrderSync ?? true),
     isReadOnly: jest.fn().mockReturnValue(opts.readOnly ?? false),
   };
-  const svc = new StoreWebhookService(
-    prisma,
-    registry,
+  const svc = new StoreWebhookService(registry,
     stores,
     runs,
     queues,

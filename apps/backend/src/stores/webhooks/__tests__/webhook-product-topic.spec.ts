@@ -74,9 +74,7 @@ function buildIntake(storeRow: any = BASE_STORE, mappingRow: any = null) {
     canUse: jest.fn().mockReturnValue(true),
     isReadOnly: jest.fn().mockReturnValue(false),
   };
-  const svc = new StoreWebhookService(
-    prisma,
-    registry,
+  const svc = new StoreWebhookService(registry,
     stores,
     runs,
     queues,
@@ -249,9 +247,7 @@ describe('D8 product webhook → product sync', () => {
     const { svc, prisma, runs, queues } = buildIntake(BASE_STORE, MAPPING);
     queues.enqueueOrThrow.mockRejectedValueOnce(new Error('redis down'));
     const failures = { recordFailureSafe: jest.fn().mockResolvedValue(undefined) };
-    const svcWithFailures = new StoreWebhookService(
-      prisma,
-      {
+    const svcWithFailures = new StoreWebhookService({
         providerFor: jest.fn().mockImplementation(({ kind }: any) => {
           if (kind === 'SHOPIFY') return new ShopifyProvider();
           return new WooCommerceProvider();

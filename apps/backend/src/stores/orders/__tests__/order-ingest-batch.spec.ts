@@ -111,9 +111,7 @@ function buildIngest(prisma: any) {
     upsertIssue: jest.fn().mockResolvedValue({}),
     finish: jest.fn().mockResolvedValue({}),
   };
-  const svc = new StoreOrderIngestService(
-    prisma,
-    orders as any,
+  const svc = new StoreOrderIngestService(orders as any,
     runs as any,
     { providerFor: jest.fn() } as any,
     { storeWithSecrets: jest.fn() } as any,
@@ -242,8 +240,7 @@ describe('J-10 batch SKU resolution — reconcile wires one batch per page', () 
     const stores: any = {
       storeWithSecrets: jest.fn().mockResolvedValue({ id: 's1', kind, settings: {}, secrets: {} }),
     };
-    const svc = new StoreOrderReconcileService(
-      prisma, runs, { enqueue: jest.fn() } as any, ingestMock, stores,
+    const svc = new StoreOrderReconcileService(runs, { enqueue: jest.fn() } as any, ingestMock, stores,
     );
     return { svc, runs, provider };
   }

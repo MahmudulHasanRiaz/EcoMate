@@ -52,10 +52,15 @@
  * never reach a public/browser projection; site components keep tokens
  * server-side and enqueue public ids only.
  */
-import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FeatureFlagsService } from '@ecomate/feature-flags';
-import { PrismaService } from '../../prisma/prisma.service';
+import { DATABASE_SERVICE } from '../../database/database.module';
+import type { DatabaseService } from '../../database/database.service';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { TrackingCaptureService } from '../../tracking/tracking-capture.service';
 import { TrackingContextService } from '../../tracking/tracking-context.service';
 import {
@@ -233,7 +238,6 @@ function asStringArray(v: unknown): string[] | undefined {
 @Injectable()
 export class StoreBridgeTrackingService {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly capture: TrackingCaptureService,
     private readonly settings: TrackingSettingsService,
     private readonly context: TrackingContextService,
@@ -245,7 +249,30 @@ export class StoreBridgeTrackingService {
     // unit construction keeps working; absent (or without
     // listBlockedPhones) = snapshot null, synced guard inert.
     @Optional() private readonly blockedEntries?: BlockedEntriesService,
-  ) {}
+    @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
+  ) {
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
+  }
+
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
+
+  private pinned() {
+    return selectStoresPinned(this.pinnedRepo);
+  }
+
+  private async blockSettingsData(): Promise<{ data: unknown } | null> {
+    const pinned = this.pinned();
+    return pinned.repository.read(pinned.tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT b.data FROM "BlockSettings" b WHERE b.tenant_id = $1 ' +
+          "AND b.id = 'singleton' LIMIT 1",
+        [pinned.tenantId],
+      );
+      return (rows[0] ?? null) as { data: unknown } | null;
+    });
+  }
 
   /**
    * Fresh hashed phone-blocklist snapshot, or null when the list
@@ -277,10 +304,18 @@ export class StoreBridgeTrackingService {
   /** BR-24 external-store order policy (default OFF, fail-closed). */
   async externalStoreOrdersEnabled(): Promise<boolean> {
     const key = SOURCE_CONFIG_KEYS.EXTERNAL_STORE;
-    const setting = await this.prisma.systemSetting.findFirst({
-      where: { key },
-      select: { value: true },
-    });
+    const pinned = this.pinned();
+    const setting = await pinned.repository.read(
+      pinned.tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT s.value FROM "SystemSetting" s ' +
+            'WHERE s.tenant_id = $1 AND s.key = $2 LIMIT 1',
+          [pinned.tenantId, key],
+        );
+        return rows[0] ?? null;
+      },
+    );
     return setting ? setting.value === 'true' : SOURCE_DEFAULTS.EXTERNAL_STORE;
   }
 
@@ -383,14 +418,23 @@ export class StoreBridgeTrackingService {
     let eventId = suppliedEventId;
     let orderId: string | undefined;
     if (ORDER_ORIGINATED.has(eventType) && externalOrderId) {
-      const order = await this.prisma.order.findFirst({
-        where: {
-          idempotencyKey: `store:${storeId}:order:${externalOrderId}`,
+      const pinned = this.pinned();
+      const order = await pinned.repository.read(
+        pinned.tenantId,
+        async (tx) => {
+          const rows = await tx.query(
+            'SELECT o.id FROM "Order" o WHERE o.tenant_id = $1 ' +
+              'AND o."idempotencyKey" = $2 LIMIT 1',
+            [
+              pinned.tenantId,
+              `store:${storeId}:order:${externalOrderId}`,
+            ],
+          );
+          return rows[0] ?? null;
         },
-        select: { id: true },
-      });
+      );
       if (order) {
-        orderId = order.id;
+        orderId = order.id as string;
         eventId = `${eventType === 'Purchase' ? 'purchase' : 'refund'}_${order.id}`;
       } else {
         orderId = `ext:${storeId}:${externalOrderId}`;
@@ -565,10 +609,7 @@ export class StoreBridgeTrackingService {
         'TRACKING_CONSENT_REQUIRED',
       ),
       this.settings.get('currency', null),
-      this.prisma.blockSettings.findFirst({
-        where: { id: 'singleton' },
-        select: { data: true },
-      }),
+      this.blockSettingsData(),
       this.settings.get('tracking_tiktok_access_token', 'TIKTOK_ACCESS_TOKEN'),
       this.settings.get('tracking_meta_purchase_mode', null),
       this.settings.get('tracking_tiktok_purchase_mode', null),

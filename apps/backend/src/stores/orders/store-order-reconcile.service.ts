@@ -18,7 +18,6 @@
  * instead of truncating. See normalize-order.ts for the rationale.
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
 import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
 import { SyncRunService } from '../sync/sync-run.service';
 import { SyncQueuesService } from '../sync/sync-queues.service';
@@ -91,7 +90,6 @@ export class StoreOrderReconcileService {
   private readonly logger = new Logger(StoreOrderReconcileService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     private readonly ingest: StoreOrderIngestService,

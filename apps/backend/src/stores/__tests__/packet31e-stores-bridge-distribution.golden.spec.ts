@@ -237,8 +237,8 @@ describeGolden('packet31-E stores bridge/distribution golden', () => {
         },
       }),
     } as never;
-    const off = new BridgeConfigPushService(prismaA, registry, undefined, db, flags(false));
-    const on = new BridgeConfigPushService(prismaA, registry, undefined, db, flags(true));
+    const off = new BridgeConfigPushService(registry, undefined, db, flags(false));
+    const on = new BridgeConfigPushService(registry, undefined, db, flags(true));
     await inA(() => off.pushConfigToCustomStores());
     await inB(() => on.pushConfigToCustomStores());
     expect(captured).toHaveLength(2);

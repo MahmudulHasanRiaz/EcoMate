@@ -18,6 +18,16 @@ import {
   canonicalBdPhone,
 } from '../store-bridge-tracking.service';
 import { isStoreWebhookPath } from '../../raw-body-capture';
+import { runWithTenant } from '../../../tenancy/tenant-context';
+
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const inTenant = <T>(fn: () => Promise<T>): Promise<T> =>
+  runWithTenant({ tenantId: TENANT, slug: 't', status: 'ACTIVE' }, fn);
+function fakeDb(query: (sql: string, params: any[]) => Promise<any[]>) {
+  return {
+    withTenant: async (_t: string, fn: any) => fn({ query }),
+  } as any;
+}
 
 const SECRET = 'bridge-secret-for-tests';
 const STORE_ID = 'store-1';
@@ -110,14 +120,37 @@ function makeService(overrides: Record<string, any> = {}) {
           listBlockedPhones: jest.fn(async () => overrides.blockedPhones),
         }
       : undefined;
+  const db = fakeDb(async (sql: string, params: any[]) => {
+    if (sql.includes('"SystemSetting"')) {
+      const row = await prisma.systemSetting.findFirst({
+        where: { key: params[1] },
+      });
+      return row ? [row] : [];
+    }
+    if (sql.includes('"BlockSettings"')) {
+      const row = await prisma.blockSettings.findFirst();
+      return row ? [row] : [];
+    }
+    if (sql.includes('"Order"')) {
+      const row = await prisma.order.findFirst({
+        where: { idempotencyKey: params[1] },
+      });
+      return row ? [row] : [];
+    }
+    return [];
+  });
   const service = new StoreBridgeTrackingService(
-    prisma,
     capture,
     settings,
     context,
     featureFlags,
     blockedEntries as any,
+    db,
   );
+  const ingest = service.ingest.bind(service);
+  service.ingest = ((...a: any[]) => inTenant(() => ingest(...(a as [string, unknown])))) as any;
+  const config = service.config.bind(service);
+  service.config = ((...a: any[]) => inTenant(() => config(...(a as [string])))) as any;
   return { service, prisma, capture, settings, context, featureFlags };
 }
 
@@ -138,13 +171,24 @@ function makeController(
   const stores: any = {
     loadSecrets: jest.fn(async () => ({ webhookSecret: SECRET })),
   };
+  const db = fakeDb(async (sql: string) => {
+    if (sql.includes('"Store"')) {
+      const row = await prisma.store.findUnique();
+      return row ? [{ kind: row.kind, status: row.status }] : [];
+    }
+    return [];
+  });
+  const resolver: any = {
+    resolveStore: jest.fn(async () => ({ tenantId: TENANT })),
+  };
   const controller = new StoreBridgeController(
-    prisma,
     stores,
     { findOrderBlockedIp: jest.fn(), findBlockedPhone: jest.fn() } as any,
     { isPhoneBlocked: jest.fn() } as any,
-    undefined,
+    resolver,
     service,
+    undefined,
+    db,
   );
   return { controller, prisma, stores };
 }

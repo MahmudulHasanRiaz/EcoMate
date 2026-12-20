@@ -11,7 +11,6 @@
  */
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
-import { PrismaModule } from '../prisma/prisma.module';
 import { CacheModule } from '../cache/cache.module';
 import { EntitlementsModule } from '../entitlements/entitlements.module';
 import { ExternalStoresModule } from '../external-stores/external-stores.module';
@@ -145,7 +144,6 @@ export const RECONCILE_QUEUE_DEFAULTS = {
 
 @Module({
   imports: [
-    PrismaModule,
     // Packet10: closure-flag-gated Drizzle read path for the
     // sync-ops GET cluster ('stores.reads' via DRIZZLE_CLOSURES /
     // DRIZZLE_CLOSURE_STORES_READS, gated by the

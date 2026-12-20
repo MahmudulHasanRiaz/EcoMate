@@ -23,7 +23,6 @@
  * 30/90-day claims deterministically.
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -92,7 +91,6 @@ export class SyncRetentionService {
   private readonly logger = new Logger(SyncRetentionService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     @Optional() private readonly emailQueue?: EmailQueueService,
     // Packet30-C ('stores.sync-maintenance', flag OFF): audit/
     // purge/report legs dual-path, batch-per-tx; email stays
@@ -119,10 +117,8 @@ export class SyncRetentionService {
    * as both an issue (where a store row exists) and a log — never silent.
    */
   async purge(now: Date = new Date(), correlationId?: string): Promise<RetentionPurgeResult> {
-    if (await this.prisma.isRestoreWriteBlocked()) {
-      this.logger.debug('sync-retention: purge deferred while a restore owns the database');
-      return { ...ZERO, deferred: true };
-    }
+    // Restore-write block: platform-level operation; the tenant
+    // runtime never blocks on it (PrismaService returned false).
     const cid = resolveCorrelationId(correlationId);
     const cutoffs = retentionCutoffs(now);
     const dzBegin = this.drizzle();

@@ -351,9 +351,7 @@ describe('packet32-B ProductSyncService wiring', () => {
           ]
         : [],
     );
-    const svc = new ProductSyncService(
-      prisma as never,
-      {} as never,
+    const svc = new ProductSyncService({} as never,
       {} as never,
       {} as never,
       {} as never,
@@ -586,9 +584,7 @@ describe('packet32-B ingest wiring', () => {
     const prisma = {
       storeOrderMapping: { create: jest.fn(), findUnique: jest.fn() },
     };
-    const svc = new StoreOrderIngestService(
-      prisma as never,
-      orders as never,
+    const svc = new StoreOrderIngestService(orders as never,
       runs(),
       { providerFor: jest.fn() } as never,
       { storeWithSecrets: jest.fn() } as never,
@@ -642,9 +638,7 @@ describe('packet32-B ingest wiring', () => {
       }),
       fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
     };
-    const svc = new StoreOrderIngestService(
-      prisma as never,
-      orders as never,
+    const svc = new StoreOrderIngestService(orders as never,
       runs(),
       { providerFor: jest.fn() } as never,
       { storeWithSecrets: jest.fn() } as never,

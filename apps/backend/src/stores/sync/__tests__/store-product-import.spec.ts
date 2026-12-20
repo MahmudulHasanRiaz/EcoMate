@@ -75,9 +75,7 @@ function makeService(overrides: Record<string, any> = {}) {
     ...overrides.limits,
   };
   const stockSync = { notifyStockChanged: jest.fn(async () => undefined) };
-  const service = new StoreProductImportService(
-    prisma as any,
-    stores as any,
+  const service = new StoreProductImportService(stores as any,
     registry as any,
     runs as any,
     queues as any,

@@ -18,7 +18,6 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -94,7 +93,6 @@ export class DistributionService {
   private readonly bulkJobs = new Map<string, BulkJobStatus>();
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly availability: StoreAvailabilityService,
     // Drizzle read path (packet13f, 'stores.reads'): getAvailability
     // + listRules only; every write/bulk/sweep stays Prisma.
@@ -296,27 +294,10 @@ export class DistributionService {
     confirm?: string,
   ): Promise<BulkAvailabilityResult> {
     const bulk = this.drizzleBulkRead();
-    // Packet64-G shadow (OFF): bulkSet pre-read dual-read
-    // compare only (product existence + store id/kind);
-    // per-row assignment upserts below are never
-    // dual-executed.
-    const prismaLeg = async () => {
-      await this.requireProduct(productId);
-      const rows = await this.prisma.store.findMany({
-        orderBy: { createdAt: 'asc' },
-      });
-      return {
-        productExists: true,
-        stores: rows.map((s: any) => ({ id: s.id, kind: s.kind })),
-      };
-    };
-    const tenantId = getTenantContext()?.tenantId;
-    const repo = this.drizzleBulk;
-    const inputs = bulk
-      ? await bulk.repository.distributionBulkInputs(
-          bulk.tenantId, productId,
-        )
-      : ((await (() => repo!.distributionBulkInputs(tenantId!, productId))()) ?? (await prismaLeg()));
+    const inputs = await bulk.repository.distributionBulkInputs(
+      bulk.tenantId,
+      productId,
+    );
     if (!inputs.productExists) {
       throw new NotFoundException('Product not found');
     }
@@ -386,9 +367,7 @@ export class DistributionService {
     if (!job) return;
     try {
       const bulk = this.drizzleBulkRead();
-      const stores = bulk
-        ? await bulk.repository.distributionStoreList(bulk.tenantId)
-        : await this.prisma.store.findMany({});
+      const stores = await bulk.repository.distributionStoreList(bulk.tenantId);
       const drizzle = this.drizzleWrite();
       for (const store of stores.filter((s) => s.kind !== 'NATIVE')) {
         try {
@@ -492,17 +471,6 @@ export class DistributionService {
   }
 
   // ── Internals ────────────────────────────────────────────────────
-
-  private async requireProduct(productId: string) {
-    const product = await this.prisma.product.findUnique({
-      where: { id: productId },
-      include: { productCategories: { select: { categoryId: true } } },
-    });
-    if (!product) throw new NotFoundException('Product not found');
-    return product;
-  }
-
-  
 
   /** Row-level storeId validation + BR-20 write rejection. */
   

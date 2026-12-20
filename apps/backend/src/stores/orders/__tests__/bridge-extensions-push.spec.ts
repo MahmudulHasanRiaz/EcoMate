@@ -152,7 +152,7 @@ function buildWorker(provider: any, order: any, mappingOverrides = {}) {
       .fn()
       .mockResolvedValue({ id: 's1', kind: 'CUSTOM', settings: {}, secrets: {} }),
   } as any;
-  const svc = new StoreOrderPushService(prisma, registry, mockRuns(), queues, stores);
+  const svc = new StoreOrderPushService(registry, mockRuns(), queues, stores);
   return { svc, prisma, queues };
 }
 
@@ -356,7 +356,7 @@ describe('§3/§5 helpers (best-effort, custom-only)', () => {
         .fn()
         .mockResolvedValue({ id: 's1', kind: storeKind, settings: {}, secrets: {} }),
     } as any;
-    return new BridgeConfigPushService(prisma, registry, stores);
+    return new BridgeConfigPushService(registry, stores);
   }
 
   it('pushPaymentVerdict calls pushOrderPayment for a mapped custom order', async () => {

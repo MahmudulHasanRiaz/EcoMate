@@ -38,7 +38,7 @@ function build(provider: any, storeOver: any = {}) {
   // Webhook ensure after a successful probe runs best-effort through the
   // provider; give it a benign ensureWebhooks.
   provider.ensureWebhooks ??= jest.fn(async () => ({ ok: true, topics: [], created: [], recreated: [], deleted: 0 }));
-  const svc = new StoresService(prisma, encryption, registry);
+  const svc = new StoresService(encryption, registry);
   return { svc, prisma, store };
 }
 

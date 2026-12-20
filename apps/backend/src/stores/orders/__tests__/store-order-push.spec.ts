@@ -68,7 +68,7 @@ function buildPush(prisma: any, provider: any, queues?: any) {
   const q = queues ?? mockQueues();
   const registry = { providerFor: jest.fn().mockReturnValue(provider) };
   const stores = mockStores();
-  const svc = new StoreOrderPushService(prisma, registry as any, runs, q, stores);
+  const svc = new StoreOrderPushService(registry as any, runs, q, stores);
   return { svc, runs, queues: q, registry, stores };
 }
 

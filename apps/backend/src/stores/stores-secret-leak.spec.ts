@@ -85,7 +85,7 @@ function buildService(prisma: any, provider?: any) {
   const registry: any = {
     providerFor: jest.fn(() => provider ?? new WooCommerceProvider()),
   };
-  const svc = new StoresService(prisma as any, encryption as any, registry as any);
+  const svc = new StoresService(encryption as any, registry as any);
   return { svc, prisma, encryption, registry };
 }
 

@@ -88,9 +88,7 @@ describe('Shopify credential writer (rotated pair persistence)', () => {
       encrypt: jest.fn((s: string) => `enc:${s}`),
       decrypt: jest.fn((s: string) => String(s).replace(/^enc:/, '')),
     };
-    const svc = new StoresService(
-      prisma as any,
-      enc as any,
+    const svc = new StoresService(enc as any,
       registry as any,
     );
     return { prisma, svc, shopifyProvider, encryption: enc };
@@ -155,7 +153,7 @@ describe('Shopify credential writer (rotated pair persistence)', () => {
       providerFor: jest.fn(),
       providerBySlug: jest.fn(() => new ShopifyProvider()),
     };
-    const svc = new StoresService(prisma as any, encryption as any, registry as any);
+    const svc = new StoresService(encryption as any, registry as any);
     await svc.persistRotatedShopifyTokens('store-woo-rot', {
       oauthAccessToken: 'x',
       oauthAccessTokenExpiresAt: '2026-12-05T01:00:00.000Z',
@@ -166,7 +164,7 @@ describe('Shopify credential writer (rotated pair persistence)', () => {
   it('wiring survives a registry without the shopify slug (logged, no boot failure)', () => {
     const prisma = buildPrisma(SHOP_STORE);
     const registry: any = {}; // no providerBySlug
-    const svc = new StoresService(prisma as any, encryption as any, registry as any);
+    const svc = new StoresService(encryption as any, registry as any);
     expect(() => svc.onModuleInit()).not.toThrow();
   });
 });

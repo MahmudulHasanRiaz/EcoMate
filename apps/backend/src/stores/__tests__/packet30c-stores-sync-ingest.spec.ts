@@ -151,9 +151,7 @@ describe('packet30c category service dual-path', () => {
     };
     const runs = { upsertIssue: jest.fn(), recordItem: jest.fn() };
     const { database, calls } = makeDatabase(() => []);
-    const svc = new CategorySyncService(
-      prisma as never,
-      runs as never,
+    const svc = new CategorySyncService(runs as never,
       database as never,
       flags(false),
     );

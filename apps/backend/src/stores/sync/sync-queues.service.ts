@@ -25,7 +25,6 @@ import {
   entitlementForProviderSlug,
   entitlementForStoreKind,
 } from '@ecomate/shared-types';
-import { PrismaService } from '../../prisma/prisma.service';
 import { SyncRunService } from './sync-run.service';
 import { CacheService } from '../../cache/cache.service';
 import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
@@ -93,7 +92,6 @@ export class SyncQueuesService {
     // the service manually keep working; without it the provider layer
     // is skipped (the shared-key check above still runs). Production
     // always wires it via StoresModule (PrismaModule).
-    @Optional() private readonly prisma?: PrismaService,
     // Packet30-C ('stores.sync-maintenance', flag OFF).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
     @Optional()
@@ -264,15 +262,9 @@ export class SyncQueuesService {
     }
     const storeId = typeof data.storeId === 'string' ? data.storeId : null;
     if (!storeId) return null;
-    const dz = storesSyncMaintenance(this.flags, this.drizzleRepo);
-    if (!dz && !this.prisma) return null;
     try {
-      const kind = dz
-        ? await dz.repository.storeKind(dz.tenantId, storeId)
-        : ((await this.prisma!.store.findUnique({
-            where: { id: storeId },
-            select: { kind: true },
-          })) as { kind: string } | null)?.kind;
+      const dz = storesSyncMaintenance(this.flags, this.drizzleRepo);
+      const kind = await dz.repository.storeKind(dz.tenantId, storeId);
       if (!kind) return null;
       return entitlementForStoreKind(kind)?.featureKey ?? null;
     } catch (err) {

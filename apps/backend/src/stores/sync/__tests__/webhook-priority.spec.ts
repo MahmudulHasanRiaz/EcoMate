@@ -136,7 +136,7 @@ describe('manual replay enqueues at priority 1 (G-14)', () => {
     } as any;
     const enqueueOrThrow = jest.fn().mockResolvedValue({ id: 'job-9' });
     const queues = { enqueueOrThrow } as any;
-    const svc = new WebhookFailuresService(prisma, runs, queues);
+    const svc = new WebhookFailuresService(runs, queues);
 
     const res = await svc.replay('failure-1', 'store-1', 'actor-1');
     expect(res).toEqual({ replayed: true, runId: 'run-9', jobId: 'webhook-retry:dk-1' });
@@ -187,7 +187,7 @@ describe('reconcile enqueue sites pass priority 10 (G-14)', () => {
     } as any;
     const enqueue = jest.fn().mockResolvedValue(undefined);
     const queues = { enqueue } as any;
-    const svc = new StoreOrderReconcileService(prisma, runs, queues, {} as any, {} as any);
+    const svc = new StoreOrderReconcileService(runs, queues, {} as any, {} as any);
 
     const res = await svc.tickHourly();
     expect(res.enqueued).toEqual(['run-a', 'run-b']);

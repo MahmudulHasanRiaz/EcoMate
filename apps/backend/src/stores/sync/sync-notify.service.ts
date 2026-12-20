@@ -15,7 +15,6 @@
  * Absent all three → skip with a debug log (visible, never silent).
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -40,7 +39,6 @@ export class SyncNotifyService {
   private readonly logger = new Logger(SyncNotifyService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     @Optional() private readonly emailQueue?: EmailQueueService,
     // Packet30-C ('stores.sync-maintenance', flag OFF).
     @Optional() @Inject(DATABASE_SERVICE) database?: DatabaseService,
@@ -68,13 +66,10 @@ export class SyncNotifyService {
     }
     try {
       const dz = storesSyncMaintenance(this.flags, this.drizzleRepo);
-      const storeName = dz
-        ? ((await dz.repository
-            .storeName(dz.tenantId, storeId)
-            .catch(() => null)) ?? storeId)
-        : (((await this.prisma.store
-            .findUnique({ where: { id: storeId } })
-            .catch(() => null)) as any)?.name ?? storeId);
+      const storeName =
+        (await dz.repository
+          .storeName(dz.tenantId, storeId)
+          .catch(() => null)) ?? storeId;
       await this.emailQueue.send({
         to,
         subject: `[EcoMate sync] ${issue.code} repeated ${issue.occurrences}x on ${storeName}`,
@@ -106,20 +101,7 @@ export class SyncNotifyService {
   private async resolveRecipient(): Promise<string | null> {
     const envHit = process.env['SYNC_FAILURE_NOTIFY_EMAIL'] ?? process.env['ADMIN_EMAIL'];
     if (envHit && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(envHit)) return envHit;
-    try {
-      // SaaS: the tenant DB has NO User model (admin users live in the
-      // platform DB), so this lookup is best-effort by design — the
-      // `as any` + optional chaining yields undefined and the notifier
-      // falls back to the env-var recipient (or skips when unset).
-      const admin = await (this.prisma as any).user?.findFirst?.({
-        where: { role: 'superadmin' },
-        orderBy: { createdAt: 'desc' },
-        select: { email: true },
-      });
-      if (admin?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(admin.email)) return admin.email;
-    } catch {
-      // Best-effort only.
-    }
+    // Tenant DB has no superadmin role column; env recipient only.
     return null;
   }
 }

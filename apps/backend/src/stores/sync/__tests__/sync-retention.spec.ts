@@ -141,7 +141,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'item-new', createdAt: daysAgo(10) },
       ],
     });
-    const svc = new SyncRetentionService(prisma);
+    const svc = new SyncRetentionService();
     const res = await svc.purge(NOW);
     // +1 run row: the MAINTENANCE audit run created by purge itself (new).
     expect(res.runs).toBe(1);
@@ -159,7 +159,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'a-new', createdAt: daysAgo(89) },
       ],
     });
-    const res = await new SyncRetentionService(prisma).purge(NOW);
+    const res = await new SyncRetentionService().purge(NOW);
     expect(res.attempts).toBe(1);
     expect([...t.syncAttempt.rows.keys()]).toEqual(expect.arrayContaining(['a-new']));
     expect([...t.syncAttempt.rows.keys()]).not.toContain('a-old');
@@ -174,7 +174,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'i-open-ancient', status: 'OPEN', resolvedAt: null, lastSeenAt: daysAgo(400) },
       ],
     });
-    const res = await new SyncRetentionService(prisma).purge(NOW);
+    const res = await new SyncRetentionService().purge(NOW);
     expect(res.issues).toBe(2);
     const remaining = [...t.storeSyncIssue.rows.keys()];
     expect(remaining).toEqual(expect.arrayContaining(['i-res-new', 'i-open-ancient']));
@@ -193,7 +193,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
         { id: 'h-new', checkedAt: daysAgo(1) },
       ],
     });
-    const res = await new SyncRetentionService(prisma).purge(NOW);
+    const res = await new SyncRetentionService().purge(NOW);
     expect(res.deliveries).toBe(1);
     expect(res.healthChecks).toBe(1);
     expect([...t.storeWebhookDelivery.rows.keys()]).not.toContain('d-old');
@@ -205,7 +205,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
       runs: [{ id: 'run-old', startedAt: daysAgo(60) }],
       restoreBlocked: true,
     });
-    const res = await new SyncRetentionService(prisma).purge(NOW);
+    const res = await new SyncRetentionService().purge(NOW);
     expect(res.deferred).toBe(true);
     expect(res.runs).toBe(0);
     expect(t.syncRun.deleteMany).not.toHaveBeenCalled();
@@ -220,7 +220,7 @@ describe('SyncRetentionService.purge (P11 BR-19)', () => {
       failOn: 'syncAttempt',
     });
     // Silence the Nest logger output; assert via state instead.
-    const svc = new SyncRetentionService(prisma);
+    const svc = new SyncRetentionService();
     await expect(svc.purge(NOW)).rejects.toThrow('disk on fire');
     const runs = [...t.syncRun.rows.values()];
     expect(runs.some((r: any) => r.status === 'FAILED')).toBe(true);
@@ -264,7 +264,7 @@ describe('BR-19 compact-state: 200 failed attempts → exactly 1 OPEN issue', ()
 
   it('collapses 200 failures into one compact OPEN row (occurrences=200)', async () => {
     const { prisma, issues } = issuePrisma();
-    const runs = new SyncRunService(prisma);
+    const runs = new SyncRunService();
     for (let i = 0; i < 200; i++) {
       await runs.recordAttempt({
         storeId: 'store-1',
@@ -297,7 +297,7 @@ describe('SyncRetentionService.purge multi-batch drain (Round 3)', () => {
       id: `item-${i}`, createdAt: daysAgo(40),
     }));
     const { prisma, t } = retentionPrisma({ items });
-    const res = await new SyncRetentionService(prisma).purge(NOW);
+    const res = await new SyncRetentionService().purge(NOW);
     expect(res.items).toBe(2500);
     expect(t.syncRunItem.rows.size).toBe(0);
   });

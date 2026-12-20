@@ -502,8 +502,8 @@ describeGolden('packet36-A residue golden', () => {
   });
 
   it('order-others: whole-op parity + isolation + not-found', async () => {
-    const off = new OrderOthersService(prismaA, db, flags(false));
-    const on = new OrderOthersService(prismaA, db, flags(true));
+    const off = new OrderOthersService(db, flags(false));
+    const on = new OrderOthersService(db, flags(true));
     const a = await inTenant(TENANT_A, () => off.getForOrder('ord-a'));
     const b = await inTenant(TENANT_B, () => on.getForOrder('ord-b'));
     expect(strip(b, 'b')).toEqual(strip(a, 'a'));

@@ -54,8 +54,8 @@ const SWS = { id: 'store-1', kind: 'WOOCOMMERCE', settings: {}, secrets: {} };
 describe('category lifecycle §8.9 (P4)', () => {
   it('ensurePath creates parent-first and writes one mapping per level', async () => {
     const { prisma, mappings } = mockPrisma();
-    const runs = new SyncRunService(prisma);
-    const svc = new CategorySyncService(prisma, runs);
+    const runs = new SyncRunService();
+    const svc = new CategorySyncService(runs);
     const fake = new FakeProvider();
     const ref = await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     expect(ref?.providerId).toBeDefined();
@@ -66,8 +66,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('re-sync is idempotent: mapped levels make zero provider calls', async () => {
     const { prisma } = mockPrisma();
-    const runs = new SyncRunService(prisma);
-    const svc = new CategorySyncService(prisma, runs);
+    const runs = new SyncRunService();
+    const svc = new CategorySyncService(runs);
     const fake = new FakeProvider();
     await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     const callsAfterFirst = fake.calls.length;
@@ -77,8 +77,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('rename updates the mapped term (never a second term)', async () => {
     const { prisma, mappings } = mockPrisma();
-    const runs = new SyncRunService(prisma);
-    const svc = new CategorySyncService(prisma, runs);
+    const runs = new SyncRunService();
+    const svc = new CategorySyncService(runs);
     const fake = new FakeProvider();
     await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     const before = mappings.get('store-1:cat-leaf').externalTermId;
@@ -89,8 +89,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('move failure raises an actionable issue instead of duplicating', async () => {
     const { prisma, issues } = mockPrisma();
-    const runs = new SyncRunService(prisma);
-    const svc = new CategorySyncService(prisma, runs);
+    const runs = new SyncRunService();
+    const svc = new CategorySyncService(runs);
     const fake = new FakeProvider();
     await svc.ensurePath(STORE as any, fake as any, SWS as any, 'cat-leaf', 'run-1');
     fake.injectFailure({ method: 'moveCategory', times: 99, category: ProviderErrorCategory.INVALID_REQUEST, message: 'cannot re-parent' });
@@ -100,8 +100,8 @@ describe('category lifecycle §8.9 (P4)', () => {
 
   it('unsupported categoryModel → CATEGORY_UNSUPPORTED notice, null ref (products proceed)', async () => {
     const { prisma, issues, items } = mockPrisma();
-    const runs = new SyncRunService(prisma);
-    const svc = new CategorySyncService(prisma, runs);
+    const runs = new SyncRunService();
+    const svc = new CategorySyncService(runs);
     const noCats = { declaredCapabilities: { categories: false, categoryModel: 'unsupported' } };
     const ref = await svc.ensurePath(STORE as any, noCats as any, SWS as any, 'cat-leaf', 'run-1');
     expect(ref).toBeNull();

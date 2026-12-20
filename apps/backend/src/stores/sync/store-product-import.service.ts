@@ -22,7 +22,6 @@
  * Each item runs in its own transaction; the processor catches unexpected
  * throws and records FAILED:UNEXPECTED.
  */
-import { Prisma } from '@prisma/client';
 import {
   BadRequestException,
   ForbiddenException,
@@ -31,6 +30,10 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -44,7 +47,6 @@ import {
 } from '../stores-product-sync-drizzle.repository';
 import { randomUUID } from 'crypto';
 import { ProviderError, ProviderErrorCategory } from '../../marketing/ad-provider.adapter';
-import { PrismaService } from '../../prisma/prisma.service';
 import { TenantLimitsService } from '../../entitlements/tenant-limits.service';
 import { computeEffectivePrice } from '../../products/product-pricing';
 import type {
@@ -318,7 +320,6 @@ export class StoreProductImportService {
   private readonly logger = new Logger(StoreProductImportService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly stores: StoresService,
     private readonly registry: ProviderRegistryService,
     private readonly runs: SyncRunService,
@@ -342,7 +343,12 @@ export class StoreProductImportService {
     this.drizzleImportRepo = database
       ? new StoresProductSyncDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
   }
+
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
 
   private readonly drizzleReads?: StoresDrizzleRepository;
   private readonly drizzleImportRepo?: StoresProductSyncDrizzleRepository;
@@ -360,22 +366,16 @@ export class StoreProductImportService {
 
   private async mappingByExternal(storeId: string, externalId: string): Promise<any> {
     const d = this.drizzleImport();
-    if (d) return d.repository.productMappingByExternal(d.tenantId, storeId, externalId);
-    return this.prisma.storeProductMapping.findUnique({
-      where: { storeId_externalId: { storeId, externalId } },
-      select: { productId: true, origin: true },
-    });
+    return d.repository.productMappingByExternal(d.tenantId, storeId, externalId);
   }
 
   private async upsertSkip(storeId: string, externalId: string, note: string | null, skippedBy: string | null): Promise<any> {
     const d = this.drizzleImport();
-    if (d) {
-      return d.repository.upsertImportSkip(d.tenantId, { storeId, externalId, note, skippedBy });
-    }
-    return this.prisma.storeProductImportSkip.upsert({
-      where: { storeId_externalId: { storeId, externalId } },
-      create: { storeId, externalId, note, skippedBy },
-      update: { note, skippedBy, skippedAt: new Date() },
+    return d.repository.upsertImportSkip(d.tenantId, {
+      storeId,
+      externalId,
+      note,
+      skippedBy,
     });
   }
 
@@ -436,15 +436,9 @@ export class StoreProductImportService {
     // "New since last import": created after the last batch run started.
     // No prior import run ⇒ nothing is "new" (everything is first sight).
     const dLast = this.drizzleImport();
-    const lastImport = dLast
-      ? await dLast.repository
-          .importLastStartedAt(dLast.tenantId, storeId)
-          .then((startedAt) => (startedAt ? { startedAt } : null))
-      : await this.prisma.syncRun.findFirst({
-          where: { storeId, scope: 'PRODUCT_IMPORT' as any, parentRunId: null },
-          orderBy: { startedAt: 'desc' },
-          select: { startedAt: true },
-        });
+    const lastImport = await dLast.repository
+      .importLastStartedAt(dLast.tenantId, storeId)
+      .then((startedAt) => (startedAt ? { startedAt } : null));
     const rows = await this.annotateCatalogRows(
       storeId,
       products,
@@ -536,62 +530,25 @@ export class StoreProductImportService {
     // Packet32-A: six annotate legs, one snapshot read tx on
     // the Drizzle path; Prisma path unchanged below.
     const dAnnotate = this.drizzleImport();
-    const annotate = dAnnotate
-      ? await dAnnotate.repository.catalogAnnotateRows(
-          dAnnotate.tenantId,
-          storeId,
-          remoteIds,
-          [...skuCandidateSet],
-          [...firstWordSet],
-        )
-      : null;
-    const [mappings, skips] = annotate
-      ? [annotate.mappings, annotate.skips]
-      : await Promise.all([
-          this.prisma.storeProductMapping.findMany({
-            where: { storeId, externalId: { in: remoteIds } },
-            select: { externalId: true, productId: true },
-          }),
-          this.prisma.storeProductImportSkip.findMany({
-            where: { storeId, externalId: { in: remoteIds } },
-            select: { externalId: true, note: true, skippedAt: true },
-          }),
-        ]);
+    const annotate = await dAnnotate.repository.catalogAnnotateRows(
+      dAnnotate.tenantId,
+      storeId,
+      remoteIds,
+      [...skuCandidateSet],
+      [...firstWordSet],
+    );
+    const [mappings, skips] = [annotate.mappings, annotate.skips];
     const mappingByExternal = new Map(mappings.map((m) => [m.externalId, m]));
     const skipByExternal = new Map(skips.map((s) => [s.externalId, s]));
     // StoreProductMapping has no product relation — resolve linked
     // products' display names in one follow-up query.
-    const linkedProducts = annotate
-      ? annotate.linkedProducts
-      : mappings.length > 0
-        ? await this.prisma.product.findMany({
-            where: { id: { in: mappings.map((m) => m.productId) } },
-            select: { id: true, name: true, sku: true },
-          })
-        : [];
+    const linkedProducts = annotate.linkedProducts;
     const linkedById = new Map(linkedProducts.map((p) => [p.id, p]));
 
     // Tier 1 — normalized exact SKU (candidates computed above;
     // final comparison is normalized in-memory).
     const skuCandidates = skuCandidateSet;
-    const [skuProducts, skuVariants] = annotate
-      ? [annotate.skuProducts, annotate.skuVariants]
-      : skuCandidates.size > 0
-        ? await Promise.all([
-            this.prisma.product.findMany({
-              where: { sku: { in: [...skuCandidates] } },
-              select: { id: true, name: true, sku: true },
-            }),
-            this.prisma.productVariant.findMany({
-              where: { sku: { in: [...skuCandidates] } },
-              select: {
-                sku: true,
-                productId: true,
-                product: { select: { id: true, name: true, sku: true } },
-              },
-            }),
-          ])
-        : [[], []];
+    const [skuProducts, skuVariants] = [annotate.skuProducts, annotate.skuVariants];
     const productByNormSku = new Map<string, { id: string; name: string; sku: string | null }>();
     for (const p of skuProducts) {
       if (p.sku) productByNormSku.set(normalizeSku(p.sku), p);
@@ -606,19 +563,7 @@ export class StoreProductImportService {
     // Tier 2 — name similarity pool (first words above), scored
     // in-memory per row.
     const firstWords = firstWordSet;
-    const namePool = annotate
-      ? annotate.namePool
-      : firstWords.size > 0
-        ? await this.prisma.product.findMany({
-            where: {
-              OR: [...firstWords].map((w) => ({
-                name: { contains: w, mode: 'insensitive' as const },
-              })),
-            },
-            take: 50,
-            select: { id: true, name: true, sku: true },
-          })
-        : [];
+    const namePool = annotate.namePool;
 
     return bodies.map((b) => {
       const remoteId = String(b.id ?? '');
@@ -759,9 +704,7 @@ export class StoreProductImportService {
         throw new BadRequestException('categoryId is required for assign_one category mode.');
       }
       const dCat = this.drizzleImport();
-      const cat = dCat
-        ? await dCat.repository.categoryExists(dCat.tenantId, dto.categoryId)
-        : await this.prisma.category.findUnique({ where: { id: dto.categoryId } });
+      const cat = await dCat.repository.categoryExists(dCat.tenantId, dto.categoryId);
       if (!cat) {
         throw new BadRequestException(`Category ${dto.categoryId} does not exist.`);
       }
@@ -770,17 +713,10 @@ export class StoreProductImportService {
     if (linkTargetIds.length > 0) {
       const dTargets = this.drizzleImport();
       const foundIds = new Set(
-        dTargets
-          ? await dTargets.repository.importLinkTargetIds(
-              dTargets.tenantId,
-              linkTargetIds,
-            )
-          : (
-              await this.prisma.product.findMany({
-                where: { id: { in: linkTargetIds } },
-                select: { id: true },
-              })
-            ).map((p) => p.id),
+        await dTargets.repository.importLinkTargetIds(
+          dTargets.tenantId,
+          linkTargetIds,
+        ),
       );
       const missing = linkTargetIds.filter((id) => !foundIds.has(id));
       if (missing.length > 0) {
@@ -820,26 +756,9 @@ export class StoreProductImportService {
     // Idempotency (§13.2): same key + same store = the same confirm.
     if (options.idempotencyKey) {
       const dIdem = this.drizzleImport();
-      const existing = dIdem
-        ? await dIdem.repository
-            .importIdempotentRunId(
-              dIdem.tenantId,
-              storeId,
-              options.idempotencyKey,
-            )
-            .then((id) => (id ? { id } : null))
-        : await this.prisma.syncRun.findFirst({
-            where: {
-              storeId,
-              scope: 'PRODUCT_IMPORT' as any,
-              parentRunId: null,
-              metadata: {
-                path: ['import', 'idempotencyKey'],
-                equals: options.idempotencyKey,
-              } as any,
-            },
-            select: { id: true },
-          });
+      const existing = await dIdem.repository
+        .importIdempotentRunId(dIdem.tenantId, storeId, options.idempotencyKey)
+        .then((id) => (id ? { id } : null));
       if (existing) {
         return { runId: existing.id, deduped: true };
       }
@@ -857,17 +776,12 @@ export class StoreProductImportService {
       metadata: metadata as unknown as Record<string, unknown>,
     });
     const dTotal = this.drizzleImport();
-    if (dTotal) {
+    {
       await dTotal.repository.setSyncRunTotalCount(
         dTotal.tenantId,
         batch.id,
         decisions.length,
       );
-    } else {
-      await this.prisma.syncRun.update({
-        where: { id: batch.id },
-        data: { totalCount: decisions.length },
-      });
     }
 
     for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
@@ -982,6 +896,53 @@ export class StoreProductImportService {
 
   // ---- LINK (§15.5 minus step 5, R1/R2/R9) ----
 
+  private async localProductForLink(productId: string): Promise<any> {
+    const pinned = selectStoresPinned(this.pinnedRepo);
+    return pinned.repository.read(pinned.tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT p.id, p.name, p.slug, p.type::text AS type, p.description, ' +
+          'p."shortDesc", p."basePrice"::text AS "basePrice", ' +
+          'p."salePrice"::text AS "salePrice", p.sku, p.images, ' +
+          'p."seoMeta", p."isActive", p.status::text AS status, ' +
+          'p."categoryId", p."brandId", p.tags FROM "Product" p ' +
+          'WHERE p.tenant_id = $1 AND p.id = $2 LIMIT 1',
+        [pinned.tenantId, productId],
+      );
+      if (!rows[0]) return null;
+      const variants = await tx.query(
+        'SELECT v.id, v.sku, v.price::text AS price, ' +
+          'v."salePrice"::text AS "salePrice", v."isActive", v.image ' +
+          'FROM "ProductVariant" v WHERE v.tenant_id = $1 ' +
+          'AND v."productId" = $2 ORDER BY v."sortOrder" ASC, v.id ASC',
+        [pinned.tenantId, productId],
+      );
+      const variantIds = variants.map((v: any) => v.id as string);
+      const attrRows = variantIds.length
+        ? await tx.query(
+            'SELECT a."variantId", a."attributeValueId" ' +
+              'FROM "ProductVariantAttributeValue" a ' +
+              'WHERE a.tenant_id = $1 AND a."variantId" = ANY($2::text[])',
+            [pinned.tenantId, variantIds],
+          )
+        : [];
+      const productTags = await tx.query(
+        'SELECT t."productId", t."tagId" FROM "ProductTag" t ' +
+          'WHERE t.tenant_id = $1 AND t."productId" = $2',
+        [pinned.tenantId, productId],
+      );
+      return {
+        ...rows[0],
+        variants: variants.map((v: any) => ({
+          ...v,
+          attributeValues: attrRows.filter(
+            (a: any) => a.variantId === v.id,
+          ),
+        })),
+        productTags,
+      };
+    });
+  }
+
   private async linkProduct(
     ctx: ImportRunContext,
     decision: ImportDecisionDto,
@@ -991,23 +952,16 @@ export class StoreProductImportService {
   ): Promise<ImportOutcome> {
     const remoteId = decision.remoteId;
     const productId = decision.productId!;
-    const local = await this.prisma.product.findUnique({
-      where: { id: productId },
-      include: {
-        variants: { include: { attributeValues: true } },
-        productTags: true,
-      },
-    });
+    const local = await this.localProductForLink(productId);
     if (!local) {
       return this.fail(ctx, remoteId, 'FAILED:LINK_TARGET_MISSING', `Link target product ${productId} no longer exists.`);
     }
     const dLink = this.drizzleImport();
-    const clash = dLink
-      ? await dLink.repository.productMapping(dLink.tenantId, ctx.storeId, productId)
-      : await this.prisma.storeProductMapping.findUnique({
-          where: { storeId_productId: { storeId: ctx.storeId, productId } },
-          select: { externalId: true },
-        });
+    const clash = await dLink.repository.productMapping(
+      dLink.tenantId,
+      ctx.storeId,
+      productId,
+    );
     if (clash) {
       return this.fail(
         ctx,
@@ -1037,14 +991,13 @@ export class StoreProductImportService {
     const ecoFields = readEcoMateFields(local);
     const baselineRows = this.adoptBaselines(fields, snapshots, ecoFields, ctx.provider);
 
-    const assignment = dLink
-      ? (await dLink.repository.assignmentExists(dLink.tenantId, ctx.storeId, productId))
-        ? { id: 'exists' }
-        : null
-      : await this.prisma.productStoreAssignment.findUnique({
-          where: { storeId_productId: { storeId: ctx.storeId, productId } },
-          select: { id: true },
-        });
+    const assignment = (await dLink.repository.assignmentExists(
+      dLink.tenantId,
+      ctx.storeId,
+      productId,
+    ))
+      ? { id: 'exists' }
+      : null;
     const productActive = local.status !== 'draft' && local.isActive;
     const assignmentAction = decideAssignment({
       decision: 'link',
@@ -1063,7 +1016,6 @@ export class StoreProductImportService {
 
     let skuMismatch: string | null = null;
     try {
-      if (dLink) {
         const linked = await dLink.repository.importLinkTx(dLink.tenantId, {
           storeId: ctx.storeId,
           productId,
@@ -1075,78 +1027,6 @@ export class StoreProductImportService {
           skuTargets,
         });
         skuMismatch = linked.skuMismatch;
-      } else {
-      await this.prisma.$transaction(async (tx) => {
-        await tx.storeProductMapping.create({
-          data: {
-            storeId: ctx.storeId,
-            productId,
-            externalId: remoteId,
-            externalUrl: normalized.externalUrl,
-            origin: 'IMPORT_LINK',
-          },
-        });
-        // One multi-row insert (Round 3). No skipDuplicates: a
-        // duplicate (storeId, variantId)/(storeId, externalId) still
-        // fails the transaction exactly as the sequential creates did,
-        // landing in the ALREADY_LINKED race net below.
-        if (variantPairs.length > 0) {
-          await tx.storeVariantMapping.createMany({
-            data: variantPairs.map((pair) => ({
-              storeId: ctx.storeId,
-              productId,
-              variantId: pair.variantId,
-              externalId: pair.externalId,
-              origin: 'IMPORT_LINK' as const,
-            })),
-          });
-        }
-        for (const row of baselineRows) {
-          await tx.productStoreFieldState.upsert({
-            where: { storeId_productId_field: { storeId: ctx.storeId, productId, field: row.field } },
-            create: {
-              storeId: ctx.storeId,
-              productId,
-              field: row.field,
-              ownership: row.ownership as any,
-              baselineHash: row.baselineHash,
-              externalHash: row.externalHash,
-              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
-              ecoMateHashAtRebase: row.ecoMateHashAtRebase,
-              evidence: row.evidence as any,
-            } as any,
-            update: {
-              ownership: row.ownership as any,
-              baselineHash: row.baselineHash,
-              externalHash: row.externalHash,
-              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
-              ecoMateHashAtRebase: row.ecoMateHashAtRebase,
-              evidence: row.evidence as any,
-            } as any,
-          });
-        }
-        if (assignmentAction === 'create') {
-          await tx.productStoreAssignment.create({
-            data: { storeId: ctx.storeId, productId, source: 'MANUAL', available: true },
-          });
-        }
-        for (const sku of skuTargets) {
-          const held = await tx.storeSkuMapping.findUnique({
-            where: { storeId_sku: { storeId: ctx.storeId, sku } },
-            select: { productId: true },
-          });
-          if (held && held.productId && held.productId !== productId) {
-            skuMismatch = sku;
-            continue;
-          }
-          await tx.storeSkuMapping.upsert({
-            where: { storeId_sku: { storeId: ctx.storeId, sku } },
-            create: { storeId: ctx.storeId, sku, productId },
-            update: { productId },
-          });
-        }
-      });
-      }
     } catch (err) {
       if (this.isUniqueViolation(err)) {
         // Race net (order ingest / a concurrent import linked first).
@@ -1235,14 +1115,9 @@ export class StoreProductImportService {
     }
     const dCreate = this.drizzleImport();
     if (variantSkus.length > 0) {
-      const clash = dCreate
-        ? await dCreate.repository
-            .variantSkuClash(dCreate.tenantId, variantSkus)
-            .then((sku) => (sku ? { sku } : null))
-        : await this.prisma.productVariant.findFirst({
-            where: { sku: { in: variantSkus } },
-            select: { sku: true },
-          });
+      const clash = await dCreate.repository
+        .variantSkuClash(dCreate.tenantId, variantSkus)
+        .then((sku) => (sku ? { sku } : null));
       if (clash) {
         return this.fail(ctx, remoteId, 'FAILED:VARIANT_SKU_COLLISION', `Variant SKU ${clash.sku} is already in use by another product.`);
       }
@@ -1252,14 +1127,12 @@ export class StoreProductImportService {
     // is not unique). Recorded as an issue after the create commits.
     const skuCollision =
       normalized.sku.length > 0
-        ? dCreate
-          ? (await dCreate.repository.productSkuExists(dCreate.tenantId, normalized.sku))
-            ? { id: 'exists' }
-            : null
-          : await this.prisma.product.findFirst({
-              where: { sku: normalized.sku },
-              select: { id: true },
-            })
+        ? (await dCreate.repository.productSkuExists(
+            dCreate.tenantId,
+            normalized.sku,
+          ))
+          ? { id: 'exists' }
+          : null
         : null;
 
     const catStats = await this.resolveCategoryIds(ctx, normalized);
@@ -1298,210 +1171,58 @@ export class StoreProductImportService {
     const slug = await this.ensureUniqueSlug(normalized.slug);
 
     const createOnce = async (slugAttempt: string) => {
-      if (dCreate) {
-        return dCreate.repository.importCreateTx(dCreate.tenantId, {
-          storeId: ctx.storeId,
-          externalId: remoteId,
-          externalUrl: normalized.externalUrl,
-          product: {
-            name: normalized.name,
-            slug: slugAttempt,
-            type,
-            description: normalized.description,
-            shortDesc: normalized.shortDescription,
-            basePrice: normalized.basePrice,
-            salePrice: normalized.salePrice,
-            effectivePrice,
-            sku: normalized.sku,
-            managedStockQuantity: normalized.stock.manageStock ? normalized.stock.quantity : 0,
-            manageStock: normalized.stock.manageStock,
-            categoryId: categoryIds[0] ?? null,
-            tags: normalized.tags,
-            seoMeta: normalized.seoMeta as Record<string, unknown>,
-            isActive: normalized.isActive,
-            status: normalized.status,
-            brandId,
-          },
-          variants: normalized.variants.map((v) => ({
-            sku: v.sku,
-            externalId: v.externalId,
-            price: v.price,
-            salePrice: v.salePrice,
-            managedStockQuantity: v.manageStock ? v.stockQuantity : 0,
-            image: v.imageSrc,
-            isActive: v.isActive,
-            attributeValueIds: v.attributes
-              .map((attr) => attrValueIds.get(attr.name)?.get(attr.value))
-              .filter((id): id is string => Boolean(id)),
-          })),
-          categoryIds,
-          tagIds,
-          createAssignment:
-            decideAssignment({ decision: 'create', productActive: normalized.isActive, hasAssignment: false }) === 'create',
-          skuAnchor: normalized.sku || null,
-          buildBaselineRows: ({ product, variants: createdVariants }) =>
-            this.adoptBaselines(
-              fields,
-              snapshots,
-              readEcoMateFields({
-                ...product,
-                variants: createdVariants.map((v) => ({ ...v, attributeValues: [] })),
-                productTags: normalized.tags,
-              }),
-              ctx.provider,
-            ),
-        });
-      }
-      let createdProductId = '';
-      let createdVariants: Array<{ id: string; sku: string; price: unknown; salePrice: unknown; isActive: boolean }> = [];
-      let skuMismatch = false;
-      await this.prisma.$transaction(async (tx) => {
-        const product = await tx.product.create({
-          data: {
-            name: normalized.name,
-            slug: slugAttempt,
-            type,
-            description: normalized.description,
-            shortDesc: normalized.shortDescription,
-            basePrice: normalized.basePrice,
-            salePrice: normalized.salePrice,
-            effectivePrice,
-            sku: normalized.sku,
-            // R4: one-time MANAGED-STOCK seed. Physical inventory is
-            // NEVER written here (it needs cost price; Woo has none).
-            managedStockQuantity: normalized.stock.manageStock ? normalized.stock.quantity : 0,
-            manageStock: normalized.stock.manageStock,
-            availabilityMode: 'MANAGED_STOCK',
-            categoryId: categoryIds[0] ?? null,
-            tags: normalized.tags,
-            images: [],
-            seoMeta: normalized.seoMeta as any,
-            isActive: normalized.isActive,
-            status: normalized.status,
-            brandId,
-          },
-        });
-        createdProductId = product.id;
-        const variantAttributeRows: Array<{ variantId: string; attributeValueId: string }> = [];
-        for (const [idx, v] of normalized.variants.entries()) {
-          const variant = await tx.productVariant.create({
-            data: {
-              productId: product.id,
-              sku: v.sku,
-              sortOrder: idx,
-              price: v.price,
-              salePrice: v.salePrice,
-              managedStockQuantity: v.manageStock ? v.stockQuantity : 0,
-              image: v.imageSrc,
-              isActive: v.isActive,
-            },
-          });
-          createdVariants.push({
-            id: variant.id,
-            sku: variant.sku,
-            price: variant.price,
-            salePrice: variant.salePrice,
-            isActive: variant.isActive,
-          });
-          for (const attr of v.attributes) {
-            const valueId = attrValueIds.get(attr.name)?.get(attr.value);
-            if (!valueId) continue;
-            variantAttributeRows.push({ variantId: variant.id, attributeValueId: valueId });
-          }
-        }
-        // Homogeneous child rows in multi-row inserts (Round 3):
-        // variant rows themselves stay individual (their ids feed the
-        // rows below); everything whose id nobody needs is batched.
-        if (variantAttributeRows.length > 0) {
-          await tx.productVariantAttributeValue.createMany({ data: variantAttributeRows });
-        }
-        const uniqueCategoryIds = [...new Set(categoryIds)];
-        if (uniqueCategoryIds.length > 0) {
-          await tx.productCategory.createMany({
-            data: uniqueCategoryIds.map((categoryId) => ({ productId: product.id, categoryId })),
-          });
-        }
-        if (tagIds.length > 0) {
-          await tx.productTag.createMany({
-            data: tagIds.map((tagId) => ({ productId: product.id, tagId })),
-          });
-        }
-        await tx.storeProductMapping.create({
-          data: {
-            storeId: ctx.storeId,
-            productId: product.id,
-            externalId: remoteId,
-            externalUrl: normalized.externalUrl,
-            origin: 'IMPORT_CREATE',
-          },
-        });
-        if (normalized.variants.length > 0) {
-          await tx.storeVariantMapping.createMany({
-            data: normalized.variants.map((v, i) => ({
-              storeId: ctx.storeId,
-              productId: product.id,
-              variantId: createdVariants[i].id,
-              externalId: v.externalId,
-              origin: 'IMPORT_CREATE' as const,
-            })),
-          });
-        }
-        // Baseline seeding (§17.1): adoptExisting over the just-created
-        // local shape vs the remote snapshots. This writes FieldState
-        // rows, never product fields (R2).
-        const ecoFields = readEcoMateFields({
-          ...product,
-          variants: createdVariants.map((v) => ({
-            ...v,
-            attributeValues: [],
-          })),
-          productTags: normalized.tags,
-        });
-        // The product was created in this transaction, so no field
-        // state can pre-exist: plain multi-row insert, identical rows
-        // to the old per-field upserts (whose update branch was
-        // unreachable here). The LINK path keeps upserts — states may
-        // already exist there.
-        const baselineRows = this.adoptBaselines(fields, snapshots, ecoFields, ctx.provider);
-        if (baselineRows.length > 0) {
-          await tx.productStoreFieldState.createMany({
-            data: baselineRows.map((row) => ({
-              storeId: ctx.storeId,
-              productId: product.id,
-              field: row.field,
-              ownership: row.ownership as any,
-              baselineHash: row.baselineHash,
-              externalHash: row.externalHash,
-              externalValue: row.externalValue === null ? Prisma.DbNull : (row.externalValue as any),
-              ecoMateHashAtRebase: row.ecoMateHashAtRebase,
-              evidence: row.evidence as any,
-            })) as any,
-          });
-        }
-        // §15.4: CREATE-active ⇒ assignment; draft ⇒ none, ever.
-        if (decideAssignment({ decision: 'create', productActive: normalized.isActive, hasAssignment: false }) === 'create') {
-          await tx.productStoreAssignment.create({
-            data: { storeId: ctx.storeId, productId: product.id, source: 'MANUAL', available: true },
-          });
-        }
-        // SKU mapping for the created product's SKU (no-steal guard).
-        if (normalized.sku) {
-          const held = await tx.storeSkuMapping.findUnique({
-            where: { storeId_sku: { storeId: ctx.storeId, sku: normalized.sku } },
-            select: { productId: true },
-          });
-          if (held && held.productId && held.productId !== product.id) {
-            skuMismatch = true;
-          } else {
-            await tx.storeSkuMapping.upsert({
-              where: { storeId_sku: { storeId: ctx.storeId, sku: normalized.sku } },
-              create: { storeId: ctx.storeId, sku: normalized.sku, productId: product.id },
-              update: { productId: product.id },
-            });
-          }
-        }
+    return dCreate.repository.importCreateTx(dCreate.tenantId, {
+        storeId: ctx.storeId,
+        externalId: remoteId,
+        externalUrl: normalized.externalUrl,
+        product: {
+          name: normalized.name,
+          slug: slugAttempt,
+          type,
+          description: normalized.description,
+          shortDesc: normalized.shortDescription,
+          basePrice: normalized.basePrice,
+          salePrice: normalized.salePrice,
+          effectivePrice,
+          sku: normalized.sku,
+          managedStockQuantity: normalized.stock.manageStock ? normalized.stock.quantity : 0,
+          manageStock: normalized.stock.manageStock,
+          categoryId: categoryIds[0] ?? null,
+          tags: normalized.tags,
+          seoMeta: normalized.seoMeta as Record<string, unknown>,
+          isActive: normalized.isActive,
+          status: normalized.status,
+          brandId,
+        },
+        variants: normalized.variants.map((v) => ({
+          sku: v.sku,
+          externalId: v.externalId,
+          price: v.price,
+          salePrice: v.salePrice,
+          managedStockQuantity: v.manageStock ? v.stockQuantity : 0,
+          image: v.imageSrc,
+          isActive: v.isActive,
+          attributeValueIds: v.attributes
+            .map((attr) => attrValueIds.get(attr.name)?.get(attr.value))
+            .filter((id): id is string => Boolean(id)),
+        })),
+        categoryIds,
+        tagIds,
+        createAssignment:
+          decideAssignment({ decision: 'create', productActive: normalized.isActive, hasAssignment: false }) === 'create',
+        skuAnchor: normalized.sku || null,
+        buildBaselineRows: ({ product, variants: createdVariants }) =>
+          this.adoptBaselines(
+            fields,
+            snapshots,
+            readEcoMateFields({
+              ...product,
+              variants: createdVariants.map((v) => ({ ...v, attributeValues: [] })),
+              productTags: normalized.tags,
+            }),
+            ctx.provider,
+          ),
       });
-      return { productId: createdProductId, variants: createdVariants, skuMismatch };
     };
 
     let created: { productId: string; variants: Array<{ id: string }>; skuMismatch: boolean };
@@ -1619,28 +1340,11 @@ export class StoreProductImportService {
 
     if (mapping && (mapping.origin === 'IMPORT_CREATE' || mapping.origin === 'IMPORT_LINK')) {
       const dGone = this.drizzleImport();
-      if (dGone) {
-        await dGone.repository.importUnlinkTx(dGone.tenantId, {
-          storeId: ctx.storeId,
-          productId: mapping.productId,
-          externalId: remoteId,
-        });
-      } else {
-      await this.prisma.$transaction(async (tx) => {
-        await tx.storeVariantMapping.deleteMany({
-          where: { storeId: ctx.storeId, productId: mapping.productId },
-        });
-        await tx.productStoreFieldState.deleteMany({
-          where: { storeId: ctx.storeId, productId: mapping.productId },
-        });
-        await tx.productStoreAssignment.deleteMany({
-          where: { storeId: ctx.storeId, productId: mapping.productId },
-        });
-        await tx.storeProductMapping.delete({
-          where: { storeId_externalId: { storeId: ctx.storeId, externalId: remoteId } },
-        });
+      await dGone.repository.importUnlinkTx(dGone.tenantId, {
+        storeId: ctx.storeId,
+        productId: mapping.productId,
+        externalId: remoteId,
       });
-      }
       await this.runs.upsertIssue({
         storeId: ctx.storeId,
         code: 'REMOTE_DELETED',
@@ -1695,9 +1399,7 @@ export class StoreProductImportService {
       throw new ForbiddenException('Product import is disabled for this deployment.');
     }
     const dBatch = this.drizzleImport();
-    const batch = dBatch
-      ? await dBatch.repository.syncRunById(dBatch.tenantId, batchRunId)
-      : await this.prisma.syncRun.findUnique({ where: { id: batchRunId } });
+    const batch = await dBatch.repository.syncRunById(dBatch.tenantId, batchRunId);
     if (!batch || (batch as any).scope !== 'PRODUCT_IMPORT' || (batch as any).parentRunId) {
       throw new BadRequestException(`No import batch run ${batchRunId}.`);
     }
@@ -1720,17 +1422,10 @@ export class StoreProductImportService {
 
     const children = await this.runs.childRuns(batchRunId);
     const dFailed = this.drizzleImport();
-    const failedExternalIds = dFailed
-      ? await dFailed.repository.failedImportExternalIds(
-          dFailed.tenantId,
-          children.map((c) => c.id),
-        )
-      : (
-          await this.prisma.syncRunItem.findMany({
-            where: { runId: { in: children.map((c) => c.id) }, status: 'FAILED' as any },
-            select: { externalObjectId: true },
-          })
-        ).map((i) => i.externalObjectId);
+    const failedExternalIds = await dFailed.repository.failedImportExternalIds(
+      dFailed.tenantId,
+      children.map((c) => c.id),
+    );
     const failedIds = new Set(failedExternalIds.filter(Boolean));
     const retryDecisions = stored.decisions.filter((d) => failedIds.has(d.remoteId));
     if (retryDecisions.length === 0) {
@@ -1756,17 +1451,12 @@ export class StoreProductImportService {
       metadata: retryMeta as unknown as Record<string, unknown>,
     });
     const dRetryTotal = this.drizzleImport();
-    if (dRetryTotal) {
+    {
       await dRetryTotal.repository.setSyncRunTotalCount(
         dRetryTotal.tenantId,
         retryBatch.id,
         retryDecisions.length,
       );
-    } else {
-      await this.prisma.syncRun.update({
-        where: { id: retryBatch.id },
-        data: { totalCount: retryDecisions.length },
-      });
     }
     for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
       const pageDecisions = retryDecisions.slice(
@@ -1846,25 +1536,9 @@ export class StoreProductImportService {
   async bumpImageJobsTotal(batchRunId: string, delta: number): Promise<void> {
     if (delta <= 0) return;
     const dBump = this.drizzleImport();
-    if (dBump) {
-      // Atomic jsonb increment (packet32-A); no meta = no-op.
-      await dBump.repository.bumpImageJobsTotal(dBump.tenantId, batchRunId, delta);
-      return;
-    }
-    const batch = await this.prisma.syncRun.findUnique({
-      where: { id: batchRunId },
-      select: { metadata: true },
-    });
-    const meta = (batch?.metadata as ImportBatchMetadata | null)?.import;
-    if (!meta) return;
-    await this.prisma.syncRun.update({
-      where: { id: batchRunId },
-      data: {
-        metadata: {
-          import: { ...meta, imageJobsTotal: (meta.imageJobsTotal ?? 0) + delta },
-        } as any,
-      },
-    });
+    // Atomic jsonb increment (packet32-A); no meta = no-op.
+    await dBump.repository.bumpImageJobsTotal(dBump.tenantId, batchRunId, delta);
+
   }
 
   /**
@@ -1880,36 +1554,12 @@ export class StoreProductImportService {
       return;
     }
     const dBumpSummary = this.drizzleImport();
-    if (dBumpSummary) {
-      await dBumpSummary.repository.bumpImportSummary(
-        dBumpSummary.tenantId,
-        batchRunId,
-        delta,
-      );
-      return;
-    }
-    const batch = await this.prisma.syncRun.findUnique({
-      where: { id: batchRunId },
-      select: { metadata: true },
-    });
-    const meta = (batch?.metadata as ImportBatchMetadata | null)?.import;
-    if (!meta) return;
-    const prev = meta.summary ?? { variantsImported: 0, categoriesCreated: 0, categoriesReused: 0 };
-    await this.prisma.syncRun.update({
-      where: { id: batchRunId },
-      data: {
-        metadata: {
-          import: {
-            ...meta,
-            summary: {
-              variantsImported: prev.variantsImported + delta.variantsImported,
-              categoriesCreated: prev.categoriesCreated + delta.categoriesCreated,
-              categoriesReused: prev.categoriesReused + delta.categoriesReused,
-            },
-          },
-        } as any,
-      },
-    });
+    await dBumpSummary.repository.bumpImportSummary(
+      dBumpSummary.tenantId,
+      batchRunId,
+      delta,
+    );
+
   }
 
   /**
@@ -1940,8 +1590,7 @@ export class StoreProductImportService {
 
   async getBatchRun(batchRunId: string) {
     const d = this.drizzleImport();
-    if (d) return d.repository.syncRunById(d.tenantId, batchRunId);
-    return this.prisma.syncRun.findUnique({ where: { id: batchRunId } });
+    return d.repository.syncRunById(d.tenantId, batchRunId);
   }
 
   /**
@@ -1993,23 +1642,19 @@ export class StoreProductImportService {
   async deleteSkip(storeId: string, remoteId: string): Promise<{ deleted: number }> {
     await this.stores.detail(storeId);
     const d = this.drizzleImport();
-    if (d) {
-      return { deleted: await d.repository.deleteImportSkips(d.tenantId, storeId, remoteId) };
-    }
-    const res = await this.prisma.storeProductImportSkip.deleteMany({
-      where: { storeId, externalId: remoteId },
-    });
-    return { deleted: res.count };
+    return {
+      deleted: await d.repository.deleteImportSkips(
+        d.tenantId,
+        storeId,
+        remoteId,
+      ),
+    };
   }
 
   async clearSkips(storeId: string): Promise<{ deleted: number }> {
     await this.stores.detail(storeId);
     const d = this.drizzleImport();
-    if (d) {
-      return { deleted: await d.repository.deleteImportSkips(d.tenantId, storeId) };
-    }
-    const res = await this.prisma.storeProductImportSkip.deleteMany({ where: { storeId } });
-    return { deleted: res.count };
+    return { deleted: await d.repository.deleteImportSkips(d.tenantId, storeId) };
   }
 
   // -------------------------------------------------------------------------
@@ -2126,19 +1771,12 @@ export class StoreProductImportService {
     if (mode === 'assign_one') {
       if (ctx.cache.assignOneCategoryId === undefined) {
         const d = this.drizzleImport();
-        if (d) {
-          ctx.cache.assignOneCategoryId = (await d.repository.categoryExists(
-            d.tenantId, ctx.options.categoryId!,
-          ))
-            ? ctx.options.categoryId!
-            : null;
-        } else {
-          const cat = await this.prisma.category.findUnique({
-            where: { id: ctx.options.categoryId! },
-            select: { id: true },
-          });
-          ctx.cache.assignOneCategoryId = cat?.id ?? null;
-        }
+        ctx.cache.assignOneCategoryId = (await d.repository.categoryExists(
+          d.tenantId,
+          ctx.options.categoryId!,
+        ))
+          ? ctx.options.categoryId!
+          : null;
       }
       return ctx.cache.assignOneCategoryId
         ? { ids: [ctx.cache.assignOneCategoryId], created: 0, reused: 0 }
@@ -2159,46 +1797,15 @@ export class StoreProductImportService {
       }
       const dCat = this.drizzleImport();
       let row: { id: string } | null;
-      if (dCat) {
-        const ensured = await dCat.repository.ensureCategoryBySlug(
-          dCat.tenantId, cat.name, cat.slug,
-        );
-        row = ensured ? { id: ensured.id } : null;
-        if (ensured?.created) {
-          created += 1;
-          ctx.cache.categoriesCreated.add(cat.slug);
-        } else if (row) {
-          reused += 1;
-        }
-      } else {
-        row = await this.prisma.category.findFirst({
-          where: { slug: cat.slug },
-          select: { id: true },
-        });
-        if (row) {
-          reused += 1;
-        } else {
-          try {
-            row = await this.prisma.category.create({
-              data: { name: cat.name, slug: cat.slug },
-              select: { id: true },
-            });
-            created += 1;
-            ctx.cache.categoriesCreated.add(cat.slug);
-          } catch (err) {
-            if (this.isUniqueViolation(err)) {
-              // Lost a race — someone else created it; from this import's
-              // perspective it is reused, not created.
-              row = await this.prisma.category.findFirst({
-                where: { slug: cat.slug },
-                select: { id: true },
-              });
-              if (row) reused += 1;
-            } else {
-              throw err;
-            }
-          }
-        }
+      const ensured = await dCat.repository.ensureCategoryBySlug(
+        dCat.tenantId, cat.name, cat.slug,
+      );
+      row = ensured ? { id: ensured.id } : null;
+      if (ensured?.created) {
+        created += 1;
+        ctx.cache.categoriesCreated.add(cat.slug);
+      } else if (row) {
+        reused += 1;
       }
       if (row) {
         ctx.cache.categories.set(cat.slug, row.id);
@@ -2218,28 +1825,10 @@ export class StoreProductImportService {
       }
       const dTag = this.drizzleImport();
       let row: { id: string } | null;
-      if (dTag) {
-        const ensured = await dTag.repository.ensureTagByName(
-          dTag.tenantId, name, slugify(name),
-        );
-        row = ensured ? { id: ensured.id } : null;
-      } else {
-        row = await this.prisma.tag.findFirst({ where: { name }, select: { id: true } });
-        if (!row) {
-          try {
-            row = await this.prisma.tag.create({
-              data: { name, slug: slugify(name) },
-              select: { id: true },
-            });
-          } catch (err) {
-            if (this.isUniqueViolation(err)) {
-              row = await this.prisma.tag.findFirst({ where: { name }, select: { id: true } });
-            } else {
-              throw err;
-            }
-          }
-        }
-      }
+      const ensured = await dTag.repository.ensureTagByName(
+        dTag.tenantId, name, slugify(name),
+      );
+      row = ensured ? { id: ensured.id } : null;
       if (row) {
         ctx.cache.tags.set(name, row.id);
         ids.push(row.id);
@@ -2253,41 +1842,22 @@ export class StoreProductImportService {
     if (cached) return cached;
     const dBrand = this.drizzleImport();
     let row: { id: string } | null;
-    if (dBrand) {
-      const existingId = await dBrand.repository.brandByName(dBrand.tenantId, name);
-      row = existingId ? { id: existingId } : null;
-      if (!row) {
-        const base = slugify(name);
-        for (let attempt = 0; attempt < 10; attempt += 1) {
-          const id = await dBrand.repository.tryCreateBrand(
-            dBrand.tenantId, name, attempt === 0 ? base : `${base}-${attempt + 1}`,
-          );
-          if (id) {
-            row = { id };
-            break;
-          }
-        }
-        if (!row) {
-          const id = await dBrand.repository.brandByName(dBrand.tenantId, name);
-          row = id ? { id } : null;
+    const existingId = await dBrand.repository.brandByName(dBrand.tenantId, name);
+    row = existingId ? { id: existingId } : null;
+    if (!row) {
+      const base = slugify(name);
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const id = await dBrand.repository.tryCreateBrand(
+          dBrand.tenantId, name, attempt === 0 ? base : `${base}-${attempt + 1}`,
+        );
+        if (id) {
+          row = { id };
+          break;
         }
       }
-    } else {
-      row = await this.prisma.brand.findFirst({ where: { name }, select: { id: true } });
       if (!row) {
-        const base = slugify(name);
-        for (let attempt = 0; attempt < 10; attempt += 1) {
-          try {
-            row = await this.prisma.brand.create({
-              data: { name, slug: attempt === 0 ? base : `${base}-${attempt + 1}` },
-              select: { id: true },
-            });
-            break;
-          } catch (err) {
-            if (!this.isUniqueViolation(err)) throw err;
-          }
-        }
-        if (!row) row = await this.prisma.brand.findFirst({ where: { name }, select: { id: true } });
+        const id = await dBrand.repository.brandByName(dBrand.tenantId, name);
+        row = id ? { id } : null;
       }
     }
     if (row) ctx.cache.brands.set(name, row.id);
@@ -2299,23 +1869,8 @@ export class StoreProductImportService {
     if (cached) return cached;
     const dAttr = this.drizzleImport();
     let row: { id: string } | null;
-    if (dAttr) {
-      const ensured = await dAttr.repository.ensureAttributeByName(dAttr.tenantId, name);
-      row = ensured ? { id: ensured.id } : null;
-    } else {
-      row = await this.prisma.attribute.findFirst({ where: { name }, select: { id: true } });
-      if (!row) {
-        try {
-          row = await this.prisma.attribute.create({ data: { name }, select: { id: true } });
-        } catch (err) {
-          if (this.isUniqueViolation(err)) {
-            row = await this.prisma.attribute.findFirst({ where: { name }, select: { id: true } });
-          } else {
-            throw err;
-          }
-        }
-      }
-    }
+    const ensured = await dAttr.repository.ensureAttributeByName(dAttr.tenantId, name);
+    row = ensured ? { id: ensured.id } : null;
     const id = row!.id;
     ctx.cache.attributes.set(name, id);
     return id;
@@ -2334,36 +1889,14 @@ export class StoreProductImportService {
     // surfaces as P2002 — re-read the winner instead of failing.
     const dVal = this.drizzleImport();
     let row: { id: string } | null;
-    if (dVal) {
-      const ensured = await dVal.repository.ensureAttributeValue(
-        dVal.tenantId, attributeId, value,
-      );
-      row = ensured ? { id: ensured.id } : null;
-      if (!row) {
-        throw Object.assign(new Error('Unique constraint failed (AttributeValue)'), {
-          code: 'P2002',
-        });
-      }
-    } else {
-      row = await this.prisma.attributeValue.findFirst({
-        where: { attributeId, value },
-        select: { id: true },
+    const ensured = await dVal.repository.ensureAttributeValue(
+      dVal.tenantId, attributeId, value,
+    );
+    row = ensured ? { id: ensured.id } : null;
+    if (!row) {
+      throw Object.assign(new Error('Unique constraint failed (AttributeValue)'), {
+        code: 'P2002',
       });
-      if (!row) {
-        try {
-          row = await this.prisma.attributeValue.create({
-            data: { attributeId, value },
-            select: { id: true },
-          });
-        } catch (err) {
-          if (!this.isUniqueViolation(err)) throw err;
-          row = await this.prisma.attributeValue.findFirst({
-            where: { attributeId, value },
-            select: { id: true },
-          });
-          if (!row) throw err;
-        }
-      }
     }
     ctx.cache.attributeValues.set(key, row.id);
     return row.id;
@@ -2373,12 +1906,7 @@ export class StoreProductImportService {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const candidate = attempt === 0 ? base : `${base}-${attempt + 1}`;
       const d = this.drizzleImport();
-      const taken = d
-        ? await d.repository.slugTaken(d.tenantId, candidate)
-        : await this.prisma.product.findFirst({
-            where: { slug: candidate },
-            select: { id: true },
-          });
+      const taken = await d.repository.slugTaken(d.tenantId, candidate);
       if (!taken) return candidate;
     }
     return `${base}-${randomUUID().slice(0, 8)}`;

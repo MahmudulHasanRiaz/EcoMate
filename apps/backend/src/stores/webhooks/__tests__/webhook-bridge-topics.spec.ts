@@ -72,9 +72,7 @@ function buildIntake(opts: { canUse?: boolean; readOnly?: boolean } = {}) {
   };
   const failures: any = { recordFailureSafe: jest.fn().mockResolvedValue({}) };
   const checkoutLeads: any = { upsert: jest.fn().mockResolvedValue({ id: 'lead-1' }) };
-  const svc = new StoreWebhookService(
-    prisma,
-    registry,
+  const svc = new StoreWebhookService(registry,
     stores,
     runs,
     queues,

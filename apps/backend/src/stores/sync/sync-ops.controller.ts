@@ -28,7 +28,6 @@ import { IsArray, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID } from 'class-v
 import { RequiresFeature } from '@ecomate/feature-flags';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { PrismaService } from '../../prisma/prisma.service';
 import { SyncRunService } from './sync-run.service';
 import { SyncQueuesService } from './sync-queues.service';
 import { WEBHOOK_PRIORITY } from './webhook-priority';
@@ -47,6 +46,13 @@ import { formatDisplayValue } from './display-value';
 import { readEcoMateFields } from './field-matrix';
 import { dedupeIssues, dedupedIssueCountsByStore, sanitizeIssueMessage } from './issue-message';
 import { getTenantContext, requireTenantId } from '../../tenancy/tenant-context';
+import {
+  PRODUCT_STORE_FIELD_STATE_SPEC,
+  StoresPinnedDrizzleRepository,
+  colsSql,
+  mapSpecRow,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -117,10 +123,10 @@ export class SyncOpsController {
   private readonly logger = new Logger(SyncOpsController.name);
 
   private readonly drizzleReads?: StoresDrizzleRepository;
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
   private readonly drizzleWrites?: StoresWritesDrizzleRepository;
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     private readonly retry: SyncRetryService,
@@ -137,6 +143,9 @@ export class SyncOpsController {
   ) {
     this.drizzleReads = database
       ? new StoresDrizzleRepository(database)
+      : undefined;
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
       : undefined;
     this.drizzleWrites = database
       ? new StoresWritesDrizzleRepository(database)
@@ -231,7 +240,14 @@ export class SyncOpsController {
     const scope = (dto.scope ?? 'PRODUCT') as 'PRODUCT' | 'PUBLISH' | 'ORDERS' | 'RECONCILE';
     // NATIVE excluded structurally: fan-out filters kind !== 'NATIVE' and
     // reports excludedNativeCount (BR-20).
-    const stores = await this.prisma.store.findMany({ select: { id: true, kind: true } });
+    const pinned = selectStoresPinned(this.pinnedRepo);
+    const stores = await pinned.repository.read(pinned.tenantId, (tx) =>
+      tx.query(
+        'SELECT s.id, s.kind::text AS kind FROM "Store" s ' +
+          'WHERE s.tenant_id = $1 ORDER BY s."createdAt" ASC, s.id ASC',
+        [pinned.tenantId],
+      ),
+    );
     const external = (stores as any[]).filter((s) => s.kind !== 'NATIVE');
     const excludedNativeCount = (stores as any[]).length - external.length;
     const orderScope = scope === 'ORDERS' || scope === 'RECONCILE';
@@ -273,7 +289,18 @@ export class SyncOpsController {
     if (!storesEnabled() || !stockSyncEnabled()) {
       throw new ForbiddenException('Stock sync is disabled');
     }
-    const store: any = await this.prisma.store.findUnique({ where: { id }, select: { settings: true } });
+    const pinned = selectStoresPinned(this.pinnedRepo);
+    const store: any = await pinned.repository.read(
+      pinned.tenantId,
+      async (tx) => {
+        const rows = await tx.query(
+          'SELECT s.settings FROM "Store" s WHERE s.tenant_id = $1 ' +
+            'AND s.id = $2 LIMIT 1',
+          [pinned.tenantId, id],
+        );
+        return rows[0] ?? null;
+      },
+    );
     if (store && !canPush(readSyncDirection(store.settings).stock)) {
       throw new ForbiddenException('Stock sync direction is pull only for this store');
     }
@@ -543,7 +570,17 @@ export class SyncOpsController {
     // Retry NEVER resolves (BR-26): re-read external and re-evaluate only.
     // Field-state rows addressed by id are re-queued for evaluation; rows
     // that are still drifted stay EXTERNAL/CONFLICT afterwards.
-    const rows = await this.prisma.productStoreFieldState.findMany({ where: { id: { in: dto.overrideIds } } });
+    const pinned = selectStoresPinned(this.pinnedRepo);
+    const rows = await pinned.repository.read(pinned.tenantId, async (tx) => {
+      const raw = await tx.query(
+        'SELECT ' +
+          colsSql('f', PRODUCT_STORE_FIELD_STATE_SPEC) +
+          ' FROM "ProductStoreFieldState" f WHERE f.tenant_id = $1 ' +
+          'AND f.id = ANY($2::text[])',
+        [pinned.tenantId, dto.overrideIds],
+      );
+      return raw.map((r: any) => mapSpecRow(r, PRODUCT_STORE_FIELD_STATE_SPEC));
+    });
     const requeued = rows.length;
     for (const row of rows as any[]) {
       await this.runs.recordAttempt({

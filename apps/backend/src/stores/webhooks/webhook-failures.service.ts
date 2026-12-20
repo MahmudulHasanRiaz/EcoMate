@@ -28,7 +28,6 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -111,7 +110,6 @@ export class WebhookFailuresService {
   private readonly logger = new Logger(WebhookFailuresService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,
     // Drizzle read path (packet13f, 'stores.reads'): listFailures
@@ -361,36 +359,11 @@ export class WebhookFailuresService {
         );
       }
     }
-    // NOTE: find-then-create is not atomic — two concurrent keyless
-    // failures for the same (store, reason, day) can land two rows
-    // instead of one. Benign (same bucket, occurrences split across two
-    // rows, no order impact); the delivery-keyed path above is the one
-    // that must be exact, and it is P2002-netted.
-    const existing: any = await this.prisma.storeWebhookFailure.findFirst({
-      where: {
-        storeId: input.storeId ?? null,
-        reason: input.reason,
-        status: 'OPEN' as any,
-        firstSeenAt: { gte: dayStart },
-      } as any,
-      orderBy: { firstSeenAt: 'desc' },
-    });
-    if (existing) {
-      return this.prisma.storeWebhookFailure.update({
-        where: { id: existing.id },
-        data: {
-          occurrences: { increment: 1 },
-          ...this.refresh(input),
-        },
-      });
-    }
-    return this.prisma.storeWebhookFailure.create({
-      data: {
-        storeId: input.storeId ?? null,
-        topic: input.topic ?? null,
-        reason: input.reason,
-        payload: input.payload ?? undefined,
-      } as any,
-    });
+    // Context-less intake: no tenant to scope the write to.
+    // The Prisma form wrote under the nil-tenant client and
+    // RLS denied it; fail the same direction, explicitly.
+    throw new Error(
+      'webhook failure day-bucket record requires a tenant context',
+    );
   }
 }

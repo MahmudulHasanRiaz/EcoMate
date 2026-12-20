@@ -71,9 +71,7 @@ function buildIngest(prisma: any, updateStatus: jest.Mock) {
     fireExternalStorePurchase: jest.fn().mockResolvedValue(undefined),
   };
   const runs = mockRuns();
-  const svc = new StoreOrderIngestService(
-    prisma,
-    orders as any,
+  const svc = new StoreOrderIngestService(orders as any,
     runs,
     { providerFor: jest.fn() } as any,
     { storeWithSecrets: jest.fn() } as any,

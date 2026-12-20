@@ -74,7 +74,7 @@ describe('issue message hygiene', () => {
 });
 
 function controller(prisma: any) {
-  return new SyncOpsController(prisma, {} as any, {} as any, {} as any, {} as any);
+  return new SyncOpsController({} as any, {} as any, {} as any, {} as any);
 }
 
 describe('SyncOpsController issues/overrides', () => {

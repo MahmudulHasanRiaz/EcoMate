@@ -95,11 +95,9 @@ describe('packet27-D stores.sync-exactly-once', () => {
       },
     };
     const { database, calls } = makeDatabase(() => []);
-    const runs = new SyncRunService(
-      prisma as never, undefined, undefined, database as never, disabled(),
+    const runs = new SyncRunService(undefined, undefined, database as never, disabled(),
     );
-    const failures = new WebhookFailuresService(
-      prisma as never, runs, {} as never, database as never, disabled(),
+    const failures = new WebhookFailuresService(runs, {} as never, database as never, disabled(),
     );
     await inTenant(async () => {
       await runs.begin({ scope: 'PRODUCT', storeId: 'store-1' });
@@ -122,8 +120,7 @@ describe('packet27-D stores.sync-exactly-once', () => {
       if (text.includes('FROM "SyncRun"')) return [runRow];
       return [{ id: 'x' }];
     });
-    const runs = new SyncRunService(
-      prisma as never, undefined, undefined, database as never, enabled(),
+    const runs = new SyncRunService(undefined, undefined, database as never, enabled(),
     );
     await inTenant(async () => {
       const run: any = await runs.begin({ scope: 'PRODUCT', storeId: 'store-1' });
@@ -165,8 +162,7 @@ describe('packet27-D stores.sync-exactly-once', () => {
     const runs = new SyncRunService(
       {} as never, undefined, undefined, database as never, enabled(),
     );
-    const failures = new WebhookFailuresService(
-      prisma as never, runs, {} as never, database as never, enabled(),
+    const failures = new WebhookFailuresService(runs, {} as never, database as never, enabled(),
     );
     await inTenant(async () => {
       const row: any = await failures.recordFailure({
@@ -209,8 +205,7 @@ describe('packet27-D stores.sync-exactly-once', () => {
     const runs = new SyncRunService(
       {} as never, undefined, undefined, database as never, enabled(),
     );
-    const retry = new SyncRetryService(
-      prisma as never, runs, queues as never, {} as never,
+    const retry = new SyncRetryService(runs, queues as never, {} as never,
       database as never, enabled(),
     );
     await inTenant(async () => {
@@ -232,16 +227,14 @@ describe('packet27-D stores.sync-exactly-once', () => {
       },
     };
     const { database, calls } = makeDatabase(() => []);
-    const failures = new WebhookFailuresService(
-      prisma as never, {} as never, {} as never, database as never, enabled(),
+    const failures = new WebhookFailuresService({} as never, {} as never, database as never, enabled(),
     );
     // No runWithTenant: UNKNOWN_STORE-class intake.
     await failures.recordFailure({ deliveryKey: 'dk-1', reason: 'UNKNOWN_STORE' });
     expect(prisma.storeWebhookFailure.create).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
 
-    const unwired = new WebhookFailuresService(
-      prisma as never, {} as never, {} as never, undefined, enabled(),
+    const unwired = new WebhookFailuresService({} as never, {} as never, undefined, enabled(),
     );
     await inTenant(async () => {
       await expect(

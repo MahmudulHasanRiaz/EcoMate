@@ -51,7 +51,7 @@ function makeService(overrides: Record<string, any> = {}) {
     },
     ...overrides,
   };
-  return new StoresService(prisma, {} as any, {} as any);
+  return new StoresService({} as any, {} as any);
 }
 
 describe('storeProducts (server-side sync-state filter)', () => {

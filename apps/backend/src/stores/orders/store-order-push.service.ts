@@ -62,7 +62,6 @@
  * push: orders never go TO a store (Boss 2026-11-23).
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
 import { ProviderRegistryService } from '../providers/provider-registry.service';
 import { ProviderError, ProviderErrorCategory } from '../../marketing/ad-provider.adapter';
 import { SyncRunService } from '../sync/sync-run.service';
@@ -331,7 +330,6 @@ export class StoreOrderPushService {
   private readonly logger = new Logger(StoreOrderPushService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly registry: ProviderRegistryService,
     private readonly runs: SyncRunService,
     private readonly queues: SyncQueuesService,

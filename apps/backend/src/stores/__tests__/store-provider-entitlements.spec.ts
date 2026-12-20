@@ -48,9 +48,7 @@ function makeService(opts: {
       }
     }),
   };
-  const service = new StoresService(
-    prisma as any,
-    {} as any,
+  const service = new StoresService({} as any,
     {} as any,
     undefined,
     undefined,

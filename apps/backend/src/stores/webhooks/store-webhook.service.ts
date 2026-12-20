@@ -26,7 +26,6 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { createHash } from 'crypto';
-import { PrismaService } from '../../prisma/prisma.service';
 import { runWithTenant } from '../../tenancy/tenant-context';
 import { TenantEntitlementsService } from '../../tenancy/tenant-entitlements.service';
 import { ExternalStoreResolver } from '../../external-stores/external-store-resolver.service';
@@ -39,7 +38,12 @@ import { isTimestampFresh } from '../providers/webhook-crypto';
 import { buildStoreDeliveryKey, normalizeOrder } from '../orders/normalize-order';
 import { orderSyncSkipReason, productSyncSkipReason } from '../store-sync-scope';
 import { shouldImportWooEvent } from '../orders/webhook-status-gate';
+import { randomUUID } from 'node:crypto';
 import { recordWebhookSkip } from './webhook-failure-recorder';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { entitlementForProviderSlug } from '@ecomate/shared-types';
 import {
   WebhookFailuresService,
@@ -150,7 +154,6 @@ export class StoreWebhookService {
   private readonly logger = new Logger(StoreWebhookService.name);
 
   constructor(
-    private readonly prisma: PrismaService,
     private readonly registry: ProviderRegistryService,
     private readonly stores: StoresService,
     private readonly runs: SyncRunService,
@@ -190,9 +193,13 @@ export class StoreWebhookService {
     this.drizzleRepo = database
       ? new StoresSyncIngestDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleRepo?: StoresSyncIngestDrizzleRepository;
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
 
   private drizzle() {
     return storesWebhookIngest(this.flags, this.drizzleRepo);
@@ -450,7 +457,7 @@ export class StoreWebhookService {
       this.logger.warn(
         `webhook ${slug}: acknowledged without ingest for store ${store.id} (${syncSkip})`,
       );
-      await recordWebhookSkip(this.prisma, {
+      await recordWebhookSkip(this.pinnedRepo, {
         tenantId: (store as any).tenantId ?? null,
         storeId: store.id,
         deliveryKey,
@@ -797,25 +804,39 @@ export class StoreWebhookService {
         typeof p.mobile === 'string' ? p.mobile.trim()
         : typeof p.phone === 'string' ? p.phone.trim() : '';
       const mobile = rawMobile ? normalizePhone(rawMobile) : null;
-      const existing = await (this.prisma as any).review
-        ?.findFirst({
-          where: { productId: hit.productId, customerName, text, rating },
-          select: { id: true },
+      const pinned = selectStoresPinned(this.pinnedRepo);
+      const existing = await pinned.repository
+        .read(pinned.tenantId, async (tx) => {
+          const rows = await tx.query(
+            'SELECT r.id FROM "reviews" r WHERE r.tenant_id = $1 ' +
+              'AND r."productId" = $2 AND r."customerName" = $3 ' +
+              'AND r.text IS NOT DISTINCT FROM $4 ' +
+              'AND r.rating IS NOT DISTINCT FROM $5 LIMIT 1',
+            [pinned.tenantId, hit.productId, customerName, text, rating],
+          );
+          return rows[0] ?? null;
         })
         .catch(() => null);
       if (existing) {
         this.logger.log(`webhook ${slug}: review.created ${externalId || '(no id)'} already ingested — duplicate skipped`);
         return { received: true, duplicate: true };
       }
-      await (this.prisma as any).review.create({
-        data: {
-          productId: hit.productId,
-          customerName,
-          rating,
-          text,
-          mobile: mobile || null,
-          approved: status === 'approved',
-        },
+      await pinned.repository.write(pinned.tenantId, async (tx) => {
+        await tx.query(
+          'INSERT INTO "reviews" (tenant_id, id, "productId", ' +
+            '"customerName", rating, text, mobile, approved, created_at) ' +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, (now() AT TIME ZONE 'UTC'))",
+          [
+            pinned.tenantId,
+            randomUUID(),
+            hit.productId,
+            customerName,
+            rating,
+            text,
+            mobile || null,
+            status === 'approved',
+          ],
+        );
       });
       return { received: true, duplicate: false };
     } catch (err) {
@@ -874,7 +895,7 @@ export class StoreWebhookService {
       this.logger.warn(
         `webhook ${slug}: product topic acknowledged without sync for store ${store.id} (${productSkip})`,
       );
-      await recordWebhookSkip(this.prisma, {
+      await recordWebhookSkip(this.pinnedRepo, {
         tenantId: (store as any).tenantId ?? null,
         storeId: store.id,
         deliveryKey,

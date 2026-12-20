@@ -26,9 +26,12 @@ import { Inject, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/comm
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { schedulersEnabled } from '../../common/worker-mode';
-import { PrismaService } from '../../prisma/prisma.service';
 import { StoresService, WEBHOOK_HEALED_CODE } from '../stores.service';
 import { resolveWebhookCallbackBase } from './webhook-callback-base';
+import {
+  StoresPinnedDrizzleRepository,
+  selectStoresPinned,
+} from '../stores-pinned-drizzle.repository';
 import { DATABASE_SERVICE } from '../../database/database.module';
 import type { DatabaseService } from '../../database/database.service';
 import { CLOSURE_FLAGS, type ClosureFlagsService } from '../../database/flags';
@@ -55,7 +58,6 @@ export class WebhookHealthScheduler implements OnModuleInit {
 
   constructor(
     @InjectQueue('store-maintenance') private readonly maintenanceQ: Queue,
-    private readonly prisma: PrismaService,
     private readonly stores: StoresService,
     // Packet19a ('stores.writes', flag OFF): healed-issue row
     // only; sweep reads/probes keep their existing paths.
@@ -68,9 +70,13 @@ export class WebhookHealthScheduler implements OnModuleInit {
     this.drizzleWrites = database
       ? new StoresWritesDrizzleRepository(database)
       : undefined;
+    this.pinnedRepo = database
+      ? new StoresPinnedDrizzleRepository(database)
+      : undefined;
   }
 
   private readonly drizzleWrites?: StoresWritesDrizzleRepository;
+  private readonly pinnedRepo?: StoresPinnedDrizzleRepository;
 
   async onModuleInit() {
     // Worker split (WORKER_MODE): scheduler registration is scheduler work
@@ -113,6 +119,30 @@ export class WebhookHealthScheduler implements OnModuleInit {
    * PUBLIC_API_BASE_URL skips the whole sweep with one warning instead of
    * one failure per store.
    */
+  private async storesByStatus(status: string): Promise<any[]> {
+    const pinned = selectStoresPinned(this.pinnedRepo);
+    return pinned.repository.read(pinned.tenantId, async (tx) => {
+      const rows = await tx.query(
+        'SELECT s.id, s.status::text AS status, s.kind::text AS kind, ' +
+          '(s."lastHealthCheckAt" AT TIME ZONE \'UTC\') AS "lastHealthCheckAt", ' +
+          '(SELECT COUNT(*)::int FROM "StoreCredential" c ' +
+          'WHERE c.tenant_id = $1 AND c."storeId" = s.id) AS "credCount" ' +
+          'FROM "Store" s WHERE s.tenant_id = $1 AND s.status = $2 ' +
+          "AND s.kind <> 'NATIVE' ORDER BY s.\"createdAt\" ASC, s.id ASC LIMIT 50",
+        [pinned.tenantId, status],
+      );
+      return rows.map((r: any) => ({
+        id: r.id,
+        status: r.status,
+        kind: r.kind,
+        lastHealthCheckAt: r.lastHealthCheckAt
+          ? new Date(r.lastHealthCheckAt)
+          : null,
+        _count: { credentials: Number(r.credCount ?? 0) },
+      }));
+    });
+  }
+
   async checkTenantStores(): Promise<WebhookHealthSweepResult> {
     // Backfill probe (hourly seam): PENDING stores with credentials that
     // never got a post-OAuth/manual probe flip to CONNECTED here (or get
@@ -120,22 +150,12 @@ export class WebhookHealthScheduler implements OnModuleInit {
     // base, so it runs before that check. Bounded/throttled in the
     // service; never throws into the sweep.
     try {
-      const pending = await this.prisma.store.findMany({
-        where: { status: 'PENDING', kind: { not: 'NATIVE' } },
-        select: { id: true, status: true, kind: true, lastHealthCheckAt: true,
-          _count: { select: { credentials: true } } },
-        take: 50,
-      });
+      const pending = await this.storesByStatus('PENDING');
       await this.stores.probePendingStores(pending as any[]);
       // CONNECTED stores: webhook ensure alone never records a health
       // check, so lastHealthCheckAt went stale for days next to a live
       // store. Re-probe the stale ones (bounded/throttled in service).
-      const connected = await this.prisma.store.findMany({
-        where: { status: 'CONNECTED', kind: { not: 'NATIVE' } },
-        select: { id: true, status: true, kind: true, lastHealthCheckAt: true,
-          _count: { select: { credentials: true } } },
-        take: 50,
-      });
+      const connected = await this.storesByStatus('CONNECTED');
       await this.stores.probeStaleConnectedStores(connected as any[]);
     } catch (err) {
       this.logger.warn(`pending-store backfill probe skipped: ${err instanceof Error ? err.message : String(err)}`);
@@ -148,10 +168,7 @@ export class WebhookHealthScheduler implements OnModuleInit {
       );
       return { checked: 0, healed: 0, failed: 0, skipped: true };
     }
-    const stores = await this.prisma.store.findMany({
-      where: { status: 'CONNECTED', kind: { not: 'NATIVE' } },
-      select: { id: true },
-    });
+    const stores = await this.storesByStatus('CONNECTED');
     let healed = 0;
     let failed = 0;
     for (const store of stores) {
