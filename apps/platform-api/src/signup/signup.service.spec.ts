@@ -691,7 +691,7 @@ describe('SignupService — resend', () => {
       ownerEmail: 'owner@example.com',
       status: 'PENDING_EMAIL',
       verificationTokenHash: 'old-hash',
-      verificationExpiresAt: new Date(),
+      verificationExpiresAt: new Date(Date.now() + 60_000),
     });
 
     const result = await service.resend({
