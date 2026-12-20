@@ -1,17 +1,14 @@
 import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createPgDelegateClient } from '../prisma/pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../prisma/pg-delegate-metadata.js';
 import { randomUUID } from 'crypto';
 import { spawn } from 'child_process';
 import * as http from 'http';
 
 process.env.DATABASE_URL = 'postgresql://postgres@localhost:5432/ecomate_web';
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
-
-// Silence Prisma query logs in test
-(prisma as any).$on('query', () => {});
+// Chunk G: pg-delegate client (was PrismaClient + PrismaPg adapter).
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 const UQ = `v${Date.now()}`;
 const WAREHOUSE_ID = '5430fd1a-ad81-4b97-9a04-18ca8568c725';

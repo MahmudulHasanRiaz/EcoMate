@@ -8,41 +8,31 @@ long-running process.
 ## Why this image exists
 
 The Phase 3 deploy stopped at Step 2 because no container on staging has
-the monorepo layout plus the generated Prisma clients the scripts need.
-This image is that shell: the Phase 2 scripts plus all three generated
-Prisma clients, built from the repo root like every other service image.
+the monorepo layout the scripts need. This image is that shell: the
+Phase 2 scripts plus their runtime deps, built from the repo root like
+every other service image. Since Prisma-removal chunk F/G the scripts
+run on pg-delegate clients (`scripts/lib/clients.ts` over `pg` Pools
+with generated model metadata in `scripts/lib/`) — no Prisma clients,
+schemas, or `prisma generate` in this image.
 
 ## Layout decision — scripts stay in place
 
 The scripts live at `apps/auth-service/scripts/` and are copied into the
-image **at that same path, unchanged**. The reason is
-`scripts/lib/clients.ts`, which imports the generated clients by relative
-paths that assume that location:
-
-| Import in `scripts/lib/clients.ts` | Resolves to in this image |
-|---|---|
-| `@prisma/client` | tenant client — root `node_modules/.prisma/client`, generated from `apps/backend/prisma/schema.prisma` (default generator output; the `@prisma/client` stub re-exports `.prisma/client/default`) |
-| `../../../platform-api/src/generated/prisma/index.js` | `apps/platform-api/src/generated/prisma`, generated from `apps/platform-api/prisma/schema.prisma` (`output = "../src/generated/prisma"`) |
-| `../../src/generated/prisma/index.js` | `apps/auth-service/src/generated/prisma`, generated from `apps/auth-service/prisma/schema.prisma` (`output = "../src/generated/prisma"`) |
-
-Relocating the scripts would have meant editing `clients.ts` — verified
-Phase 2 code — for no benefit. Preserving the layout keeps the scripts'
-documented invocation (`npx tsx scripts/01-...ts` from `apps/auth-service`)
-working verbatim.
+image **at that same path, unchanged**, preserving their documented
+invocation (`npx tsx scripts/01-...ts` from `apps/auth-service`)
+verbatim.
 
 ## What is in the image
 
 - `apps/auth-service/scripts/` — the Phase 2 scripts, unchanged (including
   `04-migrate-presets.ts`, which the entrypoint deliberately does **not**
   run: it is not part of the 01 → 03 live run).
-- The three generated Prisma clients (see table above).
-- Runtime deps only: `better-auth` 1.7.28 (exact — script 02 imports
-  `better-auth/crypto`), `pg`, `@prisma/adapter-pg`, `@prisma/client`,
-  `prisma` (build-time generate; rides along in `node_modules`), `tsx`
-  (runs the `.ts` scripts). Deliberately **not** included: `bcryptjs`,
-  `nodemailer`, `@better-auth/prisma-adapter` — no script imports them.
-- No schemas, migrations, or app source: generation happens in the builder;
-  the runtime only needs the generated clients.
+- Runtime deps only: `better-auth` (script 02 imports
+  `better-auth/crypto`), `pg`, `tsx` (runs the `.ts` scripts), `dotenv`.
+  Known gap (pre-existing): `seed-rehearsal-fixtures.ts` imports
+  `bcryptjs`, which is not a dependency of this image; the entrypoint
+  never runs it.
+- No schemas, migrations, or app source.
 
 ## Build
 
@@ -61,8 +51,10 @@ coordinator, not part of this app.
 ## Run
 
 Prerequisite (Phase 3 Step 4, before this image): `ecomate_auth` must exist
-with its tables (`prisma migrate deploy` against `AUTH_DB_URL`) — the
-scripts connect to an empty database otherwise and fail.
+with its tables (auth-service migrations applied against `AUTH_DB_URL`,
+e.g. `node packages/db-migrate/migrate.mjs up --app auth-service
+--dir apps/auth-service/prisma/migrations`) — the scripts connect to an
+empty database otherwise and fail.
 
 Dry-run first (the default — nothing is written):
 
@@ -98,7 +90,7 @@ Environment variables:
 | `APP_ENCRYPTION_KEY` | no* | 64-hex AES key for platform `enc:v1:` TOTP secrets (script 02). Without it, operators migrate without TOTP rows (`totp_fallback_reenrol`). |
 | `BETTER_AUTH_SECRET` | no* | Key for `better-auth/crypto` `symmetricEncrypt` of migrated TOTP secrets (script 02). Same fallback as above. |
 | `AUTH_ORG_LIMIT` | no | Org limit, default 5, clamped [1, 1000] |
-| `AUTH_SERVICE_URL` + `INTERNAL_SERVICE_SECRET` | no | Script 02 role-sync via the auth service; without them it writes the same two fields directly via Prisma (`role_sync_method: direct`). |
+| `AUTH_SERVICE_URL` + `INTERNAL_SERVICE_SECRET` | no | Script 02 role-sync via the auth service; without them it writes the same two fields directly (`role_sync_method: direct`). |
 | `MIGRATION_OUT_DIR` | no | Report directory inside the container (default `/app/out`) |
 
 The entrypoint also accepts `--out <dir>` to override the report directory
@@ -115,7 +107,7 @@ first failure and exits non-zero (later scripts are not run).
 
 ## What this image does NOT do
 
-- No `prisma migrate deploy` — Step 4 runs that (separately) before this.
+- No schema migrations — Step 4 applies those (separately) before this.
 - No script 04 (presets) — separate step, not part of the 01 → 03 run.
 - No writes except: script 01/02 write only to `ecomate_auth`; script 03
   is the only source mutation (link-back ids into the tenant DBs).

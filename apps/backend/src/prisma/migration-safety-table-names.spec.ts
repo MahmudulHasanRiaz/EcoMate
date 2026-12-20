@@ -11,12 +11,12 @@
  *
  * This spec closes that hole statically, with no database: every quoted table
  * reference in every `migration.sql` must name a REAL table — a model from
- * `schema.prisma` (through its `@@map`, when present) or a table created by
- * some migration in the repo. A model name used where its mapped table name
- * belongs (quoted or bare) fails the check.
+ * the lane-D metadata (through its table mapping; chunk G deleted
+ * schema.prisma) or a table created by some migration in the repo. A model
+ * name used where its mapped table name belongs (quoted or bare) fails.
  *
  * Scope notes (deliberate, to avoid false positives on 190+ historical files):
- * - Valid tables = current schema tables ∪ tables created by ANY migration.
+ * - Valid tables = current metadata tables ∪ tables created by ANY migration.
  *   A legacy table created by `db push` and later dropped from the schema
  *   would still be caught — that is a real gap, not noise; add it to
  *   KNOWN_LEGACY_TABLES below with a one-line reason if it ever trips.
@@ -25,17 +25,17 @@
  * - SQL inside line comments, block comments, `'...'` strings and `$tag$...$tag$`
  *   dollar-quoted blocks (the 170000 JSON blob, PL/pgSQL DO bodies) is
  *   stripped before matching, so fake data can never trip the check.
- * - `ALTER TYPE "X"` names are validated against schema enums ∪ types
- *   created by migrations.
+ * - `ALTER TYPE "X"` names are validated against metadata enum types ∪
+ *   types created by migrations.
  *
- * Test overrides (for proving the check catches a bug): MIGRATIONS_DIR and
- * SCHEMA_PRISMA_PATH env vars point the spec at a copied tree.
+ * Test override (for proving the check catches a bug): MIGRATIONS_DIR
+ * env var points the spec at a copied tree.
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { allModels } from '../testing/model-metadata';
 
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', '..', 'prisma', 'migrations');
-const DEFAULT_SCHEMA_PRISMA = path.resolve(__dirname, '..', '..', 'prisma', 'schema.prisma');
 
 /**
  * Legacy tables a migration may legitimately reference even though no current
@@ -53,12 +53,6 @@ function migrationsDir(): string {
   return process.env.MIGRATIONS_DIR
     ? path.resolve(process.env.MIGRATIONS_DIR)
     : DEFAULT_MIGRATIONS_DIR;
-}
-
-function schemaPrismaPath(): string {
-  return process.env.SCHEMA_PRISMA_PATH
-    ? path.resolve(process.env.SCHEMA_PRISMA_PATH)
-    : DEFAULT_SCHEMA_PRISMA;
 }
 
 /**
@@ -119,29 +113,24 @@ export function stripSql(sql: string): string {
 }
 
 interface SchemaInfo {
-  /** Real table names: model name mapped through @@map, else the model name. */
+  /** Real table names: model name mapped through its table, else the model name. */
   tables: Set<string>;
   /** Model name → real table name, only where they differ. */
   mappedModels: Map<string, string>;
   enums: Set<string>;
 }
 
-export function parseSchema(schemaPath: string): SchemaInfo {
-  const src = fs.readFileSync(schemaPath, 'utf8');
+export function parseSchema(): SchemaInfo {
   const tables = new Set<string>();
   const mappedModels = new Map<string, string>();
-  const modelRe = /model\s+(\w+)\s*\{([\s\S]*?)\n\}/g;
-  let m: RegExpExecArray | null;
-  while ((m = modelRe.exec(src))) {
-    const model = m[1];
-    const map = /@@map\("([^"]+)"\)/.exec(m[2]);
-    const table = map ? map[1] : model;
-    tables.add(table);
-    if (table !== model) mappedModels.set(model, table);
-  }
   const enums = new Set<string>();
-  const enumRe = /enum\s+(\w+)\s*\{/g;
-  while ((m = enumRe.exec(src))) enums.add(m[1]);
+  for (const model of allModels()) {
+    tables.add(model.table);
+    if (model.table !== model.name) mappedModels.set(model.name, model.table);
+    for (const field of model.fields) {
+      if (field.enumType) enums.add(field.enumType);
+    }
+  }
   return { tables, mappedModels, enums };
 }
 
@@ -190,11 +179,8 @@ interface Violation {
   detail: string;
 }
 
-export function validateMigrationSql(
-  dir: string,
-  schemaPath: string,
-): Violation[] {
-  const schema = parseSchema(schemaPath);
+export function validateMigrationSql(dir: string): Violation[] {
+  const schema = parseSchema();
   const files = migrationFiles(dir);
 
   // Valid tables: current schema ∪ every table any migration CREATEs.
@@ -270,7 +256,7 @@ export function validateMigrationSql(
 
 describe('Migration SQL table-name validation (20261113160000 lesson)', () => {
   it('every quoted table reference in every migration.sql names a real table', () => {
-    const violations = validateMigrationSql(migrationsDir(), schemaPrismaPath()).filter(
+    const violations = validateMigrationSql(migrationsDir()).filter(
       (v) => v.kind === 'table',
     );
     expect(
@@ -279,7 +265,7 @@ describe('Migration SQL table-name validation (20261113160000 lesson)', () => {
   });
 
   it('every ALTER TYPE names a real enum', () => {
-    const violations = validateMigrationSql(migrationsDir(), schemaPrismaPath()).filter(
+    const violations = validateMigrationSql(migrationsDir()).filter(
       (v) => v.kind === 'type',
     );
     expect(
@@ -288,7 +274,7 @@ describe('Migration SQL table-name validation (20261113160000 lesson)', () => {
   });
 
   it('no migration uses a model name where its mapped table name belongs', () => {
-    const violations = validateMigrationSql(migrationsDir(), schemaPrismaPath()).filter(
+    const violations = validateMigrationSql(migrationsDir()).filter(
       (v) => v.kind === 'model-name',
     );
     expect(

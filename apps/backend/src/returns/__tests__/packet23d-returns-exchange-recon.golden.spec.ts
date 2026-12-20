@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Decimal } from '../../database/shared-types';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
@@ -271,7 +270,7 @@ describeGolden('packet23d returns/exchange/reconciliation money golden', () => {
       });
       pool.on('error', () => undefined);
       pools.push(pool);
-      return new PrismaClient({ adapter: new PrismaPg(pool) });
+      return createGoldenDelegateClient(db, tenantId);
     };
     prismaA = mkPrisma(TENANT_A);
     prismaB = mkPrisma(TENANT_B);

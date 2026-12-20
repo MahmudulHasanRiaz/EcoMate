@@ -19,7 +19,7 @@ import { Client } from 'pg';
 import { CronExpressionParser } from 'cron-parser';
 import { execFile } from 'child_process';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import { createReadStream, createWriteStream } from 'fs';
+import { createReadStream, createWriteStream, existsSync } from 'fs';
 import { mkdir, open, rename, rm, realpath, stat, statfs, symlink, writeFile } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { tmpdir } from 'os';
@@ -3349,10 +3349,25 @@ export class BackupService implements OnModuleInit {
   }
 
   private async applyCurrentMigrations(): Promise<void> {
-    const prismaCli = require.resolve('prisma/build/index.js');
+    // Chunk G: db-migrate replaces `prisma migrate deploy` after a
+    // restore. Runner location differs by layout: the image ships it at
+    // /app/db-migrate (cwd /app, migrations at ./prisma/migrations);
+    // a dev checkout runs from apps/backend with the runner in
+    // ../../packages/db-migrate. --dir defaults to prisma/migrations
+    // relative to cwd, which is correct in both layouts.
+    const candidates = [
+      join(process.cwd(), 'db-migrate', 'migrate.mjs'),
+      join(process.cwd(), '..', '..', 'packages', 'db-migrate', 'migrate.mjs'),
+    ];
+    const runner = candidates.find((c) => existsSync(c));
+    if (!runner) {
+      throw new Error(
+        `db-migrate runner not found (looked in: ${candidates.join(', ')})`,
+      );
+    }
     const { stderr } = await execFileAsync(
       process.execPath,
-      [prismaCli, 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
+      [runner, 'up', '--app', 'backend'],
       {
         cwd: process.cwd(),
         env: process.env,
@@ -3360,9 +3375,9 @@ export class BackupService implements OnModuleInit {
         maxBuffer: 16 * 1024 * 1024,
       },
     );
-    if (stderr && !stderr.includes('deprecated')) {
+    if (stderr) {
       this.logger.warn(
-        `Prisma migration warning after restore: ${stderr.slice(0, 4000)}`,
+        `db-migrate warning after restore: ${stderr.slice(0, 4000)}`,
       );
     }
   }

@@ -16,6 +16,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { fieldMeta, modelMeta } from '../../testing/model-metadata';
 
 const root = (...segs: string[]) =>
   fs.readFileSync(path.resolve(__dirname, '..', '..', '..', ...segs), 'utf8');
@@ -53,13 +54,15 @@ function mint(
 }
 
 describe('Counter split — contract (P1.4)', () => {
-  it('the schema keys OrderCounter by (date, family)', () => {
-    const schema = root('prisma', 'schema.prisma');
-    const start = schema.indexOf('model OrderCounter {');
-    const model = schema.slice(start, schema.indexOf('\n}\n', start));
-    expect(model).toMatch(/family\s+String\s+@default\("ORD"\)/);
-    expect(model).toContain('@@id([tenantId, date, family])');
-    expect(model).not.toContain('date String @id');
+  it('the model keys OrderCounter by (tenantId, date, family)', () => {
+    // Chunk G: schema.prisma is deleted; lane-D metadata is the catalogue.
+    const model = modelMeta('OrderCounter');
+    expect(fieldMeta(model, 'family')).toMatchObject({
+      kind: 'string',
+      literalDefault: 'ORD',
+    });
+    expect(model.uniques).toContainEqual(['tenantId', 'date', 'family']);
+    expect(model.uniques).not.toContainEqual(['date']);
   });
 
   it.skip('the migration seeds every family from the shared seq, guarded per row', () => {

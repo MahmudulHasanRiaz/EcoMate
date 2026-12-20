@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { PayrollDrizzleRepository } from '../payroll-drizzle.repository';
@@ -469,7 +468,7 @@ describeGolden('packet22c payroll money golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
   }, 120_000);
 
   afterAll(async () => {

@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../src/testing/golden-delegate-client';
 import { Decimal } from '../../src/database/shared-types';
 import { Client, Pool } from 'pg';
 import { ClosureFlagsService } from '../../src/database/flags';
@@ -98,7 +97,10 @@ function makeService(prisma: any, on: boolean) {
     processOrderCommissions: async () => undefined,
     reverseForOrder: async () => undefined,
   };
-  args[23] = new OrderStaffPerformanceService(prisma, undefined, undefined);
+  // Ctor is (database, flags) since the PrismaService param was
+  // removed; passing the client as `database` silently swallowed
+  // staff-event writes (recordStaffEvent catch). Wire h.db + flags.
+  args[23] = new OrderStaffPerformanceService(h.db, makeFlags(on));
   args[24] = { recordTransition: async () => undefined };
   args[34] = h.db;
   args[35] = makeFlags(on);
@@ -232,7 +234,7 @@ beforeAll(async () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    return new PrismaClient({ adapter: new PrismaPg(pool) });
+    return createGoldenDelegateClient(h.db, tenantId);
   };
   prismaA = mkPrisma(TENANT_A);
   prismaB = mkPrisma(TENANT_B);

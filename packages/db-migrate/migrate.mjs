@@ -230,8 +230,8 @@ export function planAdoption({ prismaRows, migrations, trackedNames, strictPrism
   if (failed.length > 0) {
     throw new Error(
       `refusing to adopt: _prisma_migrations has failed/partial rows (${failed.join(', ')}). ` +
-        'Resolve them with the Prisma tooling first (ECOMATE_MIGRATE_RUNNER=prisma boot runs ' +
-        'the existing self-heal), then retry the runner.',
+        'Resolve them manually first (inspect the failed migration, fix or ' +
+        'mark it rolled back in _prisma_migrations), then retry the runner.',
     );
   }
   const missing = [...appliedNames].filter((name) => !byName.has(name));

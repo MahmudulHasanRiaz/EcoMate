@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
@@ -221,7 +220,7 @@ describeGolden('packet64-B attributes.create-name-existence golden', () => {
       });
       pool.on('error', () => undefined);
       pools.push(pool);
-      assign(new PrismaClient({ adapter: new PrismaPg(pool) }));
+      assign(createGoldenDelegateClient(db, tenantId));
     }
   }, 120_000);
 

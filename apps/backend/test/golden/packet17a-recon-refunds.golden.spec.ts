@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../src/testing/golden-delegate-client';
 import { Pool } from 'pg';
 import { ReconciliationDrizzleRepository } from '../../src/reconciliation/reconciliation-drizzle.repository';
 import { RECEIVED_RETURN_STATUSES } from '../../src/reconciliation/reconciliation-finder.service';
@@ -378,7 +377,7 @@ beforeAll(async () => {
     max: 2,
   });
   prismaPool.on('error', () => undefined);
-  prismaA = new PrismaClient({ adapter: new PrismaPg(prismaPool) });
+  prismaA = createGoldenDelegateClient(h.db, TENANT_A);
 }, 120_000);
 
 afterAll(async () => {

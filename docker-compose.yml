@@ -1624,8 +1624,9 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SEED_DUMMY_DATA: ${SEED_DUMMY_DATA:-false}
       RUN_SEED: ${RUN_SEED:-false}
-      # Migration runner: prisma (default) | db-migrate (STEP 3 SQL runner)
-      ECOMATE_MIGRATE_RUNNER: ${ECOMATE_MIGRATE_RUNNER:-prisma}
+      # Migration runner: db-migrate only (Prisma removed, chunk G);
+      # a stale =prisma stack value warns at boot and still runs db-migrate
+      ECOMATE_MIGRATE_RUNNER: ${ECOMATE_MIGRATE_RUNNER:-db-migrate}
       # Public API base URL (REQUIRED, https) — the webhook callback base
       # for provider webhook registration (G-04). Delivery URLs are
       # {PUBLIC_API_BASE_URL}/api/webhooks/stores/<provider>/<storeId>.
@@ -2418,8 +2419,9 @@ services:
       # trial plan. The seed is idempotent (upserts), but leave it false
       # after the first deploy.
       RUN_PLATFORM_SEED: ${RUN_PLATFORM_SEED:-false}
-      # Migration runner: prisma (default) | db-migrate (STEP 3 SQL runner)
-      ECOMATE_MIGRATE_RUNNER: ${ECOMATE_MIGRATE_RUNNER:-prisma}
+      # Migration runner: db-migrate only (Prisma removed, chunk G);
+      # a stale =prisma stack value warns at boot and still runs db-migrate
+      ECOMATE_MIGRATE_RUNNER: ${ECOMATE_MIGRATE_RUNNER:-db-migrate}
       SAAS_PRIMARY_DOMAIN: ${SAAS_PRIMARY_DOMAIN:-}
       SAAS_BASE_DOMAINS: ${SAAS_BASE_DOMAINS:-}
       SAAS_FALLBACK_DOMAIN: ${SAAS_FALLBACK_DOMAIN:-}

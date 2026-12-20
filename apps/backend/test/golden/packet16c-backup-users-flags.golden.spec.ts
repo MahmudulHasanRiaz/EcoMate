@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../src/testing/golden-delegate-client';
 import { Pool } from 'pg';
 import { BackupDrizzleRepository } from '../../src/backup/backup-drizzle.repository';
 import { FeatureFlagsDrizzleRepository } from '../../src/feature-flags/feature-flags-drizzle.repository';
@@ -211,7 +210,7 @@ beforeAll(async () => {
     max: 2,
   });
   prismaPool.on('error', () => undefined);
-  prismaA = new PrismaClient({ adapter: new PrismaPg(prismaPool) });
+  prismaA = createGoldenDelegateClient(h.db, TENANT_A);
 }, 120_000);
 
 afterAll(async () => {

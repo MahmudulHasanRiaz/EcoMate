@@ -58,7 +58,10 @@ function isCovered(importPath: string, shipped: string[]): boolean {
 describe('seed image coverage (prisma/seed.ts vs Dockerfile)', () => {
   it('finds the known seed src/ imports (guard against a silent regex miss)', () => {
     const imports = seedSrcImports();
-    expect(imports).toContain('generated/prisma');
+    // Chunk G: seed.ts is pg-delegate based; it no longer imports the
+    // generated Prisma client (deleted with schema.prisma).
+    expect(imports).not.toContain('generated/prisma');
+    expect(imports).toContain('features/feature-content');
     expect(imports).toContain('landing-content/landing-content-seed');
   });
 

@@ -7,21 +7,32 @@
  *
  * Usage: npx jest --config jest.config.ts src/marketing/__tests__/p0-financial.integration.spec.ts
  */
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { AccountType } from '../../database/shared-types';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { Pool } from 'pg';
+import { DatabaseService } from '../../database';
 
 const connectionString = process.env.DATABASE_URL || 'postgresql://postgres@localhost:5432/ecomate_web';
 const tenantId =
   process.env.DEFAULT_TENANT_ID || '00000000-0000-4000-8000-000000000000';
-const pool = new Pool({
-  connectionString,
-  max: 5,
-  options: `-c app.tenant_id=${tenantId}`,
+// Prisma removal chunk E: delegate surface over DatabaseService
+// (lane-D pinned SQL) instead of a per-tenant PrismaClient pool.
+// NOTE: withTenant rejects the Prisma-era fallback tenant UUID, so
+// DEFAULT_TENANT_ID must name a real tenant for these specs to run.
+const database = new DatabaseService({
+  config: {
+    enabled: true,
+    connectionString,
+    poolMax: 5,
+    poolPrewarm: 0,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    statementTimeoutMs: 30_000,
+    lockTimeoutMs: 5_000,
+    idleInTransactionTimeoutMs: 60_000,
+    applicationName: 'ecomate-integration-p0-financial',
+  },
 });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+const prisma = createGoldenDelegateClient(database, tenantId);
 
 const MARKETING_EXPENSE_CODE = 'marketing-expense';
 const MARKETING_PREPAID_CODE = 'marketing-prepaid';
@@ -134,6 +145,7 @@ describe('P0 Financial Architecture Integration', () => {
       await prisma.account.deleteMany({ where: { code: { startsWith: 'TEST-' } } });
     } catch { /* cleanup best-effort */ }
     await prisma.$disconnect();
+    await database.onModuleDestroy();
   });
 
   describe('Scenario A — Paid Prepaid Funding', () => {

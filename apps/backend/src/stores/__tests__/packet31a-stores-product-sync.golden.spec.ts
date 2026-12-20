@@ -1,7 +1,7 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
+import { dbNull } from '../../database/shared-types';
 import { bootGoldenDb, type GoldenDb } from '../../../test/golden/embedded-pg';
 import { StoresProductSyncDrizzleRepository } from '../stores-product-sync-drizzle.repository';
 
@@ -223,7 +223,7 @@ describeGolden('packet31-A stores product sync/import golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
   }, 120_000);
 
   afterAll(async () => {
@@ -241,7 +241,7 @@ describeGolden('packet31-A stores product sync/import golden', () => {
         data.externalValue === undefined
           ? undefined
           : data.externalValue === null
-            ? Prisma.DbNull
+            ? dbNull
             : data.externalValue;
       const args = {
         where: {
@@ -441,13 +441,13 @@ describeGolden('packet31-A stores product sync/import golden', () => {
             storeId: 'store-a', productId: 'link-a', field: row.field,
             ownership: row.ownership, baselineHash: row.baselineHash,
             externalHash: row.externalHash,
-            externalValue: row.externalValue === null ? Prisma.DbNull : row.externalValue,
+            externalValue: row.externalValue === null ? dbNull : row.externalValue,
             ecoMateHashAtRebase: row.ecoMateHashAtRebase, evidence: row.evidence,
           },
           update: {
             ownership: row.ownership, baselineHash: row.baselineHash,
             externalHash: row.externalHash,
-            externalValue: row.externalValue === null ? Prisma.DbNull : row.externalValue,
+            externalValue: row.externalValue === null ? dbNull : row.externalValue,
             ecoMateHashAtRebase: row.ecoMateHashAtRebase, evidence: row.evidence,
           },
         });
@@ -553,7 +553,7 @@ describeGolden('packet31-A stores product sync/import golden', () => {
         data: baselineFor(String(product.basePrice)).map((row) => ({
           storeId: 'store-a', productId: product.id, field: row.field,
           ownership: row.ownership, baselineHash: row.baselineHash,
-          externalHash: row.externalHash, externalValue: Prisma.DbNull,
+          externalHash: row.externalHash, externalValue: dbNull,
           ecoMateHashAtRebase: row.ecoMateHashAtRebase, evidence: row.evidence,
         })),
       });

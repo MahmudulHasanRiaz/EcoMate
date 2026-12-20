@@ -85,7 +85,7 @@ fi
 if [ -z "$(printenv AUTH_SERVICE_URL 2>/dev/null || true)" ] || \
    [ -z "$(printenv INTERNAL_SERVICE_SECRET 2>/dev/null || true)" ]; then
   echo "[migration-runner] NOTE: AUTH_SERVICE_URL / INTERNAL_SERVICE_SECRET unset —"
-  echo "  script 02 role-sync falls back to direct Prisma writes (same effect,"
+  echo "  script 02 role-sync falls back to direct DB writes (same effect,"
   echo "  recorded as 'role_sync_method: direct', no audit event)."
 fi
 

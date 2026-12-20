@@ -5,28 +5,36 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import type { LaneDPinnedClient } from '../common/lane-d-pinned-drizzle.repository';
 import { getTenantContext } from '../tenancy/tenant-context';
-import { TenantPrismaManager } from '../tenancy/tenant-prisma.manager';
+import {
+  FALLBACK_TENANT_ID,
+  TenantPrismaManager,
+} from '../tenancy/tenant-prisma.manager';
 import { createTenantPrismaProxy } from '../tenancy/tenant-prisma.proxy';
 
-const FALLBACK_TENANT_ID = '00000000-0000-4000-8000-000000000000';
-
 /**
- * Request-scoped tenant database facade.
+ * Request-scoped tenant database facade (Prisma-removal chunk D).
  *
- * The object returned from the constructor is a Proxy over this instance:
- * model delegates and $transaction are resolved from TenantPrismaManager for
- * the current request's tenant. Every pooled connection carries
- * `app.tenant_id`, so PostgreSQL RLS is the final isolation boundary.
+ * DI token/name unchanged (PrismaService, provided by PrismaModule),
+ * but there is no PrismaClient underneath any more: the object
+ * returned from the constructor is a Proxy over this instance whose
+ * model delegates and $transaction/$queryRaw/$executeRaw surface are
+ * resolved from TenantPrismaManager for the current request's tenant.
+ * That client is a Lane-D pinned client over the shared
+ * DatabaseService pg pool; every transaction sets `app.tenant_id`
+ * tx-locally, so PostgreSQL RLS is the final isolation boundary.
  *
  * DEFAULT_TENANT_ID is a development/maintenance bridge for requests that
  * intentionally have no tenant context (health, backup control, queued jobs
  * until the tenant fan-out lands). Production request paths must resolve a
- * tenant in TenantMiddleware. The hardcoded fallback tenant below is
+ * tenant in TenantMiddleware. The hardcoded fallback tenant is
  * TEST-ONLY: outside test env, a missing tenant context with no
  * DEFAULT_TENANT_ID fails closed instead of silently reading/writing the
- * fallback tenant's rows (same gating as tenant-job.ts).
+ * fallback tenant's rows (same gating as tenant-job.ts). In test env
+ * the fallback client is a read-only system-lookup probe (see
+ * TenantPrismaManager), so delegate/write calls through it throw
+ * rather than touching fallback-tenant rows.
  */
 @Injectable()
 export class PrismaService implements OnModuleInit, OnModuleDestroy {
@@ -44,7 +52,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
     // Same placeholder rule as tenantCompound(): compose defaults
     // DEFAULT_TENANT_ID to the fallback UUID, so in production that
     // value is "not configured", not an operator maintenance bridge —
-    // context-less Prisma must fail closed instead of silently
+    // context-less access must fail closed instead of silently
     // reading/writing the empty fallback tenant (audit P1-4).
     const configuredDefault = process.env.DEFAULT_TENANT_ID;
     const tenantId =
@@ -67,10 +75,26 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
-    // The manager (when Nest-injected) disconnects its clients.
+    // The manager (when Nest-injected) releases its clients; the
+    // shared DatabaseService pool is owned by DatabaseService.
   }
 
-  /** Raw SQL escape hatch used by maintenance/health checks. */
+  /** Shared-pool client: nothing per-service to connect. */
+  async $connect(): Promise<void> {
+    return undefined;
+  }
+
+  /** Shared-pool client: never drain the pool from here. */
+  async $disconnect(): Promise<void> {
+    return undefined;
+  }
+
+  /**
+   * Raw SQL escape hatch used by maintenance/health checks. Runs on
+   * the effective tenant's pinned client: a read-only withTenant tx
+   * with the tx-local app.tenant_id GUC (RLS applies). Raw writes
+   * must use $executeRawUnsafe instead.
+   */
   async rawQuery<T = any>(sql: string): Promise<T> {
     return this.manager
       .getClient(this.effectiveTenantId())
@@ -78,10 +102,11 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Context-free connection probe (health only). Uses the nil-tenant
-   * client: RLS denies every tenant row under that GUC, so this can
-   * only prove connectivity (SELECT 1), never read tenant data.
-   * Never use for real queries.
+   * Context-free connection probe (health only). Uses the fallback
+   * system-probe client: a read-only system-lookup tx with no tenant
+   * GUC, so tenant tables stay fail-closed under RLS and this can
+   * only prove connectivity / read catalog+control state, never
+   * tenant data. Never use for real queries.
    */
   async rawSystemQuery<T = any>(sql: string): Promise<T> {
     return this.manager.getClient(FALLBACK_TENANT_ID).$queryRawUnsafe<T>(sql);
@@ -107,6 +132,11 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
    * fails closed (blocked) for the memo window, mirroring main.ts:
    * during restore DDL the catalog can be momentarily unavailable,
    * and deferring a background write is always safe.
+   *
+   * Kept on PrismaService (rather than delegating to
+   * DatabaseService.isRestoreWriteBlocked) so injected consumers and
+   * specs that substitute the manager keep the exact probe sequence;
+   * the underlying connection is the same shared pool either way.
    */
   async isRestoreWriteBlocked(): Promise<boolean> {
     const now = Date.now();
@@ -152,5 +182,8 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   }
 }
 
-// Declaration merge: services keep using PrismaClient's delegate types.
-export interface PrismaService extends PrismaClient {}
+// Declaration merge: injected consumers keep the delegate surface
+// (model delegates any-typed, $transaction/$queryRaw/$executeRaw
+// explicit) without @prisma/client types. The runtime surface is
+// served by the tenant proxy above via the Lane-D pinned client.
+export interface PrismaService extends LaneDPinnedClient {}

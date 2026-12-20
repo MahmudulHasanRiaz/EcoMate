@@ -3,15 +3,14 @@
  *
  * `manager` was a second name for "employee with broad access", which meant
  * every authorization decision had to consider two role spellings. It has
- * been removed from the Prisma enum, every @Roles() gate, and every frontend
+ * been removed from the UserRole enum, every @Roles() gate, and every frontend
  * role list. These assertions fail if any of those come back.
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { UserRole } from '../database/shared-types';
 
 const SRC = path.resolve(__dirname, '..');
-// __dirname is apps/backend/src/__tests__ → schema is apps/backend/prisma.
-const SCHEMA = path.resolve(__dirname, '..', '..', 'prisma', 'schema.prisma');
 
 /** Every .controller.ts under apps/backend/src, excluding specs. */
 function controllerFiles(): string[] {
@@ -33,10 +32,8 @@ function controllerFiles(): string[] {
 
 describe('role vocabulary: manager is gone', () => {
   it('UserRole enum no longer contains manager', () => {
-    const schema = fs.readFileSync(SCHEMA, 'utf8');
-    const block = schema.match(/enum UserRole \{([\s\S]*?)\}/);
-    expect(block).toBeTruthy();
-    const values = [...block![1].matchAll(/^\s*([a-z_]+)\s*$/gm)].map((m) => m[1]);
+    // Chunk G: schema.prisma is deleted; shared-types is the enum source.
+    const values = Object.values(UserRole) as string[];
     expect(values).not.toContain('manager');
     // The five staff/customer roles the product supports.
     expect(values.sort()).toEqual(

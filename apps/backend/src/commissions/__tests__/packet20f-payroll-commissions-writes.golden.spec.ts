@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Decimal } from '../../database/shared-types';
 import { Client, Pool } from 'pg';
 import { loadProfileDisplay } from '../../common/identity/profile-display';
@@ -314,7 +313,7 @@ describeGolden('packet20f payroll+commissions writes golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
   }, 120_000);
 
   afterAll(async () => {

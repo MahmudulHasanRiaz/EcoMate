@@ -19,6 +19,15 @@ const FRAMEWORK_PROBES = new Set([
   '__esModule',
 ]);
 
+/**
+ * Forward every member the target does not own (model delegates,
+ * $transaction, $queryRaw/$executeRaw(+Unsafe)) to the current
+ * tenant's client from TenantPrismaManager — since chunk D a Lane-D
+ * pinned client over the shared DatabaseService pool (tx-local
+ * app.tenant_id GUC), not a PrismaClient. Target-owned members
+ * (rawQuery/rawSystemQuery/isRestoreWriteBlocked/$connect/
+ * $disconnect/lifecycle) never resolve a tenant.
+ */
 export function createTenantPrismaProxy<T extends object>(
   target: T,
   manager: Pick<TenantPrismaManager, 'getClient'>,

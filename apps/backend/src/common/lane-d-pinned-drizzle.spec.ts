@@ -1,4 +1,5 @@
 import { laneDPinned } from './lane-d-pinned-drizzle.repository';
+import { dbNull, jsonNull } from '../database/shared-types';
 import { runWithTenant } from '../tenancy/tenant-context';
 
 /**
@@ -169,5 +170,48 @@ describe('laneDPinned', () => {
     // Not the old always-false stub: the DatabaseService probe result.
     await expect(db.isRestoreWriteBlocked()).resolves.toBe(true);
     expect(database.isRestoreWriteBlocked).toHaveBeenCalledTimes(1);
+  });
+
+  it('DbNull/JsonNull sentinels bind SQL NULL / JSON null, never {}', async () => {
+    const { database, calls } = fakeDb(() => [
+      { id: 'fs1', externalValue: null },
+    ]);
+    const db = laneDPinned(database, null);
+    await inTenant(() =>
+      db.productStoreFieldState.create({
+        data: {
+          storeId: 's1',
+          productId: 'p1',
+          field: 'price',
+          externalValue: dbNull,
+          evidence: 'INFERRED',
+        },
+      }),
+    );
+    expect(calls[0].sql).toContain('::jsonb');
+    expect(calls[0].params).toContain(null);
+    expect(calls[0].params).not.toContain('{}');
+
+    await inTenant(() =>
+      db.productStoreFieldState.update({
+        where: { id: 'fs1' },
+        data: { externalValue: jsonNull },
+      }),
+    );
+    expect(calls[1].params).toContain('null');
+
+    await inTenant(() =>
+      db.productStoreFieldState.findMany({
+        where: { externalValue: dbNull },
+      }),
+    );
+    expect(calls[2].sql).toContain('"externalValue" IS NULL');
+
+    await inTenant(() =>
+      db.productStoreFieldState.findMany({
+        where: { externalValue: { equals: jsonNull } },
+      }),
+    );
+    expect(calls[3].sql).toContain(`"externalValue" = 'null'::jsonb`);
   });
 });

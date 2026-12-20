@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { ClosureFlagsService } from '../../database/flags';
@@ -162,7 +161,7 @@ describeGolden('packet20d order-sms.writes golden', () => {
       });
       pool.on('error', () => undefined);
       pools.push(pool);
-      return new PrismaClient({ adapter: new PrismaPg(pool) });
+      return createGoldenDelegateClient(db, tenantId);
     };
     prismaA = mkPrisma(TENANT_A);
     prismaB = mkPrisma(TENANT_B);

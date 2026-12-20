@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createPgDelegateClient } from '../prisma/pg-delegate-client.js';
+import { PG_DELEGATE_METADATA } from '../prisma/pg-delegate-metadata.js';
 import { randomUUID } from 'crypto';
 import { spawn, execSync } from 'child_process';
 import * as http from 'http';
@@ -10,8 +10,8 @@ import * as path from 'path';
 // Set up primary client connection
 process.env.DATABASE_URL = 'postgresql://postgres@localhost:5432/ecomate_web';
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+// Chunk G: pg-delegate client (was PrismaClient + PrismaPg adapter).
+const prisma = createPgDelegateClient(pool, PG_DELEGATE_METADATA);
 
 const UQ = `v${Date.now()}`;
 const WAREHOUSE_ID = '5430fd1a-ad81-4b97-9a04-18ca8568c725';
@@ -165,6 +165,7 @@ async function runMigrationCompatibilityVerify(): Promise<boolean> {
   const BASE_DATABASE_URL = 'postgresql://postgres@localhost:5432';
   const TEST_DATABASE_URL = `${BASE_DATABASE_URL}/${DB_NAME}`;
 
+  const tempMigrationsDir = path.join(__dirname, 'temp_migrations_run');
   try {
     // 1. Recreate test database
     const client = new Pool({ connectionString: BASE_DATABASE_URL });
@@ -174,13 +175,12 @@ async function runMigrationCompatibilityVerify(): Promise<boolean> {
     migrationResults.push({ step: 'recreate_db', ok: true, msg: 'Recreated ecomate_mig_test successfully' });
 
     // Copy pre-cycle-safe migrations
-    const tempMigrationsDir = path.join(__dirname, 'temp_migrations_run');
     if (fs.existsSync(tempMigrationsDir)) {
       fs.rmSync(tempMigrationsDir, { recursive: true, force: true });
     }
     fs.mkdirSync(tempMigrationsDir);
 
-    const realMigrationsDir = '/Users/riaz/Custom Development Projects/EcoMate Web/apps/backend/prisma/migrations';
+    const realMigrationsDir = path.join(__dirname, '..', 'prisma', 'migrations');
     const migrationFolders = fs.readdirSync(realMigrationsDir).filter(f => {
       return fs.statSync(path.join(realMigrationsDir, f)).isDirectory();
     }).sort();
@@ -194,26 +194,19 @@ async function runMigrationCompatibilityVerify(): Promise<boolean> {
       fs.mkdirSync(dest, { recursive: true });
       fs.readdirSync(src).forEach(file => fs.copyFileSync(path.join(src, file), path.join(dest, file)));
     }
-    if (fs.existsSync(path.join(realMigrationsDir, 'migration_lock.toml'))) {
-      fs.copyFileSync(path.join(realMigrationsDir, 'migration_lock.toml'), path.join(tempMigrationsDir, 'migration_lock.toml'));
-    }
-
-    // Write temporary config file pointing to our temp migrations folder
-    const tempConfigPath = path.join(__dirname, '../prisma-mig-temp.config.ts');
-    fs.writeFileSync(tempConfigPath, `
-import "dotenv/config";
-import { defineConfig } from "prisma/config";
-export default defineConfig({
-  schema: "prisma/schema.prisma",
-  migrations: { path: "test/temp_migrations_run" },
-  datasource: { url: "${TEST_DATABASE_URL}" },
-});
-`);
+    // Chunk G: db-migrate (packages/db-migrate) replaces
+    // `prisma migrate deploy`; --dir points it at the temp subset.
+    const migrateRunner = path.join(
+      __dirname, '..', '..', '..', 'packages', 'db-migrate', 'migrate.mjs',
+    );
+    const deployMigrations = () =>
+      execSync(
+        `node "${migrateRunner}" up --app backend --dir "${tempMigrationsDir}"`,
+        { env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL } },
+      );
 
     // Deploy legacy schema
-    execSync(`npx prisma migrate deploy --config=prisma-mig-temp.config.ts`, {
-      cwd: '/Users/riaz/Custom Development Projects/EcoMate Web/apps/backend'
-    });
+    deployMigrations();
     migrationResults.push({ step: 'deploy_legacy_schema', ok: true, msg: 'Pre-migration schema deployed successfully' });
 
     // Seed legacy data
@@ -238,9 +231,7 @@ export default defineConfig({
     }
 
     // Deploy cycle_safe migration
-    execSync(`npx prisma migrate deploy --config=prisma-mig-temp.config.ts`, {
-      cwd: '/Users/riaz/Custom Development Projects/EcoMate Web/apps/backend'
-    });
+    deployMigrations();
     migrationResults.push({ step: 'deploy_new_migration', ok: true, msg: 'Cycle-safe migration deployed successfully on top of legacy data' });
 
     // Verify upgrade data integrity
@@ -264,9 +255,8 @@ export default defineConfig({
     migrationResults.push({ step: 'migration_test_error', ok: false, msg: `Exception during migration: ${error.message}` });
     return false;
   } finally {
-    const configPath = path.join(__dirname, '../prisma-mig-temp.config.ts');
-    if (fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
+    if (fs.existsSync(tempMigrationsDir)) {
+      fs.rmSync(tempMigrationsDir, { recursive: true, force: true });
     }
   }
 }

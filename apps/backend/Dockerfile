@@ -125,7 +125,6 @@ RUN for pkg in feature-flags shared-types; do \
     done
 COPY apps/backend apps/backend
 WORKDIR /app/apps/backend
-RUN npx prisma generate
 RUN npm run build
 
 # NOTE: no obfuscator stage. JS obfuscation was a single-tenant measure
@@ -148,7 +147,6 @@ COPY --from=builder /app/apps/backend/prisma ./prisma
 # source of truth with the runtime gate). tsx transpiles it on demand, so the
 # one constants file must exist in the runtime image alongside prisma/.
 COPY --from=builder /app/apps/backend/src/orders/order-transitions.ts ./src/orders/order-transitions.ts
-COPY --from=builder /app/apps/backend/prisma.config.ts ./
 COPY --from=builder /app/apps/backend/package.json ./
 COPY --from=builder /app/apps/backend/public ./public
 # Runtime-presence gate: a green build must mean a runnable image. Import
@@ -158,7 +156,7 @@ COPY --from=builder /app/apps/backend/public ./public
 # under a workspace instead of hoisting to the root — the build FAILS here,
 # before the image is pushed. This is the check that would have caught the
 # better-auth crash-loop at build time instead of on staging.
-RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/adapters/prisma', 'better-auth/crypto', 'better-auth/node', 'better-auth/plugins', '@aws-sdk/client-s3', '@aws-sdk/lib-storage', '@bull-board/api', '@bull-board/api/bullMQAdapter', '@bull-board/fastify', '@ecomate/feature-flags', '@ecomate/shared-types', '@fastify/compress', '@fastify/cookie', '@fastify/helmet', '@fastify/multipart', '@fastify/static', '@nestjs/bullmq', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/jwt', '@nestjs/mapped-types', '@nestjs/passport', '@nestjs/platform-fastify', '@nestjs/platform-socket.io', '@nestjs/websockets', '@socket.io/redis-adapter', '@socket.io/redis-emitter', '@prisma/adapter-pg', '@prisma/client', '@sentry/node', 'bcryptjs', 'bullmq', 'class-transformer', 'class-validator', 'cron-parser', 'dotenv', 'dotenv/config', 'exceljs-hardened', 'fastify', 'ioredis', 'ipaddr.js', 'ms', 'nestjs-pino', 'nodemailer', 'papaparse', 'passport-jwt', 'pg', 'prisma/config', 'prom-client', 'reflect-metadata', 'rxjs', 'sharp', 'socket.io', 'tar', 'uuid']) { await import(m); console.log('runtime dep ok:', m); }"
+RUN node --input-type=module -e "for (const m of ['better-auth', 'better-auth/crypto', 'better-auth/node', 'better-auth/plugins', '@aws-sdk/client-s3', '@aws-sdk/lib-storage', '@bull-board/api', '@bull-board/api/bullMQAdapter', '@bull-board/fastify', '@ecomate/feature-flags', '@ecomate/shared-types', '@fastify/compress', '@fastify/cookie', '@fastify/helmet', '@fastify/multipart', '@fastify/static', '@nestjs/bullmq', '@nestjs/common', '@nestjs/config', '@nestjs/core', '@nestjs/jwt', '@nestjs/mapped-types', '@nestjs/passport', '@nestjs/platform-fastify', '@nestjs/platform-socket.io', '@nestjs/websockets', '@socket.io/redis-adapter', '@socket.io/redis-emitter', '@sentry/node', 'bcryptjs', 'bullmq', 'class-transformer', 'class-validator', 'cron-parser', 'dotenv', 'dotenv/config', 'exceljs-hardened', 'fastify', 'ioredis', 'ipaddr.js', 'ms', 'nestjs-pino', 'nodemailer', 'papaparse', 'passport-jwt', 'pg', 'prom-client', 'reflect-metadata', 'rxjs', 'sharp', 'socket.io', 'tar', 'uuid']) { await import(m); console.log('runtime dep ok:', m); }"
 # Rust P&L compute addon (see analytics-native stage). The adapter loads
 # it via ANALYTICS_COMPUTE_NATIVE_PATH first, then its relative
 # candidates; on any load failure it logs once and serves the JS
@@ -196,19 +194,19 @@ RUN ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' aac ' && \
     ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1 -ac 1 -c:a aac -b:a 32k -f mp4 -y /tmp/voice-gate.m4a && \
     test -s /tmp/voice-gate.m4a && rm /tmp/voice-gate.m4a && \
     echo 'ffmpeg voice-transcode gate ok'
-# db-migrate SQL migration runner (Prisma removal STEP 3): startup.sh runs
-# `node db-migrate/migrate.mjs up` when ECOMATE_MIGRATE_RUNNER=db-migrate.
-# It resolves `pg` from /app/node_modules. Syntax gate so a broken runner
-# fails the image build, not the boot.
+# db-migrate SQL migration runner: startup.sh runs
+# `node db-migrate/migrate.mjs up` on every boot (chunk G collapsed the
+# ECOMATE_MIGRATE_RUNNER selection; Prisma is gone). It resolves `pg`
+# from /app/node_modules. Syntax gate so a broken runner fails the
+# image build, not the boot.
 COPY packages/db-migrate ./db-migrate
 RUN node --check db-migrate/migrate.mjs && echo 'db-migrate runner ok'
 COPY apps/backend/startup.sh ./startup.sh
-COPY apps/backend/scripts/resolve-failed-migrations.sh ./resolve-failed-migrations.sh
 COPY apps/backend/scripts/reconcile-hr-base.sql ./reconcile-hr-base.sql
 COPY apps/backend/scripts/fix-p2039.sql ./fix-p2039.sql
 RUN mkdir -p /app/uploads /app/backup-storage/work /app/.cache /app/mobile-builds && \
     chown -R nestjs:nodejs /app/uploads /app/backup-storage /app/.cache /app/mobile-builds && \
-    chmod +x startup.sh resolve-failed-migrations.sh && \
+    chmod +x startup.sh && \
     chmod 644 reconcile-hr-base.sql fix-p2039.sql
 COPY mobile-builds /app/mobile-builds/
 RUN chown -R nestjs:nodejs /app/mobile-builds

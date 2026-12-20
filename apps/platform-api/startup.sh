@@ -36,33 +36,31 @@ if ! psql "$ADMIN_URL" -tAc "SELECT 1 FROM pg_database WHERE datname = '${PLATFO
   psql "$ADMIN_URL" -c "CREATE DATABASE \"${PLATFORM_DB}\""
 fi
 
-# Migration runner selection (Prisma removal STEP 3, packages/db-migrate).
-# Default `prisma` = unchanged behaviour. ECOMATE_MIGRATE_RUNNER=db-migrate
-# selects the pg-only SQL runner, which adopts _prisma_migrations history
-# on first run. Rollback = set it back to `prisma` and redeploy. See
-# packages/db-migrate/README.md (soak contract).
-case "${ECOMATE_MIGRATE_RUNNER:-prisma}" in
+# Migrations: db-migrate only (Prisma removal chunk G collapsed the
+# ECOMATE_MIGRATE_RUNNER selection). A stale
+# ECOMATE_MIGRATE_RUNNER=prisma in a stack env warns and still runs
+# db-migrate; any other value fails closed.
+case "${ECOMATE_MIGRATE_RUNNER:-db-migrate}" in
   db-migrate)
-    echo "[Startup] Applying platform migrations with db-migrate (pg SQL runner)..."
-    node db-migrate/migrate.mjs up --app platform-api
     ;;
   prisma)
-    echo "[Startup] Applying platform migrations..."
-    npx prisma migrate deploy 2>&1
+    echo "[Startup] WARNING: ECOMATE_MIGRATE_RUNNER=prisma is obsolete (Prisma removed); running db-migrate. Remove the env var from the stack."
     ;;
   *)
-    echo "[Startup] ERROR: ECOMATE_MIGRATE_RUNNER must be 'prisma' or 'db-migrate' (got '${ECOMATE_MIGRATE_RUNNER}')"
+    echo "[Startup] ERROR: ECOMATE_MIGRATE_RUNNER must be unset or 'db-migrate' (got '${ECOMATE_MIGRATE_RUNNER}')"
     exit 1
     ;;
 esac
+echo "[Startup] Applying platform migrations with db-migrate (pg SQL runner)..."
+node db-migrate/migrate.mjs up --app platform-api
 echo "[Startup] Migrations applied successfully"
 
 # The seed is idempotent (upserts), so an accidental re-run is safe — but
 # it only runs when the stack explicitly asks for it (first deploy).
 if [ "$RUN_PLATFORM_SEED" = "true" ]; then
   echo "[Startup] Running platform seeding..."
-  # Run tsx directly instead of `npx prisma db seed`: the package.json seed
-  # script first rebuilds @ecomate/shared-types from ../../packages, a path
+  # Run tsx directly: the package.json seed script first rebuilds
+  # @ecomate/shared-types from ../../packages, a path
   # that does not exist in this flattened runner image. The built package
   # is already present (dereferenced into node_modules by the Dockerfile).
   node node_modules/tsx/dist/cli.mjs prisma/seed.ts

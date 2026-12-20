@@ -1,11 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { allModels } from '../testing/model-metadata';
 
 /**
  * Static RLS migration coverage guard (slice B).
  *
  * The boot-time RlsCoverageService only sees tables that already exist in
- * a live database. A tenant table added to schema.prisma without a
+ * a live database. A tenant table added to the model metadata without a
  * migration that enables FORCE RLS + the tenant_isolation policy +
  * tenant_id_guard trigger would sail through unit tests and only fail
  * at boot — or, on a database where the table was created by another
@@ -118,10 +119,17 @@ model Global {
 
 describe('RLS migration coverage (live repo files)', () => {
   const backendDir = path.join(__dirname, '..', '..');
-  const schemaText = fs.readFileSync(
-    path.join(backendDir, 'prisma', 'schema.prisma'),
-    'utf8',
-  );
+  // Chunk G: schema.prisma is deleted; models come from lane-D metadata,
+  // rendered back into the synthetic schema-text shape the parsers above
+  // (and their negative tests) already understand.
+  const schemaText = allModels()
+    .map((m) => {
+      const tenant = m.fields.some((f) => f.name === 'tenantId')
+        ? '  tenantId String @map("tenant_id") @db.Uuid\n'
+        : '';
+      return `model ${m.name} {\n${tenant}  id String @id\n  @@map("${m.table}")\n}`;
+    })
+    .join('\n');
   const migrationsDir = path.join(backendDir, 'prisma', 'migrations');
   const migrationSqls = fs
     .readdirSync(migrationsDir)
@@ -130,7 +138,7 @@ describe('RLS migration coverage (live repo files)', () => {
       fs.readFileSync(path.join(migrationsDir, name, 'migration.sql'), 'utf8'),
     );
 
-  it('parses the real schema and migrations', () => {
+  it('parses the real model metadata and migrations', () => {
     expect(parseSchemaModels(schemaText).length).toBeGreaterThan(200);
     expect(migrationSqls.length).toBeGreaterThan(30);
   });

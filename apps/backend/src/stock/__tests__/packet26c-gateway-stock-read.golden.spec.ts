@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Client, Pool } from 'pg';
 import { DatabaseService, type DatabaseConfig } from '../../database';
 import { assertZeroDiff } from '../../../test/golden/canonical';
@@ -236,7 +235,7 @@ describeGolden('packet26c gateway + stock-read InTx leaves golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
     await seed(TENANT_A, 'a');
     await seed(TENANT_B, 'b');
   }, 120_000);

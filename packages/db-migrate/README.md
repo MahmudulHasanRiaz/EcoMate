@@ -78,8 +78,8 @@ itself is **left untouched** (read-only adoption), so Prisma rollback
 stays possible during soak. Adoption refuses, before writing anything:
 
 - failed/partial Prisma rows (`finished_at` and `rolled_back_at` both
-  null) — resolve them with the Prisma path first (boot once with
-  `ECOMATE_MIGRATE_RUNNER=prisma`, which runs the existing self-heal);
+  null) — resolve them manually first (inspect the failed migration,
+  fix or mark it rolled back in `_prisma_migrations`);
 - applied Prisma migrations missing from the repo.
 
 Prisma's stored checksum is expected to equal sha256 of the file, but
@@ -89,32 +89,23 @@ adopts by name (file checksum becomes the going-forward truth).
 `ECOMATE_MIGRATE_STRICT_PRISMA_CHECKSUM=1` makes it a hard failure; turn
 it on after the first staging adoption log is checked.
 
-Adoption runs on every `up` (idempotent): if the Prisma fallback applies
-a migration during soak, the next runner boot adopts it too.
+Adoption runs on every `up` (idempotent).
 
-## Boot wiring and rollback (soak contract)
+## Boot wiring
 
-`apps/backend/startup.sh` and `apps/platform-api/startup.sh` select the
-runner via **`ECOMATE_MIGRATE_RUNNER`**:
+`apps/backend/startup.sh` and `apps/platform-api/startup.sh` run
+`node db-migrate/migrate.mjs up --app <app>` on every boot. Chunk G
+collapsed the `ECOMATE_MIGRATE_RUNNER` selection: the Prisma branch and
+`resolve-failed-migrations.sh` are deleted. A stale
+`ECOMATE_MIGRATE_RUNNER=prisma` stack value warns at boot and still
+runs db-migrate; any other value fails closed. Adoption of
+`_prisma_migrations` history (above) still runs on every `up`, so a
+database last migrated by Prisma is adopted on first db-migrate boot.
+`_prisma_migrations` itself is left untouched.
 
-- unset / `prisma` (**default**): unchanged behaviour —
-  `resolve-failed-migrations.sh` (backend) + `prisma migrate deploy`.
-- `db-migrate`: `node db-migrate/migrate.mjs up --app <app>`.
-- anything else: startup fails closed.
-
-Rollout: set `db-migrate` on **staging** first, check the adoption log
-(counts + any checksum warnings), soak, then production. Rollback at any
-point = set it back to `prisma` and redeploy. Caveat: migrations applied
-by db-migrate do not appear in `_prisma_migrations`; before a Prisma
-rollback *after* new migrations landed under db-migrate, record each one
-for Prisma with `prisma migrate resolve --applied <name>`. Once soaked,
-the follow-up step flips the default, then deletes the Prisma fallback,
-`resolve-failed-migrations.sh`, and eventually `_prisma_migrations`.
-
-The platform startup still creates the platform database if absent
-(unchanged, both modes); the backend tenant role provisioning and both
-seed gates are untouched. Seeds still run through Prisma/tsx in this
-step — seed rewrite is the next STEP 3 slice.
+The platform startup still creates the platform database if absent;
+the backend tenant role provisioning and both seed gates are
+untouched. Seeds run via tsx on pg-delegate clients.
 
 ## Tests
 

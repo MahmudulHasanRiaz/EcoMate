@@ -5,20 +5,31 @@
  * Verifies that campaigns deleted from the provider are preserved locally
  * with all historical data intact (soft delete only).
  */
-import { PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { Pool } from 'pg';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
+import { DatabaseService } from '../../database';
 
 const connectionString = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/ecomate_web';
 const tenantId =
   process.env.DEFAULT_TENANT_ID || '00000000-0000-4000-8000-000000000000';
-const pool = new Pool({
-  connectionString,
-  max: 5,
-  options: `-c app.tenant_id=${tenantId}`,
+// Prisma removal chunk E: delegate surface over DatabaseService
+// (lane-D pinned SQL) instead of a per-tenant PrismaClient pool.
+// NOTE: withTenant rejects the Prisma-era fallback tenant UUID, so
+// DEFAULT_TENANT_ID must name a real tenant for these specs to run.
+const database = new DatabaseService({
+  config: {
+    enabled: true,
+    connectionString,
+    poolMax: 5,
+    poolPrewarm: 0,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    statementTimeoutMs: 30_000,
+    lockTimeoutMs: 5_000,
+    idleInTransactionTimeoutMs: 60_000,
+    applicationName: 'ecomate-integration-campaign-deletion',
+  },
 });
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+const prisma = createGoldenDelegateClient(database, tenantId);
 
 describe('Campaign Deletion Preservation (Integration)', () => {
   let testAccountId: string;

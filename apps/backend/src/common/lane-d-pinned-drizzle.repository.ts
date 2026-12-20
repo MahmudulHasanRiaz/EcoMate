@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Decimal } from '../database/shared-types';
+import {
+  Decimal,
+  isDbNullValue,
+  isJsonNullValue,
+} from '../database/shared-types';
 import type { DatabaseService } from '../database/database.service';
 import { getTenantContext } from '../tenancy/tenant-context';
 import {
@@ -133,6 +137,17 @@ function bindScalar(
   enumType: string | null | undefined,
   value: unknown,
 ): string {
+  // Prisma.DbNull/JsonNull sentinels (shared-types drop-ins): without
+  // this, JSON.stringify(sentinel) binds '{}'::jsonb. Mirrors the
+  // backup/courier pinned repositories.
+  if (isDbNullValue(value)) {
+    params.push(null);
+    return `$${params.length}::jsonb`;
+  }
+  if (isJsonNullValue(value)) {
+    params.push('null');
+    return `$${params.length}::jsonb`;
+  }
   if (value === null || value === undefined) {
     params.push(null);
     const p = `$${params.length}`;
@@ -399,7 +414,8 @@ function fieldWhereSql(
 ): string[] {
   const col = `${alias}."${spec[1]}"`;
   const kind = spec[2];
-  if (value === null) return [`${col} IS NULL`];
+  if (value === null || isDbNullValue(value)) return [`${col} IS NULL`];
+  if (isJsonNullValue(value)) return [`${col} = 'null'::jsonb`];
   const isOpObject =
     value &&
     typeof value === 'object' &&
@@ -421,14 +437,20 @@ function fieldWhereSql(
     if (op === 'mode' || operand === undefined) continue;
     switch (op) {
       case 'equals':
-        if (operand === null) parts.push(`${col} IS NULL`);
+        if (operand === null || isDbNullValue(operand))
+          parts.push(`${col} IS NULL`);
+        else if (isJsonNullValue(operand))
+          parts.push(`${col} = 'null'::jsonb`);
         else if (mode) {
           params.push(String(operand));
           parts.push(`lower(${col}::text) = lower($${params.length})`);
         } else parts.push(`${col} = ${bind(params, spec, operand)}`);
         break;
       case 'not':
-        if (operand === null) parts.push(`${col} IS NOT NULL`);
+        if (operand === null || isDbNullValue(operand))
+          parts.push(`${col} IS NOT NULL`);
+        else if (isJsonNullValue(operand))
+          parts.push(`${col} IS DISTINCT FROM 'null'::jsonb`);
         else if (
           operand &&
           typeof operand === 'object' &&

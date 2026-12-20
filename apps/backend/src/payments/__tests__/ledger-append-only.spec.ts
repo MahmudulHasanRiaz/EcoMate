@@ -1,83 +1,48 @@
 /**
- * Task 2 — payment ledger schema gate (DB-less).
+ * Task 2 — payment ledger model gate (DB-less).
  *
- * Parses `apps/backend/prisma/schema.prisma` as text (Prisma datamodel
- * source, no database connection) and asserts the ledger additions:
- * Payment.account/recordedBy/submittedBy/recordedAt,
- * Dispatch.courierAmount, and the CodMismatchAlert + CustomerCreditEntry
- * models with their back-relations.
- *
- * RED before the Task 2 schema edit, GREEN after — `prisma generate`
- * is NOT required for this spec to pass.
+ * Chunk G: schema.prisma is deleted; assertions run against the lane-D
+ * model metadata (src/testing/model-metadata.ts). Metadata carries field
+ * presence/kind/defaults and relations, but not nullability, Decimal
+ * precision, indexes, or FK onDelete — those live in the migration SQL
+ * and the live DB, and are covered by the migration-safety specs.
+ * The skipped migration tests below predate chunk G (their migration
+ * directory never landed under that name) and are kept as-is.
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { fieldMeta, modelMeta } from '../../testing/model-metadata';
 
-const SCHEMA_PATH = path.resolve(__dirname, '../../../prisma/schema.prisma');
 const MIGRATION_PATH = path.resolve(
   __dirname,
   '../../../prisma/migrations/20261013125708_payment_ledger_cod_alert/migration.sql',
 );
 
-function readDatamodel(): string {
-  return fs.readFileSync(SCHEMA_PATH, 'utf8');
-}
-
 function readMigration(): string {
   return fs.readFileSync(MIGRATION_PATH, 'utf8');
 }
 
-function getModelBlock(datamodel: string, model: string): string {
-  const re = new RegExp(`^model\\s+${model}\\s*\\{([\\s\\S]*?)^\\}`, 'm');
-  const m = datamodel.match(re);
-  if (!m) throw new Error(`model ${model} not found in schema.prisma`);
-  return m[1];
-}
-
-/** field name -> full declaration line (skips comments + @@ attributes). */
-function parseFields(block: string): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const raw of block.split('\n')) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('//')) continue;
-    if (line.startsWith('@@')) continue;
-    const parts = line.split(/\s+/);
-    if (parts.length < 2) continue;
-    if (/^(model|enum|datasource|generator)\b/.test(parts[0])) continue;
-    map.set(parts[0], line);
-  }
-  return map;
-}
-
-describe('payment ledger schema (Task 2, DB-less datamodel gate)', () => {
-  it('schema.prisma is readable without a database', () => {
-    expect(fs.existsSync(SCHEMA_PATH)).toBe(true);
-    expect(readDatamodel()).toContain('model Payment');
-  });
-
+describe('payment ledger models (Task 2, DB-less metadata gate)', () => {
   it('Payment has account/recordedBy/submittedBy/recordedAt', () => {
-    const fields = parseFields(getModelBlock(readDatamodel(), 'Payment'));
-    expect(fields.get('account')).toMatch(/String\?/);
-    expect(fields.get('recordedBy')).toMatch(/String\?/);
+    const payment = modelMeta('Payment');
+    expect(fieldMeta(payment, 'account')?.kind).toBe('string');
+    expect(fieldMeta(payment, 'recordedBy')?.kind).toBe('string');
     // "staff:<userId>" | "customer:<customerId>"
-    expect(fields.get('submittedBy')).toMatch(/String\?/);
-    expect(fields.get('recordedAt')).toMatch(/DateTime/);
-    expect(fields.get('recordedAt')).toMatch(/@default\(now\(\)\)/);
+    expect(fieldMeta(payment, 'submittedBy')?.kind).toBe('string');
+    expect(fieldMeta(payment, 'recordedAt')).toMatchObject({
+      kind: 'date',
+      literalDefault: '@now',
+    });
   });
 
-  it('Dispatch has nullable courierAmount Decimal(10,2)', () => {
-    const fields = parseFields(getModelBlock(readDatamodel(), 'Dispatch'));
-    const decl = fields.get('courierAmount');
-    expect(decl).toBeDefined();
-    expect(decl).toMatch(/Decimal\?/);
-    expect(decl).toMatch(/@db\.Decimal\(10,\s*2\)/);
+  it('Dispatch has courierAmount Decimal', () => {
+    expect(fieldMeta(modelMeta('Dispatch'), 'courierAmount')?.kind).toBe(
+      'decimal',
+    );
   });
 
-  it('CodMismatchAlert model exists with required fields + indexes', () => {
-    const datamodel = readDatamodel();
-    const block = getModelBlock(datamodel, 'CodMismatchAlert');
-    const fields = parseFields(block);
+  it('CodMismatchAlert model exists with required fields + order relation', () => {
+    const alert = modelMeta('CodMismatchAlert');
     for (const f of [
       'id',
       'orderId',
@@ -90,24 +55,21 @@ describe('payment ledger schema (Task 2, DB-less datamodel gate)', () => {
       'resolvedAt',
       'createdAt',
       'updatedAt',
-      'order',
     ]) {
-      expect(fields.get(f)).toBeDefined();
+      expect(fieldMeta(alert, f)).toBeDefined();
     }
-    expect(fields.get('courierAmount')).toMatch(/@db\.Decimal\(10,\s*2\)/);
-    expect(fields.get('systemDue')).toMatch(/@db\.Decimal\(10,\s*2\)/);
-    expect(fields.get('status')).toMatch(/@default\("open"\)/);
-    expect(block).toMatch(
-      /order\s+Order\s+@relation\([^)]*onDelete:\s*Cascade[^)]*\)/,
-    );
-    expect(block).toMatch(/@@index\(\[(?:tenantId,\s*)?orderId,\s*status\]\)/);
-    expect(block).toMatch(/@@index\(\[(?:tenantId,\s*)?consignmentId\]\)/);
+    expect(fieldMeta(alert, 'courierAmount')?.kind).toBe('decimal');
+    expect(fieldMeta(alert, 'systemDue')?.kind).toBe('decimal');
+    expect(fieldMeta(alert, 'status')?.literalDefault).toBe('open');
+    expect(alert.relations).toContainEqual({
+      name: 'order',
+      target: 'Order',
+      isList: false,
+    });
   });
 
-  it('CustomerCreditEntry model exists with required fields + index + relations', () => {
-    const datamodel = readDatamodel();
-    const block = getModelBlock(datamodel, 'CustomerCreditEntry');
-    const fields = parseFields(block);
+  it('CustomerCreditEntry model exists with required fields + relations', () => {
+    const entry = modelMeta('CustomerCreditEntry');
     for (const f of [
       'id',
       'customerId',
@@ -118,31 +80,35 @@ describe('payment ledger schema (Task 2, DB-less datamodel gate)', () => {
       'createdBy',
       'createdAt',
     ]) {
-      expect(fields.get(f)).toBeDefined();
+      expect(fieldMeta(entry, f)).toBeDefined();
     }
-    expect(fields.get('amount')).toMatch(/@db\.Decimal\(10,\s*2\)/);
-    expect(fields.get('orderId')).toMatch(/String\?/);
-    expect(fields.get('paymentId')).toMatch(/String\?/);
-    // customer FK + optional order/payment relations
-    expect(block).toMatch(/CustomerProfile/);
-    expect(block).toMatch(/@@index\(\[(?:tenantId,\s*)?customerId\]\)/);
+    expect(fieldMeta(entry, 'amount')?.kind).toBe('decimal');
+    expect(entry.relations).toEqual(
+      expect.arrayContaining([
+        { name: 'customer', target: 'CustomerProfile', isList: false },
+        { name: 'order', target: 'Order', isList: false },
+        { name: 'payment', target: 'Payment', isList: false },
+      ]),
+    );
   });
 
-  it('Order exposes codAlerts; CustomerProfile exposes creditEntries', () => {
-    const datamodel = readDatamodel();
-    const orderFields = parseFields(getModelBlock(datamodel, 'Order'));
-    expect(orderFields.get('codAlerts')).toMatch(/CodMismatchAlert\[\]/);
-    expect(orderFields.get('creditEntries')).toMatch(/CustomerCreditEntry\[\]/);
-    const profileFields = parseFields(
-      getModelBlock(datamodel, 'CustomerProfile'),
+  it('Order exposes codAlerts; CustomerProfile/Payment expose creditEntries', () => {
+    expect(modelMeta('Order').relations).toEqual(
+      expect.arrayContaining([
+        { name: 'codAlerts', target: 'CodMismatchAlert', isList: true },
+        { name: 'creditEntries', target: 'CustomerCreditEntry', isList: true },
+      ]),
     );
-    expect(profileFields.get('creditEntries')).toMatch(
-      /CustomerCreditEntry\[\]/,
-    );
-    const paymentFields = parseFields(getModelBlock(datamodel, 'Payment'));
-    expect(paymentFields.get('creditEntries')).toMatch(
-      /CustomerCreditEntry\[\]/,
-    );
+    expect(modelMeta('CustomerProfile').relations).toContainEqual({
+      name: 'creditEntries',
+      target: 'CustomerCreditEntry',
+      isList: true,
+    });
+    expect(modelMeta('Payment').relations).toContainEqual({
+      name: 'creditEntries',
+      target: 'CustomerCreditEntry',
+      isList: true,
+    });
   });
 
   it.skip('migration is append-only: zero DROP INDEX/TABLE/COLUMN lines', () => {

@@ -182,12 +182,13 @@ jobs:
           fi
           echo "Auth-service migrations additive: OK"
 
-      - name: Plan §8 tenancy guards (PrismaClient / raw SQL / schema)
+      - name: Plan §8 tenancy guards (PrismaClient / raw SQL / model metadata)
         if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
         # fs-only node script (no DB, no node_modules needed): fails on a
-        # new PrismaClient outside the tenancy layer, on $queryRawUnsafe
-        # outside the tenant-scoped client, and on a Prisma model without
-        # tenantId. Allowlists live in the script with reasons.
+        # new PrismaClient anywhere, on $queryRawUnsafe outside the
+        # tenant-scoped client, and on a model without tenantId (model
+        # metadata: apps/backend/src/common/lane-d-model-metadata.ts).
+        # Allowlists live in the script with reasons.
         run: node scripts/saas/ci-guards.mjs
 
   # RLS gates. Spins up a DISPOSABLE Postgres 16 (docker, so it works on
@@ -259,7 +260,9 @@ jobs:
 
       - name: Migrate disposable DB
         working-directory: apps/backend
-        run: DATABASE_URL="${{ env.CI_RLS_URL }}" npx prisma migrate deploy
+        # db-migrate (chunk G): pg resolves from the root npm ci;
+        # --dir defaults to prisma/migrations under apps/backend.
+        run: DATABASE_URL="${{ env.CI_RLS_URL }}" node ../../packages/db-migrate/migrate.mjs up --app backend
 
       - name: Grant app role (after migrate — tables must exist)
         run: |
@@ -427,7 +430,6 @@ jobs:
         if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.backend == true
         working-directory: apps/backend
         run: |
-          npx prisma generate
           # Workspace packages ship without dist/ on a fresh checkout
           # (npm ci --ignore-scripts skips their builds); the Dockerfiles build
           # them the same way before compiling the app.
@@ -449,7 +451,7 @@ jobs:
         if: (inputs.all == true || (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_AUTO_BUILD_MAIN == 'true')) || inputs.platform-api == true
         working-directory: apps/platform-api
         # Mirrors the backend step. The suite is unit-only with mocked
-        # Drizzle (no live DB, no Prisma generate) — if a spec ever
+        # Drizzle (no live DB) — if a spec ever
         # needs Postgres, add a postgres:16-alpine service first.
         run: |
           npx tsc -p ../../packages/shared-types/tsconfig.json

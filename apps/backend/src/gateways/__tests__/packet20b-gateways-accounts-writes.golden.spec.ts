@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createGoldenDelegateClient } from '../../testing/golden-delegate-client';
 import { Client, Pool } from 'pg';
 import { AccountsDrizzleRepository } from '../../accounts/accounts-drizzle.repository';
 import { DatabaseService, type DatabaseConfig } from '../../database';
@@ -384,7 +383,7 @@ describeGolden('packet20b gateways+accounts writes golden', () => {
     });
     pool.on('error', () => undefined);
     pools.push(pool);
-    prismaA = new PrismaClient({ adapter: new PrismaPg(pool) });
+    prismaA = createGoldenDelegateClient(db, TENANT_A);
   }, 120_000);
 
   afterAll(async () => {

@@ -1,18 +1,19 @@
 # Backend Agent Rules
 
-## Prisma / Database Rules
+## Database Rules
 
-See root `AGENTS.md` for full schema migration rules.
+Prisma is removed (chunk G): no schema.prisma, no Prisma client/CLI.
+Schema changes ship as hand-written SQL in `prisma/migrations/<name>/migration.sql`
+(applied by `packages/db-migrate` on boot) plus matching updates to the
+Drizzle schema / lane-D model metadata. See root `AGENTS.md`.
 
 ### Backend-Specific
 
 - **ALWAYS** run `npx nest build` after modifying any `.ts` file
-- **ALWAYS** run `npx prisma generate` after schema changes
-- **ALWAYS** run `npx prisma migrate dev --name <name>` after schema changes
 - Never commit without successful build
 - Use class-validator decorators on all DTOs
 - Use `@Roles()` and `@RequiresFeature()` decorators on all endpoints
-- Wrap mutations in `PrismaService.$transaction` when multiple writes are needed
+- Wrap mutations in a transaction when multiple writes are needed
 
 ### Endpoint Conventions
 

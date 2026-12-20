@@ -39,29 +39,25 @@ if [ -f "$APP_KEYS_DIR/encryption.key" ]; then
   chmod 600 "$APP_KEYS_DIR/encryption.key"
 fi
 
-# Migration runner selection (Prisma removal STEP 3, packages/db-migrate).
-# Default `prisma` = unchanged behaviour (self-heal + prisma migrate deploy).
-# ECOMATE_MIGRATE_RUNNER=db-migrate selects the pg-only SQL runner, which
-# adopts _prisma_migrations history on first run. Rollback = set it back to
-# `prisma` and redeploy. See packages/db-migrate/README.md (soak contract).
-case "${ECOMATE_MIGRATE_RUNNER:-prisma}" in
+# Migrations: db-migrate only (Prisma removal chunk G collapsed the
+# ECOMATE_MIGRATE_RUNNER selection; the Prisma branch and
+# resolve-failed-migrations.sh are deleted). A stale
+# ECOMATE_MIGRATE_RUNNER=prisma in a stack env warns and still runs
+# db-migrate — failing closed on a leftover env value would outage a
+# deploy for no safety gain; any other value fails closed.
+case "${ECOMATE_MIGRATE_RUNNER:-db-migrate}" in
   db-migrate)
-    echo "[Startup] Applying migrations with db-migrate (pg SQL runner)..."
-    node db-migrate/migrate.mjs up --app backend
     ;;
   prisma)
-    echo "[Startup] Resolving failed migrations (self-heal before migrate deploy)..."
-    # Reads the same DATABASE_URL env the migrate step uses. A failed migration row
-    # would otherwise block `migrate deploy` (P3009) on every redeploy until fixed by
-    # hand; this resolves known ones safely and aborts on unknowns.
-    ./resolve-failed-migrations.sh
-    npx prisma migrate deploy 2>&1
+    echo "[Startup] WARNING: ECOMATE_MIGRATE_RUNNER=prisma is obsolete (Prisma removed); running db-migrate. Remove the env var from the stack."
     ;;
   *)
-    echo "[Startup] ERROR: ECOMATE_MIGRATE_RUNNER must be 'prisma' or 'db-migrate' (got '${ECOMATE_MIGRATE_RUNNER}')"
+    echo "[Startup] ERROR: ECOMATE_MIGRATE_RUNNER must be unset or 'db-migrate' (got '${ECOMATE_MIGRATE_RUNNER}')"
     exit 1
     ;;
 esac
+echo "[Startup] Applying migrations with db-migrate (pg SQL runner)..."
+node db-migrate/migrate.mjs up --app backend
 echo "[Startup] Migrations applied successfully"
 
 # Tenant runtime role (SaaS): the app must NOT run as the superuser —
@@ -88,7 +84,9 @@ echo "[Startup] Tenant runtime role ready."
 
 if [ "$RUN_SEED" = "true" ]; then
   echo "[Startup] Running database seeding..."
-  npx prisma db seed
+  # Run tsx directly (mirrors apps/platform-api/startup.sh); the seed
+  # is pg-delegate based, no Prisma CLI involved.
+  node node_modules/tsx/dist/cli.mjs prisma/seed.ts
 fi
 
 # Scale-test seeder (staging ONLY). Runs in the background after boot when
@@ -116,7 +114,7 @@ echo "[Startup] Starting server..."
 #
 # Without this, Node uses its default old-space (~256MB here) and the process is
 # killed during startup with "Ineffective mark-compacts near heap limit /
-# JavaScript heap out of memory" while Prisma loads the 186-table schema. The
+# JavaScript heap out of memory" while the schema/metadata loads. The
 # crash happened during route mapping, before the server ever accepted traffic,
 # so it presented as an unexplained migration/redeploy failure.
 #

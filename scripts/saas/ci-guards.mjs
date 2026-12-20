@@ -3,20 +3,22 @@
 //   node scripts/saas/ci-guards.mjs
 //
 // Checks (master plan §8, "Add an ESLint rule / grep CI check"):
-//   1. no `new PrismaClient` outside the tenancy layer (plus the two
-//      documented construction sites below);
+//   1. no `new PrismaClient` anywhere (Prisma removed, chunk G);
 //   2. no `$queryRawUnsafe` outside the tenant-scoped PrismaService
 //      (raw SQL must run on a client whose pool sets app.tenant_id);
-//   3. no Prisma model without `tenantId` (except the global reference
+//   3. no model without `tenantId` (except the global reference
 //      tables, which are intentionally RLS-exempt).
+//
+// Model catalogue: apps/backend/src/common/lane-d-model-metadata.ts
+// (chunk G deleted schema.prisma; the metadata is the surviving
+// machine-readable model list).
 //
 // Slice A (2026-12-07) adds — the tenantId/tenant_id mismatch class
 // (migration 20261207093000 used "tenantId" in SQL; the real column is
 // "tenant_id", P3018):
-//   4. every tenantId field is String @map("tenant_id") @db.Uuid
-//      (tenant-map);
-//   5. no migration SQL references a Prisma field name where @map
-//      renames the column, and no quoted/bare "tenantId" identifier in
+//   4. every tenantId field maps to the tenant_id column (tenant-map);
+//   5. no migration SQL references a model field name where the column
+//      is renamed, and no quoted/bare "tenantId" identifier in
 //      backend migration SQL (migration-sql);
 //   6. schema <-> migration column drift: every scalar column of every
 //      model exists in its table's migrations (CREATE TABLE / ADD
@@ -44,21 +46,17 @@ import { join, relative } from 'node:path';
 const ROOT = new URL('../..', import.meta.url).pathname;
 const BACKEND_SRC = join(ROOT, 'apps/backend/src');
 const PLATFORM_SRC = join(ROOT, 'apps/platform-api/src');
-const BACKEND_SCHEMA = join(ROOT, 'apps/backend/prisma/schema.prisma');
+const BACKEND_METADATA = join(
+  ROOT,
+  'apps/backend/src/common/lane-d-model-metadata.ts',
+);
 const BACKEND_MIGRATIONS = join(ROOT, 'apps/backend/prisma/migrations');
 const BACKEND_PRISMA = join(ROOT, 'apps/backend/prisma');
 
 // --- Check 1 allowlist -------------------------------------------------
-// Every PrismaClient construction site in the runtime. The tenant manager
-// is the factory; the Better Auth adapter client is the only other site
-// and is itself tenant-scoped (resolves the tenant from ALS context and
-// sets `-c app.tenant_id=<tenant>` on its pool, failing closed when no
-// tenant is in context — see better-auth/prisma.ts). Platform-api
-// constructs no client at all (its PrismaService extends PrismaClient).
-const PRISMA_CLIENT_ALLOWLIST = new Set([
-  'apps/backend/src/tenancy/tenant-prisma.manager.ts',
-  'apps/backend/src/better-auth/prisma.ts',
-]);
+// Empty since chunk G: Prisma is removed, so ANY `new PrismaClient`
+// construction in backend/platform src is a regression.
+const PRISMA_CLIENT_ALLOWLIST = new Set([]);
 
 // --- Check 2 allowlist -------------------------------------------------
 // The single sanctioned raw-SQL definition site: PrismaService.rawQuery
@@ -130,8 +128,8 @@ function checkPrismaClient() {
     if (!PRISMA_CLIENT_ALLOWLIST.has(rel(file))) {
       fail(
         'prisma-client',
-        `${rel(file)} constructs a PrismaClient outside the tenancy layer — ` +
-          'use the tenant-scoped PrismaService instead',
+        `${rel(file)} constructs a PrismaClient — Prisma is removed ` +
+          '(chunk G); use the tenant-scoped DatabaseService instead',
       );
     }
   }
@@ -207,14 +205,10 @@ function checkRawSql() {
   console.log(`check raw-sql: ${sites} $queryRawUnsafe call site(s)`);
 }
 
-function checkSchema() {
-  const schema = readFileSync(BACKEND_SCHEMA, 'utf8');
-  const blocks = [
-    ...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm),
-  ];
-  const offenders = blocks
-    .filter(([, , body]) => !/\btenantId\b/.test(body))
-    .map(([, name]) => name)
+function checkSchema(models) {
+  const offenders = models
+    .filter((m) => !m.fields.some((f) => f.field === 'tenantId'))
+    .map((m) => m.name)
     .filter((name) => !GLOBAL_MODELS.has(name));
   for (const name of offenders) {
     fail(
@@ -224,61 +218,40 @@ function checkSchema() {
     );
   }
   console.log(
-    `check schema: ${blocks.length} models, ` +
-      `${blocks.length - offenders.length - GLOBAL_MODELS.size} tenant-scoped, ` +
+    `check schema: ${models.length} models, ` +
+      `${models.length - offenders.length - GLOBAL_MODELS.size} tenant-scoped, ` +
       `${GLOBAL_MODELS.size} global`,
   );
 }
 
+// --- Model metadata parsing ---------------------------------------------
+// lane-d-model-metadata.ts is a generated TS file whose LANE_D_MODELS
+// object literal is plain JSON:
+//   model -> [table, fields, relations, uniques]
+//   field -> [name, column, kind, enumType?, literalDefault?]
+function parseSchema() {
+  const text = readFileSync(BACKEND_METADATA, 'utf8');
+  const start = text.indexOf('{', text.indexOf('LANE_D_MODELS'));
+  const end = text.lastIndexOf('} as unknown');
+  if (start === -1 || end === -1) {
+    throw new Error(`cannot locate LANE_D_MODELS object in ${BACKEND_METADATA}`);
+  }
+  const raw = JSON.parse(text.slice(start, end + 1));
+  return Object.entries(raw).map(([name, model]) => ({
+    name,
+    table: model[0],
+    fields: model[1].map((f) => ({
+      field: f[0],
+      column: f[1],
+      type: f[2],
+      isScalar: true,
+    })),
+  }));
+}
+
 checkPrismaClient();
 checkRawSql();
-checkSchema();
-
-// --- Slice A shared parsing --------------------------------------------
-// Scalar Prisma types + enums own a DB column; every other field type is
-// a relation navigation with no column. @@map gives the DB table name.
-const SCALAR_TYPES = new Set([
-  'String',
-  'Int',
-  'BigInt',
-  'Float',
-  'Decimal',
-  'Boolean',
-  'DateTime',
-  'Json',
-  'Bytes',
-]);
-
-function parseSchema() {
-  const schema = readFileSync(BACKEND_SCHEMA, 'utf8');
-  const enums = new Set(
-    [...schema.matchAll(/^enum (\w+) \{/gm)].map((m) => m[1]),
-  );
-  const models = [];
-  for (const [, name, body] of schema.matchAll(
-    /^model (\w+) \{([\s\S]*?)^\}/gm,
-  )) {
-    const map = /@@map\("([^"]+)"\)/.exec(body);
-    const fields = [];
-    for (const line of body.split('\n')) {
-      const m = line.trim().match(/^(\w+)\s+([\w\[\]\?]+)(.*)$/);
-      if (!m) continue;
-      const [, field, type, rest] = m;
-      const base = type.replace(/[\[\]?]/g, '');
-      const isScalar = SCALAR_TYPES.has(base) || enums.has(base);
-      const col = /@map\("([^"]+)"\)/.exec(rest);
-      fields.push({
-        field,
-        type,
-        rest,
-        isScalar,
-        column: col ? col[1] : field,
-      });
-    }
-    models.push({ name, table: map ? map[1] : name, fields });
-  }
-  return models;
-}
+checkSchema(parseSchema());
 
 function migrationFiles() {
   return readdirSync(BACKEND_MIGRATIONS, { withFileTypes: true })
@@ -293,12 +266,10 @@ function stripSqlComments(sql) {
     .replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
-// --- Check 4: tenantId is always @map("tenant_id") ----------------------
-// The 20261207093000 P3018 came from exactly this confusion: the Prisma
-// field is tenantId, the column is tenant_id. Every tenantId field must
-// spell the mapping out, be a non-nullable String UUID. (TenantEntitlementCache
-// carries it as @id and SmtpConfig as @unique — both still @map + @db.Uuid,
-// so no default is required here.)
+// --- Check 4: tenantId always maps to the tenant_id column -------------
+// The 20261207093000 P3018 came from exactly this confusion: the model
+// field is tenantId, the column is tenant_id. Every tenantId field in
+// the metadata must map to tenant_id as a string.
 function checkTenantMap(models) {
   let checked = 0;
   const dual = [];
@@ -309,30 +280,23 @@ function checkTenantMap(models) {
         fail(
           'tenant-map',
           `model ${model.name} has a field literally named tenant_id — ` +
-            'use tenantId @map("tenant_id") so Prisma and SQL never diverge',
+            'the field is tenantId, the column is tenant_id; never merge them',
         );
       }
       if (f.field !== 'tenantId') continue;
       hasTenantId = true;
       checked += 1;
-      if (f.type !== 'String') {
+      if (f.type !== 'string') {
         fail(
           'tenant-map',
-          `model ${model.name}.tenantId must be String, found ${f.type}`,
+          `model ${model.name}.tenantId must be string, found ${f.type}`,
         );
       }
-      if (!f.rest.includes('@map("tenant_id")')) {
+      if (f.column !== 'tenant_id') {
         fail(
           'tenant-map',
-          `model ${model.name}.tenantId has no @map("tenant_id") — ` +
+          `model ${model.name}.tenantId maps to column "${f.column}" — ` +
             'migration SQL would guess the column name and hit P3018',
-        );
-      }
-      if (!f.rest.includes('@db.Uuid')) {
-        fail(
-          'tenant-map',
-          `model ${model.name}.tenantId has no @db.Uuid — the column ` +
-            'must stay a UUID for RLS / the tenant_id_guard trigger',
         );
       }
     }
@@ -358,7 +322,7 @@ function checkTenantMap(models) {
   console.log(`check tenant-map: ${checked} tenantId field(s)`);
 }
 
-// --- Check 5: migration SQL uses DB column names, never Prisma fields ---
+// --- Check 5: migration SQL uses DB column names, never field names ---
 function checkMigrationSql(models) {
   const pairs = [];
   for (const model of models) {
@@ -408,7 +372,7 @@ function checkMigrationSql(models) {
           if (stmt.includes(`"${p.field}"`)) {
             fail(
               'migration-sql',
-              `${rel(file)} references Prisma field "${p.field}" on ` +
+              `${rel(file)} references field name "${p.field}" on ` +
                 `table "${table}" — the column is "${p.column}"`,
             );
           }
@@ -418,11 +382,11 @@ function checkMigrationSql(models) {
   }
   console.log(
     `check migration-sql: ${files.length} migration file(s), ` +
-      `${pairs.length} @map-renamed field(s)`,
+      `${pairs.length} renamed field(s)`,
   );
 }
 
-// --- Check 6: schema <-> migration column drift -------------------------
+// --- Check 6: metadata <-> migration column drift -----------------------
 // Columns a model declares must exist in its table's migrations, via
 // CREATE TABLE or ADD COLUMN (including the multi-action ALTER TABLE
 // form, where continuation lines are bare `ADD COLUMN ...`). A model
@@ -497,7 +461,7 @@ function checkMigrationDrift(models) {
       if (!seen.get(model.table).has(column)) {
         fail(
           'migration-drift',
-          `model ${model.name}: column "${column}" is in the schema but ` +
+          `model ${model.name}: column "${column}" is in the metadata but ` +
             `never created for table "${model.table}" in any migration`,
         );
       }
@@ -592,6 +556,11 @@ function checkBackendRawSql() {
     checked += 1;
     for (const m of text.matchAll(/`(?:\\.|[^`\\])*`/gs)) {
       const sql = m[0].replace(/\$\{[^}]*\}/g, '');
+      // Only SQL-looking literals: error messages and prose mentioning
+      // tenantId in backticks are not raw SQL.
+      if (!/\b(SELECT|INSERT|UPDATE|DELETE|WITH|FROM|WHERE|JOIN)\b/i.test(sql)) {
+        continue;
+      }
       if (/\btenantId\b/.test(sql)) {
         const line = text.slice(0, m.index).split('\n').length;
         fail(
