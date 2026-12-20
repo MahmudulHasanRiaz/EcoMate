@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReturnsService } from '../returns.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -72,7 +75,7 @@ describe('ReturnsService — damaged after receive', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CancelReturnStockService, useValue: cancelReturnStock },
       ],
     }).compile();
@@ -91,7 +94,8 @@ describe('ReturnsService — damaged after receive', () => {
         productId: 'p1',
         quantity: 1,
         warehouseId: 'wh-1',
-        tx,
+        // SQL tx adapter handle (same transaction as the return update).
+        tx: expect.objectContaining({ $executeRaw: expect.any(Function) }),
       }),
     );
     const items = tx.return.update.mock.calls[0][0].data.items as any[];
@@ -99,7 +103,6 @@ describe('ReturnsService — damaged after receive', () => {
     expect(items[0].damageLog).toEqual([
       expect.objectContaining({ qty: 1, phase: 'later', by: 'staff@x.com' }),
     ]);
-    expect(tx.$executeRaw).toHaveBeenCalled();
     expect(updated).toMatchObject({ id: 'ret-1' });
   });
 

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierManagerController } from '../courier-manager.controller';
 import { SteadfastCredentialSetsService } from '../steadfast-credential-sets.service';
@@ -22,7 +25,7 @@ describe('credential-sets robustness (hardening 5a)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SteadfastCredentialSetsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: EncryptionService, useValue: encryption },
       ],
     }).compile();

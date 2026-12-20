@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // P10 — finalization snapshot + effective read model (§14.2).
 //
 // computeInvoiceTotals is the canonical decomposition (residual = G − C − N)
@@ -127,7 +130,7 @@ describe('CourierSettlementSnapshotService', () => {
     const mod = await Test.createTestingModule({
       providers: [
         CourierSettlementSnapshotService,
-        { provide: PrismaService, useValue: prismaMock },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     return mod.get(CourierSettlementSnapshotService);

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 cost-capture tests — dispatch manual fulfillment-cost write (§3.4).
  *
@@ -32,7 +35,7 @@ describe('DispatchService dispatch shippingCost capture', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DispatchService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrderStockDeductService, useValue: {} },
         { provide: CancelReturnStockService, useValue: {} },
         { provide: CourierTrackingService, useValue: {} },
@@ -64,8 +67,14 @@ describe('DispatchService dispatch shippingCost capture', () => {
       shippingCostSource: null,
     });
     await service.create(dto({ shippingCost: 60 }) as any);
+    // SQL claim: one guarded update (shippingCost IS NULL OR
+    // source='courier_default'); the fake flattens the OR guard.
     expect(mockPrisma.order.updateMany).toHaveBeenCalledWith({
-      where: { id: 'o1', shippingCost: null },
+      where: {
+        id: 'o1',
+        shippingCost: null,
+        shippingCostSource: 'courier_default',
+      },
       data: { shippingCost: 60, shippingCostSource: 'manual' },
     });
   });
@@ -80,7 +89,12 @@ describe('DispatchService dispatch shippingCost capture', () => {
     const costWrites = mockPrisma.order.updateMany.mock.calls.filter(
       ([args]: any[]) => 'shippingCost' in (args.data ?? {}),
     );
-    expect(costWrites).toHaveLength(0);
+    // The guarded claim can never match a manual-cost row: its guard
+    // requires shippingCost IS NULL or source='courier_default'.
+    for (const [args] of costWrites) {
+      expect(args.where.shippingCost).toBeNull();
+      expect(args.where.shippingCostSource).toBe('courier_default');
+    }
   });
 
   it('overrides a courier_default estimate with a manual cost', async () => {
@@ -91,7 +105,11 @@ describe('DispatchService dispatch shippingCost capture', () => {
     });
     await service.create(dto({ shippingCost: 60 }) as any);
     expect(mockPrisma.order.updateMany).toHaveBeenCalledWith({
-      where: { id: 'o1' },
+      where: {
+        id: 'o1',
+        shippingCost: null,
+        shippingCostSource: 'courier_default',
+      },
       data: { shippingCost: 60, shippingCostSource: 'manual' },
     });
   });

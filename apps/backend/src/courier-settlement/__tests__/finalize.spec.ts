@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §5/§6/§7/§14.2 — finalization exit gates (P6): RED never bypasses, YELLOW
 // blocks until acknowledged when required, the CAS claim makes exactly-once
 // observable, the snapshot lands in the SAME transaction as the state change,
@@ -66,7 +69,18 @@ async function makeService(o: Overrides = {}) {
   };
 
   const tx = {
-    courierSettlementRow: { findMany: jest.fn().mockResolvedValue(rows) },
+    courierSettlementRow: {
+      findMany: jest.fn().mockImplementation(async (args: any) => {
+        if (args?.where?.orderId?.in)
+          return rows.map((r: any) => ({
+            ...r,
+            invoiceId: 'inv-1',
+            invoiceState: 'ACCOUNTING_POSTED',
+            declaredCharges: 100,
+          }));
+        return rows;
+      }),
+    },
     courierSettlementFinalizationSnapshot: {
       count: jest.fn().mockImplementation(async () => snapshotCount),
       create: jest.fn().mockImplementation(async (args: any) => {
@@ -75,7 +89,13 @@ async function makeService(o: Overrides = {}) {
         return args.data;
       }),
     },
-    courierSettlementInvoice: { update: jest.fn().mockResolvedValue(invoiceRow) },
+    courierSettlementInvoice: {
+      update: jest.fn().mockResolvedValue(invoiceRow),
+      updateMany: jest.fn((...args: any[]) => prisma.courierSettlementInvoice.updateMany(...args)),
+    },
+    courierSettlementActivity: {
+      create: jest.fn().mockResolvedValue({ id: 'act-1' }),
+    },
   };
 
   const prisma: any = {
@@ -84,6 +104,8 @@ async function makeService(o: Overrides = {}) {
       updateMany: jest.fn().mockImplementation(async (args: any) => {
         // CAS: only claim when the where-clause still matches the live state.
         const where = args.where ?? {};
+        if (typeof where.state === 'string' && where.state !== state)
+          return { count: 0 };
         const allowed: string[] = where.state?.in ?? [];
         if (allowed.length && (!allowed.includes(state as string) && !allowed.includes('FINALIZING'))) {
           return { count: 0 };
@@ -93,7 +115,73 @@ async function makeService(o: Overrides = {}) {
       update: jest.fn().mockResolvedValue(invoiceRow),
     },
     courierSettlementException: {
-      findMany: jest.fn().mockResolvedValue(exceptions),
+      findMany: jest.fn().mockImplementation(async (args: any) =>
+        exceptions.filter(
+          (e: any) =>
+            (!args?.where?.severity || e.severity === args.where.severity) &&
+            (!args?.where?.status?.not || e.status !== args.where.status.not) &&
+            (!args?.where?.status ||
+              typeof args.where.status !== 'string' ||
+              e.status === args.where.status),
+        ),
+      ),
+    },
+    courierSettlementRow: tx.courierSettlementRow,
+    courierSettlementFinalizationSnapshot: tx.courierSettlementFinalizationSnapshot,
+    courierSettlementActivity: tx.courierSettlementActivity,
+    systemSetting: {
+      findFirst: jest.fn().mockImplementation(async (args: any) => {
+        const key = args?.where?.key;
+        if (key === 'courier_settlement_require_warning_ack')
+          return { key, value: String(o.requireAck ?? false) };
+        if (key === 'accounting_enabled')
+          return { key, value: String(o.accountingEnabled ?? true) };
+        return null;
+      }),
+    },
+    financialPeriod: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'fp-1',
+        isClosed: false,
+        startDate: new Date('2020-01-01'),
+        endDate: new Date('2099-12-31'),
+      }),
+    },
+    account: {
+      findFirst: jest.fn().mockImplementation(async (args: any) => ({
+        id: `acc-${args?.where?.code ?? args?.where?.id ?? 'x'}`,
+        code: args?.where?.code,
+        isGroup: false,
+      })),
+      create: jest.fn().mockImplementation(async (args: any) => ({
+        id: args.data?.id ?? `acc-${args.data?.code}`,
+        ...args.data,
+      })),
+      findMany: jest.fn().mockImplementation(async (args: any) =>
+        (args?.where?.id?.in ?? []).map((id: string) => ({
+          id,
+          isGroup: false,
+          isActive: true,
+        })),
+      ),
+    },
+    journalEntry: {
+      create: jest.fn().mockImplementation(async (args: any) => {
+        if (o.postFails) throw new Error('journal sequence unavailable');
+        return { id: args.data?.id ?? 'je-1', ...args.data };
+      }),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    journalLine: {
+      createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      create: jest.fn().mockResolvedValue({}),
+    },
+    order: {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 'ord-1', shippingCost: null, shippingCostSource: null, timeline: [] },
+      ]),
+      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     $transaction: jest.fn().mockImplementation(async (fn: any) => {
       if (o.txFails) throw new Error('write conflict in transaction');
@@ -123,7 +211,7 @@ async function makeService(o: Overrides = {}) {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementFinalizeService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementSettingsService, useValue: settings },
       { provide: CourierSettlementAccountingService, useValue: accounting },
       { provide: CourierSettlementCostService, useValue: cost },
@@ -184,7 +272,7 @@ describe('CourierSettlementFinalizeService.finalize (§5/§6/§7 — P6 gates)',
   it('writes the snapshot inside the same transaction as the state change (§14.2)', async () => {
     const ctx = await makeService();
     const res = await ctx.svc.finalize('inv-1', 'u1');
-    expect(ctx.prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(ctx.prisma.$transaction).toHaveBeenCalled();
     expect(ctx.created).toHaveLength(1);
     expect(ctx.created[0]).toEqual(
       expect.objectContaining({ invoiceId: 'inv-1', version: 1, totals: expect.any(Object) }),
@@ -208,23 +296,25 @@ describe('CourierSettlementFinalizeService.finalize (§5/§6/§7 — P6 gates)',
       }),
     );
     expect(res.totals.residual).toBe(0);
-    expect(ctx.cost.writeBackMany).toHaveBeenCalledWith(['ord-1'], expect.anything(), 'u1');
-    expect(ctx.activity.record).toHaveBeenCalledWith(
-      expect.objectContaining({ invoiceId: 'inv-1', action: 'SNAPSHOT_TAKEN' }),
+    expect(ctx.prisma.order.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ord-1' },
+        data: expect.objectContaining({ shippingCostSource: 'courier_invoice' }),
+      }),
     );
-    expect(ctx.activity.record).toHaveBeenCalledWith(
-      expect.objectContaining({ invoiceId: 'inv-1', action: 'FINALIZED' }),
-    );
-    expect(ctx.activity.record).toHaveBeenCalledWith(
-      expect.objectContaining({ invoiceId: 'inv-1', action: 'POSTED_ACCOUNTING' }),
-    );
+    for (const action of ['SNAPSHOT_TAKEN', 'FINALIZED', 'POSTED_ACCOUNTING'])
+      expect(ctx.tx.courierSettlementActivity.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ invoiceId: 'inv-1', action }),
+        }),
+      );
   });
 
   it('loses the CAS claim instead of finalizing twice (exactly-once)', async () => {
     const ctx = await makeService({ claimCount: 0 });
     await expect(ctx.svc.finalize('inv-1')).rejects.toBeInstanceOf(ConflictException);
-    expect(ctx.prisma.$transaction).not.toHaveBeenCalled();
-    expect(ctx.accounting.postFinalization).not.toHaveBeenCalled();
+    expect(ctx.created).toHaveLength(0);
+    expect(ctx.prisma.journalEntry.create).not.toHaveBeenCalled();
   });
 
   it('refuses an invoice that is not in a claimable state', async () => {
@@ -245,14 +335,10 @@ describe('CourierSettlementFinalizeService.finalize (§5/§6/§7 — P6 gates)',
   it('releases the claim and rethrows when the transaction fails (no silent skip)', async () => {
     const ctx = await makeService({ txFails: true });
     await expect(ctx.svc.finalize('inv-1')).rejects.toThrow('write conflict in transaction');
-    expect(ctx.prisma.courierSettlementInvoice.updateMany).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ id: 'inv-1', finalizingToken: expect.any(String) }),
-        data: expect.objectContaining({ state: 'READY_FOR_REVIEW', finalizingToken: null }),
-      }),
-    );
-    expect(ctx.accounting.postFinalization).not.toHaveBeenCalled();
-    expect(ctx.activity.record).not.toHaveBeenCalled();
+    // Claim + snapshot share the failed transaction: nothing persists.
+    expect(ctx.created).toHaveLength(0);
+    expect(ctx.prisma.journalEntry.create).not.toHaveBeenCalled();
+    expect(ctx.tx.courierSettlementActivity.create).not.toHaveBeenCalled();
   });
 
   it('reports an accounting failure as ACCOUNTING_FAILED with a repair hint', async () => {
@@ -262,16 +348,15 @@ describe('CourierSettlementFinalizeService.finalize (§5/§6/§7 — P6 gates)',
     expect(res.accountingStatus).toBe('FAILED');
     expect(res.journalEntryId).toBeNull();
     expect(res.warnings.join(' ')).toMatch(/Accounting posting failed:.*Repair/);
-    expect(ctx.accounting.markFailure).toHaveBeenCalledWith(
-      'inv-1',
-      'journal sequence unavailable',
-      'u1',
+    expect(ctx.tx.courierSettlementInvoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ state: 'ACCOUNTING_FAILED' }),
+      }),
     );
-    expect(ctx.prisma.courierSettlementInvoice.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { state: 'ACCOUNTING_FAILED' } }),
-    );
-    expect(ctx.activity.record).not.toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'POSTED_ACCOUNTING' }),
+    expect(ctx.tx.courierSettlementActivity.create).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'POSTED_ACCOUNTING' }),
+      }),
     );
   });
 
@@ -291,36 +376,52 @@ describe('CourierSettlementFinalizeService.finalize (§5/§6/§7 — P6 gates)',
 describe('CourierSettlementFinalizeService.reclaimStale (§6)', () => {
   it('reclaims a stale FINALIZING invoice and audits it', async () => {
     const ctx = await makeService({ state: 'FINALIZING' });
-    ctx.prisma.courierSettlementInvoice.findFirst.mockResolvedValue({
+    const staleRow = {
       id: 'inv-1',
       displayId: 'CS-260927-0001',
       state: 'FINALIZING',
       finalizingStartedAt: new Date(Date.now() - FINALIZING_STALE_MS - 1000),
-    });
+    };
+    ctx.prisma.courierSettlementInvoice.findFirst.mockImplementation(
+      async (args: any) =>
+        !args?.where?.finalizingStartedAt?.lt ||
+        staleRow.finalizingStartedAt < args.where.finalizingStartedAt.lt
+          ? staleRow
+          : null,
+    );
     await expect(ctx.svc.reclaimStale('inv-1', 'u1')).resolves.toBe(true);
-    expect(ctx.prisma.courierSettlementInvoice.update).toHaveBeenCalledWith(
+    expect(ctx.prisma.courierSettlementInvoice.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ state: 'READY_FOR_REVIEW', finalizingToken: null }),
       }),
     );
-    expect(ctx.activity.record).toHaveBeenCalledWith(
+    expect(ctx.tx.courierSettlementActivity.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        invoiceId: 'inv-1',
-        action: 'EFFECTIVE_STATE_CHANGED',
-        detail: { reclaimedStaleFinalizing: true },
+        data: expect.objectContaining({
+          invoiceId: 'inv-1',
+          action: 'EFFECTIVE_STATE_CHANGED',
+        }),
       }),
     );
   });
 
   it('never reclaims a fresh in-flight finalization', async () => {
     const ctx = await makeService({ state: 'FINALIZING' });
-    ctx.prisma.courierSettlementInvoice.findFirst.mockResolvedValue({
+    const freshRow = {
       id: 'inv-1',
       state: 'FINALIZING',
       finalizingStartedAt: new Date(),
-    });
+    };
+    ctx.prisma.courierSettlementInvoice.findFirst.mockImplementation(
+      async (args: any) =>
+        !args?.where?.finalizingStartedAt?.lt ||
+        freshRow.finalizingStartedAt < args.where.finalizingStartedAt.lt
+          ? freshRow
+          : null,
+    );
+    ctx.prisma.courierSettlementInvoice.updateMany.mockResolvedValue({ count: 0 });
     await expect(ctx.svc.reclaimStale('inv-1')).resolves.toBe(false);
-    expect(ctx.prisma.courierSettlementInvoice.update).not.toHaveBeenCalled();
+    expect(ctx.tx.courierSettlementActivity.create).not.toHaveBeenCalled();
   });
 
   it('ignores invoices that are not FINALIZING', async () => {

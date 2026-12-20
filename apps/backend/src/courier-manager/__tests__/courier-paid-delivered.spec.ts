@@ -1,10 +1,13 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierWebhookService } from '../courier-webhook.service';
 import { CourierManagerService } from '../courier-manager.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrdersService } from '../../orders/orders.service';
 import { CancelReturnStockService } from '../../stock/cancel-return-stock.service';
-import { CourierSettlementImportService } from '../../courier-settlement/courier-settlement-import.service';
+import { CourierSettlementImportDrizzleRepository } from '../../courier-settlement/courier-settlement-import-drizzle.repository';
 import { mapCourierStatusToDispatchStatus } from '../courier-status-mapper';
 import { DispatchStatus } from '@prisma/client';
 
@@ -97,7 +100,7 @@ describe('Courier Task 1 — paid means delivered + money recording', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CourierWebhookService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: ordersService },
         { provide: CourierManagerService, useValue: { getSteadfastReturnStatus: jest.fn() } },
         { provide: CancelReturnStockService, useValue: { restoreForOrder: jest.fn() } },
@@ -494,10 +497,8 @@ describe('Courier Task 1 — paid means delivered + money recording', () => {
           ],
         },
       };
-      const importSvc = new CourierSettlementImportService(
-        {} as any,
-        { record: jest.fn() } as any,
-      );
+      // Booking now lives in the import Drizzle repository twin;
+      // drive it through the SQL fake over the same payment store.
       const prepared: any = {
         rowRecords: [
           {
@@ -506,8 +507,31 @@ describe('Courier Task 1 — paid means delivered + money recording', () => {
           },
         ],
       };
+      const fakeDb: any = attachSqlFake({
+        payment: tx.payment,
+        order: tx.order,
+      } as any);
+      const repo: any = new CourierSettlementImportDrizzleRepository(fakeDb);
       const invoiceId = 'settlement-inv-1';
-      await (importSvc as any).bookSettlementPayments(tx, invoiceId, 'redx', prepared, 'tester');
+      const book = () =>
+        fakeDb.withTenant(
+          '11111111-1111-4111-8111-111111111111',
+          (sqlTx: any) =>
+            repo.bookSettlementPayments(
+              sqlTx,
+              '11111111-1111-4111-8111-111111111111',
+              {
+                invoiceId,
+                courier: 'redx',
+                actor: 'tester',
+                settlementRows: prepared.rowRecords.map((r: any) => ({
+                  ...r.row,
+                  orderId: r.match.orderId,
+                })),
+              },
+            ),
+        );
+      await book();
 
       expect(payments).toHaveLength(1);
       expect(payments[0]).toMatchObject({
@@ -519,7 +543,7 @@ describe('Courier Task 1 — paid means delivered + money recording', () => {
       });
 
       // 3. CSV re-import (same batch+order) is skipped — still exactly 1.
-      await (importSvc as any).bookSettlementPayments(tx, invoiceId, 'redx', prepared, 'tester');
+      await book();
       expect(payments).toHaveLength(1);
     });
   });

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierWebhookService } from '../courier-webhook.service';
 import { CourierManagerService } from '../courier-manager.service';
@@ -67,7 +70,7 @@ describe('Courier Task 3 — PICKUP_FAILED + ASSIGNED_TO_HUB states', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CourierWebhookService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: ordersService },
         {
           provide: CourierManagerService,
@@ -345,7 +348,7 @@ describe('Courier Task 3 — manual-board transitions + sync order mapping', () 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DispatchService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CourierManagerService,
           useValue: { getCollectableAmount: jest.fn().mockReturnValue(750) },

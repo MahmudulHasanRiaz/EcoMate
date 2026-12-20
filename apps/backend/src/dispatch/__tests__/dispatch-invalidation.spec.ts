@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 freshness tests — dispatch mutations drop cached analytics (§6).
  *
@@ -54,7 +57,7 @@ describe('DispatchService analytics invalidation (P2 §6)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DispatchService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: OrderStockDeductService,
           useValue: { deductForOrder: jest.fn().mockResolvedValue(undefined) },
@@ -166,6 +169,7 @@ describe('DispatchService analytics invalidation (P2 §6)', () => {
         consignmentId: 'C-1',
         trackingCode: null,
         courierStatus: 'delivered',
+        status: 'DELIVERED',
         pickedUpAt: new Date('2026-09-10T10:00:00Z'),
         deliveredAt: null,
         orderId: 'o1',

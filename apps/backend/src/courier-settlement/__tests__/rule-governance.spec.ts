@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §11/§12 — finance-rule governance: versioned approvals (history archived on
 // every change) + the "test against sample rows" arithmetic preview. No stored
 // formula is ever evaluated — rules stay declarative.
@@ -28,15 +31,21 @@ async function make(existing: any | null = null) {
       }),
     findMany: jest.fn().mockResolvedValue([]),
   };
-  const versions = { create: jest.fn().mockResolvedValue({ id: 'v-1' }) };
+  const versions = {
+    create: jest.fn().mockResolvedValue({ id: 'v-1' }),
+    findMany: jest.fn().mockResolvedValue([]),
+  };
   const prisma: any = {
     courierSettlementFinanceRule: financeRule,
     courierSettlementFinanceRuleVersion: versions,
+    courierCredentials: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'cred-1' }),
+    },
   };
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementReconciliationService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementActivityService, useValue: { record: jest.fn() } },
       { provide: CourierSettlementExceptionsService, useValue: { materialize: jest.fn(), refreshInvoiceState: jest.fn() } },
       { provide: CourierSettlementImportService, useValue: {} },
@@ -147,11 +156,16 @@ describe('approveFinanceRule — versioned approvals (§11/§12)', () => {
   it('listFinanceRules returns the archived versions for the rule cards', async () => {
     const { svc, prisma } = await make(null);
     prisma.courierSettlementFinanceRule.findMany.mockResolvedValue([
-      { id: 'rule-1', courier: 'pathao', version: 2, versions: [{ version: 1, snapshot: {} }] },
+      { id: 'rule-1', courier: 'pathao', version: 2 },
+    ]);
+    prisma.courierSettlementFinanceRuleVersion.findMany.mockResolvedValue([
+      { ruleId: 'rule-1', version: 1, snapshot: {} },
     ]);
     const list = await svc.listFinanceRules();
-    expect(prisma.courierSettlementFinanceRule.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ include: expect.objectContaining({ versions: expect.anything() }) }),
+    expect(prisma.courierSettlementFinanceRuleVersion.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ ruleId: { in: ['rule-1'] } }),
+      }),
     );
     expect(list[0].versions).toHaveLength(1);
   });

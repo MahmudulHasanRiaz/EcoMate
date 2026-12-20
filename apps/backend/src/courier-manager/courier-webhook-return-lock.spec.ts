@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierWebhookService } from './courier-webhook.service';
 import { CourierManagerService } from './courier-manager.service';
@@ -70,7 +73,7 @@ describe('CourierWebhookService — return lock on Delivered (2026-10-23)', () =
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CourierWebhookService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: ordersService },
         { provide: CourierManagerService, useValue: { getSteadfastReturnStatus: jest.fn() } },
         { provide: CancelReturnStockService, useValue: { restoreForOrder: jest.fn() } },

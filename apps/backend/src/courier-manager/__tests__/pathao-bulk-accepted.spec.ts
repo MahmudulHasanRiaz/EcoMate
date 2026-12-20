@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import { CourierManagerService } from '../courier-manager.service';
 import { CourierWebhookService } from '../courier-webhook.service';
@@ -119,7 +122,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
   it('creates one accepted Dispatch row per order (NULL consignment, merchant ref = displayId)', async () => {
     const orders = [mkOrder('order-1', 'ORD-1'), mkOrder('order-2', 'ORD-2')];
     const prisma: any = bulkPrisma(orders);
-    const service = new CourierManagerService(prisma as any, tokenStore as any);
+    const service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     global.fetch = acceptedFetch();
 
     await service.bulkCreatePathaoOrders(orders);
@@ -138,7 +141,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
   it('stamps Order.courierService so the merchant_order_id webhook fallback resolves', async () => {
     const orders = [mkOrder('order-1', 'ORD-1')];
     const prisma: any = bulkPrisma(orders);
-    const service = new CourierManagerService(prisma as any, tokenStore as any);
+    const service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     global.fetch = acceptedFetch();
 
     await service.bulkCreatePathaoOrders(orders);
@@ -157,7 +160,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
       customerLastName: '',
     };
     const prisma: any = bulkPrisma([short]);
-    const service = new CourierManagerService(prisma as any, tokenStore as any);
+    const service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     global.fetch = acceptedFetch();
 
     await service.bulkCreatePathaoOrders([short]);
@@ -185,7 +188,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
   it("result entries carry merchant_order_id/displayId + 'accepted, processing' (never internal id alone)", async () => {
     const orders = [mkOrder('order-1', 'ORD-1'), mkOrder('order-2', 'ORD-2')];
     const prisma: any = bulkPrisma(orders);
-    const service = new CourierManagerService(prisma as any, tokenStore as any);
+    const service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     global.fetch = acceptedFetch();
 
     const res: any = await service.bulkCreatePathaoOrders(orders);
@@ -205,7 +208,7 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
   it('top-level message points at the dispatch list, never a fake order-info verify', async () => {
     const orders = [mkOrder('order-1', 'ORD-1')];
     const prisma: any = bulkPrisma(orders);
-    const service = new CourierManagerService(prisma as any, tokenStore as any);
+    const service = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     global.fetch = acceptedFetch();
 
     const res: any = await service.bulkCreatePathaoOrders(orders);
@@ -360,11 +363,11 @@ describe('Pathao bulk accepted-rows + webhook completion', () => {
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const ordersService: any = { updateStatus: jest.fn().mockResolvedValue({}) };
-    const manager = new CourierManagerService(prisma as any, tokenStore as any);
+    const manager = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     const module = await Test.createTestingModule({
       providers: [
         CourierWebhookService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: OrdersService, useValue: ordersService },
         { provide: CourierManagerService, useValue: { getSteadfastReturnStatus: jest.fn() } },
         {

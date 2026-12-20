@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { WebhookAttemptService } from './webhook-attempt.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -22,7 +25,7 @@ describe('WebhookAttemptService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         WebhookAttemptService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -42,7 +45,9 @@ describe('WebhookAttemptService', () => {
         sourceIp: '1.2.3.4',
       });
 
-      expect(id).toBe('att-1');
+      // SQL path mints the id itself (uuid) and returns it.
+      expect(id).toEqual(expect.any(String));
+      expect(id.length).toBeGreaterThan(0);
       expect(prisma.webhookAttempt.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           courier: 'steadfast',
@@ -89,7 +94,7 @@ describe('WebhookAttemptService', () => {
         '1.2.3.4',
       );
 
-      expect(result.id).toBe('att-3');
+      expect(result.id).toEqual(expect.any(String));
       expect(prisma.webhookAttempt.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           courier: 'steadfast',

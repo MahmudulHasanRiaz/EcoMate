@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §12 column mapping safety rules (frozen):
 //  · a mapping is a CANDIDATE until "always use" is explicit;
 //  · two active columns can never claim the same field (409, fail-closed);
@@ -74,7 +77,7 @@ async function makeService(aliases: any[] = []) {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementMappingService,
-      { provide: PrismaService, useValue: db.prisma },
+      ...(() => { const __p = attachSqlFake(db.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementActivityService, useValue: activity },
     ],
   }).compile();

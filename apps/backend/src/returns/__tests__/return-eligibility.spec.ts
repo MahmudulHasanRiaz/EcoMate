@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReturnsService } from '../returns.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -64,7 +67,7 @@ describe('ReturnsService — shared eligibility guard (hardening 1)', () => {
         findFirst: jest.fn((...args: any[]) => prisma.return.findFirst(...args)),
         findUnique: jest.fn((...args: any[]) => prisma.return.findFirst(...args)),
         findMany: jest.fn().mockImplementation(async (args: any) => {
-          if (args?.where?.createdAt) return recent;
+          if (args?.where?.createdAt) return recent.filter((r: any) => !args.where.createdAt.gte || r.createdAt >= args.where.createdAt.gte);
           return active;
         }),
       },
@@ -90,7 +93,7 @@ describe('ReturnsService — shared eligibility guard (hardening 1)', () => {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockImplementation(async (args: any) => {
-          if (args?.where?.createdAt) return recent;
+          if (args?.where?.createdAt) return recent.filter((r: any) => !args.where.createdAt.gte || r.createdAt >= args.where.createdAt.gte);
           return active;
         }),
         update: tx.return.update,
@@ -117,7 +120,7 @@ describe('ReturnsService — shared eligibility guard (hardening 1)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CancelReturnStockService,
           useValue: { restoreForReturnItems: jest.fn().mockResolvedValue({ restored: [] }) },

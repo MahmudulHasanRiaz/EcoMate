@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { CourierManagerService } from '../courier-manager.service';
 import { CourierTrackingService } from '../courier-tracking.service';
@@ -108,7 +111,7 @@ describe('Carrybee v2 rewrite (Task 7, doc-exact mocked shapes)', () => {
       courierDispatchLog: { create: jest.fn().mockResolvedValue({}) },
       systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    manager = new CourierManagerService(prisma as any, tokenStore as any);
+    manager = new CourierManagerService(attachSqlFake(prisma as any), tokenStore as any, undefined, undefined, attachSqlFake(prisma as any) as never);
     tokenStore.getAccessToken.mockClear();
   });
 
@@ -245,15 +248,21 @@ describe('Carrybee v2 rewrite (Task 7, doc-exact mocked shapes)', () => {
       await manager.dispatch('carrybee', ['order-1']);
       expect(sentBody().item_weight).toBe(500);
 
+      // Independent scenario: clear the fake DB store so the first
+      // dispatch row does not block re-dispatch of the same order.
+      prisma.__sqlStore.clear();
+      prisma.__sqlPool.length = 0;
       prisma.order.findMany.mockResolvedValue([
-        { ...order, items: [{ weightGram: 1200, product: { name: 'Item' } }] },
+        { ...order, items: [{ product: { name: 'Item', weightGram: 1200 } }] },
       ]);
       mockFetchSequence([created201()]);
       await manager.dispatch('carrybee', ['order-1']);
       expect(sentBody().item_weight).toBe(1200);
 
+      prisma.__sqlStore.clear();
+      prisma.__sqlPool.length = 0;
       prisma.order.findMany.mockResolvedValue([
-        { ...order, items: [{ weightGram: 999999, product: { name: 'Item' } }] },
+        { ...order, items: [{ product: { name: 'Item', weightGram: 999999 } }] },
       ]);
       mockFetchSequence([created201()]);
       await manager.dispatch('carrybee', ['order-1']);
@@ -272,11 +281,7 @@ describe('Carrybee v2 rewrite (Task 7, doc-exact mocked shapes)', () => {
         isRestoreWriteBlocked: jest.fn().mockResolvedValue(true),
         courierReportCache: { findFirst: jest.fn().mockResolvedValue(null) },
       };
-      const tracking = new CourierTrackingService(
-        trackingPrisma as any,
-        cache as any,
-        tokenStore as any,
-      );
+      const tracking = new CourierTrackingService(attachSqlFake(trackingPrisma as any), cache as any, tokenStore as any, undefined, attachSqlFake(trackingPrisma as any) as never);
       return { tracking };
     }
 
@@ -413,7 +418,7 @@ describe('Carrybee v2 rewrite (Task 7, doc-exact mocked shapes)', () => {
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           CourierWebhookService,
-          { provide: PrismaService, useValue: prisma },
+          ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
           { provide: OrdersService, useValue: ordersService },
           {
             provide: CourierManagerService,

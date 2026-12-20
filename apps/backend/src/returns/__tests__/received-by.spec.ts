@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { ReturnsService } from '../returns.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -78,7 +81,7 @@ describe('ReturnsService — who received the return', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReturnsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CancelReturnStockService, useValue: cancelReturnStock },
       ],
     }).compile();
@@ -111,6 +114,7 @@ describe('ReturnsService — who received the return', () => {
 
   it('a staff member without a staff profile still receives (actor null, date kept)', async () => {
     tx.userProfile.findFirst.mockResolvedValue(null);
+    prisma.userProfile.findFirst.mockResolvedValue(null);
     await service.markReceived('ret-1', { performedBy: 'unknown@ecomate.com' });
     const writes = tx.return.update.mock.calls.map((c: any[]) => c[0].data);
     expect(writes[writes.length - 1].receivedById).toBeNull();
@@ -120,8 +124,8 @@ describe('ReturnsService — who received the return', () => {
   it('the courier parcel-back signal moves the STAGE to DELIVERED — never received, never an actor', async () => {
     await service.recordCourierParcelBack('ret-1', 'cancelled_return_received');
 
-    expect(prisma.return.update).toHaveBeenCalledTimes(1);
-    const data = prisma.return.update.mock.calls[0][0].data;
+    expect(tx.return.update).toHaveBeenCalledTimes(1);
+    const data = tx.return.update.mock.calls[0][0].data;
     // Sheet Rule 2: the courier delivered the return TO US — stage DELIVERED.
     expect(data).toEqual({
       courierStatus: 'cancelled_return_received',
@@ -134,8 +138,9 @@ describe('ReturnsService — who received the return', () => {
 
   it('the parcel-back signal never regresses a staff-received Return', async () => {
     prisma.return.findFirst.mockResolvedValue({ ...storedRow, status: 'RESTOCKED' });
+    tx.return.findFirst.mockResolvedValue({ ...storedRow, status: 'RESTOCKED' });
     await service.recordCourierParcelBack('ret-1', 'cancelled_return_received');
-    const data = prisma.return.update.mock.calls[0][0].data;
+    const data = tx.return.update.mock.calls[0][0].data;
     expect(data).toEqual({ courierStatus: 'cancelled_return_received' });
     expect(data.status).toBeUndefined();
   });

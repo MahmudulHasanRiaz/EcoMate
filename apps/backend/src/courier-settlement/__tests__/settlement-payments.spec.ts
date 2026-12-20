@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // D-C settlement real rows: import commit writes one idempotent
 // `courier_settlement` PAID payment per matched order (same $tx as the rows),
 // so the ledger reflects money the courier actually collected. Re-import
@@ -143,7 +146,7 @@ function makePrisma(opts?: { existingSettlementTxns?: string[] }) {
 async function makeService(opts?: { existingSettlementTxns?: string[]; credit?: any }) {
   const db = makePrisma(opts);
   const activity = { record: jest.fn().mockResolvedValue(undefined) };
-  const credit = opts?.credit ?? { grantFromOverpayment: jest.fn().mockResolvedValue(null) };
+  const credit = opts?.credit ?? { grantFromOverpayment: jest.fn().mockResolvedValue(null), grantFromOverpaymentDrizzle: jest.fn().mockResolvedValue(null) };
   // Same convention as import-flow.spec: analyze stores bytes via storage,
   // commit re-reads them — no storeFile:false / knownBuffer shortcut.
   const storage = {
@@ -154,7 +157,7 @@ async function makeService(opts?: { existingSettlementTxns?: string[]; credit?: 
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementImportService,
-      { provide: PrismaService, useValue: db.prisma },
+      ...(() => { const __p = attachSqlFake(db.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementActivityService, useValue: activity },
       { provide: CustomerCreditService, useValue: credit },
       { provide: StorageService, useValue: storage },
@@ -220,25 +223,26 @@ describe('settlement real payment rows (D-C)', () => {
   });
 
   it('over-settlement grants the marginal excess as customer credit; guest orders never grant', async () => {
-    const credit = { grantFromOverpayment: jest.fn().mockResolvedValue({ id: 'cc-1' }) };
+    const credit = { grantFromOverpayment: jest.fn().mockResolvedValue({ id: 'cc-1' }), grantFromOverpaymentDrizzle: jest.fn().mockResolvedValue({ id: 'cc-1' }) };
     const { svc } = await makeService({ credit });
     const draft = await svc.analyze(input());
     await svc.commit(draft.invoiceId, 'tester');
 
     // o-17: total 1000, settled 2755 → marginal excess 1755 granted.
-    expect(credit.grantFromOverpayment).toHaveBeenCalledWith(
+    expect(credit.grantFromOverpaymentDrizzle).toHaveBeenCalledWith(
       expect.anything(),
+      expect.any(String),
       expect.objectContaining({
         customerId: 'cust-17',
         orderId: 'o-17',
-        orderTotal: 1000,
-        paidBefore: 0,
-        newAmount: 2755,
+        orderTotal: '1000',
+        paidBefore: '0',
+        newAmount: '2755',
         isPaid: true,
       }),
     );
     // o-20 is a guest order (no customerId) → no grant call for it.
-    const grantedOrderIds = credit.grantFromOverpayment.mock.calls.map((c: any[]) => c[1].orderId);
+    const grantedOrderIds = credit.grantFromOverpaymentDrizzle.mock.calls.map((c: any[]) => c[2].orderId);
     expect(grantedOrderIds).toEqual(['o-17']);
   });
 });

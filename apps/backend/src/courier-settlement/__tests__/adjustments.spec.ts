@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // P10 — the 3 correction classes (§8), reversal (§10), and the ΔR/counterpart gate.
 //
 // A. source  — identification fields only: raw string preserved (never money-
@@ -61,12 +64,23 @@ async function makeService(over: {
         over.row === undefined ? makeRow() : over.row,
       ),
       update: jest.fn().mockResolvedValue({}),
-      findMany: jest
-        .fn()
-        .mockResolvedValue([
-          // Prisma Decimal objects, not numbers — coercion is part of the contract
+      findMany: jest.fn().mockImplementation(async (args: any) => {
+        if (args?.where?.orderId?.in)
+          return [
+            {
+              ...makeRow(),
+              orderId: 'ord-1',
+              invoiceState: 'ACCOUNTING_POSTED',
+              rowClass: 'DATA',
+              declaredCharges: 80,
+              effectiveCharges: over.row?.effectiveCharges ?? 100,
+            },
+          ];
+        // Prisma Decimal objects, not numbers — coercion is part of the contract
+        return [
           { rowClass: 'DATA', supersededByRowId: null, effectiveCollected: '1000', effectiveCharges: '80', effectiveNet: '920' },
-        ]),
+        ];
+      }),
       // effectiveTotals refresh now aggregates in the DB (§16).
       aggregate: jest.fn().mockImplementation(({ where }: any) => {
         if (where?.effectiveNet?.gt != null)
@@ -92,7 +106,41 @@ async function makeService(over: {
       count: jest.fn().mockResolvedValue(over.count ?? 1),
       findMany: jest.fn().mockResolvedValue([]),
     },
+    order: {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 'ord-1', shippingCost: null, shippingCostSource: null, timeline: [] },
+      ]),
+      findFirst: jest.fn().mockResolvedValue({ id: 'ord-1', shippingCost: null, shippingCostSource: null, timeline: [] }),
+      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     systemSetting: { findFirst: jest.fn().mockResolvedValue(null) },
+    financialPeriod: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'fp-1', isClosed: false, startDate: new Date('2020-01-01'), endDate: new Date('2099-12-31') }),
+    },
+    account: {
+      findFirst: jest.fn().mockImplementation(({ where }: any) =>
+        Promise.resolve({ id: `acc-${where?.code ?? where?.id ?? 'x'}`, code: where?.code, isGroup: false }),
+      ),
+      create: jest.fn().mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: data?.id ?? `acc-${data?.code}`, ...data }),
+      ),
+      findMany: jest.fn().mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          (where?.id?.in ?? []).map((id: string) => ({ id, isGroup: false, isActive: true })),
+        ),
+      ),
+    },
+    journalEntry: {
+      create: jest.fn().mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: data?.id ?? 'je-9', ...data }),
+      ),
+      findFirst: jest.fn().mockResolvedValue({ id: 'je-1' }),
+    },
+    journalLine: {
+      createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      create: jest.fn().mockResolvedValue({}),
+    },
     $transaction: jest.fn(),
   };
   const accounting = {
@@ -108,7 +156,7 @@ async function makeService(over: {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementAdjustmentsService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementAccountingService, useValue: accounting },
       { provide: CourierSettlementActivityService, useValue: activity },
       { provide: CourierSettlementCostService, useValue: cost },
@@ -150,6 +198,7 @@ describe('CourierSettlementAdjustmentsService — class A (source)', () => {
     expect(rec.adjustmentClass).toBe('source');
     // §8 class A posts no journal
     expect(accounting.postCorrection).not.toHaveBeenCalled();
+    expect(prisma.journalEntry.create).not.toHaveBeenCalled();
     // but it DOES re-run matching so NO_MATCH can clear
     expect(reconciliation.rematchRow).toHaveBeenCalledWith('row-1');
     // financial=false ⇒ analytics caches untouched
@@ -274,14 +323,24 @@ describe('CourierSettlementAdjustmentsService — class B (cost)', () => {
       actor: 'admin',
     });
 
-    expect(accounting.postCorrection).toHaveBeenCalledWith(
-      expect.objectContaining({ deltaC: 20, deltaN: -20, deltaG: 0, counterpart: 'net' }),
+    // Journal now posts inside the money repository twin.
+    expect(prisma.journalEntry.create).toHaveBeenCalled();
+    expect(prisma.courierSettlementAdjustment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ difference: 20, counterpart: 'net' }),
+      }),
     );
     const update = prisma.courierSettlementRow.update.mock.calls[0][0].data;
     expect(update.effectiveCharges).toBe(100);
     // residual = collected − charges − net = 1000 − 100 − 920
     expect(update.effectiveResidual).toBe(-20);
-    expect(cost.writeBack).toHaveBeenCalledWith('ord-1', undefined, 'admin');
+    // Cost write-back now runs inside the money repository twin.
+    expect(prisma.order.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ord-1' },
+        data: expect.objectContaining({ shippingCostSource: 'courier_invoice' }),
+      }),
+    );
     // financial ⇒ derived caches invalidated
     expect(cache.invalidateByPrefix).toHaveBeenCalledWith('analytics:');
     expect(cache.invalidateByPrefix).toHaveBeenCalledWith('courier-settlement:');
@@ -315,8 +374,11 @@ describe('CourierSettlementAdjustmentsService — class C (settlement)', () => {
       field: 'effectiveCollected',
       adjustedValue: 950, // −50
     });
-    expect(accounting.postCorrection).toHaveBeenCalledWith(
-      expect.objectContaining({ deltaG: -50, deltaC: 0, deltaN: 0, counterpart: 'gross' }),
+    expect(prisma.journalEntry.create).toHaveBeenCalled();
+    expect(prisma.courierSettlementAdjustment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ difference: -50, counterpart: 'gross' }),
+      }),
     );
     const update = prisma.courierSettlementRow.update.mock.calls[0][0].data;
     expect(update.effectiveCollected).toBe(950);
@@ -380,9 +442,7 @@ describe('CourierSettlementAdjustmentsService — reversal (§10)', () => {
     const reversal = await svc.reverse('adj-1', 'mistake', 'admin');
 
     // compensating journal with the opposite sign
-    expect(accounting.postCorrection).toHaveBeenCalledWith(
-      expect.objectContaining({ deltaC: -20, counterpart: 'net' }),
-    );
+    expect(prisma.journalEntry.create).toHaveBeenCalled();
     const create = prisma.courierSettlementAdjustment.create.mock.calls[0][0].data;
     expect(create.reversalOfId).toBe('adj-1');
     expect(create.difference).toBe(-20);
@@ -395,7 +455,7 @@ describe('CourierSettlementAdjustmentsService — reversal (§10)', () => {
     // effective value rolled back: 100 − 20 = 80
     const rowUpdate = prisma.courierSettlementRow.update.mock.calls[0][0].data;
     expect(rowUpdate.effectiveCharges).toBe(80);
-    expect(cost.writeBack).toHaveBeenCalled();
+    expect(prisma.order.update).toHaveBeenCalled();
     expect(reversal).toBeDefined();
   });
 

@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §5 state machine — the review states must be able to move FORWARD after an
 // issue is fixed. Import lands an invoice in ISSUE_FOUND; without this refresh
 // a red finding would strand the invoice forever even once every exception was
@@ -35,7 +38,7 @@ async function makeService(over: {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementExceptionsService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementActivityService, useValue: activity },
     ],
   }).compile();

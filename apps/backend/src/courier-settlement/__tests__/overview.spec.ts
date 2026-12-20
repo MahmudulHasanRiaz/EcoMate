@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §3 / §14.4 — read models: invoice list, overview KPIs (stock vs flow basis),
 // waterfall, exception rollups, the Σ-periods == current-effective invariant,
 // and the COD balance drill-down (outstanding / payable / awaiting).
@@ -63,6 +66,10 @@ async function makeSvc(o: Overrides = {}) {
         ],
       ),
       findMany: jest.fn().mockImplementation(async (args: any) => {
+        if (args?.where?.orderId?.in)
+          return orders.flatMap((o: any) =>
+            (o.courierSettlementRows ?? []).map((r: any) => ({ ...r, orderId: o.id })),
+          );
         // Only the flow query is date-scoped through invoice.finalizedAt.
         return args?.where?.invoice?.finalizedAt ? flowRows : currentRows;
       }),
@@ -99,6 +106,13 @@ async function makeSvc(o: Overrides = {}) {
         return { _sum: { effectiveCharges: charges } };
       }),
     },
+    payment: {
+      findMany: jest.fn().mockImplementation(async (args: any) =>
+        orders.flatMap((o: any) =>
+          (o.payments ?? []).map((pay: any) => ({ ...pay, orderId: o.id })),
+        ),
+      ),
+    },
     order: {
       aggregate: jest
         .fn()
@@ -110,7 +124,7 @@ async function makeSvc(o: Overrides = {}) {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementOverviewService,
-      { provide: PrismaService, useValue: prisma },
+      ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
     ],
   }).compile();
 
@@ -301,8 +315,11 @@ describe('CourierSettlementOverviewService.getBalances (§3 stock)', () => {
       ],
     });
     await svc.getBalances({});
-    const rows = prisma.order.findMany.mock.calls[0][0].select;
-    expect(rows.payments).toBeDefined();
+    expect(prisma.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ orderId: { in: ['ord1', 'ord2'] } }),
+      }),
+    );
     const res = await svc.getBalances({});
     expect(res.orders.find((o) => o.displayId === 'ORD1')?.expectedCod).toBe(229);
     expect(res.orders.find((o) => o.displayId === 'ORD2')?.expectedCod).toBe(500);

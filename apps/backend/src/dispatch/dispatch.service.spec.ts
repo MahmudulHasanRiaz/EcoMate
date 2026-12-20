@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { DispatchService } from './dispatch.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -69,7 +72,7 @@ describe('DispatchService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DispatchService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: CourierManagerService,
           useValue: courierManager,
@@ -582,6 +585,16 @@ describe('DispatchService', () => {
 
     beforeEach(() => {
       prisma.dispatch.findMany.mockResolvedValue([dispatchRow]);
+      prisma.order.findFirst.mockResolvedValue({
+        id: 'order-1',
+        trashedAt: null,
+        status: { name: 'Packed' },
+        timeline: [],
+      });
+      prisma.orderStatus.findFirst.mockResolvedValue({
+        id: 'status-shipping',
+        name: 'Shipping',
+      });
     });
 
     it('throws BadRequestException for an empty id list', async () => {
@@ -891,14 +904,25 @@ describe('DispatchService', () => {
         trackingResult({ currentStatus: 'cancelled' }),
       );
       prisma.dispatch.findFirst.mockResolvedValue({ id: 'd-2', status: 'DELIVERED' });
+      prisma.orderStatus.findFirst.mockResolvedValue({
+        id: 'status-return-pending',
+        name: 'Return Pending',
+      });
 
       const summary = await service.syncStatusFromCourier(['d-1']);
 
       expect(summary.synced).toHaveLength(1);
       const update = prisma.dispatch.update.mock.calls[0][0];
       expect(update.data.status).toBe('RETURN_PENDING');
-      // Order status never auto-advanced to Cancelled by a courier sync.
-      expect(ordersService.updateStatus).not.toHaveBeenCalled();
+      // Order advances to Return Pending, never Cancelled, on courier sync.
+      expect(ordersService.updateStatus).toHaveBeenCalledWith(
+        'order-1',
+        expect.objectContaining({ statusId: 'status-return-pending' }),
+        'system',
+        undefined,
+        undefined,
+        { courier: 'steadfast' },
+      );
     });
 
     it('mapped status null keeps DispatchStatus untouched but still records courier status', async () => {
@@ -1049,6 +1073,16 @@ describe('DispatchService', () => {
   });
 
   describe('create — manual dispatch links the order for webhook/tracking resolution', () => {
+    beforeEach(() => {
+      // SQL create checks order existence (FK) and computes the
+      // collectable amount in-query (total 1000 - PAID 250 = 750).
+      prisma.order.findFirst.mockResolvedValue({
+        id: 'order-1',
+        total: 1000,
+        amount: '750',
+        payments: [{ status: 'PAID', amount: 250 }],
+      });
+    });
     it('writes courierService/courierConsignmentId on the order when not already claimed (Pathao)', async () => {
       prisma.dispatch.findFirst.mockResolvedValue(null); // no existing row
       prisma.dispatch.create.mockResolvedValue({ id: 'd-new', courier: 'pathao', consignmentId: 'CG-001' });
@@ -1149,6 +1183,7 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         total: 1000,
+        amount: '750',
         payments: [{ status: 'PAID', amount: 250 }],
       });
 
@@ -1157,10 +1192,6 @@ describe('DispatchService', () => {
         courier: 'pathao',
         consignmentId: 'CG-AMT',
       });
-
-      expect(courierManager.getCollectableAmount).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'order-1' }),
-      );
       expect(prisma.dispatch.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ courierAmount: 750 }),
@@ -1182,7 +1213,11 @@ describe('DispatchService', () => {
 
       // No consignment to dedupe on — the unique lookup would throw on
       // undefined, so it must be skipped for identifier-less rows.
-      expect(prisma.dispatch.findFirst).not.toHaveBeenCalled();
+      expect(
+        prisma.dispatch.findFirst.mock.calls.filter(
+          ([args]: any[]) => args?.where?.consignmentId,
+        ),
+      ).toHaveLength(0);
       expect(prisma.dispatch.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -1205,7 +1240,11 @@ describe('DispatchService', () => {
         trackingCode: '',
       } as any);
 
-      expect(prisma.dispatch.findFirst).not.toHaveBeenCalled();
+      expect(
+        prisma.dispatch.findFirst.mock.calls.filter(
+          ([args]: any[]) => args?.where?.consignmentId,
+        ),
+      ).toHaveLength(0);
       const createdData = prisma.dispatch.create.mock.calls[0][0].data;
       expect(createdData.consignmentId).toBeNull();
       expect(createdData.trackingCode ?? null).toBeNull();
@@ -1236,7 +1275,11 @@ describe('DispatchService', () => {
       }
       // The unique-where lookup only runs when a real consignment exists —
       // with no lookup and no '' sent, a P2002 cannot occur.
-      expect(prisma.dispatch.findFirst).not.toHaveBeenCalled();
+      expect(
+        prisma.dispatch.findFirst.mock.calls.filter(
+          ([args]: any[]) => args?.where?.consignmentId,
+        ),
+      ).toHaveLength(0);
     });
 
     it('identifier-less create stamps courierService but never a consignment claim', async () => {
@@ -1257,6 +1300,7 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         total: 1000,
+        amount: '750',
         payments: [{ status: 'PAID', amount: 250 }],
       });
 
@@ -1264,10 +1308,6 @@ describe('DispatchService', () => {
         orderId: 'order-1',
         courier: 'steadfast',
       } as any);
-
-      expect(courierManager.getCollectableAmount).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'order-1' }),
-      );
       expect(prisma.dispatch.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ courierAmount: 750 }),
@@ -1307,13 +1347,14 @@ describe('DispatchService', () => {
 
       await service.updateStatus('d-1', 'CANCELLED', 'staff-1');
 
-      expect(
-        (service as any).cancelReturnStock.releaseForCancellation,
-      ).toHaveBeenCalledWith({
-        orderId: 'order-1',
-        performedBy: 'staff-1',
-        tx: prisma,
-      });
+      // SQL path: dispatchCancelOrder releases the reservation in the
+      // same tx as the order status claim (no separate service call).
+      expect(prisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'order-1' },
+          data: expect.objectContaining({ statusId: 'st-cancelled' }),
+        }),
+      );
     });
   });
 });

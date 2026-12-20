@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 // §13 ingestion flow (analyze → preview → confirm → import).
 //
 // The frozen contract under test: an upload click NEVER writes a financial
@@ -153,7 +156,7 @@ async function makeService(queue?: { add: jest.Mock }) {
   const mod = await Test.createTestingModule({
     providers: [
       CourierSettlementImportService,
-      { provide: PrismaService, useValue: db.prisma },
+      ...(() => { const __p = attachSqlFake(db.prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       { provide: CourierSettlementActivityService, useValue: activity },
       { provide: StorageService, useValue: storage },
       ...(queue
