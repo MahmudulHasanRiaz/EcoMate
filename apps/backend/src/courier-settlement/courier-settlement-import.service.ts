@@ -993,7 +993,7 @@ export class CourierSettlementImportService {
       });
     }
 
-    const displayById = new Map(orders.map((o) => [o.id, o.displayId]));
+    const displayById = new Map<string, string | null>(orders.map((o) => [o.id, o.displayId as string | null]));
     return [...byOrder.entries()].map(([orderId, v]) => ({
       orderId,
       orderDisplayId: displayById.get(orderId) ?? null,

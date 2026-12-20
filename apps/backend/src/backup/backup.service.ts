@@ -229,7 +229,13 @@ export class BackupService implements OnModuleInit {
   );
 
   private pinnedRepo?: BackupPinnedDrizzleRepository;
-  private pinnedClient(): any {
+  private pinnedClient(): {
+    $queryRaw<T>(...args: any[]): Promise<T>;
+    $executeRaw(...args: any[]): Promise<number>;
+    rawQuery<T>(...args: any[]): Promise<T>;
+    rawSystemQuery<T>(...args: any[]): Promise<T>;
+    [key: string]: any;
+  } {
     if (!this.pinnedRepo) {
       const database =
         (this as any).pinnedDatabase ?? (this as any).database;
@@ -414,11 +420,11 @@ export class BackupService implements OnModuleInit {
     // (restores INSERT into this table first), so a missing table means
     // "no active restore" — not a backup failure. Same to_regclass guard
     // as main.ts and media-queue.service.ts use for this table.
-    const exists = await client.$queryRaw<Array<{ exists: boolean }>>(
+    const exists = await (client.$queryRaw as <T>(...args: any[]) => Promise<T>)<Array<{ exists: boolean }>>(
       Prisma.sql`SELECT to_regclass('ecomate_control.backup_restore_operation') IS NOT NULL AS "exists"`,
     );
     if (!exists[0]?.exists) return null;
-    const rows = await client.$queryRaw<
+    const rows = await (client.$queryRaw as <T>(...args: any[]) => Promise<T>)<
       Array<{ operationId: string; phase: RestoreControlPhase }>
     >(
       Prisma.sql`

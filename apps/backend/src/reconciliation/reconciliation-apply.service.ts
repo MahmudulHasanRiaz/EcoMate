@@ -678,7 +678,7 @@ export class ReconciliationApplyService {
         where: { id: { in: productIds } },
         select: { id: true, availabilityMode: true, manageStock: true },
       });
-      const productById = new Map(products.map((p) => [p.id, p]));
+      const productById = new Map<string, any>(products.map((p: any) => [p.id, p]));
       for (const it of frozenItems) {
         if (!it.quantity || it.quantity <= 0) continue;
         const product = productById.get(it.productId);

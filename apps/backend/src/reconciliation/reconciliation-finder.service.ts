@@ -697,7 +697,7 @@ export class ReconciliationFinderService {
             },
           })
       : [];
-    const orderById = new Map(orders.map((o) => [o.id, o]));
+    const orderById = new Map<string, any>(orders.map((o: any) => [o.id, o]));
 
     const productIds = new Set<string>();
     for (const r of returns) {
@@ -718,7 +718,7 @@ export class ReconciliationFinderService {
             },
           })
       : [];
-    const productById = new Map(products.map((p) => [p.id, p]));
+    const productById = new Map<string, any>(products.map((p: any) => [p.id, p]));
 
     // Physical-layer applicability evidence, keyed order|product|variant:
     // a physical reservation record (either reservation table, any status)
@@ -1089,7 +1089,7 @@ export class ReconciliationFinderService {
     ];
     if (dispatchOrderIds.length) {
       const withReturns = repo
-        ? await repo.returnOrderIds(tid, dispatchOrderIds)
+        ? await repo.returnOrderIds(tid, dispatchOrderIds as string[])
         : await this.pinnedClient().return.findMany({
             where: { orderId: { in: dispatchOrderIds } },
             select: { orderId: true },
@@ -1098,7 +1098,7 @@ export class ReconciliationFinderService {
       const orphans = dispatchOrderIds.filter((id) => !covered.has(id));
       if (orphans.length) {
         const orphanOrders = repo
-          ? await repo.orphanOrders(tid, orphans)
+          ? await repo.orphanOrders(tid, orphans as string[])
           : await this.pinnedClient().order.findMany({
               where: { id: { in: orphans } },
               select: { id: true, displayId: true },
@@ -1270,7 +1270,7 @@ export class ReconciliationFinderService {
         ...new Set(mirrorCandidates.map((r) => r.productId)),
       ];
       const candidateProducts = repo
-        ? await repo.productNames(tid, candidateProductIds)
+        ? await repo.productNames(tid, candidateProductIds as string[])
         : await this.pinnedClient().product.findMany({
             where: { id: { in: candidateProductIds } },
             select: { id: true, name: true },
@@ -1803,8 +1803,8 @@ export class ReconciliationFinderService {
               })
             : [],
         };
-    const failingProductById = new Map(failingProducts.map((p) => [p.id, p]));
-    const failingVariantById = new Map(failingVariants.map((v) => [v.id, v]));
+    const failingProductById = new Map<string, any>(failingProducts.map((p: any) => [p.id, p]));
+    const failingVariantById = new Map<string, any>(failingVariants.map((v: any) => [v.id, v]));
     const failingList = failingSlice
       .map((p) => {
         const { productId, variantId } = parseVerificationUnitKey(p.key);

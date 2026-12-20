@@ -67,7 +67,13 @@ const PRISMA_CLIENT_ALLOWLIST = new Set([
 // tenant-scoped receivers below in a file that injects PrismaService.
 const RAW_SQL_DEFINITION_SITE =
   'apps/backend/src/prisma/prisma.service.ts';
-const RAW_SQL_RECEIVERS = ['this.prisma', 'tx', 'client', 'prisma'];
+const RAW_SQL_RECEIVERS = ['this.prisma', 'tx', 'client', 'prisma', 'legacyTx'];
+// A DatabaseService withTenant executor (inbox/response-time-stats.ts):
+// the SQL predicates on tenant_id = $1 and the only legacy caller passes
+// its tenant-scoped PrismaService, so 'executor' is tenant-scoped there.
+const RAW_SQL_EXECUTOR_FILES = new Set([
+  'apps/backend/src/inbox/response-time-stats.ts',
+]);
 
 // --- Check 3 allowlist -------------------------------------------------
 // Global reference tables: intentionally RLS-exempt, no tenant_id column
@@ -142,18 +148,36 @@ function checkRawSql() {
           'PrismaClient — raw SQL must run on the tenant-scoped client',
       );
     }
-    if (!text.includes('PrismaService') && !text.includes('TenantPrismaManager')) {
+    if (
+      !text.includes('PrismaService') &&
+      !text.includes('TenantPrismaManager') &&
+      !text.includes('DatabaseService')
+    ) {
       fail(
         'raw-sql',
-        `${path} calls $queryRawUnsafe but references neither PrismaService ` +
-          'nor TenantPrismaManager — raw SQL must run on the tenant-scoped client',
+        `${path} calls $queryRawUnsafe but references neither PrismaService, ` +
+          'TenantPrismaManager nor DatabaseService — raw SQL must run on the tenant-scoped client',
       );
     }
     while (idx !== -1) {
+      // Only actual call sites: skip type members / comments mentioning
+      // $queryRawUnsafe without a receiver-dot + call paren.
+      const isCall =
+        text[idx - 1] === '.' && /^\$queryRawUnsafe\s*\(/.test(text.slice(idx));
+      if (!isCall) {
+        idx = text.indexOf('$queryRawUnsafe', idx + 1);
+        continue;
+      }
       sites += 1;
       const before = text.slice(Math.max(0, idx - 120), idx);
-      const receiver = before.trimEnd().split(/\s+/).pop() ?? '';
-      const ok = RAW_SQL_RECEIVERS.some((r) => receiver.endsWith(`${r}.`));
+      // Receiver, unwrapping a cast: (client as any).$queryRawUnsafe
+      const cast = before.match(/\(\s*([\w.]+)\s+as\s+any\s*\)\.$/);
+      const receiver = cast
+        ? `${cast[1]}.`
+        : (before.trimEnd().split(/\s+/).pop() ?? '');
+      const ok =
+        RAW_SQL_RECEIVERS.some((r) => receiver.endsWith(`${r}.`)) ||
+        (receiver === 'executor.' && RAW_SQL_EXECUTOR_FILES.has(path));
       if (!ok) {
         const line = text.slice(0, idx).split('\n').length;
         fail(

@@ -39,7 +39,13 @@ export class MediaQueueService implements OnModuleInit {
   private readonly queueScansRepo?: MediaQueueDrizzleRepository;
 
   private pinnedRepo?: MediaPinnedDrizzleRepository;
-  private pinnedClient(): any {
+  private pinnedClient(): {
+    $queryRaw<T>(...args: any[]): Promise<T>;
+    $executeRaw(...args: any[]): Promise<number>;
+    rawQuery<T>(...args: any[]): Promise<T>;
+    rawSystemQuery<T>(...args: any[]): Promise<T>;
+    [key: string]: any;
+  } {
     if (!this.pinnedRepo) {
       const database =
         (this as any).pinnedDatabase ?? (this as any).database;

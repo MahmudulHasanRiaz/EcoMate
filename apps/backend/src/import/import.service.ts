@@ -2320,6 +2320,7 @@ export class ImportService {
               if (!winner) throw err;
               valId = winner.id;
             }
+          if (!valId) throw new Error(`attribute value unresolved: ${v}`);
           cachedAttr.values.set(valueKey, valId);
         }
 
