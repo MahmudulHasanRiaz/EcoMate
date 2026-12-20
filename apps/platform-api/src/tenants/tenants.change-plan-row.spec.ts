@@ -1,5 +1,6 @@
 import { resolveChangePlanRow } from "../billing/change-plan-row";
 import { TenantsService } from "./tenants.service";
+import { attachSqlFake, withActor } from "../__tests__/sql-fake";
 
 /**
  * P9 integration adapter spec: TenantsService.changePlanRow /
@@ -34,11 +35,12 @@ function makeService(prismaOverrides: Record<string, unknown> = {}) {
   const prisma: any = {
     tenant: { findUnique: jest.fn(async () => TENANT) },
     planVersion: {
-      findUnique: jest.fn(async () => ({
-        id: "v2",
+      findUnique: jest.fn(async ({ where }: any) => ({
+        id: where.id,
         planId: "p2",
         archivedAt: null,
-        plan: { name: "Pro" },
+        pricing: null,
+        plan: { name: where.id === "v2" ? "Pro" : "Basic" },
       })),
     },
     subscription: {
@@ -55,10 +57,10 @@ function makeService(prismaOverrides: Record<string, unknown> = {}) {
   };
   const refresh = { pushRefresh: jest.fn(async () => ({ ok: true })) };
   const settings = { getTax: jest.fn(() => ({ ratePercent: 15, inclusive: true })) };
-  const service = new TenantsService(
-    prisma,
+  const audit = { record: jest.fn() };
+  const service = withActor(new TenantsService(
     {} as never,
-    { record: jest.fn() } as never,
+    audit as never,
     settings as never,
     {} as never,
     {} as never,
@@ -71,9 +73,8 @@ function makeService(prismaOverrides: Record<string, unknown> = {}) {
     {} as never,
     {} as never,
     undefined,
-    undefined,
-    undefined,
-  );
+    attachSqlFake(prisma, audit) as never,
+  ));
   return { service, prisma, refresh, settings };
 }
 

@@ -7,6 +7,7 @@ import {
 } from './ad-dispatch.service';
 import type { AdTrackingSettingsInternal } from '../settings/settings.service';
 import { StubAdSender } from './senders/stub.sender';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 /**
  * AdDispatchService specs: trigger modes, idempotent enqueue, the
@@ -73,6 +74,16 @@ function buildHarness(configs: AdTrackingSettingsInternal) {
     adDispatch: {
       findUnique: jest.fn(async ({ where }: any) => {
         if (where.id) return rows.find((r) => r.id === where.id) ?? null;
+        if (where.leadId) {
+          return (
+            rows.find(
+              (r) =>
+                r.leadId === where.leadId &&
+                (!where.platform || r.platform === where.platform) &&
+                (!where.eventName || r.eventName === where.eventName),
+            ) ?? null
+          );
+        }
         const key = where.leadId_platform_eventName;
         if (key) {
           return (
@@ -146,7 +157,7 @@ function buildHarness(configs: AdTrackingSettingsInternal) {
   const audit = { record: jest.fn(async () => undefined) } as any;
   const stub = new StubAdSender();
   const senders = { get: jest.fn(() => stub as any) } as any;
-  const service = new AdDispatchService(prisma, settings, audit, senders);
+  const service = withActor(new AdDispatchService(settings as any, audit as any, senders as any, attachSqlFake(prisma, audit) as any));
   return {
     prisma,
     settings,
@@ -324,12 +335,12 @@ describe('AdDispatchService — enqueue idempotency', () => {
     expect(h.rows).toHaveLength(2);
   });
 
-  it('a lost P2002 race returns the winning row', async () => {
+  it('a lost insert race (ON CONFLICT DO NOTHING) returns the winning row', async () => {
     const h = buildHarness({ meta: configured('meta') as any });
     const winner = h.seedRow({});
-    h.prisma.adDispatch.findUnique
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(winner as any);
+    // SQL leg: INSERT ... ON CONFLICT DO NOTHING returns no row on
+    // the lost race; the same-tx re-read returns the winner.
+    h.prisma.adDispatch.findUnique.mockResolvedValueOnce(winner as any);
     h.prisma.adDispatch.create.mockRejectedValueOnce(
       Object.assign(new Error('unique'), { code: 'P2002' }),
     );
@@ -525,7 +536,7 @@ describe('AdDispatchService — retry', () => {
     });
     expect(h.audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'actor-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'ad-dispatch.retry',
         entity: 'AdDispatch',
         entityId: row.id,

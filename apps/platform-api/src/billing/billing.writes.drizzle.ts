@@ -1091,11 +1091,16 @@ export async function requestRefundWholeOpRow(
   // Rounded once, lazily so pending/invoice error order is kept.
   let amountText: string | undefined;
   if (input.subscriptionId) {
-    await query(
+    const subscriptions = await query<{ tenantId: string }>(
       tx,
-      'SELECT id FROM "Subscription" WHERE id = $1 LIMIT 1 FOR UPDATE',
+      'SELECT id, "tenantId" FROM "Subscription" WHERE id = $1 LIMIT 1 FOR UPDATE',
       [input.subscriptionId],
     );
+    if (!subscriptions[0] || subscriptions[0].tenantId !== tenantId) {
+      throw new BadRequestException(
+        'Subscription not found for this tenant',
+      );
+    }
     const pending = await query(
       tx,
       'SELECT id FROM "RefundRequest" WHERE "subscriptionId" = $1 ' +
@@ -1125,6 +1130,24 @@ export async function requestRefundWholeOpRow(
     amountText = moneyText(input.amount);
     // Exact decimal compare (bignumber), never Number(total).
     if (new BigNumber(amountText).isGreaterThan(invoice.total)) {
+      throw new BadRequestException(
+        'Refund amount cannot exceed the invoice total',
+      );
+    }
+    // Cumulative cap: pending + approved refunds against this
+    // invoice plus the new amount must not exceed its total.
+    const prior = await query<{ total: string }>(
+      tx,
+      'SELECT COALESCE(sum(amount), 0)::text AS total ' +
+        'FROM "RefundRequest" WHERE "invoiceId" = $1 ' +
+        "AND status IN ('PENDING', 'APPROVED')",
+      [input.invoiceId],
+    );
+    if (
+      new BigNumber(prior[0]?.total ?? '0')
+        .plus(amountText)
+        .isGreaterThan(invoice.total)
+    ) {
       throw new BadRequestException(
         'Refund amount cannot exceed the invoice total',
       );

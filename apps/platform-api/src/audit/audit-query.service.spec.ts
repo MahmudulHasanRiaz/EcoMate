@@ -4,6 +4,7 @@ import {
   AuditQueryService,
   csvCell,
 } from './audit-query.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeRow(overrides: any = {}) {
   return {
@@ -34,7 +35,7 @@ function makeService() {
     },
   };
   prisma.$transaction = jest.fn(async (input: any) => Promise.all(input));
-  return { prisma, service: new AuditQueryService(prisma as any) };
+  return { prisma, service: withActor(new AuditQueryService(attachSqlFake(prisma) as any)) };
 }
 
 describe('AuditQueryService', () => {
@@ -51,21 +52,27 @@ describe('AuditQueryService', () => {
       search: 'PlatformUser',
     });
 
-    const where = prisma.auditLog.findMany.mock.calls[0][0].where;
-    expect(where.actorId).toBe('user-1');
-    expect(where.action).toEqual({
-      contains: 'users',
-      mode: 'insensitive',
-    });
-    expect(where.createdAt.gte).toEqual(new Date('2026-11-01T00:00:00Z'));
-    expect(where.createdAt.lte).toEqual(new Date('2026-11-30T00:00:00Z'));
-    expect(where.OR).toEqual([
-      { action: { contains: 'PlatformUser', mode: 'insensitive' } },
-      { entity: { contains: 'PlatformUser', mode: 'insensitive' } },
+    const listCall = prisma.__sqlCalls.find((c: any) =>
+      /FROM "AuditLog"/.test(c.sql) && /LIMIT/.test(c.sql),
+    );
+    expect(listCall.sql).toContain('a."actorId" = $1');
+    expect(listCall.sql).toContain('a.action ILIKE');
+    expect(listCall.sql).toContain('a."createdAt" >=');
+    expect(listCall.sql).toContain('a."createdAt" <=');
+    expect(listCall.sql).toContain(
+      '(a.action ILIKE $5 ESCAPE',
+    );
+    expect(listCall.sql).toContain('OR a.entity ILIKE $5');
+    expect(listCall.sql).toContain('ORDER BY a."createdAt" DESC');
+    expect(listCall.params).toEqual([
+      'user-1',
+      '%users%',
+      '2026-11-01T00:00:00.000',
+      '2026-11-30T00:00:00.000',
+      '%PlatformUser%',
+      20,
+      0,
     ]);
-    expect(prisma.auditLog.findMany.mock.calls[0][0].orderBy).toEqual({
-      createdAt: 'desc',
-    });
     expect(result.meta).toEqual({
       page: 1,
       limit: 20,
@@ -79,8 +86,11 @@ describe('AuditQueryService', () => {
 
     await service.list({ from: 'not-a-date', to: 'also-not-a-date' });
 
-    const where = prisma.auditLog.findMany.mock.calls[0][0].where;
-    expect(where.createdAt).toBeUndefined();
+    const listCall = prisma.__sqlCalls.find((c: any) =>
+      /FROM "AuditLog"/.test(c.sql) && /LIMIT/.test(c.sql),
+    );
+    expect(listCall.sql).not.toContain('"createdAt" >=');
+    expect(listCall.sql).not.toContain('"createdAt" <=');
   });
 
   it('returns one entry and 404s on a missing id', async () => {
@@ -110,9 +120,12 @@ describe('AuditQueryService', () => {
     const capped = await service.exportRows({});
     expect(capped.truncated).toBe(true);
     expect(capped.rows).toHaveLength(AUDIT_EXPORT_ROW_CAP);
-    expect(prisma.auditLog.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ take: AUDIT_EXPORT_ROW_CAP + 1 }),
+    const exportCalls = prisma.__sqlCalls.filter((c: any) =>
+      /FROM "AuditLog"/.test(c.sql) && /LIMIT/.test(c.sql),
     );
+    expect(
+      exportCalls.some((c: any) => c.params.includes(AUDIT_EXPORT_ROW_CAP + 1)),
+    ).toBe(true);
   });
 
   it('builds RFC-4180 CSV with quoting and JSON payloads', () => {

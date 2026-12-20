@@ -6,6 +6,7 @@ import {
   findStaleProviders,
   suggestTargetedRate,
 } from './provider-basket.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const ACTOR = '11111111-1111-4111-8111-111111111111';
 
@@ -21,7 +22,7 @@ function makeService() {
     },
   } as any;
   const audit = { record: jest.fn().mockResolvedValue(undefined) } as any;
-  const service = new ProviderBasketService(prisma, audit);
+  const service = withActor(new ProviderBasketService(audit as any, undefined as any, attachSqlFake(prisma, audit) as any));
   return { service, prisma, audit };
 }
 
@@ -141,7 +142,7 @@ describe('ProviderBasketService.recordPrice', () => {
       },
       ACTOR,
     );
-    expect(row.amountBdt).toBe(550);
+    expect(Number(row.amountBdt)).toBe(550);
     expect(row.isRenewalPrice).toBe(true);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'pricing.provider_price_recorded' }),
@@ -310,7 +311,7 @@ describe('ProviderBasketService.sendStaleReminders (2B, D2b)', () => {
     } as any;
     const audit = { record: jest.fn().mockResolvedValue(undefined) } as any;
     const mail = { sendOpsAlert: jest.fn().mockResolvedValue({ delivered: true }) } as any;
-    const service = new ProviderBasketService(prisma, audit, mail);
+    const service = withActor(new ProviderBasketService(audit as any, mail as any, attachSqlFake(prisma, audit) as any));
     return { service, prisma, audit, mail };
   }
 

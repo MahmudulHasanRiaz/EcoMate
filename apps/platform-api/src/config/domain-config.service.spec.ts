@@ -1,4 +1,5 @@
 import { DomainConfigService } from './domain-config.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function buildService(stored: unknown = null) {
   const prisma = {
@@ -9,7 +10,7 @@ function buildService(stored: unknown = null) {
       upsert: jest.fn().mockResolvedValue({}),
     },
   } as any;
-  return new DomainConfigService(prisma);
+  return withActor(new DomainConfigService(attachSqlFake(prisma) as any));
 }
 
 const ORIGINAL_ENV = { ...process.env };
@@ -120,7 +121,7 @@ describe('DomainConfigService', () => {
         upsert: jest.fn().mockResolvedValue({}),
       },
     } as any;
-    const service = new DomainConfigService(prisma);
+    const service = withActor(new DomainConfigService(attachSqlFake(prisma) as any));
     await service.onModuleInit();
 
     const next = await service.update({

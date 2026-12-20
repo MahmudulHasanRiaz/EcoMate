@@ -227,7 +227,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
     const out: Array<[string, any]> = [];
     const re = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*\$(\d+)/g;
     let m: RegExpExecArray | null;
-    const wherePart = sql.split(/\bWHERE\b/i)[1] ?? '';
+    const wherePart = sql.split(/\bWHERE\b/i).slice(1).join(' WHERE ');
     while ((m = re.exec(wherePart))) {
       const col = m[1] === 'tenant_id' ? 'tenantId' : m[1];
       out.push([col, params[Number(m[2]) - 1]]);
@@ -237,7 +237,16 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
 
   function applyWhere(rows: Row[], sql: string, params: unknown[]): Row[] {
     let out = rows;
-    for (const [col, value] of equalities(sql, params)) {
+    const eqs = equalities(sql, params);
+    // Same column bound to distinct values = OR branches
+    // (metric = $2 OR metric = $3): do not AND-filter it.
+    const eqByCol = new Map<string, Set<string>>();
+    for (const [col, value] of eqs) {
+      if (!eqByCol.has(col)) eqByCol.set(col, new Set());
+      eqByCol.get(col)!.add(String(value));
+    }
+    for (const [col, value] of eqs) {
+      if ((eqByCol.get(col)?.size ?? 0) > 1) continue;
       if (value === undefined || value === null)
         continue;
       if (typeof value === 'object' && !(value instanceof Date)) continue;
@@ -245,6 +254,50 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       out = out.filter(
         (r) => r[col] === undefined || String(r[col]) === String(value),
       );
+    }
+    // Literal equalities: col = 'pending' / col = true (not inside an
+    // OR parenthetical, and only when the column is constrained once).
+    {
+      const wherePart = sql.split(/\bWHERE\b/i).slice(1).join(' WHERE ');
+      const litRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(?:'([^']*)'|(true|false)\b)/gi;
+      const lits: Array<[string, string, number]> = [];
+      let lm: RegExpExecArray | null;
+      while ((lm = litRe.exec(wherePart)))
+        lits.push([lm[1], lm[2] ?? lm[3], lm.index]);
+      const counts = new Map<string, number>();
+      for (const [c] of lits) counts.set(c, (counts.get(c) ?? 0) + 1);
+      for (const [col, val, idx] of lits) {
+        if (counts.get(col) !== 1) continue;
+        // Skip if inside parentheses that contain OR.
+        let depth = 0; let open = -1;
+        for (let i = 0; i < idx; i++) {
+          if (wherePart[i] === '(') { depth++; open = i; }
+          else if (wherePart[i] === ')') depth--;
+        }
+        if (depth > 0 && open >= 0) {
+          let d2 = 0; let close = wherePart.length;
+          for (let i = open; i < wherePart.length; i++) {
+            if (wherePart[i] === '(') d2++;
+            else if (wherePart[i] === ')' && --d2 === 0) { close = i; break; }
+          }
+          if (/\bOR\b/i.test(wherePart.slice(open, close))) continue;
+        }
+        if (!out.some((r) => r[col] !== undefined)) continue;
+        out = out.filter(
+          (r) => r[col] === undefined || String(r[col]) === val,
+        );
+      }
+      // col IS NOT NULL (single, outside OR parens approximated by
+      // requiring no OR before it at top level is overkill; apply
+      // only when the column value is present-but-null in some row
+      // and the clause is AND-joined).
+      const nnRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s+IS\s+NOT\s+NULL/gi;
+      let nm: RegExpExecArray | null;
+      while ((nm = nnRe.exec(wherePart))) {
+        const col = nm[1];
+        if (out.some((r) => r[col] !== undefined))
+          out = out.filter((r) => r[col] !== null);
+      }
     }
     // col <= $n / < / >= / > date-or-number comparisons
     const cmpRe = /"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(<=|>=|<|>)\s*\$(\d+)/g;
@@ -300,8 +353,24 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       }
       mainSql = mainSql.slice(0, m.index) + ' TRUE ' + mainSql.slice(i + 1);
     }
-    const from = mainSql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
-    const table = from?.[1] ?? '';
+    // First FROM at paren depth 0 (scalar subqueries in the SELECT
+    // list carry their own FROMs at depth > 0).
+    let table = '';
+    {
+      let depth = 0;
+      const fromRe = /\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+      let fm: RegExpExecArray | null;
+      let scanned = 0;
+      while ((fm = fromRe.exec(mainSql))) {
+        for (let i = scanned; i < fm.index; i++) {
+          if (mainSql[i] === '(') depth++;
+          else if (mainSql[i] === ')') depth--;
+        }
+        scanned = fm.index;
+        if (depth === 0) { table = fm[1]; break; }
+      }
+      if (!table) table = mainSql.match(/\bFROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1] ?? '';
+    }
     const d = delegate(table);
     const aliases = [...sql.matchAll(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(
       (x) => x[1],
@@ -333,7 +402,7 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           row.total = value;
         }
       }
-      if (d && isMock(d.groupBy) && !handled) {
+      if (d && isMock(d.groupBy) && !handled && /\bsum\s*\(/i.test(sql)) {
         const value = await readFixture(d.groupBy, {
           where: whereObject(sql, params),
         });
@@ -345,8 +414,12 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       if (!handled) {
         const rows = (await fixtureRows(table, sql, params)) ?? storeRows(table);
         const filtered = applyWhere(rows, sql, params);
-        row.count = filtered.length;
-        row.total = filtered.length;
+        const distinctCol = sql.match(/count\(\s*DISTINCT\s+(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1];
+        const n = distinctCol
+          ? new Set(filtered.map((r) => String(r[distinctCol]))).size
+          : filtered.length;
+        row.count = n;
+        row.total = n;
         // sum(col) over fixture rows when the column is present.
         const aggCol = sql.match(/\b(?:sum|max|min|avg)\(\s*(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/i)?.[1];
         const aggFn = sql.match(/\b(sum|max|min|avg)\(/i)?.[1]?.toLowerCase();
@@ -368,6 +441,25 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
           );
           row[sumCol] = String(total);
           row.total = String(total);
+        }
+      }
+      // Scalar count subqueries: (SELECT count(*) FROM "PaymentProof"
+      // WHERE "methodId" = $1) AS proofs — answer from that table's
+      // count fixture.
+      {
+        const subRe = /\(SELECT\s+count\(\*\)[^)]*?FROM\s+"?([A-Za-z_][A-Za-z0-9_]*)"?[^)]*?\)\s*(?:::text\s*)?AS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/gi;
+        let sm: RegExpExecArray | null;
+        while ((sm = subRe.exec(sql))) {
+          const subDelegate = delegate(sm[1]);
+          if (subDelegate && isMock(subDelegate.count)) {
+            const v = await readFixture(subDelegate.count, {
+              where: whereObject(sql, params),
+            });
+            if (typeof v === 'number') row[sm[2]] = String(v);
+          } else if (row[sm[2]] === undefined) {
+            const subRows = await fixtureRows(sm[1], sql, params).catch(() => undefined);
+            row[sm[2]] = String(subRows?.length ?? 0);
+          }
         }
       }
       for (const alias of aliases) {
@@ -416,10 +508,25 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
       const eq = equalities(sql, params).filter(
         ([col, v]) => col !== 'tenant_id' && v !== undefined && v !== null && typeof v !== 'object',
       );
-      if (eq.length)
-        rows = pool.filter((r) =>
-          eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)),
+      if (eq.length) {
+        // Pool candidates must also carry the selected columns
+        // (a Subscription row must not answer a CreditNote scan).
+        const selectList = sql.match(/SELECT\s+(.+?)\s+FROM\s/i)?.[1] ?? '';
+        const wanted = selectList
+          .split(',')
+          .map((item) => {
+            const as = item.match(/\bAS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i);
+            if (as) return as[1];
+            const plain = item.trim().match(/^(?:\w+\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?$/);
+            return plain?.[1];
+          })
+          .filter((c): c is string => !!c && c !== 'id');
+        rows = pool.filter(
+          (r) =>
+            eq.every(([col, v]) => r[col] !== undefined && String(r[col]) === String(v)) &&
+            wanted.every((c) => r[c] !== undefined),
         );
+      }
     }
     rows = rows.map((r) => projectRow(sql, r));
     rows = applyWhere(rows, sql, params);
@@ -587,7 +694,17 @@ export function makeSqlDatabase(prisma: any, audit?: any): any {
               ? { data: rows }
               : { data: mirrorData };
         if (method !== 'createMany' || out.length === 0) {
-          const value = await d[method](args);
+          let value: any;
+          try {
+            value = await d[method](args);
+          } catch (e: any) {
+            // INSERT ... ON CONFLICT DO NOTHING: a unique violation
+            // from the fixture store is the conflict leg — no row
+            // returned, caller re-reads the winner.
+            if (/DO\s+NOTHING/i.test(sql) && (e?.code === 'P2002' || e?.code === '23505'))
+              continue;
+            throw e;
+          }
           if (value && typeof value === 'object' && !Array.isArray(value))
             Object.assign(row, flattenRow(value as Row), data.id ? { id: data.id } : {});
         }

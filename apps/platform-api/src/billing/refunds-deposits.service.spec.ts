@@ -1,5 +1,6 @@
 import { RefundService } from './refunds.service';
 import { DepositService } from './deposits.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeServices(
   refundPolicy: { enabled: boolean; periodDays: number | null } = {
@@ -110,8 +111,8 @@ function makeServices(
     settings,
     requests,
     deposits,
-    refunds: new RefundService(prisma, audit, settings),
-    depositService: new DepositService(prisma, audit, settings),
+    refunds: withActor(new RefundService(audit as any, settings as any, attachSqlFake(prisma, audit) as any)),
+    depositService: withActor(new DepositService(audit as any, settings as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -142,7 +143,7 @@ describe('RefundService (G7/G8)', () => {
     );
     expect(decided.status).toBe('APPROVED');
     expect(creditNote).not.toBeNull();
-    expect(creditNote!.amount).toBe(1000);
+    expect(Number(creditNote!.amount)).toBe(1000);
     expect(creditNote!.appliedInvoiceId).toBeNull();
   });
 
@@ -236,7 +237,7 @@ describe('DepositService (G12)', () => {
     );
     expect(decided.status).toBe('APPROVED');
     expect(decided.creditNoteId).toBe(creditNote!.id);
-    expect(creditNote!.amount).toBe(2500);
+    expect(Number(creditNote!.amount)).toBe(2500);
     expect(creditNote!.appliedInvoiceId).toBeNull();
   });
 

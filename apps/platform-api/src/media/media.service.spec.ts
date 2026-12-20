@@ -4,6 +4,7 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { MediaService } from './media.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -93,11 +94,7 @@ function makeService(overrides: Record<string, any> = {}) {
   const deps = { prisma, storage, audit, driver, store, ...overrides };
   return {
     ...deps,
-    service: new MediaService(
-      deps.prisma as any,
-      deps.storage as any,
-      deps.audit as any,
-    ),
+    service: withActor(new MediaService(deps.storage as any, deps.audit as any, attachSqlFake(deps.prisma, deps.audit) as any)),
   };
 }
 
@@ -163,13 +160,19 @@ describe('MediaService — clampListParams', () => {
 });
 
 describe('MediaService — list', () => {
-  it('returns items + total from the raw query', async () => {
+  it('returns items + total from the SQL query', async () => {
     const { service, prisma } = makeService();
+    prisma.mediaAsset.findMany.mockResolvedValue([makeRow()]);
     const out = await service.list({ q: 'logo', kind: 'image' });
     expect(out.total).toBe(1);
     expect(out.items).toHaveLength(1);
     expect(out.items[0]!.originalFilename).toBe('logo.png');
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    const mediaCalls = prisma.__sqlCalls.filter((c: any) =>
+      /FROM "MediaAsset"/.test(c.sql),
+    );
+    expect(mediaCalls).toHaveLength(2);
+    expect(mediaCalls[0].sql).toContain('count(*)::text AS total');
+    expect(mediaCalls[1].sql).toContain('ILIKE');
   });
 });
 

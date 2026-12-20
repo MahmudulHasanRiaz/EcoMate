@@ -1,11 +1,12 @@
 import { QuotesService } from './quotes.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService() {
   const quotes: any[] = [];
   const prisma: any = {
     tenant: {
       findUnique: jest.fn(async ({ where }: any) =>
-        where.id === 'tenant-1' ? { id: 'tenant-1' } : null,
+        where.id === 'tenant-1' ? { id: 'tenant-1', slug: 'acme' } : null,
       ),
     },
     plan: {
@@ -35,14 +36,33 @@ function makeService() {
       ),
       update: jest.fn(async ({ where, data }: any) => {
         const row = quotes.find((q) => q.id === where.id);
-        Object.assign(row, data);
+        if (row) Object.assign(row, data);
         return row;
       }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const q of quotes) {
+          if (where?.id && q.id !== where.id) continue;
+          if (where?.status && q.status !== where.status) continue;
+          Object.assign(q, data);
+          count += 1;
+        }
+        return { count };
+      }),
     },
+    tenantPricingOverride: {
+      findFirst: jest.fn(async () => null),
+      findUnique: jest.fn(async () => null),
+      upsert: jest.fn(async ({ create }: any) => ({ id: 'ovr-1', ...create })),
+      create: jest.fn(async ({ data }: any) => ({ id: 'ovr-1', ...data })),
+    },
+    auditLog: { create: jest.fn(async ({ data }: any) => ({ id: 'log-1', ...data })) },
   };
   const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
   const tenants: any = {
     changePlan: jest.fn(async () => ({ ok: true })),
+    prepareChangePlanRow: jest.fn(async () => ({ prepared: true })),
+    changePlanRow: jest.fn(async () => ({ ok: true })),
   };
   const pricing: any = {
     setOverride: jest.fn(async () => ({ ok: true })),
@@ -53,7 +73,7 @@ function makeService() {
     tenants,
     pricing,
     quotes,
-    service: new QuotesService(prisma, audit, tenants, pricing),
+    service: withActor(new QuotesService(audit as any, tenants as any, pricing as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -94,16 +114,19 @@ describe('QuotesService (F2)', () => {
     expect(sent.status).toBe('SENT');
     const accepted = await service.accept(quote.id, 'op-1');
     expect(accepted.status).toBe('ACCEPTED');
-    expect(pricing.setOverride).toHaveBeenCalledWith(
-      'tenant-1',
-      { key: 'per_order_rate', value: 5, note: `Quote ${quote.id}` },
-      'op-1',
-      undefined,
-    );
-    expect(tenants.changePlan).toHaveBeenCalledWith(
+    // Overrides now apply in-tx (TenantPricingOverride upsert +
+    // audit row), plan change via the tenants tx form.
+    expect(tenants.prepareChangePlanRow).toHaveBeenCalledWith(
       'tenant-1',
       { planVersionId: 'pv-1', effectiveAt: 'immediate' },
       'op-1',
+    );
+    expect(tenants.changePlanRow).toHaveBeenCalledWith(
+      expect.anything(),
+      'tenant-1',
+      { planVersionId: 'pv-1', effectiveAt: 'immediate' },
+      'op-1',
+      { prepared: true },
     );
   });
 
@@ -121,7 +144,7 @@ describe('QuotesService (F2)', () => {
   });
 
   it('decline records a reason; expireDue expires stale sent quotes', async () => {
-    const { service } = makeService();
+    const { service, quotes, prisma } = makeService();
     const q1 = await service.create('tenant-1', { planId: 'plan-1' }, 'op-1');
     const declined = await service.decline(q1.id, 'Too expensive', 'op-1');
     expect(declined.status).toBe('DECLINED');
@@ -131,6 +154,6 @@ describe('QuotesService (F2)', () => {
     await service.send(q2.id, 'op-1');
     const expired = await service.expireDue(new Date(Date.now() + 31 * 86_400_000));
     expect(expired).toBe(1);
-    expect(q2.status).toBe('EXPIRED');
+    expect(quotes.find((q: any) => q.id === q2.id).status).toBe('EXPIRED');
   });
 });

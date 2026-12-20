@@ -349,8 +349,11 @@ export class ProviderBasketService {
    * SUGGESTION ONLY — the returned number is never applied anywhere by
    * this service. A human applies it (or not) via a new rate-card version.
    */
-  async suggestTargetedRateForSpec(specKey: string): Promise<number | null> {
-    const latest = await this.getLatestPrices();
+  async suggestTargetedRateForSpec(
+    specKey: string,
+    actor?: PricingActor,
+  ): Promise<number | null> {
+    const latest = await this.getLatestPrices(actor);
     return suggestTargetedRate(latest.filter((row) => row.specKey === specKey));
   }
 

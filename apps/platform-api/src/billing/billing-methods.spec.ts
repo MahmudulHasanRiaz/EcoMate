@@ -3,6 +3,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { BillingService } from './billing.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 const METHOD_ID = '44444444-4444-4444-8444-444444444444';
 
@@ -39,7 +40,7 @@ function makeService() {
     prisma,
     audit,
     method,
-    service: new BillingService(prisma as any, audit as any),
+    service: withActor(new BillingService(audit as any, undefined as any, undefined as any, undefined as any, undefined as any, undefined as any, undefined as any, undefined as any, undefined, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -49,9 +50,10 @@ describe('BillingService payment methods', () => {
 
     const result = await service.methods();
 
-    expect(prisma.paymentMethod.findMany).toHaveBeenCalledWith({
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    });
+    const listCall = prisma.__sqlCalls.find((c: any) =>
+      /FROM "PaymentMethod"/.test(c.sql),
+    );
+    expect(listCall.sql).toContain('ORDER BY "sortOrder" ASC, name ASC');
     expect(result).toHaveLength(1);
   });
 
@@ -78,13 +80,14 @@ describe('BillingService payment methods', () => {
         }),
       }),
     );
-    expect(result.id).toBe(METHOD_ID);
+    expect(result.id).toEqual(expect.any(String));
+    expect(result.id).not.toBe('');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: 'user-1',
+        actorId: SQL_FAKE_ACTOR.id,
         action: 'billing.method.create',
         entity: 'PaymentMethod',
-        entityId: METHOD_ID,
+        entityId: result.id,
       }),
     );
   });

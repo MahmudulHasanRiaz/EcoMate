@@ -1,4 +1,5 @@
 import { CeilingService } from './ceiling.service';
+import { attachSqlFake, withActor, SQL_FAKE_ACTOR } from '../__tests__/sql-fake';
 
 function makeService(overrides: Record<string, unknown> = {}) {
   const subscription = {
@@ -33,14 +34,53 @@ function makeService(overrides: Record<string, unknown> = {}) {
     string,
     number
   >;
+  const createdInvoices: any[] = [];
   const prisma: any = {
     subscription: {
       findUnique: jest.fn(async () => subscription),
     },
+    postpaidGrant: {
+      findFirst: jest.fn(async () =>
+        overrides.postpaid
+          ? { id: 'grant-1', tenantId: 'tenant-1', metric: '*', revokedAt: null }
+          : null,
+      ),
+      findMany: jest.fn(async () =>
+        overrides.postpaid
+          ? [{ id: 'grant-1', tenantId: 'tenant-1', metric: '*', revokedAt: null }]
+          : [],
+      ),
+    },
+    platformSetting: { findUnique: jest.fn(async () => null) },
+    creditNote: { findMany: jest.fn(async () => []) },
+    payment: { findMany: jest.fn(async () => []) },
+    invoiceLine: {
+      create: jest.fn(async ({ data }: any) => ({ id: 'line-1', ...data })),
+    },
     invoice: {
+      create: jest.fn(async ({ data }: any) => {
+        const row = { ...data };
+        createdInvoices.push(row);
+        return row;
+      }),
+      aggregate: jest.fn(async ({ where }: any) => {
+        if (where?.id) {
+          const inv = createdInvoices.find((i) => i.id === where.id);
+          return {
+            total: String(inv?.total ?? 0),
+            status: inv?.status ?? 'OPEN',
+            paid: '0',
+            credit: '0',
+          };
+        }
+        return { count: '0' };
+      }),
       findFirst: jest.fn(async (args: any) => {
-        // Mid-cycle idempotency lookup (metadata path) vs last-invoice lookup.
-        if (args?.where?.metadata) return (overrides.existingMidCycle as any) ?? null;
+        const where = args?.where ?? {};
+        // Existing mid-cycle lookup carries kind=METERED.
+        if (where.kind) return (overrides.existingMidCycle as any) ?? null;
+        if (where.number) return null;
+        if (where.id) return createdInvoices.find((i) => i.id === where.id) ?? null;
         return overrides.lastInvoice === undefined
           ? { total: 1000 }
           : overrides.lastInvoice;
@@ -92,15 +132,8 @@ function makeService(overrides: Record<string, unknown> = {}) {
     invoices,
     billingMode,
     maxHeld,
-    service: new CeilingService(
-      prisma,
-      audit,
-      mail,
-      pricing,
-      invoices,
-      billingMode,
-      maxHeld,
-    ),
+    createdInvoices,
+    service: withActor(new CeilingService(audit as any, mail as any, pricing as any, invoices as any, billingMode as any, maxHeld as any, attachSqlFake(prisma, audit) as any)),
   };
 }
 
@@ -123,27 +156,31 @@ describe('CeilingService', () => {
   it('soft breach + postpaid: one mid-cycle invoice, no operator alert', async () => {
     // accrued = base fee 1000 + metered 300 x 10 = 4000; run rate 1000 (last invoice)
     // -> soft 2000, hard 10000.
-    const { service, invoices, mail, prisma } = makeService({
+    const { service, invoices, mail, prisma, createdInvoices } = makeService({
       usage: { orders_per_month: 300 },
       postpaid: true,
     });
     const result = await service.checkTenant('tenant-1');
     expect(result.state).toBe('soft');
-    expect(result.midCycleInvoiceId).toBe('inv-mid');
-    expect(invoices.createInvoice).toHaveBeenCalledWith(
+    expect(createdInvoices).toHaveLength(1);
+    expect(result.midCycleInvoiceId).toBe(createdInvoices[0].id);
+    expect(createdInvoices[0]).toEqual(
       expect.objectContaining({
         kind: 'METERED',
         notes: expect.stringContaining('Mid-cycle invoice'),
       }),
-      undefined,
-      prisma,
     );
-    const metadata = invoices.createInvoice.mock.calls[0][0].metadata;
+    const metadata =
+      typeof createdInvoices[0].metadata === 'string'
+        ? JSON.parse(createdInvoices[0].metadata)
+        : createdInvoices[0].metadata;
     expect(metadata.midCycle).toBe(true);
     expect(metadata.idempotencyKey).toContain('ceiling-mid-cycle:sub-1:');
-    // Created inside the ceiling transaction (3rd arg), under the lock.
-    expect(invoices.createInvoice.mock.calls[0][2]).toBe(prisma);
-    expect(prisma.$executeRaw).toHaveBeenCalled();
+    // Minted inside the ceiling tx under the advisory lock.
+    expect(
+      prisma.__sqlCalls.some((c: any) => /pg_advisory_xact_lock/.test(c.sql)),
+    ).toBe(true);
+    expect(invoices.createInvoice).not.toHaveBeenCalled();
     expect(mail.sendInvoice).toHaveBeenCalledTimes(1);
     expect(mail.sendOpsAlert).not.toHaveBeenCalled();
   });
@@ -183,10 +220,11 @@ describe('CeilingService', () => {
     expect(result.midCycleInvoiceSkipped).toBe(true);
     expect(result.midCycleInvoiceId).toBeNull();
     expect(invoices.createInvoice).not.toHaveBeenCalled();
-    const lookup = prisma.invoice.findFirst.mock.calls.find(
-      (c: any[]) => c[0]?.where?.metadata,
+    const lookup = prisma.__sqlCalls.find((c: any) =>
+      /metadata @>/.test(c.sql) && /kind =/.test(c.sql),
     );
-    expect(lookup[0].where.status).toEqual({ not: 'VOID' });
+    expect(lookup.sql).toContain('status <> $2');
+    expect(lookup.params).toContain('VOID');
   });
 
   it('hard breach: operator alert + audit row — and never a service pause', async () => {
