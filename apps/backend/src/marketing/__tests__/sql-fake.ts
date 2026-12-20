@@ -464,6 +464,10 @@ export function makeSqlDatabase(prisma: any): any {
       const method = conflict ? 'upsert' : rows.length > 1 ? 'createMany' : 'create';
       if (d && isMock(d[method])) {
         const mirrorData: Row = { ...data };
+        for (const [k, v] of Object.entries(mirrorData))
+          if (typeof v === 'string' && /^\s*[{[]/.test(v)) {
+            try { mirrorData[k] = JSON.parse(v); } catch { /* keep string */ }
+          }
         for (const col of numericCols)
           if (typeof mirrorData[col] === 'string')
             mirrorData[col] = Number(mirrorData[col]);
@@ -503,7 +507,13 @@ export function makeSqlDatabase(prisma: any): any {
       const col = am[1] === 'tenant_id' ? 'tenantId' : am[1];
       const expr = am[2].trim();
       const p = expr.match(/\$(\d+)/);
-      if (p && !/[+\-*/]/.test(expr.replace(/\$\d+/, '').replace(/::[A-Za-z_"]+/g, '')))
+      if (/jsonb_build_object/i.test(expr)) {
+        const obj: Row = {};
+        const pairRe = /'([^']+)'\s*,\s*\$(\d+)/g;
+        let pm: RegExpExecArray | null;
+        while ((pm = pairRe.exec(expr))) obj[pm[1]] = params[Number(pm[2]) - 1];
+        data[col] = obj;
+      } else if (p && !/[+\-*/]/.test(expr.replace(/\$\d+/, '').replace(/::[A-Za-z_"]+/g, '')))
         data[col] = params[Number(p[1]) - 1];
       else if (p) data[col] = params[Number(p[1]) - 1];
       else if (/^NULL$/i.test(expr)) data[col] = null;
@@ -524,6 +534,10 @@ export function makeSqlDatabase(prisma: any): any {
     const method = single && d && isMock(d.update) ? 'update' : 'updateMany';
     if (d && isMock(d[method])) {
       const mirrorData: Row = { ...data };
+      for (const [k, v] of Object.entries(mirrorData))
+        if (typeof v === 'string' && /^\s*[{[]/.test(v)) {
+          try { mirrorData[k] = JSON.parse(v); } catch { /* keep string */ }
+        }
       for (const [k, v] of Object.entries(mirrorData))
         if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) &&
             /(amount|spend|cost|rate|total|price|budget|value|balance|quantity|count)$/i.test(k))

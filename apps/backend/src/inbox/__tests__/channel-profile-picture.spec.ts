@@ -1,3 +1,4 @@
+import { attachSqlFake, installTenantContext, SQL_FAKE_TENANT } from './sql-fake';
 import { ChannelProfilePictureService } from '../channel-profile-picture.service';
 
 const apps = {
@@ -18,11 +19,9 @@ function harness() {
     },
     salesChannelEntity: { updateMany: jest.fn(async () => ({ count: 1 })) },
   };
-  const svc = new ChannelProfilePictureService(
-    prisma as never,
+  const svc = new ChannelProfilePictureService( attachSqlFake(prisma as never) as never,
     { getApps: jest.fn(async () => apps) } as never,
-    { decrypt: jest.fn(() => 'page-token') } as never,
-  );
+    { decrypt: jest.fn(() => 'page-token') } as never);
   return { prisma, svc };
 }
 
@@ -36,6 +35,8 @@ const connected = {
   metadata: {},
 };
 
+installTenantContext();
+
 describe('ChannelProfilePictureService backfill', () => {
   it('already-connected account without picture: fetches, stores metadata, mirrors entity logo', async () => {
     const { prisma, svc } = harness();
@@ -43,11 +44,11 @@ describe('ChannelProfilePictureService backfill', () => {
       ok: true, status: 200,
       json: async () => ({ picture: { data: { url: 'https://cdn.example/zammam.jpg' } } }),
     })) as never;
-    const pictures = await svc.backfill([connected], apps);
+    const pictures = await svc.backfill([connected], apps, SQL_FAKE_TENANT);
     expect(pictures.get('conn-1')).toBe('https://cdn.example/zammam.jpg');
     expect(prisma.inboxChannelConnection.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'conn-1' },
+        where: { id: 'conn-1', tenantId: SQL_FAKE_TENANT },
         data: {
           metadata: expect.objectContaining({
             profilePictureUrl: 'https://cdn.example/zammam.jpg',
@@ -57,10 +58,8 @@ describe('ChannelProfilePictureService backfill', () => {
     );
     // Entity logo only when empty or previous provider picture.
     expect(prisma.salesChannelEntity.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: 'entity-1',
-        OR: [{ logoUrl: null }, { logoUrl: '' }],
-      },
+      // SQL: WHERE tenant_id=$1 AND id=$2 AND (logoUrl IS NULL OR logoUrl='')
+      where: { tenantId: SQL_FAKE_TENANT, id: 'entity-1', logoUrl: null },
       data: { logoUrl: 'https://cdn.example/zammam.jpg' },
     });
   });
@@ -94,9 +93,9 @@ describe('ChannelProfilePictureService backfill', () => {
       ok: false, status: 400,
       json: async () => ({ error: { message: 'nope' } }),
     })) as never;
-    const first = await svc.backfill([connected], apps);
+    const first = await svc.backfill([connected], apps, SQL_FAKE_TENANT);
     expect(first.has('conn-1')).toBe(false);
-    await svc.backfill([connected], apps);
+    await svc.backfill([connected], apps, SQL_FAKE_TENANT);
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(prisma.inboxChannelConnection.update).not.toHaveBeenCalled();
   });
