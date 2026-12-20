@@ -1439,12 +1439,26 @@ function countedSessionCookies(
       entries.push(entry);
     }
   }
-  if (new Set(entries.map((e) => e.name)).size !== entries.length) {
+  // Real BA get-session re-sets session_data twice with the
+  // identical pair (cache refresh + sliding refresh, observed
+  // staging 2026-12-20); identical repeats are one cookie in a
+  // browser jar. Differing duplicates stay refused.
+  const deduped = entries.filter(
+    (e, i) =>
+      entries.findIndex(
+        (o) =>
+          o.name === e.name &&
+          o.value === e.value &&
+          o.clearing === e.clearing &&
+          o.attrs.join(';') === e.attrs.join(';'),
+      ) === i,
+  );
+  if (new Set(deduped.map((e) => e.name)).size !== deduped.length) {
     throw new Error(
-      `counted response returned duplicate session cookies [${entries.map((e) => e.name).join(',')}]; state kept`,
+      `counted response returned duplicate session cookies [${deduped.map((e) => e.name).join(',')}]; state kept`,
     );
   }
-  return entries;
+  return deduped;
 }
 
 async function health(fetchFn: FetchFn, url: URL): Promise<void> {
