@@ -92,7 +92,7 @@ function service(
   database: unknown,
   on: boolean,
 ): HrScheduleService {
-  return new HrScheduleService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
+  return new HrScheduleService((database ?? attachSqlFake(prisma)) as never, (database ?? (on ? undefined : attachSqlFake(prisma))) as never, flags(on));
 }
 
 // ensureEmployee is private; exercised directly (packet56b

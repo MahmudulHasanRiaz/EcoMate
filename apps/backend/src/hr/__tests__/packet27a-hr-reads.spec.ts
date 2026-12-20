@@ -18,7 +18,8 @@ describe('packet27a read selectors', () => {
       repository: repo,
       tenantId: 't1',
     });
-    expect(flagsOn.isClosureEnabled).toHaveBeenCalledWith('hr.reads', 't1');
+    // SQL-only selector: flag no longer consulted.
+    expect(flagsOn.isClosureEnabled).not.toHaveBeenCalled();
   });
 
   it('hr.reads: enabled but unwired throws (no silent fallback)', () => {
@@ -29,8 +30,14 @@ describe('packet27a read selectors', () => {
 
   it('cache-purge.reads: same selection contract', () => {
     const cacheRepo = { getSettingValue: jest.fn() };
-    expect(selectCachePurgeReads(undefined, cacheRepo as never, 't1')).toBeNull();
-    expect(selectCachePurgeReads(flagsOff as never, cacheRepo as never, 't1')).toBeNull();
+    expect(selectCachePurgeReads(undefined, cacheRepo as never, 't1')).toEqual({
+      repository: cacheRepo,
+      tenantId: 't1',
+    });
+    expect(selectCachePurgeReads(flagsOff as never, cacheRepo as never, 't1')).toEqual({
+      repository: cacheRepo,
+      tenantId: 't1',
+    });
     expect(selectCachePurgeReads(flagsOn as never, cacheRepo as never, 't1')).toEqual({
       repository: cacheRepo,
       tenantId: 't1',

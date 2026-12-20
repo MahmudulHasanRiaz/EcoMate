@@ -90,9 +90,9 @@ function service(
   on: boolean,
 ): EmployeesService {
   return new EmployeesService(
-    attachSqlFake(prisma) as never,
-    undefined,
     (database ?? attachSqlFake(prisma)) as never,
+    undefined,
+    (database ?? (on ? undefined : attachSqlFake(prisma))) as never,
     flags(on),
   );
 }
@@ -177,7 +177,7 @@ describe('packet53-B validateAttendanceMethod parity', () => {
       // Method absent short-circuits before any read, both paths.
       expect(findFirst).toHaveBeenCalledTimes(method ? 1 : 0);
       if (method)
-        expect(findFirst).toHaveBeenCalledWith({ where: { id: 'global' } });
+        expect(findFirst).toHaveBeenCalledWith({ where: { id: 'global' }, select: { mode: true } });
 
       const { database, calls } = makeDatabase(mode);
       const on = service(boomPrisma, database, true);

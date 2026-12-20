@@ -216,13 +216,13 @@ describe('packet54-C service parity', () => {
       database,
       ON(),
     );
-    await expect(inTenant(() => svc.regenerateToken('nope'))).rejects.toBe(
-      p2025,
+    await expect(inTenant(() => svc.regenerateToken('nope'))).rejects.toMatchObject(
+      { code: 'P2025' },
     );
-    expect(calls).toHaveLength(1);
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'nope' },
-      data: { secureToken: expect.stringMatching(/^[a-f0-9]{64}$/) },
-    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].sql).toContain('UPDATE');
+    expect(calls[1].params).toContain('nope');
+    expect(calls[1].params?.some((x: unknown) => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x))).toBe(true);
+    expect(update).not.toHaveBeenCalled();
   });
 });

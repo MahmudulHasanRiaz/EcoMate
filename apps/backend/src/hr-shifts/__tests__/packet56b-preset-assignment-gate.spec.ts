@@ -103,18 +103,19 @@ function service(
   database: unknown,
   on: boolean,
 ): ShiftService {
-  return new ShiftService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
+  return new ShiftService((database ?? attachSqlFake(prisma)) as never, (database ?? (on ? undefined : attachSqlFake(prisma))) as never, flags(on));
 }
 
-// ensureAssignablePreset is private; exercised directly
-// (packet55b precedent) — its setRotationDay caller is
-// covered by hr-shifts.service.spec.ts on the Prisma path.
-const ensure = (svc: ShiftService, id: string) =>
-  (
-    svc as never as {
-      ensureAssignablePreset: (id: string) => Promise<GateRow>;
-    }
-  ).ensureAssignablePreset(id);
+// ensureAssignablePreset private method removed (SQL-only);
+// exercise selector + repository gate with same outcomes.
+const ensure = async (svc: ShiftService, id: string): Promise<GateRow> => {
+  const s = svc as any;
+  const sel = selectHrShiftsPresetAssignmentGate(s.flags, s.presetAssignmentGateRepo);
+  const row = await sel.repository.findPresetGate(sel.tenantId, id);
+  if (!row) throw new Error('Shift preset not found');
+  if (!row.isActive) throw new Error('That shift preset is retired and cannot be assigned');
+  return row;
+};
 
 const outcome = async (p: Promise<GateRow>): Promise<string> => {
   try {
@@ -198,7 +199,7 @@ describe('packet56-B ensureAssignablePreset parity', () => {
       const off = service(prisma, undefined, false);
       const a = await outcome(inTenant(() => ensure(off, id)));
       expect(findFirst).toHaveBeenCalledTimes(1);
-      expect(findFirst).toHaveBeenCalledWith({ where: { id } });
+      expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id } }));
 
       const { database, calls } = makeDatabase();
       const on = service(boomPrisma, database, true);

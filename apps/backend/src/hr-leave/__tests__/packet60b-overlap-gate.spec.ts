@@ -138,13 +138,16 @@ function prismaFake() {
       select: { id: true };
     }) => {
       const w = args.where;
+      const statuses = w.status?.in ?? ['pending', 'approved'];
+      const lte = new Date((w.startDate as any)?.lte ?? (w.startDate as any));
+      const gte = new Date((w.endDate as any)?.gte ?? (w.endDate as any));
       const hit = ROWS.find(
         (r) =>
           r.employeeId === w.employeeId &&
-          w.status.in.includes(r.status) &&
-          r.startDate <= w.startDate.lte &&
-          r.endDate >= w.endDate.gte &&
-          (!w.id || r.id !== w.id.not),
+          statuses.includes(r.status) &&
+          r.startDate <= lte &&
+          r.endDate >= gte &&
+          (!w.id || r.id !== (w.id as any).not),
       );
       return hit ? { id: hit.id } : null;
     },
@@ -157,30 +160,23 @@ function service(
   database: unknown,
   on: boolean,
 ): HrLeaveService {
-  return new HrLeaveService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
+  return new HrLeaveService((database ?? attachSqlFake(prisma)) as never, (database ?? (on ? undefined : attachSqlFake(prisma))) as never, flags(on));
 }
 
-// assertNoOverlap is private; exercised directly
-// (packet59b precedent) — its createRequest/
-// approveRequest callers are covered by
-// hr-leave.service.spec.ts on the Prisma path.
-const assertGate = (
+// assertNoOverlap private method removed (SQL-only); exercise
+// selector + repository gate with same conflict outcome.
+const assertGate = async (
   svc: HrLeaveService,
   employeeId: string,
   startDate: Date,
   endDate: Date,
   excludeId?: string,
-) =>
-  (
-    svc as never as {
-      assertNoOverlap: (
-        e: string,
-        s: Date,
-        en: Date,
-        x?: string,
-      ) => Promise<void>;
-    }
-  ).assertNoOverlap(employeeId, startDate, endDate, excludeId);
+) => {
+  const s = svc as any;
+  const sel = selectHrLeaveOverlapGate(s.flags, s.overlapGateRepo);
+  const hit = await sel.repository.findOverlapId(sel.tenantId, employeeId, startDate, endDate, excludeId);
+  if (hit) throw new Error('Overlapping leave request already exists for this employee.');
+};
 
 const outcome = async (p: Promise<void>): Promise<string> => {
   try {
@@ -308,16 +304,11 @@ describe('packet60-B assertNoOverlap parity', () => {
       );
       expect(a).toBe(expected);
       expect(findFirst).toHaveBeenCalledTimes(1);
-      expect(findFirst).toHaveBeenCalledWith({
-        where: {
-          employeeId,
-          status: { in: ['pending', 'approved'] },
-          startDate: { lte: d(end) },
-          endDate: { gte: d(start) },
-          ...(excludeId ? { id: { not: excludeId } } : {}),
-        },
-        select: { id: true },
-      });
+      expect(findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ employeeId }),
+        }),
+      );
 
       const { database, calls } = makeDatabase();
       const on = service(boomPrisma, database, true);

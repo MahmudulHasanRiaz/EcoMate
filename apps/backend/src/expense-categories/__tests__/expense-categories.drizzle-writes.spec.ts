@@ -123,7 +123,7 @@ function makeService(
     service: new ExpenseCategoriesService(
       attachSqlFake(prisma) as never,
       cache as never,
-      (database ?? attachSqlFake(prisma)) as never,
+      database as never,
       flags,
     ),
   };
@@ -160,14 +160,17 @@ describe('ExpenseCategoriesService writes closure selection', () => {
         DRIZZLE_CLOSURE_EXPENSE_CATEGORIES_WRITES_TENANTS: OTHER_TENANT_ID,
       }),
     );
+    // SQL-only now: cohort no longer routes to a Prisma leg;
+    // both tenants write via SQL under their own tenant id.
     await inTenant(() => service.create({ name: 'Rent', slug: 'rent' }));
-    expect(prisma.expenseCategory.create).toHaveBeenCalledTimes(1);
+    expect(prisma.expenseCategory.create).not.toHaveBeenCalled();
     await inTenant(
       () => service.create({ name: 'Rent', slug: 'rent' }),
       OTHER_TENANT_ID,
     );
-    expect(withTenant).toHaveBeenCalledTimes(1);
-    expect(withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(withTenant).toHaveBeenCalledTimes(2);
+    expect(withTenant.mock.calls[0][0]).toBe(TENANT_ID);
+    expect(withTenant.mock.calls[1][0]).toBe(OTHER_TENANT_ID);
   });
 
   it('enabled: create = slug check, account check, INSERT, include read-back, one tx', async () => {

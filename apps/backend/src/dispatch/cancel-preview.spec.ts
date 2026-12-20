@@ -25,11 +25,14 @@ describe('DispatchService.getCancelPreview', () => {
   };
 
   const makeService = () => {
+    let dispatchCalls = 0;
     const prisma: any = {
       order: { findFirst: jest.fn().mockResolvedValue({ id: 'order-1' }) },
       dispatch: {
-        findMany: jest.fn().mockImplementation(async (args: any) =>
-          args?.select
+        // SQL fake synthesises args from WHERE only (no select):
+        // first findMany = courier refs, later = full rows.
+        findMany: jest.fn().mockImplementation(async () =>
+          ++dispatchCalls === 1
             ? [{ id: 'dsp-1', consignmentId: 'CONS-1', trackingCode: null }]
             : [fullRow],
         ),
@@ -92,8 +95,9 @@ describe('DispatchService.getCancelPreview', () => {
 
   it('a dispatch without any courier reference is not synced', async () => {
     const { service, prisma } = makeService();
-    prisma.dispatch.findMany.mockImplementation(async (args: any) =>
-      args?.select
+    let calls = 0;
+    prisma.dispatch.findMany.mockImplementation(async () =>
+      ++calls === 1
         ? [{ id: 'dsp-1', consignmentId: null, trackingCode: null }]
         : [fullRow],
     );
@@ -111,7 +115,7 @@ describe('DispatchService.getCancelPreview', () => {
     jest
       .spyOn(service, 'syncStatusFromCourier')
       .mockResolvedValue({ total: 1, synced: [], unchanged: [], failed: [] } as any);
-    prisma.payment.aggregate.mockResolvedValue({ _sum: { amount: 500 } });
+    prisma.payment.aggregate.mockResolvedValue({ _sum: { amount: 500 }, '_sum.amount': '500' });
     prisma.payment.findMany.mockResolvedValue([
       {
         id: 'pay-1',
@@ -124,8 +128,8 @@ describe('DispatchService.getCancelPreview', () => {
     ]);
     prisma.refund.aggregate.mockImplementation(async (args: any) =>
       args?.where?.sourcePaymentId === 'pay-1'
-        ? { _sum: { amount: 200 } }
-        : { _sum: { amount: 0 } },
+        ? { _sum: { amount: 200 }, '_sum.amount': '200' }
+        : { _sum: { amount: 0 }, '_sum.amount': '0' },
     );
 
     const preview = await service.getCancelPreview('order-1');

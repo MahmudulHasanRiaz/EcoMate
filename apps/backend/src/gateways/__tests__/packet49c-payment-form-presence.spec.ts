@@ -262,12 +262,8 @@ describe('packet49-C findAllForPaymentForm parity', () => {
   ) as never;
 
   function controller(prisma: unknown, database: unknown, on: boolean) {
-    return new GatewayConfigController(
-      attachSqlFake(prisma) as never,
-      undefined,
-      (database ?? attachSqlFake(prisma)) as never,
-      makeFlags(on),
-    );
+    const db = (database ?? attachSqlFake(prisma)) as never;
+    return new GatewayConfigController(db, undefined, db, makeFlags(on));
   }
 
 

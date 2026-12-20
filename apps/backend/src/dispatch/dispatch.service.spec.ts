@@ -585,16 +585,16 @@ describe('DispatchService', () => {
 
     beforeEach(() => {
       prisma.dispatch.findMany.mockResolvedValue([dispatchRow]);
-      prisma.order.findFirst.mockResolvedValue({
-        id: 'order-1',
+      prisma.order.findFirst.mockImplementation(async (args: any) => ({
+        id: args?.where?.id ?? 'order-1',
         trashedAt: null,
-        status: { name: 'Packed' },
+        status: { name: 'Packed' }, statusId: 'status-packed', 'status__name': 'Packed', statusName: 'Packed',
         timeline: [],
-      });
-      prisma.orderStatus.findFirst.mockResolvedValue({
-        id: 'status-shipping',
-        name: 'Shipping',
-      });
+      }));
+      prisma.orderStatus.findFirst.mockImplementation(async (args: any) => ({
+        id: 'status-' + String(args.where.name).toLowerCase().replace(/ /g, '-'),
+        name: args.where.name,
+      }));
     });
 
     it('throws BadRequestException for an empty id list', async () => {
@@ -609,14 +609,9 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         trashedAt: null,
-        status: { name: 'Packed' },
+        status: { name: 'Packed' }, statusId: 'status-packed', 'status__name': 'Packed', statusName: 'Packed',
         timeline: [],
       });
-      prisma.orderStatus.findFirst.mockResolvedValue({
-        id: 'status-shipping',
-        name: 'Shipping',
-      });
-
       const summary = await service.syncStatusFromCourier(['d-1'], 'admin@x.com');
 
       expect(summary.synced).toHaveLength(1);
@@ -641,7 +636,7 @@ describe('DispatchService', () => {
       // Order status advanced via the same machinery webhooks use.
       expect(ordersService.updateStatus).toHaveBeenCalledWith(
         'order-1',
-        expect.objectContaining({ statusId: 'status-shipping' }),
+        expect.objectContaining({ statusId: 'status-delivered' }),
         'system',
         undefined,
         undefined,
@@ -666,7 +661,7 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         trashedAt: null,
-        status: { name: 'Packed' },
+        status: { name: 'Packed' }, statusId: 'status-packed', 'status__name': 'Packed', statusName: 'Packed',
       });
       prisma.orderStatus.findFirst.mockResolvedValue({
         id: 'status-delivered',
@@ -703,7 +698,7 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         trashedAt: null,
-        status: { name: 'Packed' },
+        status: { name: 'Packed' }, statusId: 'status-packed', 'status__name': 'Packed', statusName: 'Packed',
       });
       prisma.orderStatus.findFirst.mockResolvedValue({
         id: 'status-shipping',
@@ -733,7 +728,7 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         trashedAt: null,
-        status: { name: 'Packed' },
+        status: { name: 'Packed' }, statusId: 'status-packed', 'status__name': 'Packed', statusName: 'Packed',
         timeline: [],
       });
       prisma.orderStatus.findFirst.mockResolvedValue({
@@ -768,7 +763,7 @@ describe('DispatchService', () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         trashedAt: null,
-        status: { name: 'Packed' },
+        status: { name: 'Packed' }, statusId: 'status-packed', 'status__name': 'Packed', statusName: 'Packed',
       });
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
@@ -1082,9 +1077,24 @@ describe('DispatchService', () => {
         amount: '750',
         payments: [{ status: 'PAID', amount: 250 }],
       });
+      // Duplicate lookup (courier+consignmentId) = none; reload by
+      // generated id = the created row (SQL fake fixture boundary).
+      prisma.dispatch.findFirst.mockImplementation(async (args: any) =>
+        args?.where?.id
+          ? {
+              id: args.where.id, orderId: 'order-1', courier: 'pathao',
+              consignmentId: 'CG-001', trackingCode: null,
+              status: 'DISPATCHED', courierAmount: '750',
+              productMapping: [], createdAt: new Date(),
+              updatedAt: new Date(),
+              order__id: 'order-1', order__displayId: 'ORD-1',
+              order__total: '1000', order__guestName: 'G',
+              order__guestPhone: '01', order__courierStatus: null,
+            }
+          : null,
+      );
     });
     it('writes courierService/courierConsignmentId on the order when not already claimed (Pathao)', async () => {
-      prisma.dispatch.findFirst.mockResolvedValue(null); // no existing row
       prisma.dispatch.create.mockResolvedValue({ id: 'd-new', courier: 'pathao', consignmentId: 'CG-001' });
 
       await service.create({
@@ -1111,7 +1121,6 @@ describe('DispatchService', () => {
     });
 
     it('never overwrites an order already claimed by a different consignment/courier', async () => {
-      prisma.dispatch.findFirst.mockResolvedValue(null);
 
       await service.create({
         orderId: 'order-1',
@@ -1133,11 +1142,19 @@ describe('DispatchService', () => {
     });
 
     it('links the order even when the dispatch row is flagged as a duplicate', async () => {
-      prisma.dispatch.findFirst.mockResolvedValue({
-        id: 'd-existing',
-        status: 'IN_TRANSIT',
-        consignmentId: 'CG-001',
-      });
+      prisma.dispatch.findFirst.mockImplementation(async (args: any) =>
+        args?.where?.id
+          ? {
+              id: args.where.id, orderId: 'order-1', courier: 'pathao',
+              consignmentId: 'CG-001', status: 'DISPATCHED',
+              courierAmount: '750', productMapping: [],
+              createdAt: new Date(), updatedAt: new Date(),
+              order__id: 'order-1', order__displayId: 'ORD-1',
+              order__total: '1000', order__guestName: 'G',
+              order__guestPhone: '01', order__courierStatus: null,
+            }
+          : { id: 'd-existing', status: 'IN_TRANSIT', consignmentId: 'CG-001' },
+      );
 
       await service.create({
         orderId: 'order-1',
@@ -1152,7 +1169,6 @@ describe('DispatchService', () => {
     });
 
     it('persists productMapping quantities (whitelist-safe DTO) — drives remaining-fulfillment', async () => {
-      prisma.dispatch.findFirst.mockResolvedValue(null);
 
       await service.create({
         orderId: 'order-1',
@@ -1179,7 +1195,6 @@ describe('DispatchService', () => {
     });
 
     it('persists dispatch-time courierAmount via the shared collectable helper', async () => {
-      prisma.dispatch.findFirst.mockResolvedValue(null);
       prisma.order.findFirst.mockResolvedValue({
         id: 'order-1',
         total: 1000,

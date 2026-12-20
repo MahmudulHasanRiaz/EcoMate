@@ -129,9 +129,9 @@ function service(
   on: boolean,
 ): EmployeesService {
   return new EmployeesService(
-    attachSqlFake(prisma) as never,
-    undefined,
     (database ?? attachSqlFake(prisma)) as never,
+    undefined,
+    (database ?? (on ? undefined : attachSqlFake(prisma))) as never,
     flags(on),
   );
 }

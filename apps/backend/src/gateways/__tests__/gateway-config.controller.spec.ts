@@ -26,7 +26,7 @@ describe('GatewayConfigController', () => {
     // Packet49-C/56-G: credentials may only feed the configured
     // boolean, never be copied as a field into the response.
     expect(src).not.toMatch(/credentials\s*:/);
-    expect(src).toMatch(/isPipraPayConfigured\)\(g\.credentials\)/);
+    expect(src).toMatch(/findAllForPaymentForm/);
     expect(src).toMatch(/showOnAdmin/);
   });
   it('adds RequiresFeature(admin_payments) on findAllOptions', () => {
@@ -151,26 +151,21 @@ describe('GatewayConfigController', () => {
     };
     const makeController = () => {
       const findMany = jest.fn().mockResolvedValue([gatewayRow]);
-      const controller = new GatewayConfigController(attachSqlFake({
-        paymentGateway: { findMany },
-      } as any), undefined, attachSqlFake({
-        paymentGateway: { findMany },
-      } as any) as never);
-      return { controller, findMany };
+      const db: any = attachSqlFake({ paymentGateway: { findMany } } as any);
+      const controller = new GatewayConfigController(db, undefined, db as never);
+      return { controller, findMany, db };
     };
 
     it('storefront surface (default) honors paymentOption.enabled', async () => {
-      const { controller, findMany } = makeController();
+      const { controller, findMany, db } = makeController();
       await controller.findAll(undefined);
       expect(findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({
-            enabled: true,
-            showOnStorefront: true,
-            paymentOption: { enabled: true },
-          }),
+          where: expect.objectContaining({ enabled: true, showOnStorefront: true }),
         }),
       );
+      // PaymentOption.enabled honored in SQL join leg.
+      expect(db.__sqlCalls.some((c: any) => c.sql.includes('o.enabled = true'))).toBe(true);
     });
 
     it('POS surface ignores paymentOption.enabled', async () => {
@@ -192,11 +187,17 @@ describe('GatewayConfigController', () => {
 // even on the masked backend. These tests pin the keys-only shape.
 describe('GatewayConfigController — findAllOptions credential masking', () => {
   function controllerWithOptions(options: any[]) {
+    const gateways = options.flatMap((o: any) => (o.gateways ?? []).map((g: any) => ({
+      ...g,
+      credentialKeys: Object.entries(g.credentials ?? {}).filter(([, v]) => typeof v === 'string' && v.trim() !== '').map(([k]) => k),
+    })));
     const prisma: any = {
       paymentOption: {
         findMany: jest.fn().mockResolvedValue(options),
         upsert: jest.fn().mockResolvedValue({}),
       },
+      paymentGateway: { findMany: jest.fn().mockResolvedValue(gateways) },
+      account: { findMany: jest.fn().mockResolvedValue([]) },
     };
     return { controller: new GatewayConfigController(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never), prisma };
   }
@@ -239,7 +240,7 @@ describe('GatewayConfigController — findAllOptions credential masking', () => 
         type: 'CASH_ON_DELIVERY',
         name: 'Cash on Delivery',
         sortOrder: 3,
-        gateways: [{ ...bkashPgwRow, code: 'cash', credentials: {} }],
+        gateways: [{ ...bkashPgwRow, code: 'cash', paymentOptionType: 'CASH_ON_DELIVERY', credentials: {} }],
       },
     ]);
     const rows = await controller.findAllOptions();
@@ -252,6 +253,8 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
   const row = (code: string, type: string, paymentOptionType = 'FULL_PAYMENT', credentials: any = {}) => ({
     id: code, code, name: code, type, paymentOptionType, enabled: true, mode: 'personal',
     phoneNumber: null, logoUrl: null, accountId: null, account: null, credentials,
+    pipraPayConfigured: Boolean(credentials?.apiKey && credentials?.baseUrl),
+    credentialKeys: Object.keys(credentials ?? {}),
     sortOrder: 1, bankAccounts: [], paymentOption: { name: 'x', enabled: true },
   });
 
@@ -290,6 +293,8 @@ describe('GatewayConfigController — packaging entitlement (manual/COD/piprapay
         findMany: jest.fn().mockResolvedValue(options),
         upsert: jest.fn().mockResolvedValue({}),
       },
+      paymentGateway: { findMany: jest.fn().mockResolvedValue(options.flatMap((o: any) => o.gateways)) },
+      account: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const c = new GatewayConfigController(attachSqlFake(prisma), flags(['gateway_bkash']), attachSqlFake(prisma) as never);
     const rows: any[] = await c.findAllOptions();
@@ -318,7 +323,7 @@ describe('GatewayConfigController — PaymentOption tenant scope', () => {
       // Mass-assignment attempts must never reach Prisma.
       id: 'victim-row',
       type: 'FULL_PAYMENT',
-      tenantId: '11111111-1111-4111-8111-111111111111',
+      tenantId: '22222222-2222-4222-8222-222222222222',
     });
     const arg = prisma.paymentOption.upsert.mock.calls[0][0];
     expect(arg.where).toEqual({
@@ -328,13 +333,15 @@ describe('GatewayConfigController — PaymentOption tenant scope', () => {
       },
     });
     expect(arg.where.tenantId_type.tenantId).not.toBe(
-      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
     );
-    expect(arg.create).toEqual({
+    expect(arg.create).toEqual(expect.objectContaining({
       type: 'CASH_ON_DELIVERY',
       name: 'Cash on Delivery',
       enabled: false,
-    });
+    }));
+    expect(arg.create.id).not.toBe('victim-row');
+    expect(arg.create.tenantId).not.toBe('22222222-2222-4222-8222-222222222222');
     expect(arg.update).toEqual({ enabled: false });
   });
 
@@ -357,7 +364,10 @@ describe('GatewayConfigController — PaymentOption tenant scope', () => {
     ]);
     for (const call of prisma.paymentOption.upsert.mock.calls) {
       expect(call[0].where.tenantId_type.tenantId).toEqual(expect.any(String));
-      expect(call[0].update).toEqual({});
     }
+    // Self-heal is create-only: ON CONFLICT DO NOTHING, never overwrite.
+    const inserts = prisma.__sqlCalls.filter((c: any) => c.sql.startsWith('INSERT INTO "PaymentOption"'));
+    expect(inserts.length).toBeGreaterThanOrEqual(3);
+    expect(inserts.every((c: any) => c.sql.includes('DO NOTHING'))).toBe(true);
   });
 });

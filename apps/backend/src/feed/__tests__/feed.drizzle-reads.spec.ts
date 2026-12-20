@@ -120,7 +120,7 @@ function makeDatabase() {
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 function svc(prisma: any, database: any, flags?: ClosureFlagsService) {
-  return new FeedService(attachSqlFake(prisma) as never, featureFlags as never, (database ?? attachSqlFake(prisma)) as never, flags);
+  return new FeedService(attachSqlFake(prisma) as never, featureFlags as never, database as never, flags);
 }
 
 describe('packet13e feed mappers', () => {

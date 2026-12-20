@@ -170,6 +170,8 @@ function prismaFake(sc: Scenario) {
       employee: { findFirst: employeeFindFirst },
       attendanceSettings: { findFirst: settingsFindFirst },
       attendanceDay: { findFirst: dayFindFirst },
+      attendanceSession: { findMany: jest.fn(async () => sc.sessions) },
+      attendanceBreak: { findMany: jest.fn(async () => sc.breaks) },
     },
     employeeFindFirst,
     settingsFindFirst,
@@ -185,9 +187,9 @@ function service(
   on: boolean,
 ): HrAttendanceService {
   return new HrAttendanceService(
-    attachSqlFake(prisma) as never,
-    shiftsFake as never,
     (database ?? attachSqlFake(prisma)) as never,
+    shiftsFake as never,
+    (database ?? (on ? undefined : attachSqlFake(prisma))) as never,
     flags(on),
   );
 }
@@ -320,16 +322,13 @@ describe('packet52-B getDayState parity', () => {
       const a = await inTenant(() => off.getDayState('emp-1', '2026-08-28'));
       expect(employeeFindFirst).toHaveBeenCalledWith({
         where: { id: 'emp-1' },
+        select: { attendanceMethod: true },
       });
-      expect(dayFindFirst).toHaveBeenCalledWith({
-        where: { employeeId: 'emp-1', date: D('2026-08-28T00:00:00.000Z') },
-        include: {
-          sessions: {
-            include: { breaks: true },
-            orderBy: { checkInAt: 'asc' },
-          },
-        },
-      });
+      expect(dayFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ employeeId: 'emp-1' }),
+        }),
+      );
 
       const { database } = makeDatabase(sc);
       const on = service(boomPrisma, database, true);

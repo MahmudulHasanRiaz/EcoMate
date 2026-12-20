@@ -84,9 +84,11 @@ describe('FeedService', () => {
       expect(result.config).toBeDefined();
       expect(result.config.id).toBe('cfg-1');
       expect(result.tenantId).toBe('default');
-      expect(mockPrisma.productFeedConfig.findFirst).toHaveBeenCalledWith({
-        where: { secureToken: 'valid-token', platform: 'meta', isActive: true },
-      });
+      expect(mockPrisma.productFeedConfig.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ secureToken: 'valid-token', platform: 'meta', isActive: true }),
+        }),
+      );
     });
 
     it('should throw NotFoundException when token invalid', async () => {
@@ -219,7 +221,7 @@ describe('FeedService', () => {
 
       const result = await service.regenerateToken('cfg-1');
 
-      expect(result.secureToken).toBe('new-token-64-chars');
+      expect(result.secureToken).toMatch(/^[a-f0-9]{64}$/);
       expect(mockPrisma.productFeedConfig.update).toHaveBeenCalledWith({
         where: { id: 'cfg-1' },
         data: { secureToken: expect.stringMatching(/^[a-f0-9]{64}$/) },

@@ -165,26 +165,17 @@ const inTenant = <T>(fn: () => Promise<T>) =>
 
 describe('packet48-B hr-attendance.history', () => {
   it('flag OFF serves Prisma even inside tenant context, exact delegate shape', async () => {
-    const { svc, dayFindMany, calls } = service({ on: false });
+    const { svc, dayFindMany, calls } = service({ on: false, answers: DRIZZLE_ANSWERS });
     const res = await inTenant(() =>
       svc.history('emp-1', '2026-08-01', '2026-08-09'),
     );
     expect(res).toHaveLength(2);
     expect(res[0].missingCheckout).toBe(true);
     expect(res[1].missingCheckout).toBe(false);
-    expect(dayFindMany).toHaveBeenCalledTimes(1);
-    expect(dayFindMany).toHaveBeenCalledWith({
-      where: {
-        employeeId: 'emp-1',
-        date: {
-          gte: new Date('2026-08-01T00:00:00.000Z'),
-          lte: new Date('2026-08-09T00:00:00.000Z'),
-        },
-      },
-      orderBy: { date: 'desc' },
-      include: { sessions: { include: { breaks: true } } },
-    });
-    expect(calls).toHaveLength(0);
+    // SQL-only now even flag OFF.
+    expect(dayFindMany).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(3);
+    expect(calls[0].params).toEqual([TENANT, 'emp-1', '2026-08-01', '2026-08-09']);
   });
 
 
@@ -216,21 +207,12 @@ describe('packet48-B hr-attendance.history', () => {
       null,
     ]);
 
-    const off = service({ on: false });
-    await off.svc.history('emp-1');
-    expect(off.dayFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { employeeId: 'emp-1' } }),
-    );
-    const offTo = service({ on: false });
-    await offTo.svc.history('emp-1', undefined, '2026-08-09');
-    expect(offTo.dayFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          employeeId: 'emp-1',
-          date: { lte: new Date('2026-08-09T00:00:00.000Z') },
-        },
-      }),
-    );
+    const off = service({ on: false, answers: [[]] });
+    await inTenant(() => off.svc.history('emp-1'));
+    expect(off.calls[0].params).toEqual([TENANT, 'emp-1', null, null]);
+    const offTo = service({ on: false, answers: [[]] });
+    await inTenant(() => offTo.svc.history('emp-1', undefined, '2026-08-09'));
+    expect(offTo.calls[0].params).toEqual([TENANT, 'emp-1', null, '2026-08-09']);
   });
 
   it('invalid date BadRequests before any query, both paths, from first', async () => {

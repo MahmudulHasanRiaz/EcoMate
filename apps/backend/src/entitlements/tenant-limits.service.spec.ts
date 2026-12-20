@@ -15,13 +15,13 @@ function mockService(
   const prisma = {
     product: { count: jest.fn().mockResolvedValue(0) },
     userProfile: { count: jest.fn().mockResolvedValue(0) },
-    order: { count: jest.fn().mockResolvedValue(0) },
+    order: { count: jest.fn().mockResolvedValue(0), aggregate: jest.fn().mockResolvedValue({ total: 0, storefront: 0, imported: 0 }) },
     media: { aggregate: jest.fn().mockResolvedValue({ _sum: { size: 0 } }) },
     store: { count: jest.fn().mockResolvedValue(0) },
     warehouse: { count: jest.fn().mockResolvedValue(0) },
     courierCredentialSet: { groupBy: jest.fn().mockResolvedValue([]) },
     landingPage: { count: jest.fn().mockResolvedValue(0) },
-    syncRunItem: { groupBy: jest.fn().mockResolvedValue([]) },
+    syncRunItem: { groupBy: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0), aggregate: jest.fn().mockResolvedValue({ count: 0 }) },
     trackingDispatch: { count: jest.fn().mockResolvedValue(0) },
     trackingSnapshot: { count: jest.fn().mockResolvedValue(0) },
   };
@@ -187,34 +187,37 @@ describe('TenantLimitsService', () => {
       const { service, prisma } = mockService({ woocommerce_stores: 3 });
       prisma.store.count.mockResolvedValue(2);
       expect(await service.getUsage('woocommerce_stores')).toBe(2);
-      expect(prisma.store.count).toHaveBeenCalledWith({
-        where: { kind: 'WOOCOMMERCE', status: { not: 'DISCONNECTED' } },
-      });
+      const storeCall = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('FROM "Store"'));
+      expect(storeCall.sql).toContain('status::text <>');
+      expect(storeCall.params).toContain('WOOCOMMERCE');
+      expect(storeCall.params).toContain('DISCONNECTED');
     });
 
     it('counts Shopify stores only for the Shopify cap (per-provider, Boss D1/D16)', async () => {
       const { service, prisma } = mockService({ shopify_stores: 2 });
       prisma.store.count.mockResolvedValue(1);
       expect(await service.getUsage('shopify_stores')).toBe(1);
-      expect(prisma.store.count).toHaveBeenCalledWith({
-        where: { kind: 'SHOPIFY', status: { not: 'DISCONNECTED' } },
-      });
+      const storeCall = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('FROM "Store"'));
+      expect(storeCall.sql).toContain('status::text <>');
+      expect(storeCall.params).toContain('SHOPIFY');
+      expect(storeCall.params).toContain('DISCONNECTED');
     });
 
     it('counts custom-bridge stores only for the custom cap', async () => {
       const { service, prisma } = mockService({ custom_stores: 1 });
       prisma.store.count.mockResolvedValue(0);
       expect(await service.getUsage('custom_stores')).toBe(0);
-      expect(prisma.store.count).toHaveBeenCalledWith({
-        where: { kind: 'CUSTOM', status: { not: 'DISCONNECTED' } },
-      });
+      const storeCall = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('FROM "Store"'));
+      expect(storeCall.sql).toContain('status::text <>');
+      expect(storeCall.params).toContain('CUSTOM');
+      expect(storeCall.params).toContain('DISCONNECTED');
     });
 
     it('counts every warehouse row for the warehouses cap', async () => {
       const { service, prisma } = mockService({ warehouses: 3 });
       prisma.warehouse.count.mockResolvedValue(2);
       expect(await service.getUsage('warehouses')).toBe(2);
-      expect(prisma.warehouse.count).toHaveBeenCalledWith();
+      expect(prisma.warehouse.count).toHaveBeenCalledWith({ where: {} });
     });
 
     it('grandfathers a tenant already over the warehouses cap: only new creation is refused', async () => {
@@ -239,7 +242,7 @@ describe('TenantLimitsService', () => {
       const { service, prisma } = mockService({ landing_pages: 5 });
       prisma.landingPage.count.mockResolvedValue(3);
       expect(await service.getUsage('landing_pages')).toBe(3);
-      expect(prisma.landingPage.count).toHaveBeenCalledWith();
+      expect(prisma.landingPage.count).toHaveBeenCalledWith({ where: {} });
     });
 
     it('grandfathers a tenant already over the landing_pages cap: only new creation is refused', async () => {
@@ -277,13 +280,9 @@ describe('TenantLimitsService', () => {
 
   describe('getOrdersBreakdown (D3: storefront vs imported, one U1 meter)', () => {
     function countByWhere(prisma: any, values: Record<string, number>) {
-      prisma.order.count.mockImplementation(async ({ where }: any) => {
-        if (where?.storeId === null && where?.source === 'ECOMMERCE')
-          return values.storefront;
-        if (where?.storeId && typeof where.storeId === 'object')
-          return values.imported;
-        return values.total;
-      });
+      // One FILTER aggregate query now: total/storefront/imported aliases.
+      prisma.order.aggregate.mockResolvedValue({ ...values });
+      prisma.order.count.mockResolvedValue(values.total);
     }
 
     it('splits the U1 total into storefront / imported / other, summing to the total', async () => {
@@ -303,15 +302,10 @@ describe('TenantLimitsService', () => {
       countByWhere(prisma, { total: 5, storefront: 5, imported: 0 });
 
       await service.getOrdersBreakdown();
-      expect(prisma.order.count).toHaveBeenCalledWith({
-        where: expect.objectContaining({ storeId: { not: null } }),
-      });
-      expect(prisma.order.count).toHaveBeenCalledWith({
-        where: expect.objectContaining({
-          storeId: null,
-          source: 'ECOMMERCE',
-        }),
-      });
+      const call = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('AS storefront'));
+      expect(call.sql).toContain('"storeId" IS NOT NULL');
+      expect(call.sql).toContain('"storeId" IS NULL');
+      expect(call.sql).toContain("source::text = 'ECOMMERCE'");
     });
 
     it('passes the billing window to all three counts (half-open [from, to))', async () => {
@@ -326,10 +320,10 @@ describe('TenantLimitsService', () => {
         imported: 2,
         other: 1,
       });
-      for (const call of prisma.order.count.mock.calls) {
-        expect(call[0].where.createdAt).toEqual({ gte: from, lt: to });
-        expect(call[0].where.trashedAt).toBeNull();
-      }
+      const call = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('AS storefront'));
+      expect(call.sql).toContain('"trashedAt" IS NULL');
+      expect(call.params).toContain(from.toISOString());
+      expect(call.params).toContain(to.toISOString());
     });
 
     it('does not change the billed U1 count: getUsage still counts every non-trashed order', async () => {
@@ -348,29 +342,21 @@ describe('TenantLimitsService', () => {
   describe('getSyncOperationsUsage (D4 sync meter, D19)', () => {
     it('counts one operation per distinct (run, object) SUCCESS item', async () => {
       const { service, prisma } = mockService({});
-      prisma.syncRunItem.groupBy.mockResolvedValue([
-        { runId: 'r1', objectType: 'PRODUCT', externalObjectId: 'p1', productId: 'x' },
-        { runId: 'r1', objectType: 'VARIANT', externalObjectId: 'p1', productId: 'x' },
-        { runId: 'r2', objectType: 'ORDER', externalObjectId: 'o1', productId: null },
-      ]);
+      prisma.syncRunItem.count.mockResolvedValue(3);
+      prisma.syncRunItem.aggregate.mockResolvedValue({ count: 3 });
 
       expect(await service.getSyncOperationsUsage()).toBe(3);
-      const args = prisma.syncRunItem.groupBy.mock.calls[0][0];
-      expect(args.by).toEqual([
-        'runId',
-        'objectType',
-        'externalObjectId',
-        'productId',
-      ]);
-      expect(args.where.status).toBe('SUCCESS');
+      const call = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('SyncRunItem'));
+      expect(call.sql).toContain('SELECT DISTINCT i."runId", i."objectType", i."externalObjectId", i."productId"');
+      expect(call.sql).toContain("i.status::text = 'SUCCESS'");
     });
 
     it('counts only the sync scopes — ORDER_INGEST / RECONCILE / MAINTENANCE are excluded (T6 vs U1)', async () => {
       const { service, prisma } = mockService({});
       await service.getSyncOperationsUsage();
 
-      const scopes = prisma.syncRunItem.groupBy.mock.calls[0][0].where.run.scope
-        .in as string[];
+      const call = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('SyncRunItem'));
+      const scopes = call.params[1] as string[];
       expect(scopes).toEqual([
         'PRODUCT',
         'STOCK',
@@ -387,14 +373,14 @@ describe('TenantLimitsService', () => {
       const { service, prisma } = mockService({});
       await service.getSyncOperationsUsage();
 
-      const where = prisma.syncRunItem.groupBy.mock.calls[0][0].where;
-      const flat = JSON.stringify(where);
+      const call = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('SyncRunItem'));
+      const flat = call.sql + JSON.stringify(call.params);
       expect(flat).toContain('IN_SYNC');
       expect(flat).toContain('COOLDOWN_SUPPRESSED');
       // A NULL reason must still count (see the service comment) — the
       // exclusion is `reason IS NULL OR reason NOT LIKE prefix`, never a
       // bare NOT LIKE that would drop NULLs.
-      expect(flat).toContain('"reason":null');
+      expect(flat).toContain('i.reason IS NULL');
     });
 
     it('scopes the count to the billing window on run start (Dhaka month by default)', async () => {
@@ -402,16 +388,15 @@ describe('TenantLimitsService', () => {
       try {
         const { service, prisma } = mockService({});
         await service.getSyncOperationsUsage();
-        expect(
-          prisma.syncRunItem.groupBy.mock.calls[0][0].where.run.startedAt,
-        ).toEqual({ gte: new Date('2026-10-31T18:00:00.000Z') });
+        let calls = (prisma as any).__sqlCalls.filter((c: any) => c.sql.includes('SyncRunItem'));
+        expect(calls[0].params).toContain('2026-10-31T18:00:00.000Z');
 
         const from = new Date('2026-11-01T00:00:00.000Z');
         const to = new Date('2026-12-01T00:00:00.000Z');
         await service.getSyncOperationsUsage({ from, to });
-        expect(
-          prisma.syncRunItem.groupBy.mock.calls[1][0].where.run.startedAt,
-        ).toEqual({ gte: from, lt: to });
+        calls = (prisma as any).__sqlCalls.filter((c: any) => c.sql.includes('SyncRunItem'));
+        expect(calls[1].params).toContain(from.toISOString());
+        expect(calls[1].params).toContain(to.toISOString());
       } finally {
         jest.useRealTimers();
       }
@@ -426,10 +411,9 @@ describe('TenantLimitsService', () => {
       ]);
       // Usage measurement is the total (2 + 1), not the largest courier.
       expect(await service.getUsage('courier_accounts_per_courier')).toBe(3);
-      expect(prisma.courierCredentialSet.groupBy).toHaveBeenCalledWith({
-        by: ['courier'],
-        _count: { _all: true },
-      });
+      expect(prisma.courierCredentialSet.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({ by: ['courier'], _count: { _all: true } }),
+      );
     });
 
   describe('courier_accounts_per_courier limit (multiple_courier_accounts)', () => {
@@ -642,15 +626,10 @@ describe('TenantLimitsService', () => {
 
     it('carries the D3 order split and the D4 sync meter alongside the limits', async () => {
       const { service, prisma } = mockService({ orders_per_month: 100 });
-      prisma.order.count.mockImplementation(async ({ where }: any) => {
-        if (where?.storeId === null && where?.source === 'ECOMMERCE') return 7;
-        if (where?.storeId && typeof where.storeId === 'object') return 3;
-        return 12;
-      });
-      prisma.syncRunItem.groupBy.mockResolvedValue([
-        { runId: 'r1', objectType: 'PRODUCT', externalObjectId: 'p1', productId: 'x' },
-        { runId: 'r1', objectType: 'ORDER', externalObjectId: 'o1', productId: null },
-      ]);
+      prisma.order.count.mockResolvedValue(12);
+      prisma.order.aggregate.mockResolvedValue({ total: 12, storefront: 7, imported: 3 });
+      prisma.syncRunItem.count.mockResolvedValue(2);
+      prisma.syncRunItem.aggregate.mockResolvedValue({ count: 2 });
 
       const snapshot = await service.getUsageSnapshot();
 
@@ -707,10 +686,11 @@ describe('TenantLimitsService', () => {
       // event × one destination, so no status filter and no dedupe here.
       expect(prisma.trackingDispatch.count).toHaveBeenCalledWith({
         where: {
-          attemptCount: { gte: 1 },
           createdAt: { gte: window.from, lt: window.to },
         },
       });
+      const call = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('TrackingDispatch'));
+      expect(call.sql).toContain('"attemptCount" >= 1');
     });
 
     it('discloses storage gauge coverage in the snapshot note', async () => {

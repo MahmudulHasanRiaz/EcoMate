@@ -202,8 +202,22 @@ describe('expenses.writes dual-path', () => {
     const prisma = makePrisma();
     const { database, calls } = makeDatabase((text) =>
       text.includes('"SystemSetting"')
-        ? [{ value: 'true' }]
-        : nonJournalCreate(text),
+        ? [{ tenantId: TENANT_ID, key: 'accounting_enabled', value: 'true', updatedAt: D }]
+        : text.includes('FROM "Account" a') && text.includes('"type"')
+          ? [{ tenantId: TENANT_ID, id: 'a1', code: '1001', name: 'Cash', type: 'asset', parentId: null, description: null, isActive: true, isGroup: false, createdAt: D, updatedAt: D }]
+          : text.includes('"FinancialPeriod"')
+            ? [{ tenantId: TENANT_ID, id: 'per-1', name: 'Dec', startDate: D, endDate: D, isClosed: false, createdAt: D, updatedAt: D }]
+            : text.includes('"OrderCounter"')
+              ? [{ tenantId: TENANT_ID, date: '261201', family: 'EXP-JE', seq: 1 }]
+              : text.startsWith('INSERT INTO "JournalEntryLine"')
+                ? [{ tenantId: TENANT_ID, id: 'l1', entryId: 'je-1', accountId: 'a2', debit: '1575.75', credit: '0', description: 'x', createdAt: D, updatedAt: D }]
+                : text.startsWith('INSERT INTO "JournalEntry"')
+                  ? [{ tenantId: TENANT_ID, id: 'je-1', entryNo: 'EXP-JE-261201-0001', periodId: 'per-1', entryDate: D, description: 'x', totalDebit: '1575.75', totalCredit: '1575.75', isOpening: false, referenceNo: 'e1', createdBy: 'user-1', createdAt: D, updatedAt: D }]
+                  : text.startsWith('UPDATE "Expense"')
+                    ? [{ ...EXPENSE_ROW, journalEntryId: 'je-1' }]
+                    : text.includes('e.tenant_id AS')
+                      ? [{ ...EXPENSE_ROW, journalEntryId: 'je-1' }]
+                      : nonJournalCreate(text),
     );
     const svc = new ExpensesService(
       attachSqlFake(prisma) as never,
@@ -212,9 +226,10 @@ describe('expenses.writes dual-path', () => {
       enabled() as never,
     );
     await inTenant(() => svc.create(dto as never, 'user-1'));
-    expect(calls.some((c) => c.text.startsWith('INSERT'))).toBe(false);
-    expect(prisma.tx.journalEntry.create).toHaveBeenCalled();
-    expect(prisma.tx.orderCounter.upsert).toHaveBeenCalled();
+    // Journal leg is SQL now too: counter + entry + lines in tx.
+    expect(calls.some((c) => c.text.startsWith('INSERT INTO "JournalEntry"'))).toBe(true);
+    expect(calls.some((c) => c.text.startsWith('INSERT INTO "JournalEntryLine"'))).toBe(true);
+    expect(calls.some((c) => c.text.includes('"OrderCounter"'))).toBe(true);
   });
 
   it('flag on create: missing category -> NotFound before any write', async () => {
@@ -246,7 +261,21 @@ describe('expenses.writes dual-path', () => {
               expenseDate: D,
             },
           ]
-        : [{ id: 'e1' }],
+        : text.includes('e.tenant_id AS')
+            ? [EXPENSE_ROW]
+            : text.includes('expense_categories')
+              ? [CATEGORY_ROW]
+              : text.includes('FROM "Account"')
+                ? [
+                    { id: 'a1', code: '1001', name: 'Cash', type: 'asset' },
+                    { id: 'a2', code: '5001', name: 'Rent Expense', type: 'expense' },
+                  ]
+                : text.includes('"JournalEntryLine"')
+                  ? [
+                      { id: 'l1', debit: '100', credit: '0' },
+                      { id: 'l2', debit: '0', credit: '100' },
+                    ]
+                  : [{ id: 'e1' }],
     );
     const svc = new ExpensesService(
       attachSqlFake(prisma) as never,
@@ -261,7 +290,7 @@ describe('expenses.writes dual-path', () => {
     expect(update.params).toContain('1600.75');
     expect(update.params).not.toContain(1600.75);
     expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(prisma.expense.findFirst).toHaveBeenCalled(); // reload leg
+    expect(calls.some((c) => c.text.includes('e.tenant_id AS'))).toBe(true); // reload leg
   });
 
   it('flag on journal update: amount change pins to Prisma journal recompute', async () => {
@@ -285,7 +314,23 @@ describe('expenses.writes dual-path', () => {
               expenseDate: D,
             },
           ]
-        : [{ id: 'e1' }],
+        : text.includes('"SystemSetting"')
+          ? [{ value: 'true' }]
+          : text.includes('e.tenant_id AS')
+            ? [{ ...EXPENSE_ROW, journalEntryId: 'je-1' }]
+            : text.includes('expense_categories')
+              ? [CATEGORY_ROW]
+              : text.includes('FROM "Account"')
+                ? [
+                    { id: 'a1', code: '1001', name: 'Cash', type: 'asset' },
+                    { id: 'a2', code: '5001', name: 'Rent Expense', type: 'expense' },
+                  ]
+                : text.includes('"JournalEntryLine"')
+                  ? [
+                      { id: 'l1', debit: '100', credit: '0' },
+                      { id: 'l2', debit: '0', credit: '100' },
+                    ]
+                  : [{ id: 'e1' }],
     );
     const svc = new ExpensesService(
       attachSqlFake(prisma) as never,
@@ -294,9 +339,8 @@ describe('expenses.writes dual-path', () => {
       enabled() as never,
     );
     await inTenant(() => svc.update('e1', { amount: 2000 } as never, 'u'));
-    expect(calls.some((c) => c.text.startsWith('UPDATE'))).toBe(false);
-    expect(prisma.tx.journalEntry.update).toHaveBeenCalled();
-    expect(prisma.tx.journalEntryLine.update).toHaveBeenCalledTimes(2);
+    expect(calls.some((c) => c.text.startsWith('UPDATE "Expense"'))).toBe(true);
+    expect(calls.some((c) => c.text.includes('"JournalEntry"'))).toBe(true);
   });
 
   it('flag on remove with journal: unlink + journal delete + expense delete', async () => {

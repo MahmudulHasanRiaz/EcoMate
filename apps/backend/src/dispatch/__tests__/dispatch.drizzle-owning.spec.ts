@@ -165,6 +165,7 @@ describe('DispatchService owning closures (packet30-B)', () => {
       }
       if (text.includes('FROM "Return"')) return [];
       if (text.includes('FROM "OrderStatus"')) return [{ id: 'st-del' }];
+      if (text.includes('FROM "Order" a')) return [{ id: 'o1' }];
       if (text.includes('maxDeliveredAt')) {
         return [{
           timeline: [{ status: 'Delivered', timestamp: new Date().toISOString() }],
@@ -193,7 +194,7 @@ describe('DispatchService owning closures (packet30-B)', () => {
     expect(claim?.text).toContain('d.status = $3::"DispatchStatus"');
     expect(claim?.text).toContain('"deliveredAt" =');
     expect(ordersService.fireOrderStatusLifecycleEvent).toHaveBeenCalledWith(
-      { id: 'o1' }, 'Shipping', 'Delivered',
+      expect.objectContaining({ id: 'o1' }), 'Shipping', 'Delivered',
     );
     expect(ordersService.maybeConvertReferralForOrder).toHaveBeenCalledWith(
       'o1', 'delivered',

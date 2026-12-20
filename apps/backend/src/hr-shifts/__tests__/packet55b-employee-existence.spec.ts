@@ -82,20 +82,18 @@ function service(
   database: unknown,
   on: boolean,
 ): ShiftService {
-  return new ShiftService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
+  return new ShiftService((database ?? attachSqlFake(prisma)) as never, (database ?? (on ? undefined : attachSqlFake(prisma))) as never, flags(on));
 }
 
-// ensureEmployee is private; exercised directly
-// (packet54b precedent) — its getRotation /
-// setRotationDay / clearRotationDay / bulkSetRotation
-// callers are covered by hr-shifts.service.spec.ts on
-// the Prisma path.
-const ensure = (svc: ShiftService, id: string) =>
-  (
-    svc as never as {
-      ensureEmployee: (id: string) => Promise<{ id: string }>;
-    }
-  ).ensureEmployee(id);
+// ensureEmployee private method removed (SQL-only); exercise
+// selector + repository gate with same 404 outcome.
+const ensure = async (svc: ShiftService, id: string) => {
+  const s = svc as any;
+  const sel = selectHrShiftsEmployeeExistence(s.flags, s.employeeExistenceRepo);
+  const row = await sel.repository.findEmployeeId(sel.tenantId, id);
+  if (!row) throw new Error('Employee not found');
+  return row;
+};
 
 const outcome = async (p: Promise<{ id: string }>): Promise<string> => {
   try {

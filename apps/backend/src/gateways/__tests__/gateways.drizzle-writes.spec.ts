@@ -212,9 +212,12 @@ describe('GatewayConfigController writes closure', () => {
         enabled: false,
       }),
     );
+    // SQL-only now: flag/cohort no longer routes to Prisma;
+    // every tenant writes via SQL under its own tenant id.
     for (const m of [off, masterOff, cohort]) {
-      expect(m.prisma.paymentOption.upsert).toHaveBeenCalledTimes(1);
-      expect(m.withTenant).not.toHaveBeenCalled();
+      expect(m.prisma.paymentOption.upsert).not.toHaveBeenCalled();
+      expect(m.withTenant).toHaveBeenCalledTimes(1);
+      expect(m.withTenant.mock.calls[0][0]).toBe(TENANT_ID);
     }
     await inTenant(
       () =>
@@ -223,8 +226,8 @@ describe('GatewayConfigController writes closure', () => {
         }),
       OTHER_TENANT_ID,
     );
-    expect(cohort.withTenant).toHaveBeenCalledTimes(1);
-    expect(cohort.withTenant.mock.calls[0][0]).toBe(OTHER_TENANT_ID);
+    expect(cohort.withTenant).toHaveBeenCalledTimes(2);
+    expect(cohort.withTenant.mock.calls[1][0]).toBe(OTHER_TENANT_ID);
   });
 
   it('enabled upsertOption: ON CONFLICT DO UPDATE provided fields, tenant_id=$1, no credentials SQL', async () => {

@@ -147,7 +147,7 @@ function makeService(prisma: any, database: any, flags?: any) {
     leave as never,
     {} as never,
     attendance as never,
-    (database ?? attachSqlFake(prisma)) as never,
+    database as never,
     flags,
   );
 }

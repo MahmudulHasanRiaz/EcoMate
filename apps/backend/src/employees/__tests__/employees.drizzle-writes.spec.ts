@@ -78,6 +78,9 @@ function makeDatabase(handler: Handler) {
 }
 const happy: Handler = (sql) => {
   if (sql.includes('AS blocked')) return [{ blocked: false }];
+  // Pre-update read: still active, so inactive is a real change
+  // (history row); reloads return the updated rawRow.
+  if (sql.includes('FROM "Employee" a')) return [{ ...rawRow, status: 'active' }];
   if (sql.includes('"EmployeeBankAccount"') && sql.startsWith('SELECT')) return [];
   return [rawRow];
 };
@@ -126,7 +129,7 @@ function makeCentral() {
   };
 }
 const makeService = (prisma: unknown, database: unknown, flags: ClosureFlagsService) =>
-  new EmployeesService(attachSqlFake(prisma) as never, makeCentral() as never, (database ?? attachSqlFake(prisma)) as never, flags);
+  new EmployeesService((database ?? attachSqlFake(prisma)) as never, makeCentral() as never, database as never, flags);
 const inTenant = <T>(fn: () => Promise<T>) =>
   runWithTenant({ tenantId: TENANT_ID, slug: 'test' }, fn);
 

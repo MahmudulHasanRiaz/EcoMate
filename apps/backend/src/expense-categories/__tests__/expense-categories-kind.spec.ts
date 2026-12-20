@@ -50,6 +50,7 @@ describe('ExpenseCategoriesService expenseKind', () => {
     account: { findFirst: jest.fn() },
   };
   mockPrisma.expense_categories = mockPrisma.expenseCategory;
+  mockPrisma.expenseCategories = mockPrisma.expenseCategory;
   const mockCache: any = {
     invalidateByPrefix: jest.fn().mockResolvedValue(undefined),
   };

@@ -60,7 +60,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
 
   it('drops a rule whose total usage cap is reached', async () => {
     setup({ maxUses: 1 });
-    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 1 }]);
+    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 1, n: '1' }]);
     const res = await service.evaluateForCart({ items: cart } as any);
     expect(res.autoDiscount).toBe(0);
     expect(res.skipped).toEqual([
@@ -70,7 +70,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
 
   it('keeps a rule under its total usage cap', async () => {
     setup({ maxUses: 5 });
-    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 4 }]);
+    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 4, n: '4' }]);
     const res = await service.evaluateForCart({ items: cart } as any);
     expect(res.autoDiscount).toBe(20);
   });
@@ -117,7 +117,7 @@ describe('DiscountsService.evaluateForCart (V2 gates)', () => {
 
   it('per-customer cap counts applications joined to the customer key', async () => {
     setup({ maxUsesPerCustomer: 2 });
-    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 2 }]);
+    prisma.discountApplication.groupBy.mockResolvedValue([{ discountId: 'd1', _count: 2, n: '2' }]);
     const res = await service.evaluateForCart({ items: cart } as any, prisma, new Date(), {
       customerKey: { userId: 'u1', phone: '+8801' },
     });
@@ -177,7 +177,8 @@ describe('DiscountsService (D19)', () => {
 
   it('creates a valid category discount', async () => {
     const created = await service.create(base as any);
-    expect(created.id).toBe('d1');
+    expect(created.id).toEqual(expect.any(String));
+    expect(created.title).toBe('Eid Sale');
     expect(prisma.discount.create).toHaveBeenCalled();
   });
 
@@ -214,6 +215,7 @@ describe('DiscountsService (D19)', () => {
     prisma.discount.findFirst.mockResolvedValue({
       id: 'd1',
       _count: { applications: 3 },
+      applicationsCount: '3',
     });
     await expect(service.remove('d1')).rejects.toThrow(/deactivate it instead/);
     expect(prisma.discount.delete).not.toHaveBeenCalled();
@@ -223,6 +225,7 @@ describe('DiscountsService (D19)', () => {
     prisma.discount.findFirst.mockResolvedValue({
       id: 'd1',
       _count: { applications: 0 },
+      applicationsCount: '0',
     });
     await service.remove('d1');
     expect(prisma.discount.delete).toHaveBeenCalledWith({
@@ -281,6 +284,7 @@ describe('DiscountsService (D19)', () => {
       type: 'percentage',
       value: 10,
       _count: { applications: 0 },
+      applicationsCount: '0',
     });
     await service.update('d1', { scope: 'SITEWIDE' } as any);
     expect(prisma.discount.update).toHaveBeenCalledWith({
@@ -298,6 +302,7 @@ describe('DiscountsService (D19)', () => {
       type: 'percentage',
       value: 10,
       _count: { applications: 0 },
+      applicationsCount: '0',
     });
     await service.update('d1', { endsAt: null } as any);
     expect(prisma.discount.update).toHaveBeenCalledWith({

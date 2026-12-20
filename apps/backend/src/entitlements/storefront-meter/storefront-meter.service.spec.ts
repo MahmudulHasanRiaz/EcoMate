@@ -9,11 +9,12 @@ const OTHER = '22222222-2222-4222-8222-222222222222';
 function makeService() {
   const upsert = jest.fn().mockResolvedValue({});
   const findMany = jest.fn().mockResolvedValue([]);
+  const aggregate = jest.fn().mockResolvedValue({ _sum: { renders: 0, missHeavy: 0, missMedium: 0, missLight: 0, apiCalls: 0, enumUnits: 0 } });
   const prisma = {
-    swuDailyCounter: { upsert, findMany },
+    swuDailyCounter: { upsert, findMany, aggregate },
   } as any;
   const service = new StorefrontMeterService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
-  return { service, upsert, findMany };
+  return { service, upsert, findMany, aggregate };
 }
 
 describe('StorefrontMeterService', () => {
@@ -57,15 +58,15 @@ describe('StorefrontMeterService', () => {
     expect(service.pendingBuckets()).toBe(0);
     const call = upsert.mock.calls[0][0];
     expect(call.where).toEqual({
-      tenantId_date: { tenantId: TENANT, date: new Date('2026-12-01') },
+      tenantId_date: { tenantId: TENANT, date: '2026-12-01' },
     });
     expect(call.update).toEqual({
-      renders: { increment: 3 },
-      missHeavy: { increment: 2 },
-      missMedium: { increment: 0 },
-      missLight: { increment: 0 },
-      apiCalls: { increment: 0 },
-      enumUnits: { increment: 0 },
+      renders: 3,
+      missHeavy: 2,
+      missMedium: 0,
+      missLight: 0,
+      apiCalls: 0,
+      enumUnits: 0,
     });
     // A second flush has nothing to do.
     await service.flush();
@@ -86,8 +87,9 @@ describe('StorefrontMeterService', () => {
   });
 
   it('getSwuUsage sums rows and computes SWU at the ASSUMPTION weights', async () => {
-    const { service, findMany } = makeService();
-    findMany.mockResolvedValue([
+    const { service, aggregate } = makeService();
+    aggregate.mockResolvedValue({ _sum: { renders: 300, missHeavy: 180, missMedium: 90, missLight: 360, apiCalls: 150, enumUnits: 10 } });
+    if (false) findMany.mockResolvedValue([
       {
         renders: 100,
         missHeavy: 60,

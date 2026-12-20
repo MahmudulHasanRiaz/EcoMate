@@ -205,7 +205,7 @@ describe('packet47-B hr-attendance.report', () => {
       inTenant(() => on.svc.report('emp-1', 'not-a-date', '2026-08-09')),
     ).rejects.toThrow("Invalid date 'not-a-date'");
     expect(on.calls).toHaveLength(1);
-    const off = service({ on: false });
+    const off = service({ on: false, answers: [[{ ok: 1 }]] });
     await expect(off.svc.report('emp-1', 'not-a-date', '2026-08-09')).rejects.toThrow(
       "Invalid date 'not-a-date'",
     );

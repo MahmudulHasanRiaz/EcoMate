@@ -82,12 +82,12 @@ function makeDatabase(handler: (sql: string, params?: unknown[]) => unknown[]) {
 
 function makeService(prisma: any, database?: any, flags?: any) {
   return new ExchangeService(
-    attachSqlFake(prisma) as never,
+    (database ?? attachSqlFake(prisma)) as never,
     {} as never,
     { emit: jest.fn() } as never,
     {} as never,
     {} as never,
-    (database ?? attachSqlFake(prisma)) as never,
+    database as never,
     flags,
   );
 }

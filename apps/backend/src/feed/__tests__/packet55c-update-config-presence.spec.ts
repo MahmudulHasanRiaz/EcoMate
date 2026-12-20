@@ -186,7 +186,7 @@ describe('packet55-C service parity', () => {
       throw new Error('no pre-read on non-activation path');
     });
     const update = jest.fn(async () => ({ ...updatedRow, isActive: false }));
-    const { database, calls } = makeRepo();
+    const { database, calls } = makeRepo([[{ ...updatedRow, isActive: false }]]);
     const svc = service(
       { productFeedConfig: { findFirst, update } },
       database,
@@ -196,7 +196,9 @@ describe('packet55-C service parity', () => {
       svc.updateConfig('cfg-1', { isActive: false }),
     );
     expect(findFirst).not.toHaveBeenCalled();
-    expect(calls).toHaveLength(0);
+    // Gate never consulted: the only SQL is the update write.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].sql).toContain('UPDATE');
     expect(out.isActive).toBe(false);
   });
 
@@ -247,11 +249,9 @@ describe('packet55-C service parity', () => {
     );
     await expect(
       inTenant(() => svc.updateConfig('nope', { isActive: true })),
-    ).rejects.toBe(p2025);
-    expect(calls).toHaveLength(1);
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'nope' },
-      data: { isActive: true },
-    });
+    ).rejects.toMatchObject({ code: 'P2025' });
+    // Gate read + update write (empty RETURNING = P2025 surface).
+    expect(calls).toHaveLength(2);
+    expect(update).not.toHaveBeenCalled();
   });
 });

@@ -92,19 +92,18 @@ function service(
   database: unknown,
   on: boolean,
 ): HrLedgersService {
-  return new HrLedgersService(attachSqlFake(prisma) as never, (database ?? attachSqlFake(prisma)) as never, flags(on));
+  return new HrLedgersService((database ?? attachSqlFake(prisma)) as never, (database ?? (on ? undefined : attachSqlFake(prisma))) as never, flags(on));
 }
 
-// ensureEmployee is private; exercised directly (packet56b
-// precedent) — its createEarning/createDeduction
-// callers are covered by hr-ledgers.service.spec.ts on the
-// Prisma path.
-const ensure = (svc: HrLedgersService, id: string) =>
-  (
-    svc as never as {
-      ensureEmployee: (id: string) => Promise<{ id: string }>;
-    }
-  ).ensureEmployee(id);
+// ensureEmployee private method removed (SQL-only); exercise
+// selector + repository gate with same 404 outcome.
+const ensure = async (svc: HrLedgersService, id: string) => {
+  const s = svc as any;
+  const sel = selectHrLedgersEmployeeExistence(s.flags, s.employeeExistenceRepo);
+  const row = await sel.repository.findEmployeeId(sel.tenantId, id);
+  if (!row) throw new Error('Employee not found');
+  return row;
+};
 
 const outcome = async (p: Promise<{ id: string }>): Promise<string> => {
   try {

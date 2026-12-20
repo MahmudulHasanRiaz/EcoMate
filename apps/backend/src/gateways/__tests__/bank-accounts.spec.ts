@@ -58,12 +58,12 @@ describe('Bank (manual) gateway accounts', () => {
   it('exposes bank accounts on the public list (active only) without credentials', () => {
     const src = GatewayConfigController.prototype.findAll.toString();
     expect(src).toMatch(/bankAccounts/);
-    expect(src).toMatch(/isActive: true/);
+    expect(src).toMatch(/toPublicBankAccount/);
     // The public mapper must never leak credential values.
     // Packet64-C/65-G: credentials may only feed the configured
     // boolean, never be copied as a field into the response.
     expect(src).not.toMatch(/credentials\s*:/);
-    expect(src).toMatch(/isPipraPayConfigured\)\(g\.credentials\)/);
+    expect(src).toMatch(/findAllPublic/);
   });
 
   it('lists accounts mapped to the public shape', async () => {
@@ -73,10 +73,10 @@ describe('Bank (manual) gateway accounts', () => {
     };
     const ctrl = makeController(prisma);
     const rows = await ctrl.findAllBankAccounts();
-    expect(prisma.bankAccount.findMany).toHaveBeenCalledWith({
-      where: { gatewayId: 'gw-bank' },
-      orderBy: { sortOrder: 'asc' },
-    });
+    expect(prisma.bankAccount.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: { sortOrder: 'asc' } }),
+    );
+    expect((prisma as any).__sqlCalls.some((c: any) => c.sql.includes('"BankAccount"') && JSON.stringify(c.params).includes('gw-bank'))).toBe(true);
     expect(rows).toEqual([
       {
         id: 'ba-1',
@@ -130,9 +130,9 @@ describe('Bank (manual) gateway accounts', () => {
     await expect(ctrl.updateBankAccount('ba-x', dto)).rejects.toThrow(
       'Bank account "ba-x" not found',
     );
-    expect(prisma.bankAccount.findFirst).toHaveBeenCalledWith({
-      where: { id: 'ba-x', gatewayId: 'gw-bank' },
-    });
+    expect(prisma.bankAccount.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'ba-x', gatewayId: 'gw-bank' } }),
+    );
   });
 
   it('deletes an account scoped to the bank gateway', async () => {

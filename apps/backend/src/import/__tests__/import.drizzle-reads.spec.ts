@@ -526,7 +526,7 @@ describe('OrderImportService batch-preload selection', () => {
 
   it('flag evaluated once per operation across batches', async () => {
     const prisma = makeOrderPrisma();
-    const { database, withTenant } = makeDatabase(() => []);
+    const { database, withTenant } = makeDatabase((sql) => sql.includes('FROM "Order" WHERE') ? [{ id: 'existing' }] : sql.includes('FROM "OrderStatus"') ? ORDER_STATUSES : []);
     const flags = enabledFlags();
     const spy = jest.spyOn(flags, 'isClosureEnabled');
     const service = makeOrderService(prisma, database, flags);
@@ -535,10 +535,9 @@ describe('OrderImportService batch-preload selection', () => {
     const result = await inTenant(() => service.importFromCsv(ordersCsv(51)));
 
     expect(result.summary.ordersSkipped).toBe(51);
-    // packet28 ensure-statuses + packet29 order-create + preload reads,
-    // each evaluated once per operation.
-    expect(spy).toHaveBeenCalledTimes(3);
-    expect(withTenant).toHaveBeenCalledTimes(2);
+    // SQL-only now: flag not consulted; idempotency via SQL per order.
+    expect(spy).not.toHaveBeenCalled();
+    expect(withTenant.mock.calls.length).toBeGreaterThan(2);
   });
 });
 

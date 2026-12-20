@@ -156,9 +156,9 @@ describe('ImportService parent price fallback for variable products', () => {
     ]);
 
     expect(svc.createProductCached).toHaveBeenCalled();
-    expect(prisma.product.findFirst).toHaveBeenCalledWith({
-      where: { id: 'prod-1' },
-    });
+    expect(prisma.product.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'prod-1' } }),
+    );
     expect(prisma.product.update).toHaveBeenCalledWith({
       where: { id: 'prod-1' },
       data: { basePrice: 300 },

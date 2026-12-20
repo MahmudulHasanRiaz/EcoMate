@@ -329,7 +329,8 @@ describe('DispatchCancelService', () => {
         }),
       }),
     );
-    const timeline = JSON.parse(prisma.$executeRaw.mock.calls[0][1] as string);
+    const timelineCall = (prisma as any).__sqlCalls.find((c: any) => c.sql.includes('timeline ='));
+    const timeline = JSON.parse(timelineCall.params[2] as string);
     expect(timeline[0]).toMatchObject({
       type: 'dispatch.panel-cancel-confirmed',
       performedBy: 'staff@ecomate.com',

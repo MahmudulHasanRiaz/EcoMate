@@ -1,4 +1,4 @@
-import { installTenantContext } from '../../testing/sql-fake';
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
 import { NotFoundException } from '@nestjs/common';
 import { ClosureFlagsService } from '../../database/flags';
 import { runWithTenant } from '../../tenancy/tenant-context';
@@ -20,7 +20,10 @@ describe('exchange writes pin (packet18-B)', () => {
       order: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(),
     };
-    const withTenant = jest.fn();
+    const queries: string[] = [];
+    const withTenant = jest.fn(async (_t: string, fn: any) =>
+      fn({ query: async (sql: string) => { queries.push(sql); return []; } }),
+    );
     const flags = new ClosureFlagsService({
       env: {
         DRIZZLE_DATABASE_ENABLED: 'true',
@@ -33,7 +36,7 @@ describe('exchange writes pin (packet18-B)', () => {
       warnLog: () => {},
     });
     const svc = new ExchangeService(
-      prisma as never,
+      attachSqlFake(prisma) as never,
       {} as never,
       {} as never,
       {} as never,
@@ -50,7 +53,9 @@ describe('exchange writes pin (packet18-B)', () => {
         ),
       ),
     ).rejects.toThrow(NotFoundException);
-    expect(prisma.order.findFirst).toHaveBeenCalled();
-    expect(withTenant).not.toHaveBeenCalled();
+    // SQL-only now: pre-read goes through DatabaseService tx,
+    // hypothetical 'exchange.writes' flag changes nothing.
+    expect(queries.some((sql) => sql.includes('FROM "Order"'))).toBe(true);
+    expect(withTenant).toHaveBeenCalled();
   });
 });

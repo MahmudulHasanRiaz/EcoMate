@@ -93,9 +93,9 @@ function service(
   on: boolean,
 ): HrAttendanceService {
   return new HrAttendanceService(
-    attachSqlFake(prisma) as never,
-    {} as never,
     (database ?? attachSqlFake(prisma)) as never,
+    {} as never,
+    (database ?? (on ? undefined : attachSqlFake(prisma))) as never,
     flags(on),
   );
 }
@@ -147,7 +147,7 @@ describe('packet51-B getSettings/effectiveMethod parity', () => {
       const { prisma, findFirst } = prismaFake(mode);
       const off = service(prisma, undefined, false);
       const a = await inTenant(() => off.getSettings());
-      expect(findFirst).toHaveBeenCalledWith({ where: { id: 'global' } });
+      expect(findFirst).toHaveBeenCalledWith({ where: { id: 'global' }, select: { mode: true } });
 
       const { database, calls } = makeRepo(mode);
       const on = service(boomPrisma, database, true);

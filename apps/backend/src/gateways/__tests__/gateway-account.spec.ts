@@ -45,13 +45,10 @@ describe('GatewayConfigController — Part 1 settlement account', () => {
       accountId: 'acc-cash',
     });
 
-    expect(prisma.paymentGateway.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { tenantId_code: expect.objectContaining({ code: 'bkash' }) },
-        update: expect.objectContaining({ accountId: 'acc-cash' }),
-        create: expect.objectContaining({ accountId: 'acc-cash' }),
-      }),
-    );
+    const upd = prisma.__sqlCalls.find((c: any) => c.sql.startsWith('UPDATE "PaymentGateway"'));
+    expect(upd.sql).toContain('"accountId" =');
+    expect(upd.params).toContain('acc-cash');
+    expect(upd.params).toContain('bkash');
   });
 
   it('clears the mapping when accountId is explicitly null', async () => {
@@ -65,11 +62,9 @@ describe('GatewayConfigController — Part 1 settlement account', () => {
     });
 
     expect(prisma.account.findFirst).not.toHaveBeenCalled();
-    expect(prisma.paymentGateway.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        update: expect.objectContaining({ accountId: null }),
-      }),
-    );
+    const upd = prisma.__sqlCalls.find((c: any) => c.sql.startsWith('UPDATE "PaymentGateway"'));
+    expect(upd.sql).toContain('"accountId" =');
+    expect(upd.params).toContain(null);
   });
 
   it('leaves the existing mapping untouched when accountId is absent', async () => {
@@ -81,8 +76,8 @@ describe('GatewayConfigController — Part 1 settlement account', () => {
       paymentOptionType: 'FULL_PAYMENT',
     });
 
-    const call = prisma.paymentGateway.upsert.mock.calls[0][0];
-    expect(call.update).not.toHaveProperty('accountId');
+    const upd = prisma.__sqlCalls.find((c: any) => c.sql.startsWith('UPDATE "PaymentGateway"'));
+    expect(upd.sql).not.toContain('"accountId" =');
   });
 
   it('rejects a missing account', async () => {

@@ -261,7 +261,7 @@ describe('packet57-C controller parity', () => {
   it('flag ON delete: probe id scopes the unchanged Prisma delete leg', async () => {
     const bankFindFirst = jest.fn(async () => accountRow);
     const del = jest.fn(async () => accountRow);
-    const { database, calls } = makeRepo([probeRow]);
+    const { database, calls } = makeRepo([probeRow, [{ id: 'ba-1' }], [accountRow]]);
     const ctrl = controller(
       {
         paymentGateway: {
@@ -277,10 +277,12 @@ describe('packet57-C controller parity', () => {
     await expect(inTenant(() => ctrl.deleteBankAccount('ba-1'))).resolves.toEqual(
       { deleted: true },
     );
-    expect(calls).toHaveLength(1);
-    expect(bankFindFirst).toHaveBeenCalledWith({
-      where: { id: 'ba-1', gatewayId: 'gw-bank' },
-    });
-    expect(del).toHaveBeenCalledWith({ where: { id: 'ba-1' } });
+    // Delete leg is SQL now: probe + scoped existence + DELETE.
+    expect(calls).toHaveLength(3);
+    expect(calls[1].sql).toContain('"BankAccount"');
+    expect(calls[1].params).toEqual(expect.arrayContaining(['ba-1', 'gw-bank']));
+    expect(calls[2].sql).toContain('DELETE FROM "BankAccount"');
+    expect(bankFindFirst).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
   });
 });
