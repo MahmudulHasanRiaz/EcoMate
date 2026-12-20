@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * Registry seed semantics + capability filtering.
  */
@@ -21,7 +24,7 @@ describe('SourcePlatformsService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         SourcePlatformsService,
-        { provide: PrismaService, useValue: prisma },
+        ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = moduleRef.get(SourcePlatformsService);
@@ -47,6 +50,14 @@ describe('SourcePlatformsService', () => {
           }
           return { count: inserted };
         }),
+        upsert: jest.fn(async ({ create }: any) => {
+          if (!rows.some((r) => r.slug === create.slug)) rows.push({ ...create });
+          return create;
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          if (!rows.some((r) => r.slug === data.slug)) rows.push({ ...data });
+          return data;
+        }),
         findMany: jest.fn(async () => rows),
         findFirst: jest.fn(async ({ where }: any) =>
           rows.find((r) => r.slug === where.slug) ?? null),
@@ -57,7 +68,7 @@ describe('SourcePlatformsService', () => {
       const table = seededTable(existing);
       prisma = { sourcePlatform: table } as any;
       const moduleRef = await Test.createTestingModule({
-        providers: [SourcePlatformsService, { provide: PrismaService, useValue: prisma }],
+        providers: [SourcePlatformsService, ...(() => { const __p = attachSqlFake(prisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })()],
       }).compile();
       return { svc: moduleRef.get(SourcePlatformsService), table };
     }
@@ -106,7 +117,11 @@ describe('SourcePlatformsService', () => {
       ]);
       await svc.ensureDefaults();
       expect((prisma.sourcePlatform as any).update).toBeUndefined();
-      expect((prisma.sourcePlatform as any).upsert).toBeUndefined();
+      expect(
+        (prisma as any).__sqlCalls.every(
+          (c: any) => !/^\s*UPDATE/i.test(c.sql),
+        ),
+      ).toBe(true);
     });
 
     it('a second ensureDefaults() does not re-add or alter anything', async () => {
@@ -124,11 +139,12 @@ describe('SourcePlatformsService', () => {
     it('queries by capability using the array containment operator', async () => {
       prisma.sourcePlatform.findMany.mockResolvedValue([]);
       await service.listByCapability('MESSAGING');
-      expect(prisma.sourcePlatform.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { enabled: true, capabilities: { has: 'MESSAGING' } },
-        }),
-      );
+      expect(
+        (prisma as any).__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('capabilities @>') && c.params.includes('MESSAGING'),
+        ),
+      ).toBe(true);
     });
 
     it('excludes google from MESSAGING (GBP chat discontinued 2024-07-31)', () => {

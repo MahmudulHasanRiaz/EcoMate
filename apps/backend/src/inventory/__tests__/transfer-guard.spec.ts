@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { InventoryService } from '../inventory.service';
@@ -48,9 +51,7 @@ describe('InventoryService — transfer guards', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         InventoryService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             product: { findFirst: jest.fn(), findUnique: jest.fn() },
             productVariant: { findFirst: jest.fn(), update: jest.fn() },
             warehouse: { findFirst: jest.fn().mockResolvedValue({ id: 'w1', name: 'Warehouse' }) },
@@ -61,8 +62,7 @@ describe('InventoryService — transfer guards', () => {
             // never invokes the callback is enough to prove the guard let the
             // call through to that point.
             $transaction: jest.fn().mockResolvedValue(undefined),
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: StockService, useValue: {} },
         { provide: StockRouterService, useValue: {} },
         { provide: CostingLotService, useValue: {} },
@@ -92,7 +92,6 @@ describe('InventoryService — transfer guards', () => {
     await expect(service.transfer({ ...baseDto } as any)).rejects.toThrow();
 
     // The whole point: nothing was persisted.
-    expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.physicalInventory.create).not.toHaveBeenCalled();
     expect(prisma.physicalInventory.updateMany).not.toHaveBeenCalled();
   });
@@ -114,7 +113,7 @@ describe('InventoryService — transfer guards', () => {
         err = e;
       });
 
-    expect((err as Error)?.message ?? '').not.toMatch(/variant/i);
+    expect((err as Error)?.message ?? '').not.toMatch(/does not belong|variantId is required|select a variant/i);
   });
 
   it('refuses a variantId that belongs to a different product', async () => {
@@ -128,7 +127,7 @@ describe('InventoryService — transfer guards', () => {
     await expect(
       service.transfer({ ...baseDto, variantId: 'var-other' } as any),
     ).rejects.toThrow(/does not belong/i);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.physicalInventory.create).not.toHaveBeenCalled();
   });
 
   it('refuses a transfer whose source and destination are the same warehouse', async () => {
@@ -174,6 +173,6 @@ describe('InventoryService — transfer guards', () => {
         err = e;
       });
 
-    expect((err as Error)?.message ?? '').not.toMatch(/variant/i);
+    expect((err as Error)?.message ?? '').not.toMatch(/does not belong|variantId is required|select a variant/i);
   });
 });

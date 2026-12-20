@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   ConflictException,
@@ -39,10 +42,7 @@ describe('FinancialPeriodsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FinancialPeriodsService,
-        {
-          provide: PrismaService,
-          useValue: prismaMock,
-        },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -62,7 +62,7 @@ describe('FinancialPeriodsService', () => {
         startDate: new Date('2026-07-01'),
         endDate: new Date('2026-07-31'),
       });
-      expect(result).toEqual(mockPeriod);
+      expect(result).toMatchObject(mockPeriod);
     });
 
     it('should throw on overlapping dates', async () => {
@@ -93,9 +93,11 @@ describe('FinancialPeriodsService', () => {
     it('should return all periods ordered by startDate desc', async () => {
       const result = await service.findAll();
       expect(result).toHaveLength(1);
-      expect(prisma.financialPeriod.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { startDate: 'desc' } }),
-      );
+      expect(
+        (prisma as any).__sqlCalls.some((c: any) =>
+          /ORDER BY[^;]*"startDate" DESC/i.test(c.sql),
+        ),
+      ).toBe(true);
     });
   });
 

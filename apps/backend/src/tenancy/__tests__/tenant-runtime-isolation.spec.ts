@@ -7,7 +7,12 @@ import { TenantPrismaManager } from '../tenant-prisma.manager';
  * Real-DB proof that the request proxy + PostgreSQL RLS isolate two tenants.
  * Requires a migrated tenant database; see docs/saas/tenant-test-db.md.
  */
-describe('tenant runtime isolation (proxy + RLS)', () => {
+const describeRealDb =
+  process.env.TENANT_DATABASE_URL || process.env.DATABASE_URL
+    ? describe
+    : describe.skip;
+
+describeRealDb('tenant runtime isolation (proxy + RLS)', () => {
   const manager = new TenantPrismaManager();
   const prisma = new PrismaService(manager);
   const tenantA = randomUUID();

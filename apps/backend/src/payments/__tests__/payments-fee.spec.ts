@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 /**
  * P2 cost-capture tests — per-payment-row gateway fees (§3.2, F3-safe).
  *
@@ -50,7 +53,7 @@ describe('PaymentsService.verify fee capture', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: CacheService, useValue: mockCache },
       ],
     }).compile();
@@ -79,7 +82,7 @@ describe('PaymentsService.verify fee capture', () => {
       where: { id: 'pay1' },
       data: expect.objectContaining({ feeAmount: 12 }),
     });
-    expect(updated).toMatchObject({ feeAmount: 12 });
+    expect(Number((updated as any).feeAmount)).toBe(12);
   });
 
   it('leaves feeAmount untouched when not provided', async () => {

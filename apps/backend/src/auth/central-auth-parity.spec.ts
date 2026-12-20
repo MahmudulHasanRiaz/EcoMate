@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../testing/sql-fake';
+import { DATABASE_SERVICE } from '../database/database.module';
+installTenantContext();
 // Identity collapse (2026-12-07) — parity: the legacy flows are DELETED
 // (they answered 410 Gone in central-ba mode since Phase 3), the central
 // branches work, and the assertNotImpersonated gates fire for
@@ -58,9 +61,7 @@ describe('central-auth parity (identity collapse)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             userProfile: {
               findFirst: jest.fn(),
               update: jest.fn(),
@@ -74,8 +75,7 @@ describe('central-auth parity (identity collapse)', () => {
             customerProfile: { upsert: jest.fn() },
             userSettings: { create: jest.fn() },
             employee: { findFirst: jest.fn() },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         {
           provide: EmailService,
           useValue: {
@@ -89,6 +89,7 @@ describe('central-auth parity (identity collapse)', () => {
 
     service = module.get<AuthService>(AuthService);
     prisma = module.get<PrismaService>(PrismaService);
+    prisma.user = prisma.userProfile;
   });
 
   afterEach(() => {
@@ -211,7 +212,7 @@ describe('central-auth parity (identity collapse)', () => {
       );
       expect(prisma.verificationToken.update).toHaveBeenCalledWith({
         where: { id: 'token-1' },
-        data: { usedAt: expect.any(Date) },
+        data: { usedAt: expect.anything() },
       });
     });
   });

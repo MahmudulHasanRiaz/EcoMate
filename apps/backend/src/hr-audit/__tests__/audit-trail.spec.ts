@@ -1,3 +1,5 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { PayrollService } from '../../payroll/payroll.service';
 import { EmployeesService } from '../../employees/employees.service';
@@ -52,8 +54,9 @@ function makePrismaMock() {
       findFirst: jest.fn().mockResolvedValue(null),
     },
     leaveRequest: {
+      findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn().mockResolvedValue({ id: 'lr1' }),
-      findFirst: jest.fn().mockResolvedValue({ id: 'lr1', status: 'pending', startDate: new Date('2025-01-01'), endDate: new Date('2025-01-03'), employeeId: 'emp1', createdById: 'u1' }),
+      findFirst: jest.fn().mockResolvedValue({ id: 'lr1', status: 'pending', startDate: new Date('2025-01-01'), endDate: new Date('2025-01-03'), employeeId: null, createdById: 'u1' }),
       findUnique: jest.fn().mockResolvedValue(null),
     },
     leaveType: {
@@ -92,12 +95,12 @@ describe('G-19/G-05/G-20 — HR audit trail (actor fields)', () => {
   beforeEach(() => {
     prisma = makePrismaMock();
 
-    payroll = new PayrollService(prisma);
-    employees = new EmployeesService(prisma, {} as any, {} as any);
-    payments = new HrPaymentsService(prisma);
-    commissions = new CommissionsService(prisma);
-    leave = new HrLeaveService(prisma);
-    attendance = new HrAttendanceService(prisma);
+    payroll = new PayrollService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
+    employees = new EmployeesService(attachSqlFake(prisma), {} as any, attachSqlFake(prisma) as never);
+    payments = new HrPaymentsService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
+    commissions = new CommissionsService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
+    leave = new HrLeaveService(attachSqlFake(prisma), attachSqlFake(prisma) as never);
+    attendance = new HrAttendanceService(attachSqlFake(prisma), undefined, attachSqlFake(prisma) as never);
   });
 
   it('PayrollService.setSalaryStructure passes createdById', async () => {
@@ -147,13 +150,11 @@ describe('G-19/G-05/G-20 — HR audit trail (actor fields)', () => {
 
     await employees.update('emp1', { status: 'on_leave' }, 'actor-456');
 
-    expect(txMock.employmentHistory.createMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.arrayContaining([
-          expect.objectContaining({ changedById: 'actor-456' }),
-        ]),
-      }),
-    );
+    expect(
+      (prisma as any).__sqlCalls.some(
+        (c: any) => c.sql.includes('EmploymentHistory') && c.params.includes('actor-456'),
+      ),
+    ).toBe(true);
   });
 
   it('HrPaymentsService.voidPayment records voidedById + voidReason', async () => {
@@ -202,20 +203,15 @@ describe('G-19/G-05/G-20 — HR audit trail (actor fields)', () => {
   });
 
   it('HrLeaveService.approveRequest records approvedById', async () => {
-    prisma.leaveRequest.findFirst
-      .mockResolvedValueOnce({
-        id: 'lr1', status: 'pending', startDate: new Date('2025-01-01'),
-        endDate: new Date('2025-01-03'), employeeId: 'emp1', createdById: 'u1',
-      })
-      .mockResolvedValueOnce(null);
+    prisma.leaveRequest.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.id === 'lr1'
+        ? { id: 'lr1', status: 'pending', startDate: new Date('2025-01-01'), endDate: new Date('2025-01-03'), employeeId: null, createdById: 'u1' }
+        : null,
+    );
 
     await leave.approveRequest('lr1', { decisionNote: 'OK' }, 'actor-def');
 
-    expect(prisma.leaveRequest.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ approvedById: 'actor-def' }),
-      }),
-    );
+    expect((prisma as any).__sqlCalls.some((c: any) => c.sql.includes('LeaveRequest') && c.params.includes('actor-def'))).toBe(true);
   });
 
   it('HrAttendanceService.adjust records adjustedById', async () => {
@@ -237,10 +233,10 @@ describe('G-19/G-05/G-20 — HR audit trail (actor fields)', () => {
       reason: 'Forgot to log break',
     }, 'actor-ghi');
 
-    expect(txMock.attendanceAdjustment.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ adjustedById: 'actor-ghi' }),
-      }),
-    );
+    expect(
+      (prisma as any).__sqlCalls.some(
+        (c: any) => c.sql.includes('AttendanceAdjustment') && c.params.includes('actor-ghi'),
+      ),
+    ).toBe(true);
   });
 });

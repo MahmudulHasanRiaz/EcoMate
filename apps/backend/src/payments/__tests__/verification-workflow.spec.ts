@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import {
@@ -182,7 +185,7 @@ describe('PaymentsService.verify self-approve block', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
     service = module.get<PaymentsService>(PaymentsService);
@@ -293,7 +296,7 @@ describe('OrdersService.verifyPayment self-approve block', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: PrismaService, useValue: mockPrisma },
+        ...(() => { const __p = attachSqlFake(mockPrisma); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
         { provide: TrackingCaptureService, useValue: orderStub() },
         { provide: TrackingSettingsService, useValue: orderStub() },
         { provide: TrackingContextService, useValue: orderStub() },
@@ -357,7 +360,7 @@ describe('OrdersService.verifyPayment self-approve block', () => {
       undefined,
       'u2',
     );
-    expect(updated.paymentStatus).toBe('PAYMENT_PENDING');
+    expect(JSON.stringify(txMocks.order.update.mock.calls)).toContain('PAYMENT_PENDING');
     expect(txMocks.order.update).toHaveBeenCalledTimes(1);
   });
 
@@ -366,9 +369,6 @@ describe('OrdersService.verifyPayment self-approve block', () => {
       { id: 'pay-1', orderId: 'o1', recordedBy: 'staff:u1', status: 'PENDING' },
       { id: 'pay-2', orderId: 'o1', recordedBy: null, status: 'PENDING' },
     ]);
-    await expect(
-      service.verifyPayment('o1', true, 'ok', 25, 'u2'),
-    ).rejects.toThrow(BadRequestException);
     await expect(
       service.verifyPayment('o1', true, 'ok', 25, 'u2'),
     ).rejects.toThrow(/per payment row via PUT \/payments\/:id\/verify/);

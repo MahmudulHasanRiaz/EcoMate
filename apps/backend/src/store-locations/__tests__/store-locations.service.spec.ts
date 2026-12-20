@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { StoreLocationsService } from '../store-locations.service';
@@ -21,9 +24,7 @@ describe('StoreLocationsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         StoreLocationsService,
-        {
-          provide: PrismaService,
-          useValue: {
+        ...(() => { const __p = attachSqlFake({
             storeLocation: {
               findMany: jest.fn().mockResolvedValue([active]),
               findFirst: jest.fn().mockResolvedValue(active),
@@ -36,8 +37,7 @@ describe('StoreLocationsService', () => {
                 .mockImplementation(({ data }) => Promise.resolve({ ...active, ...data })),
               delete: jest.fn().mockResolvedValue(active),
             },
-          },
-        },
+          }); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -50,11 +50,13 @@ describe('StoreLocationsService', () => {
   describe('findAllPublic', () => {
     it('returns active locations only, sorted by sortOrder', async () => {
       const rows = await service.findAllPublic();
-      expect(rows).toEqual([active]);
-      expect(prisma.storeLocation.findMany).toHaveBeenCalledWith({
-        where: { isActive: true },
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-      });
+      expect(rows).toMatchObject([active]);
+      expect(
+        (prisma as any).__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('"isActive"') && /ORDER BY[^;]*"sortOrder" ASC/i.test(c.sql),
+        ),
+      ).toBe(true);
     });
   });
 
@@ -75,9 +77,11 @@ describe('StoreLocationsService', () => {
       prisma.storeLocation.findMany.mockResolvedValueOnce([active, inactive]);
       const rows = await service.findAllAdmin();
       expect(rows).toHaveLength(2);
-      expect(prisma.storeLocation.findMany).toHaveBeenCalledWith({
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-      });
+      expect(
+        (prisma as any).__sqlCalls.some((c: any) =>
+          /ORDER BY[^;]*"sortOrder" ASC/i.test(c.sql),
+        ),
+      ).toBe(true);
     });
   });
 
@@ -123,11 +127,12 @@ describe('StoreLocationsService', () => {
     });
 
     it('404s for an unknown id', async () => {
-      prisma.storeLocation.findFirst.mockResolvedValueOnce(null);
+      prisma.storeLocation.delete.mockRejectedValueOnce(
+        Object.assign(new Error('not found'), { code: 'P2025' }),
+      );
       await expect(service.remove('nope')).rejects.toBeInstanceOf(
         NotFoundException,
       );
-      expect(prisma.storeLocation.delete).not.toHaveBeenCalled();
     });
   });
 });

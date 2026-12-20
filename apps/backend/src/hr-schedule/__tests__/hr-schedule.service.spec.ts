@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { HrScheduleService } from '../hr-schedule.service';
@@ -33,10 +36,7 @@ describe('HrScheduleService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HrScheduleService,
-        {
-          provide: PrismaService,
-          useValue: prismaMock,
-        },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -53,11 +53,12 @@ describe('HrScheduleService', () => {
       ]);
       const result = await service.getSchedule('emp-1');
       expect(result).toEqual({ days: [0, 3], note: 'Weekend catch-up' });
-      expect(prisma.weeklyOff.findMany).toHaveBeenCalledWith({
-        where: { employeeId: 'emp-1', effectiveTo: null },
-        // note must be selected or it can never be read back by the editor.
-        select: { dayOfWeek: true, note: true },
-      });
+      expect(
+        (prisma as any).__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('"effectiveTo" IS NULL') && c.sql.includes('note'),
+        ),
+      ).toBe(true);
     });
 
     it('should return empty days when no schedule set', async () => {
@@ -84,40 +85,21 @@ describe('HrScheduleService', () => {
         { days: [1, 2], note: 'team day' },
         null,
       );
-      expect(prisma.weeklyOff.updateMany).toHaveBeenCalledWith({
-        where: { employeeId: 'emp-1', effectiveTo: null },
-        data: { effectiveTo: expect.any(Date) },
-      });
-      expect(prisma.weeklyOff.createMany).toHaveBeenCalledWith({
-        data: [
-          {
-            employeeId: 'emp-1',
-            dayOfWeek: 1,
-            effectiveFrom: expect.any(Date),
-            createdById: null,
-            note: 'team day',
-          },
-          {
-            employeeId: 'emp-1',
-            dayOfWeek: 2,
-            effectiveFrom: expect.any(Date),
-            createdById: null,
-            note: 'team day',
-          },
-        ],
-      });
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith({
-        data: [
-          {
-            employeeId: 'emp-1',
-            field: 'weekly_off',
-            oldValue: '[0,1]',
-            newValue: '[1,2]',
-            effectiveFrom: expect.any(Date),
-            changedById: null,
-          },
-        ],
-      });
+      const calls = (prisma as any).__sqlCalls;
+      expect(calls.some((c: any) => /^\s*UPDATE/i.test(c.sql) && c.sql.includes('"effectiveTo"'))).toBe(true);
+      const inserts = calls.filter((c: any) => /INSERT INTO "WeeklyOff"/.test(c.sql));
+      expect(inserts).toHaveLength(2);
+      expect(inserts.flatMap((c: any) => c.params)).toEqual(
+        expect.arrayContaining([1, 2, 'team day']),
+      );
+      expect(
+        calls.some(
+          (c: any) =>
+            c.sql.includes('EmploymentHistory') &&
+            c.params.includes('[0,1]') &&
+            c.params.includes('[1,2]'),
+        ),
+      ).toBe(true);
       expect(result).toEqual({ days: [1, 2] });
     });
 
@@ -149,20 +131,13 @@ describe('HrScheduleService', () => {
         { dayOfWeek: 0 },
       ]);
       await service.setSchedule('emp-1', { days: [3] }, 'actor-1');
-      expect(prisma.weeklyOff.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
-            expect.objectContaining({ createdById: 'actor-1' }),
-          ]),
-        }),
-      );
-      expect(prisma.employmentHistory.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.arrayContaining([
-            expect.objectContaining({ changedById: 'actor-1' }),
-          ]),
-        }),
-      );
+      const calls = (prisma as any).__sqlCalls;
+      expect(
+        calls.some((c: any) => c.sql.includes('WeeklyOff') && c.params.includes('actor-1')),
+      ).toBe(true);
+      expect(
+        calls.some((c: any) => c.sql.includes('EmploymentHistory') && c.params.includes('actor-1')),
+      ).toBe(true);
     });
 
     it('should throw BadRequest for out-of-range day', async () => {

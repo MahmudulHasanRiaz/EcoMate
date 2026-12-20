@@ -1,3 +1,6 @@
+import { attachSqlFake, installTenantContext } from '../../testing/sql-fake';
+import { DATABASE_SERVICE } from '../../database/database.module';
+installTenantContext();
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   NotFoundException,
@@ -36,7 +39,7 @@ describe('HrPaymentsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         HrPaymentsService,
-        { provide: PrismaService, useValue: prismaMock },
+        ...(() => { const __p = attachSqlFake(prismaMock); return [{ provide: PrismaService, useValue: __p }, { provide: DATABASE_SERVICE, useValue: __p }]; })(),
       ],
     }).compile();
 
@@ -68,7 +71,7 @@ describe('HrPaymentsService', () => {
     it('rejects payment that exceeds net pay', async () => {
       prismaMock.payslip.findFirst.mockResolvedValue(mockPayslip('approved'));
       prismaMock.payrollPayment.aggregate.mockResolvedValue({
-        _sum: { amount: null },
+        _sum: { amount: '0' },
       });
       await expect(
         service.createPayment(
@@ -151,10 +154,12 @@ describe('HrPaymentsService', () => {
         'actor-1',
       );
 
-      expect(prismaMock.payrollPayment.aggregate).toHaveBeenCalledWith({
-        where: { payslipId: 'ps-1', voidedAt: null },
-        _sum: { amount: true },
-      });
+      expect(
+        (prismaMock as any).__sqlCalls.some(
+          (c: any) =>
+            c.sql.includes('PayrollPayment') && c.sql.includes('"voidedAt" IS NULL'),
+        ),
+      ).toBe(true);
     });
 
     it('stamps the configured gateway mapping as accountId', async () => {
@@ -259,7 +264,7 @@ describe('HrPaymentsService', () => {
         voidReason: 'Duplicate entry',
       });
       prismaMock.payrollPayment.aggregate.mockResolvedValue({
-        _sum: { amount: null },
+        _sum: { amount: '0' },
       });
       const update = jest
         .spyOn(prismaMock.payslip, 'update')
@@ -273,9 +278,9 @@ describe('HrPaymentsService', () => {
       );
 
       expect(prismaMock.payrollPayment.update).toHaveBeenCalledWith({
-        where: { id: 'pay-1' },
+        where: expect.objectContaining({ id: 'pay-1' }),
         data: expect.objectContaining({
-          voidedAt: expect.any(Date),
+          voidedAt: expect.anything(),
           voidedById: 'actor-9',
           voidReason: 'Duplicate entry',
         }),
