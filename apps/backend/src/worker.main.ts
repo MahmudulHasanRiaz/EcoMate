@@ -97,7 +97,7 @@ async function bootstrap() {
 bootstrap().catch((err) => {
   console.error(
     '[FATAL] Bootstrap failed:',
-    err instanceof Error ? err.message : err,
+    err instanceof Error ? err.stack ?? err.message : err,
   );
   process.exit(1);
 });
