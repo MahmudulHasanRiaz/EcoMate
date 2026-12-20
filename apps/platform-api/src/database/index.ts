@@ -28,19 +28,11 @@ export type {
   MintSystemContextInput,
 } from './context';
 export {
-  CLOSURE_FLAGS,
   CLOSURE_REGISTRY,
-  ClosureFlagsModule,
-  ClosureFlagsService,
-  InjectClosureFlags,
-  InjectPlatformClosureFlags,
-  PLATFORM_CLOSURE_FLAGS,
   PLATFORM_CLOSURE_REGISTRY,
-  UnknownClosureError,
 } from './flags';
 export type {
   ClosureDefinition,
-  ClosureFlagState,
   ClosureKey,
   PlatformClosureKey,
 } from './flags';

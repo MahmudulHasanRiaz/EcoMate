@@ -14,19 +14,3 @@ export type {
   ClosureKey,
   PlatformClosureKey,
 } from './closure-flags.registry';
-export {
-  ClosureFlagsService,
-  UnknownClosureError,
-} from './closure-flags.service';
-export type {
-  ClosureFlagSource,
-  ClosureFlagState,
-  ClosureFlagsOptions,
-} from './closure-flags.service';
-export {
-  CLOSURE_FLAGS,
-  ClosureFlagsModule,
-  InjectClosureFlags,
-  InjectPlatformClosureFlags,
-  PLATFORM_CLOSURE_FLAGS,
-} from './closure-flags.module';
